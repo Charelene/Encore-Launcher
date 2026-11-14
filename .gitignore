@@ -1,0 +1,15 @@
+# Build output
+/target/
+
+# Working files, downloaded tools, copies of console packages
+/scratch/
+
+# Console software and anything unpacked from it: never in git
+/assets-xb1/
+*.xvd
+*.xvc
+
+# FH2MP keeps its docs out of git; so does the carried copy
+/reference/fh2mp-launcher/docs/
+
+__pycache__/
