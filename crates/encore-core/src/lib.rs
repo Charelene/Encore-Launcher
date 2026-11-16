@@ -4,6 +4,7 @@
 pub mod api;
 pub mod azimuth;
 pub mod azimuth_install;
+pub mod crashreport;
 pub mod download;
 pub mod hotfix;
 pub mod i18n;
