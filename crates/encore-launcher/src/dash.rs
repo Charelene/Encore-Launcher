@@ -8,7 +8,7 @@
 //! Icons (filled; the canvas uses the outlined set), the key art is the canvas's hatched placeholder.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{
     self, Align2, Color32, FontFamily, FontId, Key, Mesh, Pos2, Rect, Shape, Stroke, Vec2, epaint::text::FontInsert, epaint::text::InsertFontFamily,
@@ -189,6 +189,79 @@ struct Dash {
     frames: u32,
     /// The words (labels in `pages` are message ids, locales/en-US/encore.ftl).
     strings: encore_core::i18n::Strings,
+    dev: bool,
+    /// The game on Home (Settings::selected_game): what Play Game starts and Y switches.
+    selected: Game,
+    play: Arc<Mutex<PlayState>>,
+}
+
+/// The games Home can show. Forza Horizon 2 still plays from the FH2MP launcher; Play Game starts Forza Horizon 3.
+#[derive(Clone, Copy, PartialEq)]
+enum Game {
+    Fh2,
+    Fh3,
+}
+
+impl Game {
+    fn from_setting(s: &str) -> Game {
+        if s == "fh3" { Game::Fh3 } else { Game::Fh2 }
+    }
+    fn id(self) -> &'static str {
+        match self {
+            Game::Fh2 => "fh2",
+            Game::Fh3 => "fh3",
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Game::Fh2 => encore_fh2::NAME,
+            Game::Fh3 => encore_fh3::NAME,
+        }
+    }
+}
+
+/// What Play Game is doing, shared with its thread.
+#[derive(Clone, PartialEq)]
+enum PlayState {
+    Idle,
+    Starting,
+    Running,
+    /// Play stopped before the game ran: the reason, for the caption.
+    Failed(String),
+}
+
+/// Play Game for FH3 on a thread of its own: every Play step, then the game; the thread stays while the game runs (the UDP relay lives in
+/// it) and cleans up after it.
+fn start_fh3(dev: bool, state: Arc<Mutex<PlayState>>, ctx: egui::Context) {
+    let set = move |s: PlayState| {
+        *state.lock().unwrap_or_else(|e| e.into_inner()) = s;
+        ctx.request_repaint();
+    };
+    set(PlayState::Starting);
+    std::thread::spawn(move || {
+        let r = (|| -> Result<(), String> {
+            let mut f = crate::cli::fh3(dev, &[])?;
+            if f.identity.is_none() {
+                return Err("No account key on this PC.".into());
+            }
+            for n in f.play(false).map_err(|b| b.message)? {
+                tracing::info!(target: "play", note = %n, "note");
+            }
+            set(PlayState::Running);
+            while f.game_running() {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+            f.after_game();
+            Ok(())
+        })();
+        set(match r {
+            Ok(()) => PlayState::Idle,
+            Err(e) => {
+                tracing::warn!(target: "play", error = %e, "play.blocked");
+                PlayState::Failed(e)
+            }
+        });
+    });
 }
 
 /// Opens the dash. `screenshot`: draw it once, save the picture there and close.
@@ -204,6 +277,7 @@ pub fn run(dev: bool, screenshot: Option<PathBuf>) -> eframe::Result {
     let config = encore_core::paths::config_dir(dev);
     let settings = encore_core::settings::Settings::load(&config, Some(&encore_core::keystore::config_dir(dev)), dev);
     let gamertag = settings.gamertag.clone();
+    let selected = Game::from_setting(&settings.selected_game);
     let strings = encore_core::i18n::Strings::new(&settings.language);
     tracing::info!(target: "i18n", locale = strings.locale, setting = %settings.language, "i18n.locale");
     eframe::run_native(
@@ -222,6 +296,9 @@ pub fn run(dev: bool, screenshot: Option<PathBuf>) -> eframe::Result {
                 screenshot,
                 frames: 0,
                 strings,
+                dev,
+                selected,
+                play: Arc::new(Mutex::new(PlayState::Idle)),
             }))
         }),
     )
@@ -274,6 +351,57 @@ impl Dash {
                 self.focus[self.cur] = self.pages[self.cur].step(self.focus[self.cur], k);
             }
         }
+        if self.cur == 0 && pressed(Key::Y) {
+            self.switch_game();
+        }
+        if pressed(Key::Enter) || pressed(Key::Space) {
+            self.select(self.cur, self.focus[self.cur], ctx);
+        }
+    }
+
+    /// A on a tile (or a click): Play Game on Home starts the game shown there.
+    fn select(&self, page: usize, tile: usize, ctx: &egui::Context) {
+        if page != 0 || tile != 0 || self.selected != Game::Fh3 {
+            return;
+        }
+        let busy = matches!(
+            *self.play.lock().unwrap_or_else(|e| e.into_inner()),
+            PlayState::Starting | PlayState::Running
+        );
+        if !busy {
+            start_fh3(self.dev, self.play.clone(), ctx.clone());
+        }
+    }
+
+    /// Y on Home: the other game, remembered in the settings. Not while a game is starting or running.
+    fn switch_game(&mut self) {
+        if matches!(
+            *self.play.lock().unwrap_or_else(|e| e.into_inner()),
+            PlayState::Starting | PlayState::Running
+        ) {
+            return;
+        }
+        self.selected = if self.selected == Game::Fh2 { Game::Fh3 } else { Game::Fh2 };
+        *self.play.lock().unwrap_or_else(|e| e.into_inner()) = PlayState::Idle;
+        let config = encore_core::paths::config_dir(self.dev);
+        let mut s = encore_core::settings::Settings::load(&config, Some(&encore_core::keystore::config_dir(self.dev)), self.dev);
+        s.selected_game = self.selected.id().into();
+        if let Err(e) = s.save(&config) {
+            tracing::warn!(target: "settings", error = %e, "settings.not_saved");
+        }
+    }
+
+    /// Home's panel: the selected game's art placeholder, and its name or what Play Game is doing.
+    fn home_panel(&self) -> (String, String) {
+        let name = self.selected.name();
+        let game = [("game", encore_core::i18n::FluentValue::from(name))];
+        let caption = match &*self.play.lock().unwrap_or_else(|e| e.into_inner()) {
+            PlayState::Idle => name.to_string(),
+            PlayState::Starting => self.strings.tr_args("play-starting", &game),
+            PlayState::Running => self.strings.tr_args("play-running", &game),
+            PlayState::Failed(why) => why.clone(),
+        };
+        (format!("[Key art: {name}, 640 x 398]"), caption)
     }
 }
 
@@ -323,7 +451,12 @@ impl eframe::App for Dash {
             let page = &self.pages[pi];
             if let Some((art, caption)) = page.panel {
                 let r = Rect::from_min_size(at(left + 411.0, 180.0), Vec2::new(639.0, 397.0) * s);
-                panel(&p, r, s, art, caption, op, self);
+                if pi == 0 {
+                    let (art, caption) = self.home_panel();
+                    panel(&p, r, s, &art, &caption, op, self);
+                } else {
+                    panel(&p, r, s, art, caption, op, self);
+                }
             }
             let mut picked = None;
             for (ti, t) in page.tiles.iter().enumerate() {
@@ -338,6 +471,9 @@ impl eframe::App for Dash {
             }
             if let Some(ti) = picked {
                 self.focus[pi] = ti;
+                if ui.input(|i| i.pointer.primary_clicked()) {
+                    self.select(pi, ti, &ctx);
+                }
             }
             if page.layout == Layout::Me {
                 self.me_card(&p, &at, left, s, op);
@@ -392,9 +528,14 @@ impl eframe::App for Dash {
             &[("A", "button-select", Color32::from_rgb(0x4e, 0x9a, 0x1e))]
         };
         let mut x = 90.0;
+        let mut switch = false;
         for (k, id, c) in legend {
             let t = &self.strings.tr(id);
             let centre = at(x + 16.0, 655.0);
+            let hit = Rect::from_center_size(centre, Vec2::splat(34.0 * s));
+            if *k == "Y" && ui.input(|i| i.pointer.primary_clicked()) && hover.is_some_and(|h| hit.contains(h)) {
+                switch = true;
+            }
             p.circle_filled(centre + Vec2::new(0.0, 1.0) * s, 16.0 * s, Color32::from_black_alpha(128));
             p.circle_filled(centre, 16.0 * s, *c);
             p.text(centre, Align2::CENTER_CENTER, *k, self.font("semibold", 19.0, s), Color32::WHITE);
@@ -409,6 +550,9 @@ impl eframe::App for Dash {
                 Color32::WHITE,
             );
             x += 40.0 + w + 20.0;
+        }
+        if switch && self.cur == 0 {
+            self.switch_game();
         }
     }
 }
@@ -666,7 +810,13 @@ mod tests {
     #[test]
     fn every_word_on_the_dash_is_in_the_english_strings() {
         let english = encore_core::i18n::ids(encore_core::i18n::SOURCE);
-        let mut used: Vec<&str> = vec!["button-select", "button-game-details", "button-switch-game"];
+        let mut used: Vec<&str> = vec![
+            "button-select",
+            "button-game-details",
+            "button-switch-game",
+            "play-starting",
+            "play-running",
+        ];
         for p in pages("x") {
             used.push(p.name);
             used.extend(p.tiles.iter().map(|t| t.label));

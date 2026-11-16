@@ -57,6 +57,11 @@ button-game-details = Game Details
 button-switch-game = Switch Game
 button-launch = Launch
 
+## Under the game on Home while Play Game works: $game is the game's name ("Forza Horizon 3")
+
+play-starting = Starting { $game }
+play-running = { $game } is running
+
 ## A game's state under its cover in My Games
 
 game-ready = Ready

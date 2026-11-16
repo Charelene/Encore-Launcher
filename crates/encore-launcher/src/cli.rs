@@ -290,8 +290,8 @@ fn rig_key(path: &str) -> Result<encore_core::identity::Identity, String> {
     Ok(encore_core::identity::Identity::from_seed(&seed))
 }
 
-/// Forza Horizon 3's state as Play sees it: Encore's settings, the account key, `--folder` (FH3's own Azimuth folder).
-fn fh3(dev: bool, args: &[String]) -> Result<encore_fh3::play::Fh3, String> {
+/// Forza Horizon 3's state as Play sees it: Encore's settings, the account key (or a rig's, `--key-file` / `ENCORE_KEY_FILE`), `--folder`.
+pub(crate) fn fh3(dev: bool, args: &[String]) -> Result<encore_fh3::play::Fh3, String> {
     let config = paths::config_dir(dev);
     let mut settings = encore_core::settings::Settings::load(&config, Some(&keystore::config_dir(dev)), dev);
     if let Ok(base) = std::env::var("ENCORE_API") {
@@ -302,8 +302,12 @@ fn fh3(dev: bool, args: &[String]) -> Result<encore_fh3::play::Fh3, String> {
         f.fh3.azimuth_dir = args.get(i + 1).ok_or("--folder needs a folder")?.clone();
         f.save();
     }
-    f.identity = match args.iter().position(|a| a == "--key-file") {
-        Some(i) => Some(rig_key(args.get(i + 1).ok_or("--key-file needs a file")?)?),
+    let key_file = match args.iter().position(|a| a == "--key-file") {
+        Some(i) => Some(args.get(i + 1).ok_or("--key-file needs a file")?.clone()),
+        None => std::env::var("ENCORE_KEY_FILE").ok().filter(|k| !k.is_empty()),
+    };
+    f.identity = match key_file {
+        Some(k) => Some(rig_key(&k)?),
         None => keystore::load(dev)?.map(|(k, _)| encore_core::identity::Identity::from_seed(&k.to_bytes())),
     };
     Ok(f)
