@@ -427,11 +427,11 @@ impl Hub {
             if !matches!(from, Item::Twist(_)) {
                 self.ret = Some(from);
                 self.twist.play(twist_sel::FOCUS, &twist_sel::TRACKS);
-                self.sounds.push("cue/roll_on".into()); // HubScene_Twist Focus
+                self.sounds.push(crate::sfx::tiles(crate::sfx::Cue::TwistFocus).into()); // HubScene_Twist Focus
             } else {
-                // HubScene_TwistButton rolls; the bank names a cue for each direction
+                // along the selector: the page sound alone (XB360_DASH Navigator.cpp:816-821)
                 let right = (to.page() + self.pages.len() - from.page()) % self.pages.len() == 1;
-                self.sounds.push(if right { "cue/twist_roll_R" } else { "cue/twist_roll_L" }.into());
+                self.sounds.push(crate::sfx::page(right).into());
             }
         } else if let Item::Twist(_) = from {
             self.twist.play(twist_sel::KILL_FOCUS, &twist_sel::TRACKS);
@@ -460,6 +460,11 @@ impl Hub {
             pl.play(lt::FOCUS, &side_button::TRACKS);
             self.sounds.push("cue/slot_roll_on".into());
         }
+        // off a page's edge the surface slides: the page sound on top of the focus sound (XB360_DASH Navigator.cpp:831-851)
+        if !matches!(to, Item::Twist(_)) && self.origins[to.page()] != self.origins[from.page()] {
+            self.sounds
+                .push(crate::sfx::page(self.origins[to.page()] > self.origins[from.page()]).into());
+        }
         self.focus = to;
     }
 
@@ -481,7 +486,13 @@ impl Hub {
             }
         };
         if let Some(to) = to {
+            let (before, queued) = (self.focus, self.sounds.len());
             self.set_focus(to);
+            // LB / RB: the page sound alone, not the focus sound (XB360_DASH Navigator.cpp:972-975)
+            if self.focus != before {
+                self.sounds.truncate(queued);
+                self.sounds.push(crate::sfx::page(right).into());
+            }
         }
     }
 
@@ -495,7 +506,10 @@ impl Hub {
             // HubScene_TwistButton Press: into the page
             self.sounds.push("cue/snd_buttonselect".into());
             let to = self.page_entry(p);
+            // A plays the select sound alone (XB360_DASH Navigator.cpp:1007; its selector has no action, hub_build.py:1377)
+            let queued = self.sounds.len();
             self.set_focus(to);
+            self.sounds.truncate(queued);
             return;
         }
         if let Item::Side(_, i) = it
@@ -1037,7 +1051,7 @@ mod tests {
         assert_eq!(h.activated, Some(Item::Tile(0, 0)));
         h.activated = None;
         h.set_focus(Item::Tile(1, 1));
-        assert_eq!(h.sounds.last().map(String::as_str), Some("cue/btn_InactiveFocus"));
+        assert!(h.sounds.ends_with(&["cue/btn_InactiveFocus".into(), "dash/snd_panelright".into()]));
         h.press();
         for _ in 0..30 {
             h.tick(1.0 / 60.0);

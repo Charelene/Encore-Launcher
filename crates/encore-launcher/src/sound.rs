@@ -1,7 +1,9 @@
-//! The dash's sounds: the 360's own UI sounds from the asset pack, mixed on the default output device. A sound is named `<source>/<name>`:
-//! `cue/<cue>` is a cue of the dash's sound bank (dash.xsb), played with the pitch its sound carries and, for a cue whose event varies, a
-//! pitch picked between the event's limits each time (sounds/cue/cues.tsv); `xam/`, `hud/` and `dash/` are the loose files
-//! (sharedres://, xam://, the Guide's), played as they are. Without a device or a pack the dash is silent and says so once in the log.
+//! The dash's sounds: the 360's own UI sounds from the asset pack, mixed on the default output device the way XB360_DASH's AudioEngine
+//! mixes them (src/AudioEngine.cpp): each wav as it is, at its own rate and with no pitch (MA_SOUND_FLAG_NO_PITCH, :232-236, :345), at
+//! unity gain, over whatever is already playing, up to 16 at once; a 17th is not started (:340-343) and nothing cuts a sound short. The
+//! files sfx.rs names are read when the pack opens, so a first press does not wait on the disk (:229-231). A sound is named
+//! `<source>/<name>`: `cue/` the dash bank's waves by cue name, `xam/`, `hud/` and `dash/` the loose files. Without a device or a pack the
+//! dash is silent and says so once in the log.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -44,38 +46,6 @@ fn wav(bytes: &[u8]) -> Option<Wav> {
     Some(Wav { channels, rate, data })
 }
 
-/// A cue's line in cues.tsv: its pitch in cents and, for a varying event, the lowest and highest pitch it may pick.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[allow(dead_code)] // `vary` is read from the bank for the record; it is not played
-struct CueInfo {
-    pitch: f32,
-    vary: Option<(f32, f32)>,
-}
-
-/// cues.tsv: `cue wave pitch_cents event variation`. A play-wave-with-variation event (4) stores its pitch limits as two big-endian i16
-/// cents at bytes 5 and 7 of the variation bytes (my reading of the bytes: every varying cue of the bank reads as a sensible range there,
-/// e.g. roll_on -100..+100 and roll_off -269..-220 on the same wave). Its volume variation is not applied.
-fn cue_table(text: &str) -> HashMap<String, CueInfo> {
-    let mut out = HashMap::new();
-    for line in text.lines().skip(1) {
-        let f: Vec<&str> = line.split('\t').collect();
-        if f.len() < 4 {
-            continue;
-        }
-        let pitch = f[2].parse::<f32>().unwrap_or(0.0);
-        let vary = (f[3] == "4").then(|| f.get(4).copied().unwrap_or("")).and_then(|hex| {
-            let b: Vec<u8> = (0..hex.len() / 2)
-                .filter_map(|i| u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok())
-                .collect();
-            let lo = i16::from_be_bytes([*b.get(5)?, *b.get(6)?]) as f32;
-            let hi = i16::from_be_bytes([*b.get(7)?, *b.get(8)?]) as f32;
-            (lo <= hi).then_some((lo, hi))
-        });
-        out.insert(f[0].to_string(), CueInfo { pitch, vary });
-    }
-    out
-}
-
 struct Voice {
     wav: Arc<Wav>,
     pos: f64,
@@ -87,13 +57,12 @@ pub struct Sounds {
     voices: Arc<Mutex<Vec<Voice>>>,
     out_rate: f32,
     loaded: HashMap<String, Arc<Wav>>,
-    cues: HashMap<String, CueInfo>,
     pack: Option<Pack>,
     pub on: bool,
 }
 
-/// At most this many sounds at once; moving the focus quickly overlaps the roll-on, and the oldest gives way.
-const MAX_VOICES: usize = 12;
+/// XB360_DASH's kMaxVoices (AudioEngine.cpp:24-28).
+const MAX_VOICES: usize = 16;
 
 impl Sounds {
     pub fn new(pack: Option<Pack>, on: bool) -> Sounds {
@@ -105,20 +74,45 @@ impl Sounds {
                 (None, 48000.0)
             }
         };
-        let cues = pack
-            .as_ref()
-            .and_then(|p| p.bytes("sounds/cue/cues.tsv"))
-            .map(|b| cue_table(&String::from_utf8_lossy(&b)))
-            .unwrap_or_default();
-        Sounds {
+        let mut s = Sounds {
             _stream: stream,
             voices,
             out_rate,
             loaded: HashMap::new(),
-            cues,
             pack,
             on,
+        };
+        if s.pack.is_some() {
+            for name in crate::sfx::all() {
+                s.load(name);
+            }
         }
+        s
+    }
+
+    /// `name` from the pack, read once; a file that is not there stays silent (logged once).
+    fn load(&mut self, name: &str) -> Arc<Wav> {
+        if let Some(w) = self.loaded.get(name) {
+            return w.clone();
+        }
+        let w = match self
+            .pack
+            .as_ref()
+            .and_then(|p| p.bytes(&format!("sounds/{name}.wav")))
+            .and_then(|b| wav(&b))
+        {
+            Some(w) => Arc::new(w),
+            None => {
+                tracing::warn!(target: "sound", sound = name, "sound.missing");
+                Arc::new(Wav {
+                    channels: 1,
+                    rate: 1.0,
+                    data: vec![],
+                })
+            }
+        };
+        self.loaded.insert(name.to_string(), w.clone());
+        w
     }
 
     /// Starts `name` (`cue/slot_roll_on`, `xam/btn_Focus`, ...) over whatever is playing.
@@ -126,43 +120,14 @@ impl Sounds {
         if !self.on || self._stream.is_none() {
             return;
         }
-        let w = match self.loaded.get(name) {
-            Some(w) => w.clone(),
-            None => {
-                let Some(w) = self
-                    .pack
-                    .as_ref()
-                    .and_then(|p| p.bytes(&format!("sounds/{name}.wav")))
-                    .and_then(|b| wav(&b))
-                else {
-                    tracing::warn!(target: "sound", sound = name, "sound.missing");
-                    self.loaded.insert(
-                        name.to_string(),
-                        Arc::new(Wav {
-                            channels: 1,
-                            rate: 1.0,
-                            data: vec![],
-                        }),
-                    );
-                    return;
-                };
-                let w = Arc::new(w);
-                self.loaded.insert(name.to_string(), w.clone());
-                w
-            }
-        };
+        let w = self.load(name);
         if w.data.is_empty() {
             return;
         }
-        let mut cents = 0.0;
-        if let Some(cue) = name.strip_prefix("cue/").and_then(|c| self.cues.get(c).copied()) {
-            // the cue's own pitch only: the bank's variation is not played (the user heard it as wrong)
-            cents = cue.pitch;
-        }
-        let step = (w.rate / self.out_rate) as f64 * 2f64.powf(cents as f64 / 1200.0);
+        let step = (w.rate / self.out_rate) as f64;
         let mut v = self.voices.lock().unwrap_or_else(|e| e.into_inner());
         if v.len() >= MAX_VOICES {
-            v.remove(0);
+            return;
         }
         v.push(Voice { wav: w, pos: 0.0, step });
     }
@@ -238,22 +203,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_cue_table_reads_pitch_and_variation() {
-        let t = cue_table(
-            "cue\twave\tpitch_cents\tevent\tvariation\nroll_on\t21\t0\t4\t0000000000ff9c00646bb480\ntwist_roll_L\t21\t-100\t1\t\nroll_off\t21\t0\t4\t0000000000fef3ff2497d640\n",
-        );
-        assert_eq!(
-            t["roll_on"],
-            CueInfo {
-                pitch: 0.0,
-                vary: Some((-100.0, 100.0))
-            }
-        );
-        assert_eq!(t["twist_roll_L"], CueInfo { pitch: -100.0, vary: None });
-        assert_eq!(t["roll_off"].vary, Some((-269.0, -220.0)));
-    }
-
-    #[test]
     fn a_pcm_wav_reads() {
         let mut b = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
         b.extend_from_slice(&16u32.to_le_bytes());
@@ -267,5 +216,17 @@ mod tests {
         let w = wav(&b).unwrap();
         assert_eq!((w.channels, w.rate), (1, 44100.0));
         assert_eq!(w.data, vec![0.5, -0.5]);
+    }
+
+    #[test]
+    fn every_mapped_file_reads_from_the_pack() {
+        let Some(dir) = std::env::var_os("ENCORE_X360_DIR") else { return };
+        let pack = Pack::open(std::path::Path::new(&dir), false).expect("ENCORE_X360_DIR opens");
+        for name in crate::sfx::all() {
+            let b = pack
+                .bytes(&format!("sounds/{name}.wav"))
+                .unwrap_or_else(|| panic!("{name} is not in the pack's manifest"));
+            assert!(wav(&b).is_some_and(|w| !w.data.is_empty()), "{name} does not read as 16-bit PCM");
+        }
     }
 }

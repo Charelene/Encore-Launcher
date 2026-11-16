@@ -17,6 +17,7 @@ mod livetile;
 mod pad;
 mod screen;
 mod screens;
+mod sfx;
 mod sound;
 mod theme;
 mod timeline;

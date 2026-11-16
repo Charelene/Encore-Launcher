@@ -660,7 +660,7 @@ impl Details {
         self.focus_play(t, true);
     }
 
-    /// LB / RB: the page before or after (no wrap), with the 360's pivot sounds.
+    /// LB / RB: the page before or after (no wrap), with the page sound.
     fn switch_page(&mut self, to: usize) {
         if to == self.page || to >= self.pages.len() || self.pressing.is_some() {
             return;
@@ -672,8 +672,8 @@ impl Details {
             (false, _) => lr::NORMAL,
         };
         self.players.insert(cur, Player::at_rest(rest));
-        self.sounds
-            .push(if to > self.page { "cue/twist_roll_R" } else { "cue/twist_roll_L" }.into());
+        // the page sound alone, as XB360_DASH's LB / RB (Navigator.cpp:972-975)
+        self.sounds.push(crate::sfx::page(to > self.page).into());
         self.page = to;
         let t = self.current();
         let enabled = self.enabled(t);
@@ -1259,7 +1259,7 @@ mod tests {
         assert_eq!(d.page, 0);
         d.pad(PadEvent::Rb);
         assert_eq!((d.pages[d.page], d.current()), (Page::Options, Target::Opt(0)));
-        assert_eq!(d.sounds.last().map(String::as_str), Some("cue/twist_roll_R"));
+        assert_eq!(d.sounds.last().map(String::as_str), Some("dash/snd_panelright"));
         d.pad(PadEvent::Up);
         assert_eq!(d.current(), Target::Opt(4), "the list wraps");
         assert_eq!(d.sounds.last().map(String::as_str), Some("xam/btn_Focus"));
@@ -1268,7 +1268,7 @@ mod tests {
         }
         assert_eq!((d.pages[d.page], d.current()), (Page::Setup, Target::Repair));
         d.pad(PadEvent::Lb);
-        assert_eq!(d.sounds.last().map(String::as_str), Some("cue/twist_roll_L"));
+        assert_eq!(d.sounds.last().map(String::as_str), Some("dash/snd_panelleft"));
     }
 
     #[test]
