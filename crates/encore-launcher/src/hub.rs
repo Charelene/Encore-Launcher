@@ -972,13 +972,15 @@ impl Hub {
 
 /// The carousel's markers (CarouselSlotScene `Markers` at (-4, 305) of its 300-high slot: 5 under the slot, from 4 left of it, 16-unit
 /// ctl_CarouselMarker discs 12 apart). Each is skin.xur's figure: 235 white, solid to 40 % of its radius (stop 0), then stops 1 and 2
-/// (60 %, 84 %) at the alpha its timeline gives, clear at the rim. The others rest on Normal (scale 1, stops 1-2 at 80: a small dot in a
-/// faint ring); the shown picture's on NormalDisable (scale 1.7, stops 1-2 clear: a larger solid dot), as a 360 recording shows the
-/// current one (youtube HWaLixLK_5Q at 0:46.5: the first of four dots twice as wide). Scaled about its centre, as that recording has it.
+/// (60 %, 84 %) at the alpha its timeline gives, clear at the rim. The shown picture's marker has the Normal look (scale 1, stops 1-2 at
+/// 80: a dot in a faint ring 16 across); the others are the same dot 1.7 times smaller with stops 1-2 clear. Which look is which and
+/// the smaller size are from a 360 recording at 720p (youtube HWaLixLK_5Q, 0:44-0:47.5, steady frames: the current dot solid 9 across
+/// in a ring 16 across, the others solid 4-5 and 6 across in all, no ring, centres 12 apart); the file's 1.7 is a scale up, so the
+/// recording's shrink is my reading of it, not the file's. Each is scaled about its centre, as the recording has it.
 fn markers(s: &Surface, slot: R, c: &Carousel, alpha: f32) {
     for i in 0..c.items.len().min(MARKERS) {
         let w = c.marker(i);
-        let (k, ring) = (1.0 + 0.7 * w, (80.0_f32 * (1.0 - w)).round() as u8);
+        let (k, ring) = (1.0 / 1.7 + (1.0 - 1.0 / 1.7) * w, (80.0_f32 * w).round() as u8);
         let (cx, cy) = (slot.x - 4.0 + i as f32 * 12.0 + 8.0, slot.y + slot.h + 5.0 + 8.0);
         let half = 8.0 * k;
         s.radial(

@@ -14,10 +14,10 @@ const SLIDE_MOVE: f32 = 60.0;
 const SLIDE_LEN: f32 = 62.0;
 /// At most this many markers (Marker1..Marker10).
 pub const MARKERS: usize = 10;
-/// ctl_CarouselMarker (skin.xur): a marker becomes the current one by NormalDisable (frames 25 -> 40) and stops being it by Normal
-/// (frames 1 -> 25), both keyed linearly.
-const MARKER_IN: f32 = 15.0;
-const MARKER_OUT: f32 = 24.0;
+/// ctl_CarouselMarker (skin.xur): a marker becomes the current one by Normal (frames 1 -> 25) and stops being it by NormalDisable
+/// (frames 25 -> 40), both keyed linearly.
+const MARKER_IN: f32 = 24.0;
+const MARKER_OUT: f32 = 15.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Slide {
@@ -206,11 +206,11 @@ mod tests {
         let mut c = three();
         assert_eq!([c.marker(0), c.marker(1), c.marker(2)], [1.0, 0.0, 0.0]);
         c.tick(HOLD);
-        // 7.5 frames in: NormalDisable (15 frames) is half done on the incoming marker, Normal (24 frames) 7.5/24 done on the leaving one
+        // 7.5 frames in: Normal (24 frames) is 7.5/24 done on the incoming marker, NormalDisable (15 frames) half done on the leaving one
         c.tick(7.5 / FPS);
         let (incoming, leaving) = (c.marker(1), c.marker(0));
-        assert!((incoming - 0.5).abs() < 1e-3, "incoming {incoming}");
-        assert!((leaving - (1.0 - 7.5 / 24.0)).abs() < 1e-3, "leaving {leaving}");
+        assert!((incoming - 7.5 / 24.0).abs() < 1e-3, "incoming {incoming}");
+        assert!((leaving - 0.5).abs() < 1e-3, "leaving {leaving}");
         assert_eq!(c.marker(2), 0.0);
         // past 24 frames the hand-over is complete although the slide still plays
         c.tick(17.0 / FPS);
