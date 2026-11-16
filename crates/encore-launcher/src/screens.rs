@@ -24,6 +24,8 @@ pub enum Outcome {
     Copy(String),
     /// Under the focused row's value: what the row just did.
     Note(String),
+    /// Update Encore: download the newer Encore and start its installer.
+    SelfUpdate,
 }
 
 /// The games whose folder Azimuth is told: (row key, title).
@@ -76,6 +78,8 @@ fn open(f: Form) -> Outcome {
 pub struct Ctx<'a> {
     pub dev: bool,
     pub strings: &'a Strings,
+    /// A newer Encore is there: the Update Encore row's value (its version, or how far its download is).
+    pub update: Option<String>,
 }
 
 impl Ctx<'_> {
@@ -130,14 +134,24 @@ pub fn for_tile(c: &Ctx, tile: &str) -> Option<Form> {
     let s = c.settings();
     let title = c.tr(&format!("tile-{}", if tile == "folders" { "game-folders" } else { tile }));
     let rows = match tile {
-        "preferences" => vec![
-            Row::new("theme", c.tr("row-theme"))
-                .icon("ico_32x_changeTheme.png")
-                .value(crate::theme::name(&s.theme)),
-            Row::new("language", c.tr("row-language"))
-                .icon("ico_32x_systemSet.png")
-                .value(language_name(c, &s.language)),
-        ],
+        "preferences" => {
+            let mut rows = vec![
+                Row::new("theme", c.tr("row-theme"))
+                    .icon("ico_32x_changeTheme.png")
+                    .value(crate::theme::name(&s.theme)),
+                Row::new("language", c.tr("row-language"))
+                    .icon("ico_32x_systemSet.png")
+                    .value(language_name(c, &s.language)),
+            ];
+            if let Some(v) = &c.update {
+                rows.push(
+                    Row::new("update", c.tr("row-update-encore"))
+                        .icon("ico_32x_Download.png")
+                        .value(v.clone()),
+                );
+            }
+            rows
+        }
         "profile" => vec![
             Row::new("gamerpic", c.tr("row-gamer-picture"))
                 .picture(&gamerpic(s.gamerpic))
@@ -309,6 +323,7 @@ pub fn act(c: &Ctx, form: &Form, row: usize) -> Outcome {
             Err(e) => Outcome::Note(e),
         },
         "done" if form.tag == "recovery" => Outcome::Back,
+        "update" if form.tag == "preferences" => Outcome::SelfUpdate,
         _ => Outcome::Nothing,
     }
 }
@@ -413,6 +428,7 @@ mod tests {
         let c = Ctx {
             dev: true,
             strings: &strings,
+            update: None,
         };
         let f = folder_list(&c, "azimuth", Some(&d));
         let labels: Vec<&str> = f.rows.iter().map(|r| r.label.as_str()).collect();
@@ -422,11 +438,30 @@ mod tests {
     }
 
     #[test]
+    fn preferences_hold_update_encore_with_the_new_version_only_when_there_is_one() {
+        let strings = Strings::new("en-US");
+        let mut c = Ctx {
+            dev: true,
+            strings: &strings,
+            update: None,
+        };
+        let keys = |f: &Form| f.rows.iter().map(|r| r.key.clone()).collect::<Vec<_>>();
+        assert_eq!(keys(&for_tile(&c, "preferences").unwrap()), ["theme", "language"]);
+        c.update = Some("2.0.1".into());
+        let f = for_tile(&c, "preferences").unwrap();
+        assert_eq!(keys(&f), ["theme", "language", "update"]);
+        let row = &f.rows[2];
+        assert_eq!((row.label.as_str(), row.value.as_deref()), ("Update Encore", Some("2.0.1")));
+        assert!(matches!(act(&c, &f, 2), Outcome::SelfUpdate));
+    }
+
+    #[test]
     fn the_theme_list_is_the_guides_with_the_current_one_checked() {
         let strings = Strings::new("en-US");
         let c = Ctx {
             dev: true,
             strings: &strings,
+            update: None,
         };
         let f = choices(&c, "theme", "Theme", theme_choices(), &crate::theme::canonical("red-plastic"), false);
         let labels: Vec<&str> = f.rows.iter().map(|r| r.label.as_str()).collect();

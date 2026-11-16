@@ -6,7 +6,7 @@
 //! is over and clicks A; the window has no frame of its own (window.rs).
 
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Color32, FontFamily, Key, epaint::text::FontInsert, epaint::text::InsertFontFamily};
@@ -23,6 +23,8 @@ use crate::sound::Sounds;
 use crate::theme::Theme;
 use crate::window;
 use encore_core::i18n::FluentValue;
+use encore_core::instance::{Request, Server};
+use encore_core::selfupdate::{self, InstallError, Update};
 
 /// xur_cook.py: the legend row (LegendScene.xur: origin x 96, the button picture 6 units left of the item, its caption 30 right, 14 pt,
 /// white with a 50 % black shadow one unit down and right; the next item 22 units after the caption).
@@ -83,6 +85,22 @@ struct Dash {
     account_rx: Receiver<crate::account::Done>,
     /// The gamertag a registration that needs an invite code is for.
     pending_gamertag: String,
+    /// Encore's own update (selfupdate.rs): what the start's check found, whether its installer is on its way, and the Update Encore
+    /// row's value (Settings > Preferences).
+    update: Option<Update>,
+    updating: bool,
+    update_row: Option<String>,
+    update_tx: Sender<UpdateMsg>,
+    update_rx: Receiver<UpdateMsg>,
+}
+
+/// What the update threads report.
+enum UpdateMsg {
+    Found(Update),
+    Progress(u64, u64),
+    Failed(InstallError),
+    /// The installer runs: Encore closes for it.
+    Started,
 }
 
 /// `ENCORE_FRAME_STATS=1`: one `dash.frame_stats` line a second in launcher.log, with the frames drawn in it, the time between them and
@@ -232,6 +250,8 @@ pub struct Options {
     pub maximized: bool,
     /// `--carousel <n>` (screenshots): every carousel on its n-th picture.
     pub carousel: Option<usize>,
+    /// This Encore is the one of its channel (main.rs): later starts hand their request to it.
+    pub instance: Option<Server>,
 }
 
 /// The pack: `ENCORE_X360_DIR`, else the cache if it is complete; else None and `locate` fetches it on a thread.
@@ -249,7 +269,8 @@ fn pack_now(dev: bool) -> Option<Pack> {
 const ICON_PNG: &[u8] = include_bytes!("../../../assets/fh2mp-color-E.png");
 
 /// Opens the dash.
-pub fn run(o: Options) -> eframe::Result {
+pub fn run(mut o: Options) -> eframe::Result {
+    let instance = o.instance.take();
     let title = if o.dev { "Encore (dev)" } else { "Encore" };
     let icon = eframe::icon_data::from_png_bytes(ICON_PNG)
         .inspect_err(|e| tracing::warn!(target: "dash", error = %e, "window.icon_unusable"))
@@ -330,7 +351,11 @@ pub fn run(o: Options) -> eframe::Result {
             let mut stack = Vec::new();
             let mut loading = 0;
             if let Some(id) = o.screen.as_deref() {
-                let c = screens::Ctx { dev, strings: &strings };
+                let c = screens::Ctx {
+                    dev,
+                    strings: &strings,
+                    update: None,
+                };
                 let g = Game::from_id(&settings.selected_game);
                 let load = |g: Game| {
                     let wake = cc.egui_ctx.clone();
@@ -363,7 +388,11 @@ pub fn run(o: Options) -> eframe::Result {
             }
             // no account on this PC: the dash opens on Account (Create Account / Enter Recovery Code)
             if stack.is_empty() && o.screenshot.is_none() && !crate::account::has_key(dev) {
-                let c = screens::Ctx { dev, strings: &strings };
+                let c = screens::Ctx {
+                    dev,
+                    strings: &strings,
+                    update: None,
+                };
                 if let Some(f) = screens::for_tile(&c, "account") {
                     tracing::info!(target: "auth", reason = "no account key on this PC", "dash.first_run");
                     stack.push(Screen::Form(Box::new(f)));
@@ -371,6 +400,14 @@ pub fn run(o: Options) -> eframe::Result {
                 }
             }
             let (atx, arx) = channel();
+            let (utx, urx) = channel();
+            let play = Arc::new(Mutex::new(PlayState::Idle));
+            if let Some(server) = instance {
+                serve_instance(server, cc.egui_ctx.clone(), play.clone());
+            }
+            if o.screenshot.is_none() && selfupdate::supported() {
+                check_update(dev, utx.clone(), cc.egui_ctx.clone());
+            }
             let mut dash = Dash {
                 art: Art::new(pack.clone(), segoe).with_art_dir(Some(art_dir(dev))),
                 sounds: Sounds::new(pack, settings.sounds && o.screenshot.is_none()),
@@ -383,7 +420,7 @@ pub fn run(o: Options) -> eframe::Result {
                 strings,
                 dev,
                 selected: Game::from_id(&settings.selected_game),
-                play: Arc::new(Mutex::new(PlayState::Idle)),
+                play,
                 pad: prx,
                 pack: pending,
                 last_pointer: None,
@@ -407,6 +444,11 @@ pub fn run(o: Options) -> eframe::Result {
                 account_tx: atx,
                 account_rx: arx,
                 pending_gamertag: String::new(),
+                update: None,
+                updating: false,
+                update_row: None,
+                update_tx: utx,
+                update_rx: urx,
             };
             dash.fill_carousels();
             if let Some(n) = o.carousel {
@@ -461,12 +503,158 @@ fn add_fonts(ctx: &egui::Context) -> bool {
     found
 }
 
+/// A game Encore started is starting or running.
+fn game_running(play: &Mutex<PlayState>) -> bool {
+    matches!(*play.lock().unwrap_or_else(|e| e.into_inner()), PlayState::Starting | PlayState::Running)
+}
+
+/// A later start of Encore asked this one for something (main.rs): its window comes to the front, or it closes (`--quit`) when no game
+/// it started is running.
+fn serve_instance(server: Server, ctx: egui::Context, play: Arc<Mutex<PlayState>>) {
+    server.serve(move |r| match r {
+        Request::Open(_) => {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.request_repaint();
+            tracing::info!(target: "instance", reason = "Encore was started again", "instance.focused");
+        }
+        Request::Quit if game_running(&play) => {
+            tracing::warn!(target: "instance", reason = "a game Encore started is running", "instance.quit_refused");
+        }
+        Request::Quit => {
+            tracing::info!(target: "instance", reason = "a later start asked", "instance.quitting");
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            ctx.request_repaint();
+        }
+    });
+}
+
+/// Encore's update check at start, on a thread: a newer Encore in the FH3MP releases goes to the dash (selfupdate.rs logs the check).
+fn check_update(dev: bool, tx: Sender<UpdateMsg>, wake: egui::Context) {
+    std::thread::spawn(move || {
+        if let Ok(Some(u)) = selfupdate::check_saved(&encore_fh3::releases(), dev, encore_core::VERSION) {
+            let _ = tx.send(UpdateMsg::Found(u));
+            wake.request_repaint();
+        }
+    });
+}
+
 impl Dash {
+    /// Play is starting or running a game, or Encore's update is on its way: nothing else starts.
     fn busy(&self) -> bool {
-        matches!(
-            *self.play.lock().unwrap_or_else(|e| e.into_inner()),
-            PlayState::Starting | PlayState::Running
-        )
+        self.updating || game_running(&self.play)
+    }
+
+    /// Update Encore was pressed (row `row` of the top screen): its installer is downloaded and started on a thread, unless a game Encore
+    /// started is running.
+    fn self_update(&mut self, row: usize, ctx: &egui::Context) {
+        let Some(u) = self.update.clone() else { return };
+        if self.updating {
+            return;
+        }
+        if game_running(&self.play) {
+            self.sounds.play("xam/btn_InactiveFocus");
+            let note = self.strings.tr("update-game-running");
+            if let Some(r) = self.stack.last_mut().and_then(Screen::form_mut).and_then(|f| f.rows.get_mut(row)) {
+                r.note = Some(note);
+            }
+            tracing::warn!(target: "update", version = %u.version, reason = "a game Encore started is running", "update.not_started");
+            return;
+        }
+        self.updating = true;
+        self.update_row = Some(self.strings.tr_args("install-progress", &[("percent", FluentValue::from(0))]));
+        self.show_update(Some(String::new()));
+        let (tx, wake, play, dir) = (
+            self.update_tx.clone(),
+            ctx.clone(),
+            self.play.clone(),
+            encore_core::paths::cache_dir(self.dev).join("encore"),
+        );
+        std::thread::spawn(move || {
+            let mut last = 0;
+            let mut progress = |done: u64, total: u64| {
+                let pct = (done * 100).checked_div(total).unwrap_or(0);
+                if pct != last {
+                    last = pct;
+                    let _ = tx.send(UpdateMsg::Progress(done, total));
+                    wake.request_repaint();
+                }
+            };
+            let r = selfupdate::install(
+                &encore_fh3::releases(),
+                &u,
+                &dir,
+                &mut progress,
+                &|| false,
+                &|| game_running(&play),
+                &mut |p, flags| selfupdate::start_installer(p, flags),
+            );
+            let _ = tx.send(match r {
+                Ok(_) => UpdateMsg::Started,
+                Err(e) => UpdateMsg::Failed(e),
+            });
+            wake.request_repaint();
+        });
+    }
+
+    /// The Update Encore row of every open Preferences list takes `update_row` (and `note`, when given: "" clears it).
+    fn show_update(&mut self, note: Option<String>) {
+        for sc in self.stack.iter_mut() {
+            if let Some(f) = sc.form_mut().filter(|f| f.tag == "preferences")
+                && let Some(r) = f.rows.iter_mut().find(|r| r.key == "update")
+            {
+                r.value = self.update_row.clone();
+                if let Some(n) = &note {
+                    r.note = (!n.is_empty()).then(|| n.clone());
+                }
+            }
+        }
+    }
+
+    /// What the update threads reported.
+    fn update_messages(&mut self, ctx: &egui::Context) {
+        let msgs: Vec<UpdateMsg> = self.update_rx.try_iter().collect();
+        for m in msgs {
+            match m {
+                UpdateMsg::Found(u) => {
+                    self.update_row = Some(u.version.clone());
+                    self.update = Some(u);
+                    // an open Preferences list gains the row
+                    let c = screens::Ctx {
+                        dev: self.dev,
+                        strings: &self.strings,
+                        update: self.update_row.clone(),
+                    };
+                    for sc in self.stack.iter_mut() {
+                        if sc.tag() == "preferences"
+                            && let Some(focus) = sc.form().map(|f| f.focus)
+                            && let Some(mut f) = screens::for_tile(&c, "preferences")
+                        {
+                            f.set_focus(focus);
+                            f.sounds.clear();
+                            f.snap();
+                            *sc = Screen::Form(Box::new(f));
+                        }
+                    }
+                }
+                UpdateMsg::Progress(done, total) => {
+                    let pct = (done * 100).checked_div(total).unwrap_or(0) as i64;
+                    self.update_row = Some(self.strings.tr_args("install-progress", &[("percent", FluentValue::from(pct))]));
+                    self.show_update(None);
+                }
+                UpdateMsg::Failed(e) => {
+                    self.updating = false;
+                    self.update_row = self.update.as_ref().map(|u| u.version.clone());
+                    let note = match e {
+                        InstallError::GameRunning => self.strings.tr("update-game-running"),
+                        e => e.to_string(),
+                    };
+                    self.sounds.play("xam/btn_InactiveFocus");
+                    self.show_update(Some(note));
+                }
+                UpdateMsg::Started => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            }
+        }
     }
 
     /// `g` becomes the selected game (what Play Game starts), remembered in the settings.
@@ -490,6 +678,7 @@ impl Dash {
         let c = screens::Ctx {
             dev: self.dev,
             strings: &self.strings,
+            update: self.update_row.clone(),
         };
         let folder = c.settings().azimuth_dir;
         let installed = !folder.is_empty() && std::path::Path::new(&folder).join("azimuth.exe").is_file();
@@ -564,6 +753,7 @@ impl Dash {
                 let c = screens::Ctx {
                     dev: self.dev,
                     strings: &self.strings,
+                    update: self.update_row.clone(),
                 };
                 if let Some(f) = screens::for_tile(&c, id) {
                     self.open(Screen::Form(Box::new(f)));
@@ -582,6 +772,7 @@ impl Dash {
         let c = screens::Ctx {
             dev: self.dev,
             strings: &self.strings,
+            update: self.update_row.clone(),
         };
         let folder = c.settings().azimuth_dir;
         let installed = !folder.is_empty() && std::path::Path::new(&folder).join("azimuth.exe").is_file();
@@ -655,6 +846,7 @@ impl Dash {
             let c = screens::Ctx {
                 dev: self.dev,
                 strings: &self.strings,
+                update: self.update_row.clone(),
             };
             if let Some(mut f) = screens::for_tile(&c, &tag) {
                 f.set_focus(focus);
@@ -674,6 +866,7 @@ impl Dash {
         let c = screens::Ctx {
             dev: self.dev,
             strings: &self.strings,
+            update: self.update_row.clone(),
         };
         match done {
             Done::Registered { code, .. } => {
@@ -708,6 +901,7 @@ impl Dash {
         let c = screens::Ctx {
             dev: self.dev,
             strings: &self.strings,
+            update: self.update_row.clone(),
         };
         let s = c.settings();
         if self.theme_override.is_none() {
@@ -907,6 +1101,7 @@ impl Dash {
                         let c = screens::Ctx {
                             dev: self.dev,
                             strings: &self.strings,
+                            update: self.update_row.clone(),
                         };
                         let outcome = sc.form_mut().map(|f| screens::choose_folder(&c, f));
                         match outcome {
@@ -1183,6 +1378,7 @@ impl eframe::App for Dash {
             let c = screens::Ctx {
                 dev: self.dev,
                 strings: &self.strings,
+                update: self.update_row.clone(),
             };
             let outcome = match self.stack.last().and_then(Screen::form) {
                 Some(f) => screens::act(&c, f, row),
@@ -1212,6 +1408,7 @@ impl eframe::App for Dash {
                     self.sounds.play(crate::sfx::tiles(crate::sfx::Cue::Back));
                     self.chosen();
                 }
+                screens::Outcome::SelfUpdate => self.self_update(row, ctx),
                 screens::Outcome::Nothing => {}
             }
         }
@@ -1219,6 +1416,7 @@ impl eframe::App for Dash {
             self.details_act(g, a, ctx);
         }
         self.details_messages();
+        self.update_messages(ctx);
         if let Ok(news) = self.news_rx.try_recv() {
             self.hub.set_news(news);
         }
@@ -1355,6 +1553,8 @@ mod tests {
             "button-switch-game",
             "play-starting",
             "play-running",
+            "row-update-encore",
+            "update-game-running",
         ];
         for p in crate::hub::pages() {
             used.push(p.name);

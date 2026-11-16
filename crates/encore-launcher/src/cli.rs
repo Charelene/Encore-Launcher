@@ -14,6 +14,8 @@
 //!   fh3-play      the same, then starts the game and stays (the UDP relay runs in this process) until it ends
 //!   account-new <gamertag> [invite]   makes an account as Settings > Account does (the key goes where the dash keeps it)
 //!   account-restore <code>          brings an account back from its recovery code
+//!   self-update   a newer Encore in the FH3MP releases (the settings' channel): downloads its installer, checks it, starts it and exits
+//!                 (`--check`: only says what there is). Refused while a game runs from an Azimuth folder of the settings.
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -40,9 +42,8 @@ pub fn run(dev: bool, args: &[String]) -> ExitCode {
         "fh3-session" => fh3_session(dev, args, false),
         "fh3-play" => fh3_session(dev, args, true),
         "account-new" | "account-restore" => account_cli(dev, cmd, args),
-        _ => {
-            Err("commands: status, key, chat, manifest, pins, mods, home, setup, session, fh3-manifest, fh3-setup, fh3-session, fh3-play, account-new, account-restore".to_string())
-        }
+        "self-update" => self_update(dev, args),
+        _ => Err("commands: status, key, chat, manifest, pins, mods, home, setup, session, fh3-manifest, fh3-setup, fh3-session, fh3-play, account-new, account-restore, self-update".to_string()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -322,6 +323,9 @@ fn fh3_manifest(dev: bool) -> Result<(), String> {
     let m = r.fetch_manifest(tag.as_deref()).map_err(|e| e.to_string())?;
     println!("verified {} ({})", m["tag"], m["kind"]);
     println!("pack {} {}, shim {}", m["mod"]["version"], m["mod"]["name"], m["mod"]["shimVersion"]);
+    if let Some(e) = m.get("encore") {
+        println!("encore {} {} ({} bytes)", e["version"], e["name"], e["size"]);
+    }
     for (flavour, e) in m["launcher"]["assets"].as_object().into_iter().flatten() {
         println!("launcher {flavour}: {} ({} bytes)", e["name"], e["size"]);
     }
@@ -423,4 +427,44 @@ recovery code: {code}"
         crate::account::Done::NeedsInvite { .. } => Err("the server wants an invite code".into()),
         crate::account::Done::Failed(e) => Err(e),
     }
+}
+
+/// A newer Encore from the FH3MP releases, installed the way the dash's Update Encore row does it.
+fn self_update(dev: bool, args: &[String]) -> Result<(), String> {
+    use encore_core::selfupdate;
+    let feed = encore_fh3::releases();
+    let have = encore_core::VERSION;
+    let Some(u) = selfupdate::check_saved(&feed, dev, have)? else {
+        println!("Encore {have} is the newest on this channel");
+        return Ok(());
+    };
+    println!("Encore {} in {} ({}, {} bytes)", u.version, u.tag, u.entry.name, u.entry.size);
+    if args.iter().any(|a| a == "--check") {
+        return Ok(());
+    }
+    if !selfupdate::supported() {
+        return Err("Encore's installer runs on Windows only".into());
+    }
+    let config = paths::config_dir(dev);
+    let s = encore_core::settings::Settings::load(&config, Some(&keystore::config_dir(dev)), dev);
+    let fh3 = fh3(dev, &[])?;
+    let folders = [std::path::PathBuf::from(&s.azimuth_dir), fh3.folder()];
+    let running = || {
+        folders
+            .iter()
+            .filter(|f| !f.as_os_str().is_empty())
+            .any(|f| !encore_core::launch::game_processes(f).is_empty())
+    };
+    let p = selfupdate::install(
+        &feed,
+        &u,
+        &paths::cache_dir(dev).join("encore"),
+        &mut |_, _| {},
+        &|| false,
+        &running,
+        &mut |p, flags| selfupdate::start_installer(p, flags),
+    )
+    .map_err(|e| e.to_string())?;
+    println!("started {}; it closes Encore, installs and starts it again", p.display());
+    Ok(())
 }

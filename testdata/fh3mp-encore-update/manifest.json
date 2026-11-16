@@ -1,0 +1,22 @@
+{
+ "kind": "release",
+ "schema": 1,
+ "tag": "v0.2.0",
+ "version": "0.2.0",
+ "notes": "",
+ "mod": {
+  "version": "0.2.0",
+  "name": "FH3MP-0.2.0.zip",
+  "sha256": "2e7ec41e590a19a7cb47181b723cc63fe5299460f3a90656fdf2d610622c27bc",
+  "size": 377,
+  "shimVersion": "24",
+  "dllSha256": "1b320dc7649d85a39208ba786e19bde9ffd4fd24e17e76d78b362201ee064466",
+  "cloudSha256": "4c53a1531fc7594d7ebb9572acb7a48dd57f1d8013d4495953b2daaf2afba838"
+ },
+ "encore": {
+  "version": "2.0.1",
+  "name": "EncoreSetup-2.0.1.exe",
+  "sha256": "3b07b42b8ea91599a90ce3da00086d8eda570d3121f12e16a560a7d698a70081",
+  "size": 15
+ }
+}
