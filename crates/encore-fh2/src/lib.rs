@@ -10,6 +10,7 @@ pub const PACKAGE: &str = "Anthem";
 
 pub mod addons;
 pub mod extra;
+pub mod gamedb;
 pub mod pins;
 pub mod shim;
 pub mod upstream;

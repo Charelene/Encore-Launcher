@@ -8,7 +8,9 @@ publish.workspace = true
 
 [dependencies]
 encore-core = { workspace = true }
+lzma-rs = "0.3"
 regex = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 zip = { version = "9", default-features = false, features = ["deflate"] }
