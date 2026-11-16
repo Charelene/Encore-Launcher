@@ -377,15 +377,54 @@ pub mod list_row {
     }
 }
 
+/// skin.xur (dash, xzp17) `btn_Offline`: the button on the social page beside the tiles (its segments are btn_LiveTile's). Its
+/// `_Background` (fill (0,138,0) times the glass) fades in behind it and it grows by 1.05 x 1.1 with its contents.
+pub mod side_button {
+    use super::{Track, l, n};
+
+    /// `_Background` Opacity
+    pub const PLATE: Track = &[
+        n(0.0, 0.0),
+        l(2.0, 0.0),
+        l(18.0, 1.0),
+        l(19.0, 0.0),
+        l(35.0, 1.0),
+        l(43.0, 1.0),
+        l(55.0, 1.0),
+        n(70.0, 0.0),
+    ];
+    /// `_Background` and `_slotGroup` Scale x
+    pub const SCALE_X: Track = &[
+        n(0.0, 1.0),
+        l(2.0, 1.0),
+        l(18.0, 1.05),
+        l(19.0, 1.0),
+        l(35.0, 1.05),
+        l(43.0, 1.0),
+        l(55.0, 1.05),
+        n(70.0, 1.0),
+    ];
+    /// and y
+    pub const SCALE_Y: Track = &[
+        n(0.0, 1.0),
+        l(2.0, 1.0),
+        l(18.0, 1.1),
+        l(19.0, 1.0),
+        l(35.0, 1.1),
+        l(43.0, 1.0),
+        l(55.0, 1.1),
+        n(70.0, 1.0),
+    ];
+    pub const TRACKS: [Track; 3] = [PLATE, SCALE_X, SCALE_Y];
+}
+
 /// hubscene.xur (dash, xzp31) `HostScene`, timeline `Hub`: the hub arriving and leaving, about the screen's centre.
 pub mod host_scene {
     use super::{Seg, Track, l, n, seg};
 
     pub const TRANS_TO: Seg = seg(1.0, 46.0);
-    pub const TRANS_FROM: Seg = seg(47.0, 75.0);
-    pub const TRANS_BACK_TO: Seg = seg(76.0, 126.0);
-    #[allow(dead_code)] // the hub leaving backwards: when Encore closes to the game
-    pub const TRANS_BACK_FROM: Seg = seg(127.0, 156.0);
+    // TransFrom (47-75), TransBackTo (76-126) and TransBackFrom (127-156) are keyed below too; going between screens plays
+    // XB360_DASH's transition instead (dash.rs Fade), as its C++ does.
     pub const OPACITY: Track = &[
         l(0.0, 0.0),
         n(1.0, 0.0),

@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use crate::art::{Al, Face, R, Rgba, Surface, r, rgb};
-use crate::timeline::{Player, host_scene, live_tile as lt, twist_sel};
+use crate::timeline::{Player, host_scene, live_tile as lt, side_button, twist_sel};
 
 /// Colours of a theme. `glass`: the 360's look (fill times postcard_placeholder_Glass.png, the corner highlight, the flash).
 pub struct Theme {
@@ -130,8 +130,19 @@ const TILE_W: f32 = 174.5;
 const TILE_TOP: f32 = 178.0;
 const TILE_BLOCK_H: f32 = 400.0;
 const TILE_GAP: f32 = 4.0;
-const GRID: (f32, f32, f32, f32) = (238.7, 178.0, 197.3, 197.9);
-const GRID_PITCH: (f32, f32) = (201.6, 202.2);
+/// The settings page's two rows of four, as the canvas draws them: tiles as wide as the column pages' (174.5) from x 230.6, 197.9 high,
+/// 4 apart (the console's own settings grid has 197-wide tiles from 238.7; Encore's page follows the approved board).
+const GRID: (f32, f32, f32, f32) = (230.6, 178.0, 174.5, 197.9);
+const GRID_PITCH: (f32, f32) = (178.5, 201.9);
+/// The social page's News block, as the canvas places it (page coordinates): its heading at (731, 226) in 28 px Segoe Light (21 pt),
+/// buttons 312 x 48 from y 270, 54 apart (btn_Offline's size and focus), each a 32-unit icon 4 in and its headline after it, resting on
+/// white at 12 %.
+const NEWS_HEAD: R = r(731.0, 226.0, 400.0, 34.0);
+const NEWS_HEAD_PT: f32 = 21.0;
+const NEWS_ROW: R = r(731.0, 270.0, 312.0, 48.0);
+const NEWS_PITCH: f32 = 54.0;
+const NEWS_ROWS: usize = 3;
+const NEWS_REST: Rgba = [255, 255, 255, 31];
 const LABEL_PT: f32 = 14.0;
 const LABEL_INSET: f32 = 10.0;
 const LABEL_BASELINE: f32 = 32.0;
@@ -313,12 +324,14 @@ pub enum Item {
     Twist(usize),
     Tile(usize, usize),
     Panel(usize),
+    /// A button beside the social page's tiles (News).
+    Side(usize, usize),
 }
 
 impl Item {
     pub fn page(self) -> usize {
         match self {
-            Item::Twist(p) | Item::Tile(p, _) | Item::Panel(p) => p,
+            Item::Twist(p) | Item::Tile(p, _) | Item::Panel(p) | Item::Side(p, _) => p,
         }
     }
 }
@@ -347,6 +360,9 @@ pub struct Hub {
     pub sounds: Vec<String>,
     /// An item whose press finished: the dash acts on it.
     pub activated: Option<Item>,
+    /// The News headlines on the social page: (title, link).
+    pub news: Vec<(String, String)>,
+    sides: HashMap<usize, Player<3>>,
 }
 
 impl Hub {
@@ -382,7 +398,31 @@ impl Hub {
             pressing: None,
             sounds: Vec::new(),
             activated: None,
+            news: Vec::new(),
+            sides: HashMap::new(),
         }
+    }
+
+    /// The headlines arrived (at most three are shown).
+    pub fn set_news(&mut self, news: Vec<(String, String)>) {
+        self.news = news.into_iter().take(NEWS_ROWS).collect();
+        self.sides = (0..self.news.len()).map(|i| (i, Player::at_rest(lt::NORMAL))).collect();
+        if let Item::Side(_, i) = self.focus
+            && i >= self.news.len()
+        {
+            self.focus = Item::Tile(1, 0);
+        }
+    }
+
+    pub fn news_link(&self, it: Item) -> Option<&str> {
+        match it {
+            Item::Side(_, i) => self.news.get(i).map(|n| n.1.as_str()),
+            _ => None,
+        }
+    }
+
+    fn social_side(&self, p: usize, row: usize) -> Option<Item> {
+        (self.pages[p].kind == Kind::Social && !self.news.is_empty()).then(|| Item::Side(p, row.min(self.news.len() - 1)))
     }
 
     fn enabled(&self, it: Item) -> bool {
@@ -404,6 +444,9 @@ impl Hub {
         let pg = self.pages.get(p)?;
         if !from_left && pg.panel {
             return Some(Item::Panel(p));
+        }
+        if !from_left && let Some(side) = self.social_side(p, row) {
+            return Some(side);
         }
         Some(Item::Tile(p, pg.entry(row, from_left)))
     }
@@ -429,6 +472,12 @@ impl Hub {
                 Dir::Down => None,
                 Dir::Left => Some(Item::Tile(p, 0)),
                 Dir::Right => self.link(next(p), 0, true),
+            },
+            Item::Side(p, i) => match dir {
+                Dir::Up => Some(if i > 0 { Item::Side(p, i - 1) } else { Item::Twist(p) }),
+                Dir::Down => (i + 1 < self.news.len()).then_some(Item::Side(p, i + 1)),
+                Dir::Left => Some(Item::Tile(p, i.min(self.pages[p].tiles.len() - 1))),
+                Dir::Right => self.link(next(p), i, true),
             },
             Item::Tile(p, i) => {
                 let pg = &self.pages[p];
@@ -462,6 +511,8 @@ impl Hub {
                     Dir::Right => {
                         if pg.panel {
                             Some(Item::Panel(p))
+                        } else if let Some(side) = self.social_side(p, row) {
+                            Some(side)
                         } else {
                             self.link(next(p), row, true)
                         }
@@ -501,6 +552,18 @@ impl Hub {
                 self.sounds.push(format!("cue/{c}"));
             }
         }
+        // btn_Offline: btn_LiveTile's segments and cues
+        if let Item::Side(_, i) = from
+            && let Some(pl) = self.sides.get_mut(&i)
+        {
+            pl.play(lt::KILL_FOCUS, &side_button::TRACKS);
+        }
+        if let Item::Side(_, i) = to
+            && let Some(pl) = self.sides.get_mut(&i)
+        {
+            pl.play(lt::FOCUS, &side_button::TRACKS);
+            self.sounds.push("cue/slot_roll_on".into());
+        }
         self.focus = to;
     }
 
@@ -539,6 +602,14 @@ impl Hub {
             self.set_focus(to);
             return;
         }
+        if let Item::Side(_, i) = it
+            && let Some(pl) = self.sides.get_mut(&i)
+        {
+            pl.play(lt::PRESS, &side_button::TRACKS);
+            self.sounds.push("cue/snd_buttonselect".into());
+            self.pressing = Some(it);
+            return;
+        }
         let enabled = self.enabled(it);
         if let Some(pl) = self.tiles.get_mut(&it) {
             let seg = if enabled { lt::PRESS } else { lt::PRESS_DISABLE };
@@ -558,10 +629,17 @@ impl Hub {
         for pl in self.tiles.values_mut() {
             moving |= pl.tick(dt);
         }
+        for pl in self.sides.values_mut() {
+            moving |= pl.tick(dt);
+        }
         moving |= self.twist.tick(dt);
         moving |= self.host.tick(dt);
+        let pressed_done = |it: Item| match it {
+            Item::Side(_, i) => self.sides.get(&i).is_none_or(|pl| pl.done()),
+            _ => self.tiles.get(&it).is_none_or(|pl| pl.done()),
+        };
         if let Some(it) = self.pressing
-            && self.tiles.get(&it).is_none_or(|pl| pl.done())
+            && pressed_done(it)
         {
             self.pressing = None;
             self.activated = Some(it);
@@ -628,16 +706,90 @@ impl Hub {
             if pg.panel && PANEL.moved(dx, 0.0).contains(x, y) {
                 return Some(Item::Panel(p));
             }
+            if pg.kind == Kind::Social {
+                for i in 0..self.news.len() {
+                    if NEWS_ROW.moved(dx, i as f32 * NEWS_PITCH).contains(x, y) {
+                        return Some(Item::Side(p, i));
+                    }
+                }
+            }
         }
         None
     }
 
-    /// Draws the hub (not the backdrop or the legend). `panel`: a page's panel caption lines.
-    pub fn draw(&self, s: &Surface, th: &Theme, tr: &dyn Fn(&str) -> String, gamertag: &str, gamerpic: u32, panel: &dyn Fn(usize) -> [String; 2]) {
+    /// The social page's News: its heading and a btn_Offline per headline.
+    fn news_block(&self, s: &Surface, th: &Theme, tr: &dyn Fn(&str) -> String, dx: f32, alpha: f32) {
+        if self.news.is_empty() {
+            return;
+        }
+        s.text(
+            &tr("tile-news"),
+            NEWS_HEAD.moved(dx, 0.0),
+            NEWS_HEAD_PT,
+            Face::Light,
+            th.text,
+            [0; 4],
+            Al::Start,
+            Al::Center,
+            alpha,
+        );
+        let mut order: Vec<usize> = (0..self.news.len()).collect();
+        order.sort_by_key(|i| self.focus == Item::Side(1, *i));
+        for i in order {
+            let v = self.sides.get(&i).map(|pl| pl.values(&side_button::TRACKS)).unwrap_or([0.0, 1.0, 1.0]);
+            let rest = NEWS_ROW.moved(dx, i as f32 * NEWS_PITCH);
+            let b = rest.scaled(v[1], v[2]);
+            s.fill(rest, NEWS_REST, alpha);
+            let lit = v[0];
+            if th.glass {
+                s.fill(b, th.tile, lit * alpha);
+                s.image("postcard_placeholder_Glass.png", b, th.tile, lit * alpha);
+            } else if !th.tile_focus.is_empty() {
+                s.gradient(b, th.tile_focus, -45.0, lit * alpha);
+            }
+            let ink = if th.glass {
+                th.ink
+            } else {
+                crate::art::at(&[(0.0, th.ink), (1.0, th.ink_focus)], lit)
+            };
+            let (kx, ky) = (b.w / rest.w, b.h / rest.h);
+            s.image(
+                "ico_64x_NewReleases.png",
+                r(b.x + 4.0 * kx, b.y + 8.0 * ky, 32.0 * kx, 32.0 * ky),
+                ink,
+                alpha,
+            );
+            s.text(
+                &self.news[i].0,
+                r(b.x + 40.0 * kx, b.y, b.w - 44.0 * kx, b.h),
+                LABEL_PT * kx,
+                Face::Regular,
+                ink,
+                if th.glass { [15, 15, 15, 127] } else { [0; 4] },
+                Al::Start,
+                Al::Center,
+                alpha,
+            );
+        }
+    }
+
+    /// Draws the hub (not the backdrop or the legend). `panel`: a page's panel caption lines. `layer`: (scale, opacity) of the hub as a
+    /// whole while a screen change plays.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &self,
+        s: &Surface,
+        th: &Theme,
+        tr: &dyn Fn(&str) -> String,
+        gamertag: &str,
+        gamerpic: u32,
+        panel: &dyn Fn(usize) -> [String; 2],
+        layer: (f32, f32),
+    ) {
         let host = self.host.values(&host_scene::TRACKS);
-        let alpha = host[0];
+        let alpha = host[0] * layer.1;
         // HostScene scales the hub about the screen's centre (Pivot 640,360)
-        let k = host[1];
+        let k = host[1] * layer.0;
         let hs = Surface {
             p: s.p.clone(),
             origin: s.pos(640.0, 360.0) - eframe::egui::Vec2::new(640.0, 360.0) * s.s * k,
@@ -676,6 +828,7 @@ impl Hub {
             let pa = alpha * self.page_alpha(p);
             if pg.kind == Kind::Social {
                 self.me(s, th, gamertag, dx, pg.column_x, pa);
+                self.news_block(s, th, tr, dx, pa);
             }
             let mut order: Vec<Item> = Vec::new();
             if pg.panel {
@@ -699,7 +852,7 @@ impl Hub {
                         let lines = panel(p);
                         self.panel(s, th, PANEL.moved(dx, 0.0), &lines, v, pa);
                     }
-                    Item::Twist(_) => {}
+                    Item::Twist(_) | Item::Side(..) => {}
                 }
             }
         }
@@ -867,6 +1020,8 @@ impl Hub {
         } else {
             s.fill(box_, th.panel, alpha);
         }
+        // the canvas darkens the panel's lower part under its caption: black from 0 at 62 % to 62 % at the bottom
+        s.gradient(box_, &[(0.0, [0, 0, 0, 0]), (0.62, [0, 0, 0, 0]), (1.0, [0, 0, 0, 158])], -90.0, alpha);
         let (inset, rise, pitch) = PANEL_CAPTION;
         let ink = th.ink;
         for (i, line) in lines.iter().enumerate() {
@@ -920,7 +1075,7 @@ impl Hub {
             gamertag,
             ME_GAMERTAG.moved(ox, oy),
             ME_GAMERTAG_PT,
-            Face::Regular,
+            Face::Light,
             th.text,
             [0; 4],
             Al::Start,

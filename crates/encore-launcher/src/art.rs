@@ -174,6 +174,17 @@ impl LinearMipmap for TextureOptions {
 }
 
 impl<'a> Surface<'a> {
+    /// The same surface scaled by `k` about the screen's centre (a whole screen moving toward the viewer).
+    pub fn zoomed(&self, k: f32) -> Surface<'a> {
+        Surface {
+            p: self.p.clone(),
+            origin: self.pos(640.0, 360.0) - Vec2::new(640.0, 360.0) * self.s * k,
+            s: self.s * k,
+            art: self.art,
+            ctx: self.ctx.clone(),
+        }
+    }
+
     pub fn pos(&self, x: f32, y: f32) -> Pos2 {
         self.origin + Vec2::new(x, y) * self.s
     }

@@ -19,7 +19,6 @@ use crate::hub::{Dir, Hub, Item, Theme};
 use crate::pad::PadEvent;
 use crate::screens;
 use crate::sound::Sounds;
-use crate::timeline::host_scene;
 
 /// xur_cook.py: the legend row (LegendScene.xur: origin x 96, the button picture 6 units left of the item, its caption 30 right, 14 pt,
 /// white with a 50 % black shadow one unit down and right; the next item 22 units after the caption).
@@ -54,6 +53,8 @@ struct Dash {
     /// Game Details' threads report here.
     details_tx: std::sync::mpsc::Sender<details::Msg>,
     details_rx: Receiver<details::Msg>,
+    /// The server's news headlines for the social page: (title, link).
+    news_rx: Receiver<Vec<(String, String)>>,
 }
 
 use crate::details::Game;
@@ -188,6 +189,28 @@ pub fn run(o: Options) -> eframe::Result {
                 None
             };
             let (dtx, drx) = channel();
+            let (ntx, nrx) = channel();
+            {
+                let wake = cc.egui_ctx.clone();
+                std::thread::spawn(move || {
+                    let api = encore_core::api::Api::for_channel(dev);
+                    match api.home() {
+                        Ok(h) => {
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map_or(0.0, |d| d.as_secs_f64());
+                            let news: Vec<(String, String)> = encore_core::home::cards(&h, now, "FH2MP", "https://forza.scuffed.af")
+                                .into_iter()
+                                .filter(|c| c.kind == "news")
+                                .map(|c| (c.title, c.url))
+                                .collect();
+                            let _ = ntx.send(news);
+                            wake.request_repaint();
+                        }
+                        Err(e) => tracing::warn!(target: "dash", error = %e, "dash.home_unavailable"),
+                    }
+                });
+            }
             let (ptx, prx) = channel();
             let wake = cc.egui_ctx.clone();
             crate::pad::start(ptx, move || wake.request_repaint(), move || crate::pad::in_front(title));
@@ -210,7 +233,6 @@ pub fn run(o: Options) -> eframe::Result {
                 };
                 if let Some(f) = f {
                     stack.push(f);
-                    hub.host = crate::timeline::Player::at_rest(host_scene::TRANS_FROM);
                 }
             }
             Ok(Box::new(Dash {
@@ -234,6 +256,7 @@ pub fn run(o: Options) -> eframe::Result {
                 theme_override: o.theme.clone(),
                 details_tx: dtx,
                 details_rx: drx,
+                news_rx: nrx,
             }))
         }),
     )
@@ -313,28 +336,33 @@ impl Dash {
                     self.open(f);
                 }
             }
+            None if self.hub.news_link(it).is_some() => {
+                let url = self.hub.news_link(it).unwrap_or_default().to_string();
+                open_link(&url);
+            }
             other => tracing::info!(target: "dash", item = ?it, tile = other.unwrap_or("panel"), "dash.no_screen_yet"),
         }
     }
 
-    /// A screen opens over the hub (HostScene TransFrom) or over another screen; it fades in over the same 28 frames (DashScene names a
-    /// fade and no frames: the length is mine).
+    /// A screen opens over the hub or over another screen (XB360_DASH Navigator::BeginTransition, forward).
     fn open(&mut self, f: Form) {
-        if self.stack.is_empty() {
-            self.hub.host.play(host_scene::TRANS_FROM, &host_scene::TRACKS);
-        }
         self.stack.push(f);
-        self.fade = Some(Fade { t: 0.0, leaving: None });
+        self.fade = Some(Fade {
+            t: 0.0,
+            leaving: None,
+            forward: true,
+        });
     }
 
-    /// Back one screen; to the hub with HostScene TransBackTo.
+    /// Back one screen (the same movement played backwards).
     fn back(&mut self) {
         let Some(f) = self.stack.pop() else { return };
         self.sounds.play("cue/snd_buttonback"); // legend_B
-        if self.stack.is_empty() {
-            self.hub.host.play(host_scene::TRANS_BACK_TO, &host_scene::TRACKS);
-        }
-        self.fade = Some(Fade { t: 0.0, leaving: Some(f) });
+        self.fade = Some(Fade {
+            t: 0.0,
+            leaving: Some(f),
+            forward: false,
+        });
     }
 
     /// After a choice: back to the screen that offered it, rebuilt so it shows the new value, and the dash takes up the new settings.
@@ -350,7 +378,11 @@ impl Dash {
                 leaving = f;
             }
         }
-        self.fade = Some(Fade { t: 0.0, leaving });
+        self.fade = Some(Fade {
+            t: 0.0,
+            leaving,
+            forward: false,
+        });
         self.apply_settings();
         if let Some(top) = self.stack.last() {
             let (tag, focus) = (top.tag.clone(), top.focus);
@@ -582,13 +614,39 @@ enum Hit {
     Row(usize),
 }
 
-/// A screen change in flight: `t` 0 -> 1 over 28 frames; `leaving`: the screen going away when going back.
+/// A screen change in flight, as XB360_DASH's Navigator plays one: `t` 0 -> 1 over 0.28 s, smoothstepped; the shallower of the two
+/// screens (the hub is the shallowest) moves toward the viewer to 1.12 and fades, the deeper one only fades; going back is the same
+/// movement backwards. `leaving`: the screen going away when going back.
 struct Fade {
     t: f32,
     leaving: Option<Form>,
+    forward: bool,
 }
 
-const FADE_FRAMES: f32 = 28.0;
+const TRANSITION_SECONDS: f32 = 0.28;
+const TRANSITION_ZOOM: f32 = 1.12;
+
+/// One screen of a transition: the hub or a form.
+#[derive(Clone, Copy)]
+enum Layer<'a> {
+    Hub,
+    Form(&'a Form),
+}
+
+/// Opens a news link in the browser (https only, as the server's cards carry).
+fn open_link(url: &str) {
+    if !url.starts_with("https://") {
+        return;
+    }
+    let r = if cfg!(windows) {
+        std::process::Command::new("explorer").arg(url).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(url).spawn()
+    };
+    if let Err(e) = r {
+        tracing::warn!(target: "dash", error = %e, "dash.link_not_opened");
+    }
+}
 
 impl eframe::App for Dash {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -646,8 +704,11 @@ impl eframe::App for Dash {
             }
         }
         self.details_messages();
+        if let Ok(news) = self.news_rx.try_recv() {
+            self.hub.set_news(news);
+        }
         if let Some(fd) = &mut self.fade {
-            fd.t += dt * crate::art::FPS / FADE_FRAMES;
+            fd.t += dt / TRANSITION_SECONDS;
             moving = true;
             if fd.t >= 1.0 {
                 self.fade = None;
@@ -688,17 +749,46 @@ impl eframe::App for Dash {
                 ctx: ctx.clone(),
             };
             s.gradient(R { x: 0.0, y: 0.0, w: W, h: H }, &self.theme.backdrop, -90.0, 1.0);
+            // the canvas's vignette over the backdrop: clear to half way, black at 38 % at the far corners, about (640, 396)
+            s.radial(
+                R {
+                    x: 640.0 - 905.0,
+                    y: 396.0 - 560.0,
+                    w: 1810.0,
+                    h: 1120.0,
+                },
+                &[(0.0, [0, 0, 0, 0]), (0.5, [0, 0, 0, 0]), (1.0, [0, 0, 0, 97])],
+                1.0,
+            );
             let tr = |id: &str| self.strings.tr(id);
             let caption = |p: usize| self.panel_caption(p);
-            self.hub.draw(&s, &self.theme, &tr, &self.gamertag, self.gamerpic, &caption);
-            let t = self.fade.as_ref().map(|f| f.t.clamp(0.0, 1.0)).unwrap_or(1.0);
+            let current = self.stack.last().map(Layer::Form).unwrap_or(Layer::Hub);
+            let draw = |l: Layer, scale: f32, alpha: f32| match l {
+                Layer::Hub => self
+                    .hub
+                    .draw(&s, &self.theme, &tr, &self.gamertag, self.gamerpic, &caption, (scale, alpha)),
+                Layer::Form(f) => f.draw(&s.zoomed(scale), &self.theme, alpha),
+            };
             match &self.fade {
-                Some(Fade { leaving: Some(f), .. }) => f.draw(&s, &self.theme, 1.0 - t),
-                Some(Fade { leaving: None, .. }) if self.stack.len() >= 2 => self.stack[self.stack.len() - 2].draw(&s, &self.theme, 1.0 - t),
-                _ => {}
-            }
-            if let Some(f) = self.stack.last() {
-                f.draw(&s, &self.theme, t);
+                Some(fd) => {
+                    let t = fd.t.clamp(0.0, 1.0);
+                    let e = t * t * (3.0 - 2.0 * t);
+                    let outgoing = match &fd.leaving {
+                        Some(f) => Layer::Form(f),
+                        None if self.stack.len() >= 2 => Layer::Form(&self.stack[self.stack.len() - 2]),
+                        None => Layer::Hub,
+                    };
+                    let (shallow, deep) = if fd.forward { (outgoing, current) } else { (current, outgoing) };
+                    let zoom = if fd.forward {
+                        1.0 + (TRANSITION_ZOOM - 1.0) * e
+                    } else {
+                        TRANSITION_ZOOM - (TRANSITION_ZOOM - 1.0) * e
+                    };
+                    let (sa, da) = if fd.forward { (1.0 - e, e) } else { (e, 1.0 - e) };
+                    draw(deep, 1.0, da);
+                    draw(shallow, zoom, sa);
+                }
+                None => draw(current, 1.0, 1.0),
             }
             self.legend(&s);
             match pointer.map(|p| s.design(p)) {
