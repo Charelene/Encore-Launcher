@@ -1,0 +1,103 @@
+//! `encore-launcher --cli <command>`: the launcher without a window, for tests, rigs and support.
+//!   status   the server's /v1/status and /v1/launcher/config (`ENCORE_API` overrides the channel's server)
+//!   key      where this PC's account key is and its public half (never the key itself)
+//!   chat     signs in to the chat server and lists the friends (`FH2MP_CHAT_ADDR` + `FH2MP_CHAT_KEY` for a local server)
+
+use std::process::ExitCode;
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use encore_core::api::Api;
+use encore_core::{keystore, paths, realm};
+use fh2mp_mtproto::tl::{enums, functions};
+use fh2mp_mtproto::{Account, Config, Event, start};
+
+pub fn run(dev: bool, args: &[String]) -> ExitCode {
+    let cmd = args.iter().find(|a| !a.starts_with("--")).map(String::as_str).unwrap_or("");
+    let result = match cmd {
+        "status" => status(dev),
+        "key" => key(dev),
+        "chat" => chat(dev),
+        _ => Err("commands: status, key, chat".to_string()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn api(dev: bool) -> Result<Api, String> {
+    match std::env::var("ENCORE_API") {
+        Ok(base) => Api::new(&base, dev),
+        Err(_) => Ok(Api::for_channel(dev)),
+    }
+}
+
+fn status(dev: bool) -> Result<(), String> {
+    let api = api(dev)?;
+    let st = api.status().map_err(|e| e.to_string())?;
+    let cf = api.config().map_err(|e| e.to_string())?;
+    let field = |v: &serde_json::Value, k: &str| v.get(k).map(|x| x.to_string()).unwrap_or_else(|| "-".into());
+    println!("server {}", api.base());
+    println!("status {st}");
+    for k in ["env", "minLauncher", "minShim", "online", "maintenance"] {
+        println!("{k} {}", field(&cf, k));
+    }
+    println!("this launcher {}", encore_core::version());
+    Ok(())
+}
+
+fn key(dev: bool) -> Result<(), String> {
+    match keystore::load(dev)? {
+        Some((k, source)) => {
+            println!("account key: {source:?}, public {}", URL_SAFE_NO_PAD.encode(k.verifying_key().to_bytes()));
+            Ok(())
+        }
+        None => Err("no account key on this PC".into()),
+    }
+}
+
+fn chat(dev: bool) -> Result<(), String> {
+    let realm = realm::pick(dev)?;
+    let (key, _) = keystore::load(dev)?.ok_or("no account key on this PC")?;
+    let config = paths::config_dir(dev);
+    std::fs::create_dir_all(&config).map_err(|e| format!("{}: {e}", config.display()))?;
+    let account = Account {
+        key,
+        device_id: realm::device_id(&config),
+    };
+    let mut cfg = Config::new(realm.addr.clone(), realm.key.clone());
+    cfg.app_version = format!("encore-launcher {}", encore_core::version());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    rt.block_on(async move {
+        let (client, mut ev) = start(cfg, account, None);
+        let wait = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match ev.recv().await {
+                    Some(Event::Connected { user, .. }) => return Ok(user),
+                    Some(Event::Refused { error }) => return Err(format!("the chat server refused the sign-in: {error}")),
+                    Some(Event::SignedOut { reason }) => return Err(format!("signed out: {reason}")),
+                    Some(Event::Disconnected { why, .. }) => eprintln!("not connected yet: {why}"),
+                    Some(_) => {}
+                    None => return Err("the chat session ended".into()),
+                }
+            }
+        });
+        let user = match wait.await {
+            Ok(r) => r?,
+            Err(_) => return Err(format!("no sign-in at {} in 20 s", realm.addr)),
+        };
+        println!("signed in to the {} chat as {} ({:#x})", realm.name, user.gamertag, user.id);
+        let enums::friends::List::List(l) = client.invoke(&functions::friends::Get {}).await.map_err(|e| e.to_string())?;
+        println!("{} friends", l.friends.len());
+        client.stop();
+        Ok(())
+    })
+}

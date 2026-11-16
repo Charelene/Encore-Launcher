@@ -1,0 +1,10 @@
+[package]
+name = "encore-fh2"
+version.workspace = true
+description = "Forza Horizon 2 for Encore Launcher: the pinned mods, the FH2MP shim, the car database, the session hand-over and the Play checklist"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+encore-core = { workspace = true }

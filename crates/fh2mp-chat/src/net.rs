@@ -305,7 +305,10 @@ mod tests {
     #[test]
     fn bridge_against_the_demo_server() {
         let Some(bin) = server() else {
-            assert!(std::env::var_os("ENCORE_REQUIRE_INTEROP").is_none(), "no MT test server: set FH2MP_MT_TESTSERVER or FH2MP_SRC");
+            assert!(
+                std::env::var_os("ENCORE_REQUIRE_INTEROP").is_none(),
+                "no MT test server: set FH2MP_MT_TESTSERVER or FH2MP_SRC"
+            );
             eprintln!("skipped: no Go toolchain and no FH2MP_MT_TESTSERVER");
             return;
         };

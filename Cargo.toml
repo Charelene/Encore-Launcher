@@ -1,9 +1,18 @@
-# The FH2MP chat client (Rust): the MTProto 2.0 client of our own schema (proto/fh2mp.tl) and the chat core with its own window.
+# Encore Launcher: one launcher for the Forza games of the FH2MP service, and its MTProto chat client. See README.md for the crates.
 [workspace]
 resolver = "3"
-members = ["crates/fh2mp-tl", "crates/fh2mp-mtproto", "crates/fh2mp-chat"]
+members = [
+    "crates/encore-core",
+    "crates/encore-fh2",
+    "crates/encore-launcher",
+    "crates/fh2mp-tl",
+    "crates/fh2mp-mtproto",
+    "crates/fh2mp-chat",
+]
 
 [workspace.package]
+# The launcher's version: the server compares it with minLauncher (native/internal/lsp/launcher.go verRe: X.Y.Z, -rcN, -debug only).
+version = "2.0.0"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
@@ -14,3 +23,18 @@ grammers-mtproto = "0.12"
 grammers-tl-types = "0.12"
 grammers-tl-gen = "0.12"
 grammers-tl-parser = "2"
+encore-core = { path = "crates/encore-core" }
+encore-fh2 = { path = "crates/encore-fh2" }
+fh2mp-tl = { path = "crates/fh2mp-tl" }
+fh2mp-mtproto = { path = "crates/fh2mp-mtproto" }
+base64 = "0.22"
+ed25519-dalek = "2"
+eframe = "0.37"
+getrandom = "0.4.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier", "gzip", "json"] }
+zeroize = "1"

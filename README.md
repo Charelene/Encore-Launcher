@@ -1,9 +1,54 @@
 # Encore Launcher
 
-One launcher for the Forza games served by the FH2MP service. Written in Rust.
+One launcher for the Forza games served by the FH2MP service, with the look of the Xbox 360 dashboard. Written in Rust (egui). It also
+carries the in-game Guide (`FH2MPGuide.dll`) and the FH2MP chat client (MTProto 2.0 on the service's own schema).
+
+Forza Horizon 2 is the only game it starts today; Forza Horizon, Forza Horizon 3 and Forza Motorsport 4, 5 and 6 are listed as not available.
 
 ## Layout
 
-- `reference/fh2mp-launcher/launcher/`: the FH2MP player launcher (Python, PySide6) as it stands in the FH2MP repository at commit `08c1b25` (launcher tree last changed in `e2afdcc`, launcher 1.4.1). It is the source to port from. It is not built or run from here; FH2MP still builds its releases from its own copy.
-- `assets-xb1/` (not in git): files unpacked from console software. Nothing from a console package is ever committed.
-- `scratch/` (not in git): working files and downloaded tools.
+- `crates/encore-core/`: everything that is neither drawing nor about one game: the account key, the service's HTTP API, the folders,
+  the chat server realms. Names no game.
+- `crates/encore-fh2/`: Forza Horizon 2: the pinned mods, the FH2MP shim, the car database, the session hand-over, the Play checklist.
+- `crates/encore-launcher/`: the program (`encore-launcher`): the dash, and `--cli` for tests, rigs and support.
+- `crates/fh2mp-tl/`, `crates/fh2mp-mtproto/`: the chat schema's Rust types and the MTProto 2.0 client, carried from FH2MP's `client/`
+  with their history. `crates/fh2mp-chat/` is the earlier chat window; its parts move into the launcher and it goes.
+- `proto/fh2mp.tl`, `testdata/`: copies of FH2MP's chat schema and cross-language vectors at the commit in `proto/FH2MP_COMMIT`. FH2MP's
+  copies are the masters (the server owns the schema); `release/ci.sh interop` checks that the copies match.
+- `guide/`: the in-game Guide (C++, Dear ImGui), carried from FH2MP's `guide/` with its history; `guide/build.sh` builds it. Branch
+  `guide-xbox-one` holds FH2MP develop's Xbox One layout line of the Guide.
+- `release/ci.sh`: the checks, by lane (`rust`, `guide`, `interop`).
+- `reference/fh2mp-launcher/launcher/`: the FH2MP launcher (Python, PySide6) as on FH2MP's `main` at `7070ceb` (launcher 1.4.1), the
+  source being ported. It is not built or run from here.
+- `assets-xb1/`, `scratch/` (not in git): files unpacked from console software (never committed) and working files.
+
+## Building
+
+Rust (stable, `x86_64-pc-windows-gnu` with MSYS2's mingw64 on Windows) and, for the Guide, MSYS2 mingw64 `g++` and `opus`
+(`pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-opus`).
+
+```
+cargo build --workspace
+bash guide/build.sh
+bash release/ci.sh rust guide interop
+```
+
+`interop` needs Go and an FH2MP checkout (`FH2MP_SRC`, default `../FH2MP`).
+
+## Running
+
+```
+encore-launcher                      the dash
+encore-launcher --dev                the dev launcher: its own settings, the test server
+encore-launcher --cli status         the server's status and launcher config
+encore-launcher --cli key            where this PC's account key is, and its public half
+encore-launcher --cli chat           signs in to the chat server and lists the friends
+encore-launcher --screenshot a.png   draws the dash once and saves it
+```
+
+Encore keeps its settings in `%APPDATA%\Encore` (`~/.config/encore`); `ENCORE_HOME` puts everything in one folder. The account key stays
+where the FH2MP launcher keeps it (the system keyring, service `fh2mp-launcher`), so both launchers use the same account.
+
+## Licence
+
+GPL-3.0 (`LICENSE`). The Guide's third-party code keeps its own licences (`guide/third_party/*/LICENSE*`).

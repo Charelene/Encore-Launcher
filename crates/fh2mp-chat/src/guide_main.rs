@@ -8,9 +8,7 @@
 
 #[path = "guide.rs"]
 mod guide;
-#[allow(dead_code)] // only config_dir is used here; the rest is the chat core's
-#[path = "identity.rs"]
-mod identity;
+use encore_core::keystore as identity;
 #[allow(dead_code)]
 #[path = "instance.rs"]
 mod instance;

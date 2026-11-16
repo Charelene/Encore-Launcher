@@ -1,0 +1,24 @@
+[package]
+name = "encore-core"
+version.workspace = true
+description = "Encore Launcher without a user interface and without game names: the account, the FH2MP service's API, updates, Azimuth, starting games, the chat"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fh2mp-mtproto = { workspace = true }
+base64 = { workspace = true }
+ed25519-dalek = { workspace = true }
+getrandom = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+ureq = { workspace = true }
+zeroize = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service = { version = "5.2", features = ["rt-tokio-crypto-rust"] }

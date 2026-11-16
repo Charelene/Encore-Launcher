@@ -19,7 +19,9 @@ fn server_binary() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("FH2MP_MT_TESTSERVER") {
         return Some(p.into());
     }
-    let src = std::env::var_os("FH2MP_SRC").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../FH2MP"));
+    let src = std::env::var_os("FH2MP_SRC")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../FH2MP"));
     let native = src.join("native");
     let out = std::env::temp_dir().join(format!("fh2mp-mt-testserver-{}{}", std::process::id(), std::env::consts::EXE_SUFFIX));
     let st = std::process::Command::new("go")
@@ -43,7 +45,10 @@ struct Server {
 impl Server {
     async fn start(accounts: &[(&SigningKey, i64, &str)]) -> Option<Server> {
         let Some(bin) = server_binary() else {
-            assert!(std::env::var_os("ENCORE_REQUIRE_INTEROP").is_none(), "no MT test server: set FH2MP_MT_TESTSERVER or FH2MP_SRC");
+            assert!(
+                std::env::var_os("ENCORE_REQUIRE_INTEROP").is_none(),
+                "no MT test server: set FH2MP_MT_TESTSERVER or FH2MP_SRC"
+            );
             eprintln!("skipped: no Go toolchain and no FH2MP_MT_TESTSERVER");
             return None;
         };

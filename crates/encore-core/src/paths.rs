@@ -1,0 +1,147 @@
+//! Encore's own folders: settings, logs and the chat history in the config folder, downloads in the cache folder. `ENCORE_HOME` puts all of
+//! it in one folder (tests, rigs). `dev` is the dev launcher (`--dev`), which never touches a player's own state.
+//!
+//! The account key is not here: it stays where the FH2MP launcher keeps it (keystore.rs), so every launcher of the account finds it.
+
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// The config folder: `%APPDATA%\Encore`, `~/Library/Application Support/Encore`, `$XDG_CONFIG_HOME/encore` (dev: `Encore-Dev`, `encore-dev`).
+pub fn config_dir(dev: bool) -> PathBuf {
+    if let Some(h) = std::env::var_os("ENCORE_HOME") {
+        return PathBuf::from(h);
+    }
+    #[cfg(windows)]
+    {
+        let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(home);
+        base.join(if dev { "Encore-Dev" } else { "Encore" })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        home().join("Library/Application Support").join(if dev { "Encore-Dev" } else { "Encore" })
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home().join(".config"));
+        base.join(if dev { "encore-dev" } else { "encore" })
+    }
+}
+
+/// The cache folder (downloads): `%LOCALAPPDATA%\Encore\cache`, `$XDG_CACHE_HOME/encore`; `<ENCORE_HOME>/cache`.
+pub fn cache_dir(dev: bool) -> PathBuf {
+    if let Some(h) = std::env::var_os("ENCORE_HOME") {
+        return PathBuf::from(h).join("cache");
+    }
+    #[cfg(windows)]
+    {
+        let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(home);
+        base.join(if dev { "Encore-Dev" } else { "Encore" }).join("cache")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        home().join("Library/Caches").join(if dev { "Encore-Dev" } else { "Encore" })
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let base = std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home().join(".cache"));
+        base.join(if dev { "encore-dev" } else { "encore" })
+    }
+}
+
+/// Writes `data` to `path` through a temporary file and a rename, so a crash never leaves half a file. `mode` is the Unix permission of the
+/// new file from its first byte (0o600 for anything private). `busy_ok`: on Windows a DLL that a running process has loaded cannot be replaced
+/// ("Access is denied") but can be renamed, so the old file is renamed to `<path>.old<pid>` first and the new one takes its place; the running
+/// game keeps its copy until it restarts. As `atomic_write` in launcher/fh2mp_launcher/paths.py.
+pub fn atomic_write(path: &Path, data: &[u8], mode: u32, busy_ok: bool) -> io::Result<()> {
+    let pid = std::process::id();
+    let tmp = suffixed(path, &format!(".tmp{pid}"));
+    let result = (|| {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(mode);
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        let mut f = opts.open(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        drop(f);
+        match fs::rename(&tmp, path) {
+            Ok(()) => Ok(()),
+            Err(e) if busy_ok && cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied && path.exists() => {
+                let aside = suffixed(path, &format!(".old{pid}"));
+                if aside.exists() {
+                    fs::remove_file(&aside)?;
+                }
+                fs::rename(path, &aside)?;
+                if let Err(e) = fs::rename(&tmp, path) {
+                    if !path.exists() {
+                        let _ = fs::rename(&aside, path);
+                    }
+                    return Err(e);
+                }
+                let _ = fs::remove_file(&aside); // still loaded: it goes with the next install
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn suffixed(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_write_replaces_and_leaves_no_temporary_file() {
+        let dir = std::env::temp_dir().join(format!("encore-paths-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("settings.json");
+        atomic_write(&p, b"one", 0o600, false).unwrap();
+        atomic_write(&p, b"two", 0o600, false).unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"two");
+        let names: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("settings.json")]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn encore_home_holds_everything() {
+        // SAFETY: tests in this crate that read ENCORE_HOME run in this function only.
+        unsafe { std::env::set_var("ENCORE_HOME", "/tmp/encore-home") };
+        assert_eq!(config_dir(false), PathBuf::from("/tmp/encore-home"));
+        assert_eq!(cache_dir(true), PathBuf::from("/tmp/encore-home").join("cache"));
+        unsafe { std::env::remove_var("ENCORE_HOME") };
+        assert!(config_dir(true).to_string_lossy().to_lowercase().contains("encore-dev"));
+    }
+}

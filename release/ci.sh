@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Encore Launcher's checks, by lane. With no lane: rust and guide.
+#   rust     cargo fmt, clippy (warnings are errors) and the tests of the workspace
+#   guide    builds the Guide (guide/build.sh) and runs its memory, voice and swap chain tests; the headers copied from FH2MP must equal
+#            FH2MP's at proto/FH2MP_COMMIT (needs FH2MP_SRC)
+#   interop  the files copied from FH2MP (proto/fh2mp.tl, testdata/) must equal FH2MP's at proto/FH2MP_COMMIT; the Go chat test server is
+#            built from that commit and the Rust chat client is tested against it (needs FH2MP_SRC and Go)
+# FH2MP_SRC: an FH2MP checkout (default: ../FH2MP next to this repository). Exit 1 when a lane fails, with every failure listed.
+set -uo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+lanes=("$@")
+[ ${#lanes[@]} -eq 0 ] && lanes=(rust guide)
+fh2mp=${FH2MP_SRC:-$root/../FH2MP}
+commit=$(tr -d '[:space:]' < proto/FH2MP_COMMIT)
+failed=()
+
+run() { # run <name> <command...>
+    local name=$1
+    shift
+    echo "== $name"
+    if ! "$@"; then
+        failed+=("$name")
+    fi
+}
+
+# same_as_fh2mp <file here> <path in FH2MP> [skip first line]: the copy equals FH2MP's file at the pinned commit
+same_as_fh2mp() {
+    local here=$1 there=$2 skip=${3:-0}
+    if [ ! -d "$fh2mp/.git" ] && [ ! -f "$fh2mp/.git" ]; then
+        echo "no FH2MP checkout at $fh2mp (set FH2MP_SRC)" >&2
+        return 1
+    fi
+    if ! git -C "$fh2mp" cat-file -e "$commit:$there" 2>/dev/null; then
+        echo "$there is not in FH2MP at $commit" >&2
+        return 1
+    fi
+    if ! diff -q <(tail -n +$((skip + 1)) "$here") <(git -C "$fh2mp" show "$commit:$there") >/dev/null; then
+        echo "$here differs from FH2MP's $there at ${commit:0:7}: copy it again and raise proto/FH2MP_COMMIT together" >&2
+        return 1
+    fi
+}
+
+lane_rust() {
+    run "cargo fmt" cargo fmt --all --check
+    run "cargo clippy" cargo clippy --workspace --all-targets --locked -- -D warnings
+    run "cargo test" cargo test --workspace --locked
+}
+
+lane_guide() {
+    run "guide header fh2mp_online.h" same_as_fh2mp guide/include/fh2mp_online.h shim/src/fh2mp_online.h 1
+    run "guide header chat_link_wire.h" same_as_fh2mp guide/include/chat_link_wire.h shim/src/chat_link_wire.h 1
+    run "guide build" bash guide/build.sh
+    for t in memtest:memnotice-test voicetest:voice-test chaintest:swapchain-test; do
+        run "guide $t" sh -c "bash guide/build.sh ${t%%:*} && guide/build/${t#*:}.exe"
+    done
+}
+
+lane_interop() {
+    run "schema" same_as_fh2mp proto/fh2mp.tl proto/fh2mp.tl
+    run "vectors mt" same_as_fh2mp testdata/mt_vectors.json native/testdata/mt_vectors.json
+    run "vectors chat link" same_as_fh2mp testdata/chat_link.txt shim/tests/vectors/chat_link.txt
+    local work
+    work=$(mktemp -d)
+    # the test server from the pinned commit, not from whatever the FH2MP checkout holds now
+    if git -C "$fh2mp" archive "$commit" native | tar -x -C "$work" && (cd "$work/native" && go build -o "$work/fh2mp-mt-testserver$(go env GOEXE)" ./cmd/fh2mp-mt-testserver); then
+        run "chat interop" env FH2MP_MT_TESTSERVER="$work/fh2mp-mt-testserver$(go env GOEXE)" ENCORE_REQUIRE_INTEROP=1 \
+            cargo test --locked -p fh2mp-mtproto -p fh2mp-chat
+    else
+        echo "the Go chat test server did not build from FH2MP ${commit:0:7}" >&2
+        failed+=("chat interop")
+    fi
+    rm -rf "$work"
+}
+
+for lane in "${lanes[@]}"; do
+    case $lane in
+        rust) lane_rust ;;
+        guide) lane_guide ;;
+        interop) lane_interop ;;
+        *) echo "unknown lane: $lane (rust, guide, interop)" >&2; exit 2 ;;
+    esac
+done
+if [ ${#failed[@]} -gt 0 ]; then
+    echo "FAILED: ${failed[*]}" >&2
+    exit 1
+fi
+echo "all passed: ${lanes[*]}"

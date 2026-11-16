@@ -1,0 +1,19 @@
+//! Encore Launcher's core: everything the launcher does that is neither drawing nor about one game. The game packs (`encore-fh2`) and the
+//! window (`encore-launcher`) build on it; nothing here names a game.
+
+pub mod api;
+pub mod keystore;
+pub mod paths;
+pub mod realm;
+
+/// This launcher's version, as the server compares it with minLauncher.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The version this build announces: debug builds add `-debug`, which the server never refuses (native/internal/lsp/launcher.go).
+pub fn version() -> String {
+    if cfg!(debug_assertions) {
+        format!("{VERSION}-debug")
+    } else {
+        VERSION.to_string()
+    }
+}

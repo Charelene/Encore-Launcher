@@ -1,0 +1,9 @@
+//! Forza Horizon 2 for Encore Launcher: everything that names FH2. Ported from the FH2MP launcher (reference/fh2mp-launcher:
+//! constants.py, shim.py, gamedb.py and the FH2 half of core.py) in P1.
+
+/// The game's name as the launcher shows it.
+pub const NAME: &str = "Forza Horizon 2";
+/// FH2's title in Azimuth's `data/azimuth.ini` (`[title-1a96545b]`; azimuth.py GAME_ID).
+pub const AZIMUTH_TITLE: &str = "1a96545b";
+/// The package identity in the game folder's `Mount/AppxManifest.xml` (FH3 1.0.125.0 is "Opus" with the same exe name, #470).
+pub const PACKAGE: &str = "Anthem";
