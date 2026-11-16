@@ -12,6 +12,8 @@
 //!   fh3-setup     the Forza Horizon 3 setup (`--folder <FH3 Azimuth folder>`; `ENCORE_FH3_API` names another FH3MP server)
 //!   fh3-session   every Play step for Forza Horizon 3 up to starting the game: server status, pack, game folder, sign-in, profile, ini, session
 //!   fh3-play      the same, then starts the game and stays (the UDP relay runs in this process) until it ends
+//!   account-new <gamertag> [invite]   makes an account as Settings > Account does (the key goes where the dash keeps it)
+//!   account-restore <code>          brings an account back from its recovery code
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -37,8 +39,9 @@ pub fn run(dev: bool, args: &[String]) -> ExitCode {
         "fh3-setup" => fh3_setup(dev, args),
         "fh3-session" => fh3_session(dev, args, false),
         "fh3-play" => fh3_session(dev, args, true),
+        "account-new" | "account-restore" => account_cli(dev, cmd, args),
         _ => {
-            Err("commands: status, key, chat, manifest, pins, mods, home, setup, session, fh3-manifest, fh3-setup, fh3-session, fh3-play".to_string())
+            Err("commands: status, key, chat, manifest, pins, mods, home, setup, session, fh3-manifest, fh3-setup, fh3-session, fh3-play, account-new, account-restore".to_string())
         }
     };
     match result {
@@ -392,4 +395,32 @@ fn fh3_session(dev: bool, args: &[String], start: bool) -> Result<(), String> {
     f.after_game();
     println!("the game ended");
     Ok(())
+}
+
+fn account_cli(dev: bool, cmd: &str, args: &[String]) -> Result<(), String> {
+    let rest: Vec<&String> = args.iter().filter(|a| !a.starts_with("--") && a.as_str() != cmd).collect();
+    let first = rest.first().map(|s| s.to_string()).ok_or("needs a gamertag or a recovery code")?;
+    let job = if cmd == "account-new" {
+        crate::account::Job::Register {
+            gamertag: first,
+            invite: rest.get(1).map(|s| s.to_string()).unwrap_or_default(),
+        }
+    } else {
+        crate::account::Job::Restore { code: first }
+    };
+    match crate::account::work(job, dev) {
+        crate::account::Done::Registered { gamertag, code } => {
+            println!(
+                "registered {gamertag}
+recovery code: {code}"
+            );
+            Ok(())
+        }
+        crate::account::Done::Restored { gamertag } => {
+            println!("restored {gamertag}");
+            Ok(())
+        }
+        crate::account::Done::NeedsInvite { .. } => Err("the server wants an invite code".into()),
+        crate::account::Done::Failed(e) => Err(e),
+    }
 }

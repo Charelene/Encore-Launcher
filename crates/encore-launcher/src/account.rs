@@ -90,7 +90,7 @@ pub fn keep_new_key(err: &ApiError, login_after: Option<&ApiError>) -> bool {
     false
 }
 
-fn work(job: Job, dev: bool) -> Done {
+pub fn work(job: Job, dev: bool) -> Done {
     let mut api = Api::for_channel(dev);
     match job {
         Job::Restore { code } => {

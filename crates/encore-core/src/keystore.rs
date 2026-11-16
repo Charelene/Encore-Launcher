@@ -16,9 +16,10 @@ pub fn account(dev: bool) -> &'static str {
     if dev { "identity-v1-dev" } else { "identity-v1" }
 }
 
-/// The launcher's config folder (launcher/fh2mp_launcher/paths.py config_dir), FH2MP_LAUNCHER_HOME first.
+/// The launcher's config folder (launcher/fh2mp_launcher/paths.py config_dir), FH2MP_LAUNCHER_HOME first; with only ENCORE_HOME set (a
+/// test home), that folder, so a test's key never lands beside the player's.
 pub fn config_dir(dev: bool) -> PathBuf {
-    if let Some(h) = std::env::var_os("FH2MP_LAUNCHER_HOME") {
+    if let Some(h) = std::env::var_os("FH2MP_LAUNCHER_HOME").or_else(|| std::env::var_os("ENCORE_HOME")) {
         return PathBuf::from(h);
     }
     #[cfg(windows)]
