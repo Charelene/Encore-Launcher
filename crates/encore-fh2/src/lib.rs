@@ -7,3 +7,17 @@ pub const NAME: &str = "Forza Horizon 2";
 pub const AZIMUTH_TITLE: &str = "1a96545b";
 /// The package identity in the game folder's `Mount/AppxManifest.xml` (FH3 1.0.125.0 is "Opus" with the same exe name, #470).
 pub const PACKAGE: &str = "Anthem";
+
+pub mod pins;
+pub mod shim;
+pub mod upstream;
+
+/// FH2 as Azimuth knows it.
+pub const TITLE: encore_core::azimuth::Title = encore_core::azimuth::Title {
+    id: AZIMUTH_TITLE,
+    name: NAME,
+    package: PACKAGE,
+    exe: "forza_durango_release_final.exe",
+};
+/// Its save folder name (data/titles/<id>).
+pub const TITLE_DIR: &str = "1A96545B";

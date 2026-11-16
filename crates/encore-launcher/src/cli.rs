@@ -3,18 +3,7 @@
 //!   key      where this PC's account key is and its public half (never the key itself)
 //!   chat     signs in to the chat server and lists the friends (`FH2MP_CHAT_ADDR` + `FH2MP_CHAT_KEY` for a local server)
 //!   manifest the newest signed FH2MP release manifest of the channel, verified (dev: the highest tag, pre-releases included)
-
-fn manifest(dev: bool) -> Result<(), String> {
-    let r = encore_core::manifest::Releases::github("Charelene/FH2MP");
-    let tag = if dev { Some(r.highest_tag().map_err(|e| e.to_string())?) } else { None };
-    let m = r.fetch_manifest(tag.as_deref()).map_err(|e| e.to_string())?;
-    println!("verified {} ({}), minLauncher {}", m["tag"], m["kind"], m["minLauncher"]);
-    println!("shim {} {}", m["shim"]["version"], m["shim"]["name"]);
-    for (flavour, e) in m["launcher"]["assets"].as_object().into_iter().flatten() {
-        println!("launcher {flavour}: {} ({} bytes)", e["name"], e["size"]);
-    }
-    Ok(())
-}
+//!   pins     downloads every pinned FH2 mod release into the cache and checks it (zip, DLL and file hashes)
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -33,7 +22,8 @@ pub fn run(dev: bool, args: &[String]) -> ExitCode {
         "key" => key(dev),
         "chat" => chat(dev),
         "manifest" => manifest(dev),
-        _ => Err("commands: status, key, chat, manifest".to_string()),
+        "pins" => pins(dev),
+        _ => Err("commands: status, key, chat, manifest, pins".to_string()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -114,4 +104,31 @@ fn chat(dev: bool) -> Result<(), String> {
         client.stop();
         Ok(())
     })
+}
+
+fn manifest(dev: bool) -> Result<(), String> {
+    let r = encore_core::manifest::Releases::github("Charelene/FH2MP");
+    let tag = if dev { Some(r.highest_tag().map_err(|e| e.to_string())?) } else { None };
+    let m = r.fetch_manifest(tag.as_deref()).map_err(|e| e.to_string())?;
+    println!("verified {} ({}), minLauncher {}", m["tag"], m["kind"], m["minLauncher"]);
+    println!("shim {} {}", m["shim"]["version"], m["shim"]["name"]);
+    for (flavour, e) in m["launcher"]["assets"].as_object().into_iter().flatten() {
+        println!("launcher {flavour}: {} ({} bytes)", e["name"], e["size"]);
+    }
+    Ok(())
+}
+
+fn pins(dev: bool) -> Result<(), String> {
+    let cache = paths::cache_dir(dev);
+    let mut failed = 0;
+    for pin in encore_fh2::pins::ALL {
+        match encore_fh2::upstream::fetch(pin, &cache, &mut |_, _| {}, &|| false) {
+            Ok(files) => println!("{} {}: ok, {} file(s)", pin.name, pin.version, files.len()),
+            Err(e) => {
+                failed += 1;
+                println!("{} {}: {e}", pin.name, pin.version);
+            }
+        }
+    }
+    if failed == 0 { Ok(()) } else { Err(format!("{failed} pin(s) failed")) }
 }

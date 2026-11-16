@@ -1295,6 +1295,10 @@ name = "encore-fh2"
 version = "2.0.0"
 dependencies = [
  "encore-core",
+ "regex",
+ "serde_json",
+ "tracing",
+ "zip",
 ]
 
 [[package]]
