@@ -47,9 +47,9 @@ pub fn twist(s: &Surface, names: &[String], current: usize, alpha: f32) -> Vec<R
         let w = s.measure(name, PT, Face::Light);
         let b = r(x, Y, 600.0, H);
         if i == current {
-            s.text(name, b, PT, Face::Regular, INK, [15, 15, 15, 150], Al::Start, Al::Center, alpha);
+            s.text(name, b, PT, Face::Regular, INK, [15, 15, 15, 127], Al::Start, Al::Center, alpha);
         } else {
-            s.text(name, b, PT, Face::Light, INK, [15, 15, 15, 90], Al::Start, Al::Center, alpha * 0.5);
+            s.text(name, b, PT, Face::Light, INK, [15, 15, 15, 127], Al::Start, Al::Center, alpha * 0.5);
         }
         out.push(r(x, Y, w, H));
         x += w + GAP;
@@ -57,18 +57,13 @@ pub fn twist(s: &Surface, names: &[String], current: usize, alpha: f32) -> Vec<R
     out
 }
 
-/// A soft shadow round `a` (CSS `box-shadow: 0 0 <blur>px rgba(0,0,0,<alpha>)`).
+/// A soft shadow round `a` (CSS `box-shadow: 0 0 <blur>px rgba(0,0,0,<alpha>)`): a gaussian of half the blur radius, as a browser draws
+/// it, the same blurred box the tiles' shadows are (Surface::blurred).
 pub fn soft_shadow(s: &Surface, a: R, blur: f32, alpha: f32) {
     if alpha <= 0.0 {
         return;
     }
-    let sh = egui::epaint::Shadow {
-        offset: [0, 0],
-        blur: (blur * s.s).round().clamp(0.0, 255.0) as u8,
-        spread: 0,
-        color: colour([0, 0, 0, 255], alpha),
-    };
-    s.p.add(sh.as_shape(s.rect(a), 0.0));
+    s.blurred(a, blur / 2.0, rgb(0, 0, 0), &|c| c * alpha);
 }
 
 /// The cover's box where a game's cover art would be (the boards' `background:#181c22; border:1px solid #464e5a`); the art itself is

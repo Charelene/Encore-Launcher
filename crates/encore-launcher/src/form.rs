@@ -227,7 +227,7 @@ impl Form {
                 at(&[(0.0, th.form_bar), (1.0, th.form_bar_press)], (g - 138.0) / 44.0)
             }
         };
-        let glass = th.form_ink == [51, 58, 64, 255];
+        let glass = th.x360;
         let list = Surface {
             p: s.p.with_clip_rect(s.rect(self.window()).intersect(s.p.clip_rect())),
             origin: s.origin,

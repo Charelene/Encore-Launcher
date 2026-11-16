@@ -8,6 +8,7 @@
 
 use crate::art::{Al, Face, R, Rgba, Surface, r, rgb};
 use crate::details::Game;
+use crate::livetile;
 use crate::theme::Theme;
 use crate::timeline::{CAMERA_K, FOCUS_K, Focus, chase, live_tile as lt};
 
@@ -214,15 +215,13 @@ impl Games {
             let rest = self.case(i);
             let b = rest.scaled(k, k);
             let a = alpha * if self.titles[i].game.is_some() { 1.0 } else { UNAVAILABLE };
-            s.nine_scaled(
-                "hubslotshadow.png",
-                rest.grown(31.0).scaled(k, k),
-                [31.0; 4],
-                k,
-                false,
-                rgb(0, 0, 0),
-                v[lt::I_SHADOW] * alpha,
-            );
+            // the hub tiles' shadow (livetile::shadow): on the cases beside it at full strength (each grown by the grout; the cases are
+            // farther apart than the hub's tiles, so the backdrop between them takes its share)
+            let others: Vec<R> = (0..self.titles.len())
+                .filter(|j| *j != i)
+                .map(|j| self.case(j).grown(livetile::GROUT))
+                .collect();
+            livetile::shadow(s, b, &others, v[lt::I_SHADOW], alpha);
             s.fill(b, CASE_EDGE, a);
             s.fill(r(b.x + 1.0, b.y + 1.0, b.w - 2.0, b.h - 2.0), CASE_FILL, a);
             // the caption under the case drops a little further when the case is focused (board: 8 below, 20 focused)

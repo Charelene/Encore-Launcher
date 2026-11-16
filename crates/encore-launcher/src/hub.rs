@@ -1,21 +1,19 @@
 //! The hub: Encore's pages on one sliding surface, as the 360 dashboard lays out its own (ControlPackHorizonControl). Where the numbers
 //! come from:
-//! - the 360's files (17559, read with `xurdump`): the tiles' looks (skin.xur `btn_LiveTile`: the glass fill, the nine-grid shadow, the
-//!   corner highlight, the flash, the resting, focused and disabled frames and the sound each one plays), the page selector's glow
+//! - the 360's files (17559, read with `xurdump`): the sound each tile and the selector plays, the page selector's glow
 //!   (`HubScene_TwistSelButton`), its unselected entries at half opacity in Segoe Light, the pictures (icons, legend buttons, gamer
 //!   pictures, the avatar silhouette);
 //! - XB360_DASH's motion (Navigator.cpp, Scene.cpp; timeline.rs): focus weights easing at 18/s, the press, the hub's arrival, the glow's
 //!   breathing;
 //! - XB360_DASH's measurements of the console (hub_build.py, xur_cook.py), because the hub's layout lives in Lua and not in a scene: the tile
 //!   block and its division, page origins, the selector's flow, the gamertag and gamer picture, the panel, the legend row, the backdrop
-//!   ramp (measured in video levels and expanded back to full range here, as the files' own colours are), the 52 % fade of the pages
-//!   beside the current one, and the camera's slide (XB360_DASH's tuning against a console recording, k = 14/s);
+//!   ramp, the tiles' fills and their gaussian shadow (livetile.rs), all in the captured levels XB360_DASH draws them in, the 52 % fade of
+//!   the pages beside the current one, and the camera's slide (XB360_DASH's tuning against a console recording, k = 14/s);
 //! - Encore's canvas "360 Style Launcher": which tiles each page has and their icons (all of them the 360's own pictures).
 
 use crate::art::{Al, Face, R, Rgba, Surface, r, rgb};
+use crate::livetile;
 use crate::theme::Theme;
-#[cfg(test)]
-use crate::theme::full_range;
 use crate::timeline::{CAMERA_K, FOCUS_K, Focus, Intro, chase, live_tile as lt, pulse, side_button};
 
 // --- measured layout (hub_build.py) ---------------------------------------------------------------------------------------------------
@@ -38,9 +36,6 @@ const NEWS_PITCH: f32 = 54.0;
 const NEWS_ROWS: usize = 3;
 const NEWS_REST: Rgba = [255, 255, 255, 31];
 const LABEL_PT: f32 = 14.0;
-const LABEL_INSET: f32 = 10.0;
-const LABEL_BASELINE: f32 = 32.0;
-const LABEL_BOX_H: f32 = 28.0;
 const ICON_MAX: f32 = 48.0;
 const ICON_CENTRE: f32 = 0.42;
 const CORNER_ICON: (f32, f32, f32) = (32.0, 40.0, 8.0);
@@ -76,8 +71,6 @@ const ME_SHADOW_STOPS: &[(f32, Rgba)] = &[
     (0.85, [0, 0, 0, 13]),
     (1.0, [0, 0, 0, 0]),
 ];
-// the tile skin's pieces, in the 148-unit tile they were authored on
-const SHADOW_EDGE: f32 = 31.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -685,17 +678,9 @@ impl Hub {
             let b = rest.scaled(v[1], v[2]);
             s.fill(rest, NEWS_REST, alpha);
             let lit = v[0];
-            if th.glass {
-                s.fill(b, th.tile, lit * alpha);
-                s.image("postcard_placeholder_Glass.png", b, th.tile, lit * alpha);
-            } else if !th.tile_focus.is_empty() {
-                s.gradient(b, th.tile_focus, -45.0, lit * alpha);
-            }
-            let ink = if th.glass {
-                th.ink
-            } else {
-                crate::art::at(&[(0.0, th.ink), (1.0, th.ink_focus)], lit)
-            };
+            // btn_Offline's plate: the tiles' focus fill, faded in (hub_build.py me_slot)
+            s.gradient(b, th.tile_focus, -45.0, lit * alpha);
+            let ink = crate::art::at(&[(0.0, th.ink), (1.0, th.ink_focus)], lit);
             let (kx, ky) = (b.w / rest.w, b.h / rest.h);
             s.image(
                 "ico_64x_NewReleases.png",
@@ -709,7 +694,7 @@ impl Hub {
                 LABEL_PT * kx,
                 Face::Regular,
                 ink,
-                if th.glass { [15, 15, 15, 127] } else { [0; 4] },
+                [0; 4],
                 Al::Start,
                 Al::Center,
                 alpha,
@@ -773,10 +758,12 @@ impl Hub {
             art: s.art,
             ctx: s.ctx.clone(),
         };
+        // the window may be wider than the canvas: the neighbours show into it
+        let view = s.visible();
         for (p, pg) in self.pages.iter().enumerate() {
             let s = &ps;
             let dx = self.origins[p] - self.cam;
-            if dx.abs() > 1400.0 {
+            if dx + 1250.0 < view.x || dx + 150.0 > view.x + view.w {
                 continue;
             }
             let pa = alpha * self.page_alpha(p);
@@ -791,16 +778,26 @@ impl Hub {
             order.extend((0..pg.tiles.len()).map(|i| Item::Tile(p, i)));
             let order = self.order(order);
             let rects = pg.rects();
+            // what a focused tile's shadow falls on at full strength (hub_build.py page_surfaces): the page's tiles and its panel, one
+            // block, their gaps being no wider than the grout; a focused panel's falls on the column beside it
+            let column = livetile::bounds(&rects).moved(dx, 0.0);
+            let mut surfaces = rects.clone();
+            if pg.panel {
+                surfaces.push(PANEL);
+            }
+            let block = [livetile::bounds(&surfaces).moved(dx, 0.0)];
+            let beside = [column.grown(livetile::GROUT)];
             for it in order {
                 let v = self.look(it);
                 match it {
                     Item::Tile(_, i) => {
                         let d = &pg.tiles[i];
-                        self.tile(s, th, rects[i].moved(dx, 0.0), d, &tr(d.label), pg.kind == Kind::Social, v, pa);
+                        let corner = pg.kind == Kind::Social;
+                        self.tile(s, th, rects[i].moved(dx, 0.0), d, &tr(d.label), corner, v, &block, pa);
                     }
                     Item::Panel(_) => {
                         let lines = panel(p);
-                        self.panel(s, th, PANEL.moved(dx, 0.0), &lines, v, pa);
+                        self.panel(s, th, PANEL.moved(dx, 0.0), &lines, v, &beside, pa);
                     }
                     Item::Twist(_) | Item::Side(..) => {}
                 }
@@ -833,7 +830,7 @@ impl Hub {
                     TWIST_PT,
                     Face::Regular,
                     th.text,
-                    [15, 15, 15, 150],
+                    [15, 15, 15, 127],
                     Al::Start,
                     Al::Center,
                     alpha,
@@ -845,7 +842,7 @@ impl Hub {
                     TWIST_PT,
                     Face::Light,
                     th.text,
-                    [15, 15, 15, 90],
+                    [15, 15, 15, 127],
                     Al::Start,
                     Al::Center,
                     alpha * 0.5,
@@ -854,31 +851,16 @@ impl Hub {
         }
     }
 
-    /// One tile in btn_LiveTile's state `v` (see timeline::live_tile).
+    /// One tile in btn_LiveTile's state `v` (see timeline::live_tile), drawn as XB360_DASH draws a hub tile (livetile.rs); its shadow falls
+    /// on `receivers` at full strength.
     #[allow(clippy::too_many_arguments)]
-    fn tile(&self, s: &Surface, th: &Theme, rest: R, d: &TileDef, label: &str, corner: bool, v: [f32; 7], alpha: f32) {
-        let scale = v[lt::I_SCALE];
-        let box_ = rest.scaled(scale, scale);
-        // Shadow: 31 units past the tile on every side, no centre, black
-        s.nine_scaled(
-            "hubslotshadow.png",
-            rest.grown(SHADOW_EDGE).scaled(scale, scale),
-            [SHADOW_EDGE; 4],
-            scale,
-            false,
-            rgb(0, 0, 0),
-            v[lt::I_SHADOW] * alpha,
-        );
-        let lit = (v[lt::I_HIGHLIGHT] / 0.44).clamp(0.0, 1.0);
-        self.fill(s, th, box_, th.tile, lit, alpha);
-        let ink = if th.glass {
-            th.ink
-        } else {
-            crate::art::at(&[(0.0, th.ink), (1.0, th.ink_focus)], lit)
-        };
+    fn tile(&self, s: &Surface, th: &Theme, rest: R, d: &TileDef, label: &str, corner: bool, v: [f32; 7], receivers: &[R], alpha: f32) {
+        let k = v[lt::I_SCALE];
+        let box_ = rest.scaled(k, k);
+        livetile::shadow(s, box_, receivers, v[lt::I_SHADOW], alpha);
+        let ink = livetile::fill(s, th, box_, v, d.enabled, alpha);
         // contents (the slot group): scaled with the tile, at its opacity
         let ca = v[lt::I_CONTENT] * alpha;
-        let k = scale;
         if corner {
             let (sz, from_right, top) = CORNER_ICON;
             s.image(d.icon, r(box_.x + box_.w - from_right * k, box_.y + top * k, sz * k, sz * k), ink, ca);
@@ -891,85 +873,22 @@ impl Hub {
                 ca,
             );
         }
-        let inset = LABEL_INSET * k;
-        let shadow = if th.glass { [15, 15, 15, 127] } else { [0; 4] };
-        s.text(
-            label,
-            r(
-                box_.x + inset,
-                box_.y + box_.h - LABEL_BASELINE * k,
-                box_.w - 2.0 * inset,
-                LABEL_BOX_H * k,
-            ),
-            LABEL_PT * k,
-            Face::Regular,
-            ink,
-            shadow,
-            Al::Start,
-            Al::End,
-            ca,
-        );
-        self.shine(s, th, rest, v, alpha);
+        livetile::caption(s, box_, k, label, ink, ca);
+        livetile::flash(s, th, rest, v, alpha);
     }
 
-    /// The tile's background: the 360's fill times its glass, or the theme's flat fill with its focus gradient faded in by `lit`.
-    fn fill(&self, s: &Surface, th: &Theme, box_: R, base: Rgba, lit: f32, alpha: f32) {
-        if th.glass {
-            s.fill(box_, base, alpha);
-            s.image("postcard_placeholder_Glass.png", box_, base, alpha);
-        } else {
-            s.fill(box_, base, alpha);
-            if lit > 0.0 && !th.tile_focus.is_empty() {
-                s.gradient(box_, th.tile_focus, -45.0, alpha * lit);
-            }
-        }
-    }
-
-    /// The flash and the corner highlight (360 only).
-    fn shine(&self, s: &Surface, th: &Theme, rest: R, v: [f32; 7], alpha: f32) {
-        if !th.glass {
-            return;
-        }
-        let fs = v[lt::I_FLASH_SCALE];
-        // figFlash: 235 grey, 150 -> 0 alpha down a fill 1.29 times the figure's height
-        s.gradient(
-            rest.scaled(fs, fs),
-            &[(0.0, [235, 235, 235, 150]), (1.0, [235, 235, 235, (150.0 * (1.0 - 1.0 / 1.29167)) as u8])],
-            -90.0,
-            v[lt::I_FLASH] * alpha,
-        );
-        let hs = v[lt::I_HIGHLIGHT_SCALE];
-        // imgCornerHighlight: focus_state_white.png covering the tile from its corner (see Surface::image_cover)
-        s.image_cover(
-            "focus_state_white.png",
-            rest.scaled(hs, hs),
-            rgb(255, 255, 255),
-            v[lt::I_HIGHLIGHT] * alpha,
-        );
-    }
-
-    fn panel(&self, s: &Surface, th: &Theme, rest: R, lines: &[String; 2], v: [f32; 7], alpha: f32) {
+    /// The panel beside a column (hub_build.py content_panel): flat, its focus a white wash from the top-left corner, popping by the edge
+    /// movement a tile's focus gives a tile, its shadow falling on the column beside it.
+    #[allow(clippy::too_many_arguments)]
+    fn panel(&self, s: &Surface, th: &Theme, rest: R, lines: &[String; 2], v: [f32; 7], receivers: &[R], alpha: f32) {
         let k = 1.0 + (v[lt::I_SCALE] - 1.0) * PANEL_POP;
         let box_ = rest.scaled(k, k);
-        s.nine_scaled(
-            "hubslotshadow.png",
-            rest.grown(SHADOW_EDGE).scaled(k, k),
-            [SHADOW_EDGE; 4],
-            k,
-            false,
-            rgb(0, 0, 0),
-            v[lt::I_SHADOW] * alpha,
-        );
-        let lit = (v[lt::I_HIGHLIGHT] / 0.44).clamp(0.0, 1.0);
-        if th.glass {
-            self.fill(s, th, box_, th.panel, lit, alpha);
-        } else {
-            s.fill(box_, th.panel, alpha);
-        }
+        livetile::shadow(s, box_, receivers, v[lt::I_SHADOW], alpha);
+        s.fill(box_, th.panel, alpha);
         // the canvas darkens the panel's lower part under its caption: black from 0 at 62 % to 62 % at the bottom
         s.gradient(box_, &[(0.0, [0, 0, 0, 0]), (0.62, [0, 0, 0, 0]), (1.0, [0, 0, 0, 158])], -90.0, alpha);
+        s.gradient(box_, th.panel_focus, -45.0, alpha * livetile::lit(v, true));
         let (inset, rise, pitch) = PANEL_CAPTION;
-        let ink = th.ink;
         for (i, line) in lines.iter().enumerate() {
             s.text(
                 line,
@@ -981,21 +900,11 @@ impl Hub {
                 ),
                 LABEL_PT * k,
                 Face::Regular,
-                ink,
-                [15, 15, 15, 127],
+                th.ink,
+                [0; 4],
                 Al::Start,
                 Al::Center,
                 alpha,
-            );
-        }
-        if th.glass {
-            s.image_cover("focus_state_white.png", box_, rgb(255, 255, 255), v[lt::I_HIGHLIGHT] * alpha);
-        } else if lit > 0.0 {
-            s.gradient(
-                box_,
-                &[(0.0, [255, 255, 255, 42]), (0.55, [255, 255, 255, 10]), (1.0, [255, 255, 255, 5])],
-                -45.0,
-                alpha * lit,
             );
         }
     }
@@ -1156,9 +1065,9 @@ mod tests {
     }
 
     #[test]
-    fn the_backdrop_is_expanded_from_video_levels() {
-        assert_eq!(full_range(16), 0);
-        assert_eq!(full_range(235), 255);
-        assert_eq!(Theme::xbox360().backdrop[0].1, rgb(66, 66, 69));
+    fn the_backdrop_keeps_the_captured_levels() {
+        // XB360_DASH draws every measured colour as captured (black 16, white 235), the backdrop with them
+        let b = Theme::xbox360().backdrop;
+        assert_eq!((b[0].1, b[5].1, b[7].1), (rgb(73, 73, 75), rgb(185, 185, 186), rgb(142, 141, 143)));
     }
 }

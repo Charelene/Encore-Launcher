@@ -175,7 +175,7 @@ mod tests {
     #[test]
     fn all_lists_each_file_once() {
         let a = all();
-        assert_eq!(a.len(), 15);
+        assert_eq!(a.len(), 13);
         assert!(a.contains(&"cue/snd_channeldown") && a.contains(&"xam/btn_InactiveSelect"));
     }
 }
@@ -194,6 +194,8 @@ mod hub_tests {
     fn the_hub_plays_xb360_dash_s_sounds() {
         let mut h = Hub::new(pages());
         assert_eq!(h.sounds, vec!["cue/control_kinect"], "FirstStart as the hub arrives");
+        // the hub takes no input while it arrives (XB360_DASH): past it
+        h.skip_intro();
         // a tile on the same page: the focus sound
         assert_eq!(after(&mut h, |h| h.go(Dir::Down)), vec!["cue/slot_roll_on"]);
         // off the page's edge: the focus sound and the page sound

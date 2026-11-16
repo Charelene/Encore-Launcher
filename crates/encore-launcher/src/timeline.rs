@@ -369,6 +369,7 @@ pub mod live_tile {
     pub const I_SHADOW: usize = 2;
     pub const I_FLASH: usize = 3;
     pub const I_HIGHLIGHT: usize = 4;
+    #[allow(dead_code)] // imgCornerHighlight's scale: the dash draws the measured focus fill in its place (livetile.rs)
     pub const I_HIGHLIGHT_SCALE: usize = 5;
     pub const I_FLASH_SCALE: usize = 6;
 
