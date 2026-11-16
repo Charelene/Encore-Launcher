@@ -9,6 +9,7 @@ pub mod hotfix;
 pub mod identity;
 pub mod images;
 pub mod keystore;
+pub mod launch;
 pub mod logs;
 pub mod manifest;
 pub mod mods;
