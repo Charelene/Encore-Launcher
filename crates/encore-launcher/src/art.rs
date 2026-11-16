@@ -324,13 +324,21 @@ impl<'a> Surface<'a> {
     /// A nine-grid: the picture's corners keep their size (`l t r b` in its pixels, drawn as units), its edges and centre stretch.
     #[allow(clippy::too_many_arguments)]
     pub fn nine(&self, name: &str, a: R, l: f32, t: f32, rr: f32, b: f32, centre: bool, tint: Rgba, alpha: f32) {
+        self.nine_scaled(name, a, [l, t, rr, b], 1.0, centre, tint, alpha);
+    }
+
+    /// A nine-grid whose element is scaled by `k` (an XUI Scale): the picture is still cut `edges` pixels in, its corners are drawn `k`
+    /// times as large.
+    #[allow(clippy::too_many_arguments)]
+    pub fn nine_scaled(&self, name: &str, a: R, edges: [f32; 4], k: f32, centre: bool, tint: Rgba, alpha: f32) {
         if alpha <= 0.0 {
             return;
         }
         let Some(tex) = self.art.tex(&self.ctx, name) else { return };
         let [tw, th] = tex.size().map(|v| v as f32);
-        let xs = [a.x, a.x + l, a.x + a.w - rr, a.x + a.w];
-        let ys = [a.y, a.y + t, a.y + a.h - b, a.y + a.h];
+        let [l, t, rr, b] = edges;
+        let xs = [a.x, a.x + l * k, a.x + a.w - rr * k, a.x + a.w];
+        let ys = [a.y, a.y + t * k, a.y + a.h - b * k, a.y + a.h];
         let us = [0.0, l / tw, 1.0 - rr / tw, 1.0];
         let vs = [0.0, t / th, 1.0 - b / th, 1.0];
         let c = colour(tint, alpha);

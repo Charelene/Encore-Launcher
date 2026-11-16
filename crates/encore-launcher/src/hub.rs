@@ -806,13 +806,11 @@ impl Hub {
         let scale = v[lt::I_SCALE];
         let box_ = rest.scaled(scale, scale);
         // Shadow: 31 units past the tile on every side, no centre, black
-        s.nine(
+        s.nine_scaled(
             "hubslotshadow.png",
             rest.grown(SHADOW_EDGE).scaled(scale, scale),
-            SHADOW_EDGE,
-            SHADOW_EDGE,
-            SHADOW_EDGE,
-            SHADOW_EDGE,
+            [SHADOW_EDGE; 4],
+            scale,
             false,
             rgb(0, 0, 0),
             v[lt::I_SHADOW] * alpha,
@@ -899,13 +897,11 @@ impl Hub {
     fn panel(&self, s: &Surface, th: &Theme, rest: R, lines: &[String; 2], v: [f32; 7], alpha: f32) {
         let k = 1.0 + (v[lt::I_SCALE] - 1.0) * PANEL_POP;
         let box_ = rest.scaled(k, k);
-        s.nine(
+        s.nine_scaled(
             "hubslotshadow.png",
             rest.grown(SHADOW_EDGE).scaled(k, k),
-            SHADOW_EDGE,
-            SHADOW_EDGE,
-            SHADOW_EDGE,
-            SHADOW_EDGE,
+            [SHADOW_EDGE; 4],
+            k,
             false,
             rgb(0, 0, 0),
             v[lt::I_SHADOW] * alpha,

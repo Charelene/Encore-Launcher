@@ -198,13 +198,11 @@ impl Games {
             let rest = self.case(i);
             let b = rest.scaled(k, k);
             let a = alpha * if self.titles[i].game.is_some() { 1.0 } else { UNAVAILABLE };
-            s.nine(
+            s.nine_scaled(
                 "hubslotshadow.png",
                 rest.grown(31.0).scaled(k, k),
-                31.0,
-                31.0,
-                31.0,
-                31.0,
+                [31.0; 4],
+                k,
                 false,
                 rgb(0, 0, 0),
                 v[lt::I_SHADOW] * alpha,
