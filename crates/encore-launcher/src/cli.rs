@@ -4,6 +4,7 @@
 //!   chat     signs in to the chat server and lists the friends (`FH2MP_CHAT_ADDR` + `FH2MP_CHAT_KEY` for a local server)
 //!   manifest the newest signed FH2MP release manifest of the channel, verified (dev: the highest tag, pre-releases included)
 //!   pins     downloads every pinned FH2 mod release into the cache and checks it (zip, DLL and file hashes)
+//!   mods     Forza Horizon 2's mod registry: each mod, and whether it installs with one click, is kept at the launcher's pin, or opens its page
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -23,7 +24,8 @@ pub fn run(dev: bool, args: &[String]) -> ExitCode {
         "chat" => chat(dev),
         "manifest" => manifest(dev),
         "pins" => pins(dev),
-        _ => Err("commands: status, key, chat, manifest, pins".to_string()),
+        "mods" => mods(),
+        _ => Err("commands: status, key, chat, manifest, pins, mods".to_string()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -131,4 +133,37 @@ fn pins(dev: bool) -> Result<(), String> {
         }
     }
     if failed == 0 { Ok(()) } else { Err(format!("{failed} pin(s) failed")) }
+}
+
+fn mods() -> Result<(), String> {
+    use encore_core::mods::{fetch_download_meta, fetch_registry, installable};
+    use encore_fh2::modlayout::{REGISTRY_GAME, REGISTRY_URL, locked};
+    let list = fetch_registry(REGISTRY_URL, REGISTRY_GAME).map_err(|e| e.to_string())?;
+    let (mut one_click, mut page, mut pinned) = (0, 0, 0);
+    for m in &list {
+        let state = if locked(&m.id) {
+            pinned += 1;
+            "kept at the launcher's pin".to_string()
+        } else {
+            match fetch_download_meta(m)
+                .map_err(|e| e.0)
+                .and_then(|meta| installable(&meta).map_err(|n| format!("{n:?}")))
+            {
+                Ok(e) => {
+                    one_click += 1;
+                    format!("one click: {} ({} bytes)", e.name, e.size)
+                }
+                Err(why) => {
+                    page += 1;
+                    format!("page: {why}")
+                }
+            }
+        };
+        println!("{:<40} {:<10} {}", m.id, m.version, state);
+    }
+    println!(
+        "{} mods: {one_click} one click, {page} by their page, {pinned} kept at the launcher's pins",
+        list.len()
+    );
+    Ok(())
 }

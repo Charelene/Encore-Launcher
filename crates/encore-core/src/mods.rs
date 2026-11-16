@@ -1,0 +1,443 @@
+//! The per-game mod manager: a game's mod registry (Forza Horizon 2's is fh2mods.com, schema 1), verified downloads, and a record of
+//! every file an install wrote, so an uninstall removes exactly those and nothing a player put there. Where a mod's files go is the game
+//! pack's (`Layout`); which mods the launcher keeps at its own pins is the pack's too (`locked`).
+//!
+//! One-click installs only when the registry's download metadata is `direct` with a sha256 digest, and the file is checked against it. An
+//! executable download (a standalone tool) is never installed or run: the player gets its page.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::download::{self, Entry, sha256_bytes, sha256_file};
+use crate::paths::atomic_write;
+
+/// One mod as the registry lists it.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RegistryMod {
+    pub id: String,
+    pub name: String,
+    pub author: String,
+    pub summary: String,
+    pub category: String,
+    pub version: String,
+    pub tags: Vec<String>,
+    pub verified: bool,
+    pub dependencies: Vec<Dependency>,
+    pub conflicts: Vec<Value>,
+    pub conflict_details: Vec<ConflictDetail>,
+    pub links: Links,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Dependency {
+    pub id: String,
+    pub required: bool,
+    pub version: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ConflictDetail {
+    pub slug: String,
+    pub severity: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Links {
+    pub page: String,
+    pub download_metadata: String,
+}
+
+/// What `/download?format=json` says.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DownloadMeta {
+    pub url: String,
+    pub filename: String,
+    pub version: String,
+    pub size: u64,
+    pub digest: String,
+    pub direct: bool,
+    pub reason: String,
+}
+
+/// Why a mod cannot be installed with one click; the player gets its page instead.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NotInstallable {
+    /// The registry has no direct, checked file for it (an external host, several candidate files).
+    NoDirectFile(String),
+    /// A standalone program, not a mod.
+    Program,
+    /// The launcher keeps this mod at its own pin (online play depends on it).
+    Locked,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct ModError(pub String);
+
+impl std::fmt::Display for ModError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ModError {}
+
+fn get_json(url: &str, limit: u64) -> Result<Value, ModError> {
+    if !url.starts_with("https://") {
+        return Err(ModError("the mod registry is only read over https".into()));
+    }
+    let resp =
+        crate::api::get_stream(url, std::time::Duration::from_secs(20)).map_err(|e| ModError(format!("cannot reach the mod registry ({e})")))?;
+    let raw = resp
+        .into_body()
+        .with_config()
+        .limit(limit)
+        .read_to_vec()
+        .map_err(|e| ModError(format!("cannot reach the mod registry ({e})")))?;
+    serde_json::from_slice(&raw).map_err(|_| ModError("the mod registry sent something unexpected".into()))
+}
+
+/// The registry's list for `game` (its `game` field must match).
+pub fn fetch_registry(url: &str, game: &str) -> Result<Vec<RegistryMod>, ModError> {
+    let v = get_json(url, 8_000_000)?;
+    if v["schemaVersion"] != 1 || v["game"] != game {
+        return Err(ModError(format!("the mod registry is not schema 1 for {game}")));
+    }
+    serde_json::from_value(v["mods"].clone()).map_err(|e| ModError(format!("the mod registry's list is not readable ({e})")))
+}
+
+pub fn fetch_download_meta(m: &RegistryMod) -> Result<DownloadMeta, ModError> {
+    serde_json::from_value(get_json(&m.links.download_metadata, 100_000)?).map_err(|_| ModError("the download metadata is not readable".into()))
+}
+
+/// The entry to download, or why there is none.
+pub fn installable(meta: &DownloadMeta) -> Result<Entry, NotInstallable> {
+    let sha = meta.digest.strip_prefix("sha256:").unwrap_or("");
+    if !meta.direct || !meta.url.starts_with("https://") || sha.len() != 64 || meta.size == 0 || !download::plain_name(&meta.filename) {
+        let why = if meta.reason.is_empty() {
+            "no direct download with a checksum".to_string()
+        } else {
+            meta.reason.clone()
+        };
+        return Err(NotInstallable::NoDirectFile(why));
+    }
+    let low = meta.filename.to_lowercase();
+    if [".exe", ".msi", ".bat", ".cmd", ".ps1", ".appimage"].iter().any(|x| low.ends_with(x)) {
+        return Err(NotInstallable::Program);
+    }
+    Ok(Entry {
+        name: meta.filename.clone(),
+        sha256: sha.to_lowercase(),
+        size: meta.size,
+    })
+}
+
+/// Where a mod's files go in the game's folder. -> (relative path, bytes) per file.
+pub trait Layout {
+    fn place(&self, files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<(String, Vec<u8>)>, String>;
+}
+
+/// A downloaded zip -> its files by path (unsafe paths refused).
+pub fn zip_files(path: &Path) -> Result<BTreeMap<String, Vec<u8>>, ModError> {
+    use std::io::Read;
+    let f = std::fs::File::open(path).map_err(|e| ModError(e.to_string()))?;
+    let mut z = zip::ZipArchive::new(f).map_err(|_| ModError("the download is not a zip".into()))?;
+    let mut out = BTreeMap::new();
+    let mut total = 0u64;
+    for i in 0..z.len() {
+        let mut e = z.by_index(i).map_err(|e| ModError(e.to_string()))?;
+        let name = e.name().map_err(|x| ModError(x.to_string()))?.replace('\\', "/");
+        if e.is_dir() {
+            continue;
+        }
+        if name.starts_with('/') || name.contains(':') || name.split('/').any(|p| p == ".." || p.is_empty()) {
+            return Err(ModError("the mod's zip contains an unsafe path".into()));
+        }
+        total += e.size();
+        if total > 1024 * 1024 * 1024 || out.len() >= 20_000 {
+            return Err(ModError("the mod's zip is larger than expected".into()));
+        }
+        let mut v = Vec::new();
+        e.read_to_end(&mut v).map_err(|e| ModError(e.to_string()))?;
+        out.insert(name, v);
+    }
+    Ok(out)
+}
+
+/// One installed mod: every file it wrote, with the hash it had.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Installed {
+    pub version: String,
+    pub source: String,
+    pub sha256: String,
+    pub files: BTreeMap<String, String>,
+    pub installed_at: i64,
+}
+
+/// The installs of one game in one Azimuth folder: `<config>/mods/<game>.json`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Record {
+    pub folder: String,
+    pub mods: BTreeMap<String, Installed>,
+}
+
+impl Record {
+    pub fn path(config: &Path, game: &str) -> PathBuf {
+        config.join("mods").join(format!("{game}.json"))
+    }
+
+    pub fn load(config: &Path, game: &str) -> Record {
+        std::fs::read(Record::path(config, game))
+            .ok()
+            .and_then(|r| serde_json::from_slice(&r).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, config: &Path, game: &str) -> std::io::Result<()> {
+        let p = Record::path(config, game);
+        std::fs::create_dir_all(p.parent().unwrap())?;
+        atomic_write(&p, &serde_json::to_vec_pretty(self).expect("json"), 0o644, false)
+    }
+
+    fn owner(&self, rel: &str) -> Option<&str> {
+        self.mods
+            .iter()
+            .find(|(_, m)| m.files.keys().any(|f| f.eq_ignore_ascii_case(rel)))
+            .map(|(k, _)| k.as_str())
+    }
+}
+
+/// Installs a downloaded mod into `folder`. A file that is already there and not this mod's is never overwritten: the install stops
+/// before writing anything. -> the files written.
+pub fn install(folder: &Path, record: &mut Record, slug: &str, version: &str, download: &Path, layout: &dyn Layout) -> Result<Vec<String>, ModError> {
+    let sha = sha256_file(download).map_err(|e| ModError(e.to_string()))?;
+    let placed = layout.place(&zip_files(download)?).map_err(ModError)?;
+    if placed.is_empty() {
+        return Err(ModError("the mod has no files this game loads".into()));
+    }
+    for (rel, data) in &placed {
+        let target = folder.join(rel);
+        if target.exists() && record.owner(rel) != Some(slug) && std::fs::read(&target).ok().as_deref() != Some(data.as_slice()) {
+            let who = record.owner(rel).map(|o| format!(" (from {o})")).unwrap_or_default();
+            return Err(ModError(format!("{rel} is already there{who}; nothing was installed")));
+        }
+    }
+    let previous = record.mods.remove(slug);
+    let mut files = BTreeMap::new();
+    for (rel, data) in &placed {
+        let target = folder.join(rel);
+        std::fs::create_dir_all(target.parent().unwrap()).map_err(|e| ModError(e.to_string()))?;
+        atomic_write(&target, data, 0o644, true).map_err(|e| ModError(format!("could not write {rel}: {e}. Is the game still running?")))?;
+        files.insert(rel.clone(), sha256_bytes(data));
+    }
+    // files of the previous version that the new one no longer has go
+    if let Some(prev) = previous {
+        for (rel, h) in prev.files.iter().filter(|(r, _)| !files.contains_key(*r)) {
+            if sha256_file(&folder.join(rel)).ok().as_deref() == Some(h.as_str()) {
+                let _ = std::fs::remove_file(folder.join(rel));
+            }
+        }
+    }
+    let written: Vec<String> = files.keys().cloned().collect();
+    record.folder = folder.display().to_string();
+    record.mods.insert(
+        slug.into(),
+        Installed {
+            version: version.into(),
+            source: "registry".into(),
+            sha256: sha,
+            files,
+            installed_at: chrono::Utc::now().timestamp(),
+        },
+    );
+    tracing::info!(target: "mods", m = slug, version, files = written.len(), "mods.installed");
+    Ok(written)
+}
+
+/// Removes the files `slug` wrote. A file the player changed since is kept. -> the files kept.
+pub fn uninstall(folder: &Path, record: &mut Record, slug: &str) -> Vec<String> {
+    let Some(m) = record.mods.remove(slug) else { return vec![] };
+    let mut kept = Vec::new();
+    for (rel, h) in &m.files {
+        let p = folder.join(rel);
+        match sha256_file(&p) {
+            Ok(have) if have == *h => {
+                let _ = std::fs::remove_file(&p);
+                // empty folders the mod made go too
+                let mut d = p.parent();
+                while let Some(dir) = d {
+                    if dir == folder || std::fs::remove_dir(dir).is_err() {
+                        break;
+                    }
+                    d = dir.parent();
+                }
+            }
+            Ok(_) => kept.push(rel.clone()),
+            Err(_) => {}
+        }
+    }
+    tracing::info!(target: "mods", m = slug, kept = kept.len(), "mods.uninstalled");
+    kept
+}
+
+/// The registry's warnings for installing `m` next to what is installed: conflicts with an installed mod, required dependencies missing
+/// (`have` = installed slugs, plus what the game always has).
+pub fn checks(m: &RegistryMod, have: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for c in &m.conflict_details {
+        if have.iter().any(|h| h == &c.slug) {
+            out.push(format!("{}: {}", c.slug, c.reason));
+        }
+    }
+    for d in m.dependencies.iter().filter(|d| d.required) {
+        if !have.iter().any(|h| h == &d.id) {
+            out.push(format!(
+                "needs {}{}",
+                d.id,
+                if d.version.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", d.version)
+                }
+            ));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    struct ModsDir;
+    impl Layout for ModsDir {
+        fn place(&self, files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<(String, Vec<u8>)>, String> {
+            Ok(files
+                .iter()
+                .filter_map(|(k, v)| k.strip_prefix("pkg/").map(|r| (format!("mods/{r}"), v.clone())))
+                .collect())
+        }
+    }
+
+    fn zip_of(path: &Path, entries: &[(&str, &[u8])]) {
+        let mut w = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        for (n, d) in entries {
+            w.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap();
+            w.write_all(d).unwrap();
+        }
+        w.finish().unwrap();
+    }
+
+    #[test]
+    fn what_can_be_installed_with_one_click() {
+        let honk = DownloadMeta {
+            url: "https://github.com/suderek22/FH2_HonkHonk/releases/download/v0.4.0-online/HonkHonk_v0.4.0.zip".into(),
+            filename: "HonkHonk_v0.4.0.zip".into(),
+            size: 5716949,
+            digest: "sha256:bb2897d600b1e9f1c27a0d5e6ea51cbd39cf5cefb18bd55aa5f72b368e535338".into(),
+            direct: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            installable(&honk).unwrap().sha256,
+            "bb2897d600b1e9f1c27a0d5e6ea51cbd39cf5cefb18bd55aa5f72b368e535338"
+        );
+        let gofile = DownloadMeta {
+            url: "https://gofile.io/d/x".into(),
+            reason: "External source has no resolver".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            installable(&gofile).unwrap_err(),
+            NotInstallable::NoDirectFile("External source has no resolver".into())
+        );
+        let exe = DownloadMeta {
+            filename: "AzimuthRPC.exe".into(),
+            ..honk.clone()
+        };
+        assert_eq!(installable(&exe).unwrap_err(), NotInstallable::Program);
+    }
+
+    #[test]
+    fn install_update_and_uninstall_touch_only_the_mods_own_files() {
+        let dir = std::env::temp_dir().join(format!("encore-mods-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("game/mods")).unwrap();
+        let game = dir.join("game");
+        std::fs::write(game.join("mods/theirs.txt"), b"player's").unwrap();
+        let (v1, v2) = (dir.join("v1.zip"), dir.join("v2.zip"));
+        zip_of(&v1, &[("pkg/a.dll", b"A1"), ("pkg/old.txt", b"O"), ("readme.md", b"r")]);
+        zip_of(&v2, &[("pkg/a.dll", b"A2")]);
+        let mut rec = Record::default();
+        assert_eq!(
+            install(&game, &mut rec, "demo", "1", &v1, &ModsDir).unwrap(),
+            vec!["mods/a.dll", "mods/old.txt"]
+        );
+        install(&game, &mut rec, "demo", "2", &v2, &ModsDir).unwrap();
+        assert_eq!(std::fs::read(game.join("mods/a.dll")).unwrap(), b"A2");
+        assert!(!game.join("mods/old.txt").exists(), "a file the new version dropped goes");
+        // another mod may not overwrite this one's file, nor a player's
+        zip_of(&v1, &[("pkg/a.dll", b"X"), ("pkg/theirs.txt", b"Y")]);
+        assert!(
+            install(&game, &mut rec, "other", "1", &v1, &ModsDir)
+                .unwrap_err()
+                .0
+                .contains("already there (from demo)")
+        );
+        std::fs::write(game.join("mods/a.dll"), b"edited").unwrap();
+        assert_eq!(uninstall(&game, &mut rec, "demo"), vec!["mods/a.dll"]);
+        assert_eq!(std::fs::read(game.join("mods/theirs.txt")).unwrap(), b"player's");
+        rec.save(&dir, "fh2").unwrap();
+        assert_eq!(Record::load(&dir, "fh2"), rec);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn conflicts_and_missing_dependencies() {
+        let m = RegistryMod {
+            dependencies: vec![Dependency {
+                id: "extra-options".into(),
+                required: true,
+                version: "0.6.0+".into(),
+            }],
+            conflict_details: vec![ConflictDetail {
+                slug: "fh2-wheels".into(),
+                severity: "potential".into(),
+                reason: "crashes reported".into(),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            checks(&m, &["fh2-wheels".into()]),
+            vec!["fh2-wheels: crashes reported", "needs extra-options 0.6.0+"]
+        );
+        assert!(checks(&m, &["extra-options".into()]).is_empty());
+    }
+
+    /// The live registry (ENCORE_LIVE_REGISTRY=1): it parses, and HonkHonk's metadata names the file our pin names.
+    #[test]
+    fn the_live_registry() {
+        if std::env::var_os("ENCORE_LIVE_REGISTRY").is_none() {
+            return;
+        }
+        let mods = fetch_registry("https://fh2mods.com/api/registry/v1", "forza-horizon-2-pc").unwrap();
+        assert!(mods.len() > 50);
+        let honk = mods.iter().find(|m| m.id == "honkhonk").unwrap();
+        let meta = fetch_download_meta(honk).unwrap();
+        assert_eq!(
+            installable(&meta).unwrap().sha256,
+            "bb2897d600b1e9f1c27a0d5e6ea51cbd39cf5cefb18bd55aa5f72b368e535338"
+        );
+    }
+}

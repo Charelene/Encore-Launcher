@@ -11,6 +11,7 @@ pub mod images;
 pub mod keystore;
 pub mod logs;
 pub mod manifest;
+pub mod mods;
 pub mod paths;
 pub mod realm;
 pub mod saves;
