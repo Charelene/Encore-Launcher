@@ -215,19 +215,17 @@ fn open(voices: Arc<Mutex<Vec<Voice>>>) -> Result<(Option<cpal::Stream>, f32), S
         v.retain(|voice| (voice.pos as usize) + 1 < voice.wav.data.len() / voice.wav.channels);
     };
     let stream = match fmt {
-        cpal::SampleFormat::F32 => {
-            dev.build_output_stream(
-                &config,
-                move |data: &mut [f32], _| {
-                    mix(data);
-                    for s in data.iter_mut() {
-                        *s = s.clamp(-1.0, 1.0);
-                    }
-                },
-                err,
-                None,
-            )
-        }
+        cpal::SampleFormat::F32 => dev.build_output_stream(
+            &config,
+            move |data: &mut [f32], _| {
+                mix(data);
+                for s in data.iter_mut() {
+                    *s = s.clamp(-1.0, 1.0);
+                }
+            },
+            err,
+            None,
+        ),
         cpal::SampleFormat::I16 => {
             let mut acc: Vec<f32> = Vec::new();
             dev.build_output_stream(

@@ -13,9 +13,12 @@ use eframe::egui::{self, Color32, FontFamily, Key, epaint::text::FontInsert, epa
 use encore_core::x360::Pack;
 
 use crate::art::{Al, Art, Face, H, R, Surface, W, r, rgb};
+use crate::form::Form;
 use crate::hub::{Dir, Hub, Item, Theme};
 use crate::pad::PadEvent;
+use crate::screens;
 use crate::sound::Sounds;
+use crate::timeline::host_scene;
 
 /// xur_cook.py: the legend row (LegendScene.xur: origin x 96, the button picture 6 units left of the item, its caption 30 right, 14 pt,
 /// white with a 50 % black shadow one unit down and right; the next item 22 units after the caption).
@@ -42,6 +45,11 @@ struct Dash {
     pad: Receiver<PadEvent>,
     pack: Option<Receiver<Result<Pack, String>>>,
     last_pointer: Option<egui::Pos2>,
+    /// The screens open over the hub, the top one in front.
+    stack: Vec<Form>,
+    fade: Option<Fade>,
+    /// `--theme`: that theme whatever the settings say.
+    theme_override: Option<String>,
 }
 
 /// The games Home can show.
@@ -127,6 +135,8 @@ pub struct Options {
     pub screenshot: Option<PathBuf>,
     pub theme: Option<String>,
     pub page: Option<usize>,
+    /// `--screen <tile>`: a settings screen open from the start.
+    pub screen: Option<String>,
 }
 
 /// The pack: `ENCORE_X360_DIR`, else the cache if it is complete; else None and `locate` fetches it on a thread.
@@ -179,12 +189,20 @@ pub fn run(o: Options) -> eframe::Result {
             };
             let (ptx, prx) = channel();
             let wake = cc.egui_ctx.clone();
-            crate::pad::start(ptx, move || wake.request_repaint(), || true);
+            crate::pad::start(ptx, move || wake.request_repaint(), move || crate::pad::in_front(title));
             let mut hub = Hub::new(crate::hub::pages());
             if let Some(p) = o.page.filter(|p| *p < hub.pages.len()) {
                 hub.set_focus(Item::Tile(p, 0));
                 hub.sounds.clear();
                 hub.snap_camera();
+            }
+            let mut stack = Vec::new();
+            if let Some(id) = o.screen.as_deref() {
+                let c = screens::Ctx { dev, strings: &strings };
+                if let Some(f) = screens::for_tile(&c, id) {
+                    stack.push(f);
+                    hub.host = crate::timeline::Player::at_rest(host_scene::TRANS_FROM);
+                }
             }
             Ok(Box::new(Dash {
                 art: Art::new(pack.clone(), segoe),
@@ -202,6 +220,9 @@ pub fn run(o: Options) -> eframe::Result {
                 pad: prx,
                 pack: pending,
                 last_pointer: None,
+                stack,
+                fade: None,
+                theme_override: o.theme.clone(),
             }))
         }),
     )
@@ -272,11 +293,88 @@ impl Dash {
                 }
             }
             Some("exit") => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Some(id) if it.page() == 3 => {
+                let c = screens::Ctx {
+                    dev: self.dev,
+                    strings: &self.strings,
+                };
+                if let Some(f) = screens::for_tile(&c, id) {
+                    self.open(f);
+                }
+            }
             other => tracing::info!(target: "dash", item = ?it, tile = other.unwrap_or("panel"), "dash.no_screen_yet"),
         }
     }
 
-    fn input(&mut self, ctx: &egui::Context, pointer: Option<egui::Pos2>, hit: Option<Item>, clicked: bool) {
+    /// A screen opens over the hub (HostScene TransFrom) or over another screen; it fades in over the same 28 frames (DashScene names a
+    /// fade and no frames: the length is mine).
+    fn open(&mut self, f: Form) {
+        if self.stack.is_empty() {
+            self.hub.host.play(host_scene::TRANS_FROM, &host_scene::TRACKS);
+        }
+        self.stack.push(f);
+        self.fade = Some(Fade { t: 0.0, leaving: None });
+    }
+
+    /// Back one screen; to the hub with HostScene TransBackTo.
+    fn back(&mut self) {
+        let Some(f) = self.stack.pop() else { return };
+        self.sounds.play("cue/snd_buttonback"); // legend_B
+        if self.stack.is_empty() {
+            self.hub.host.play(host_scene::TRANS_BACK_TO, &host_scene::TRACKS);
+        }
+        self.fade = Some(Fade { t: 0.0, leaving: Some(f) });
+    }
+
+    /// After a choice: back to the screen that offered it, rebuilt so it shows the new value, and the dash takes up the new settings.
+    fn chosen(&mut self) {
+        let mut leaving = None;
+        while self
+            .stack
+            .last()
+            .is_some_and(|f| f.tag.starts_with("folder:") || f.tag.starts_with("choice:"))
+        {
+            let f = self.stack.pop();
+            if leaving.is_none() {
+                leaving = f;
+            }
+        }
+        self.fade = Some(Fade { t: 0.0, leaving });
+        self.apply_settings();
+        if let Some(top) = self.stack.last() {
+            let (tag, focus) = (top.tag.clone(), top.focus);
+            let c = screens::Ctx {
+                dev: self.dev,
+                strings: &self.strings,
+            };
+            if let Some(mut f) = screens::for_tile(&c, &tag) {
+                f.set_focus(focus);
+                f.sounds.clear();
+                if let Some(last) = self.stack.last_mut() {
+                    *last = f;
+                }
+            }
+        }
+    }
+
+    fn apply_settings(&mut self) {
+        let c = screens::Ctx {
+            dev: self.dev,
+            strings: &self.strings,
+        };
+        let s = c.settings();
+        if self.theme_override.is_none() {
+            self.theme = Theme::named(&s.theme);
+        }
+        self.sounds.on = s.sounds && self.screenshot.is_none();
+        self.gamerpic = s.gamerpic;
+        self.gamertag = s.gamertag.clone();
+        if encore_core::i18n::pick(&s.language) != self.strings.locale {
+            self.strings = encore_core::i18n::Strings::new(&s.language);
+        }
+    }
+
+    fn input(&mut self, ctx: &egui::Context, pointer: Option<egui::Pos2>, hit: Hit, clicked: bool) {
         let mut events: Vec<PadEvent> = self.pad.try_iter().collect();
         ctx.input(|i| {
             for (k, e) in [
@@ -287,6 +385,7 @@ impl Dash {
                 (Key::Enter, PadEvent::A),
                 (Key::Space, PadEvent::A),
                 (Key::Escape, PadEvent::B),
+                (Key::Backspace, PadEvent::B),
                 (Key::X, PadEvent::X),
                 (Key::Y, PadEvent::Y),
                 (Key::PageUp, PadEvent::Lb),
@@ -298,6 +397,26 @@ impl Dash {
             }
         });
         for e in events {
+            if let Some(f) = self.stack.last_mut() {
+                match e {
+                    PadEvent::Up => f.step(false),
+                    PadEvent::Down => f.step(true),
+                    PadEvent::A => f.press(),
+                    PadEvent::B => self.back(),
+                    PadEvent::X if f.tag.starts_with("folder:") => {
+                        let c = screens::Ctx {
+                            dev: self.dev,
+                            strings: &self.strings,
+                        };
+                        if let screens::Outcome::Back = screens::choose_folder(&c, f) {
+                            self.sounds.play("cue/snd_buttonselect"); // legend_X
+                            self.chosen();
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             match e {
                 PadEvent::Up => self.hub.go(Dir::Up),
                 PadEvent::Down => self.hub.go(Dir::Down),
@@ -312,21 +431,37 @@ impl Dash {
         }
         // the mouse: what it moves onto takes the focus, a click on the focused item is A
         if let Some(pos) = pointer.filter(|_| self.screenshot.is_none()) {
-            if self.last_pointer.is_some_and(|l| l != pos)
-                && let Some(h) = hit
-            {
-                self.hub.set_focus(h);
-            }
+            let moved = self.last_pointer.is_some_and(|l| l != pos);
             self.last_pointer = Some(pos);
-            if clicked && hit.is_some_and(|h| h == self.hub.focus) {
-                self.hub.press();
+            match (hit, self.stack.last_mut()) {
+                (Hit::Row(i), Some(f)) => {
+                    if moved {
+                        f.set_focus(i);
+                    }
+                    if clicked && f.focus == i {
+                        f.press();
+                    }
+                }
+                (Hit::Hub(h), None) => {
+                    if moved {
+                        self.hub.set_focus(h);
+                    }
+                    if clicked && h == self.hub.focus {
+                        self.hub.press();
+                    }
+                }
+                _ => {}
             }
         }
     }
 
     fn legend(&self, s: &Surface) {
+        let items = match self.stack.last() {
+            Some(f) => f.legend.clone(),
+            None => self.hub.legend(),
+        };
         let mut x = LEGEND_X;
-        for (pic, id) in self.hub.legend() {
+        for (pic, id) in items {
             let label = self.strings.tr(id);
             s.image(pic, r(x - 6.0, LEGEND_Y, LEGEND_GLYPH, LEGEND_GLYPH), rgb(255, 255, 255), 1.0);
             let w = s.text(
@@ -344,6 +479,22 @@ impl Dash {
         }
     }
 }
+
+/// What the pointer is over.
+#[derive(Clone, Copy)]
+enum Hit {
+    None,
+    Hub(Item),
+    Row(usize),
+}
+
+/// A screen change in flight: `t` 0 -> 1 over 28 frames; `leaving`: the screen going away when going back.
+struct Fade {
+    t: f32,
+    leaving: Option<Form>,
+}
+
+const FADE_FRAMES: f32 = 28.0;
 
 impl eframe::App for Dash {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -367,12 +518,42 @@ impl eframe::App for Dash {
             }
         }
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
-        let moving = self.hub.tick(dt);
+        let mut moving = self.hub.tick(dt);
         for name in std::mem::take(&mut self.hub.sounds) {
             self.sounds.play(&name);
         }
         if let Some(it) = self.hub.activated.take() {
             self.act(it, ctx);
+        }
+        if let Some(f) = self.stack.last_mut() {
+            moving |= f.tick(dt);
+            let sounds = std::mem::take(&mut f.sounds);
+            let done = f.activated.take();
+            for name in sounds {
+                self.sounds.play(&name);
+            }
+            if let Some(row) = done {
+                let c = screens::Ctx {
+                    dev: self.dev,
+                    strings: &self.strings,
+                };
+                let outcome = match self.stack.last() {
+                    Some(f) => screens::act(&c, f, row),
+                    None => screens::Outcome::Nothing,
+                };
+                match outcome {
+                    screens::Outcome::Open(next) => self.open(*next),
+                    screens::Outcome::Back => self.chosen(),
+                    screens::Outcome::Nothing => {}
+                }
+            }
+        }
+        if let Some(fd) = &mut self.fade {
+            fd.t += dt * crate::art::FPS / FADE_FRAMES;
+            moving = true;
+            if fd.t >= 1.0 {
+                self.fade = None;
+            }
         }
         if moving || self.busy() || self.pack.is_some() {
             ctx.request_repaint();
@@ -412,11 +593,23 @@ impl eframe::App for Dash {
             let tr = |id: &str| self.strings.tr(id);
             let caption = |p: usize| self.panel_caption(p);
             self.hub.draw(&s, &self.theme, &tr, &self.gamertag, self.gamerpic, &caption);
+            let t = self.fade.as_ref().map(|f| f.t.clamp(0.0, 1.0)).unwrap_or(1.0);
+            match &self.fade {
+                Some(Fade { leaving: Some(f), .. }) => f.draw(&s, &self.theme, 1.0 - t),
+                Some(Fade { leaving: None, .. }) if self.stack.len() >= 2 => self.stack[self.stack.len() - 2].draw(&s, &self.theme, 1.0 - t),
+                _ => {}
+            }
+            if let Some(f) = self.stack.last() {
+                f.draw(&s, &self.theme, t);
+            }
             self.legend(&s);
-            pointer.and_then(|p| {
-                let (x, y) = s.design(p);
-                self.hub.hit(&s, &tr, x, y)
-            })
+            match pointer.map(|p| s.design(p)) {
+                Some((x, y)) => match self.stack.last() {
+                    Some(f) => f.hit(x, y).map(Hit::Row).unwrap_or(Hit::None),
+                    None => self.hub.hit(&s, &tr, x, y).map(Hit::Hub).unwrap_or(Hit::None),
+                },
+                None => Hit::None,
+            }
         };
         self.input(&ctx, pointer, hit, clicked);
     }

@@ -7,9 +7,11 @@
 mod art;
 mod cli;
 mod dash;
+mod form;
 mod hub;
 #[allow(dead_code)] // the Guide's pad helpers (window placement) come with the launcher Guide
 mod pad;
+mod screens;
 mod sound;
 mod timeline;
 
@@ -29,6 +31,7 @@ fn main() -> ExitCode {
         screenshot: value("--screenshot").map(std::path::PathBuf::from),
         theme: value("--theme"),
         page: value("--page").and_then(|p| p.parse().ok()),
+        screen: value("--screen"),
     };
     match dash::run(options) {
         Ok(()) => ExitCode::SUCCESS,

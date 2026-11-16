@@ -172,6 +172,31 @@ pub fn own_window_rect(title: &str) -> Option<(i32, i32, i32, i32)> {
     }
 }
 
+/// Whether a pad is connected.
+pub fn connected() -> bool {
+    #[cfg(windows)]
+    {
+        win::connected()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Whether the window in front is this program's window titled `title` (the dash takes the pad only then).
+pub fn in_front(title: &str) -> bool {
+    #[cfg(windows)]
+    {
+        win::in_front(title)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = title;
+        true
+    }
+}
+
 /// The game window's client area in screen pixels (x, y, w, h): the largest visible top-level window of azimuth.exe.
 pub fn game_window() -> Option<(i32, i32, i32, i32)> {
     #[cfg(windows)]
@@ -299,6 +324,25 @@ mod win {
             return 0;
         }
         1
+    }
+
+    pub fn connected() -> bool {
+        let Some((get, _)) = load() else { return false };
+        (0..4).any(|i| {
+            let mut s = XState::default();
+            let r = unsafe { get(i, &mut s) };
+            r == 0
+        })
+    }
+
+    pub fn in_front(title: &str) -> bool {
+        let h = unsafe { GetForegroundWindow() };
+        if h.is_null() {
+            return false;
+        }
+        let mut buf = [0u16; 256];
+        let n = unsafe { GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32) };
+        n > 0 && String::from_utf16_lossy(&buf[..n as usize]) == title
     }
 
     pub fn own_window_rect(title: &str) -> Option<(i32, i32, i32, i32)> {

@@ -524,7 +524,13 @@ impl Xur {
                 let ks: Vec<String> = t
                     .keys
                     .iter()
-                    .map(|(f, _, vs)| format!("{f}:{}", vs.iter().map(|(n, v)| format!("{n}={}", show(v))).collect::<Vec<_>>().join(",")))
+                    .map(|(f, i, vs)| {
+                        format!(
+                            "{f}{}:{}",
+                            if *i == "linear" { String::new() } else { format!("/{i}") },
+                            vs.iter().map(|(n, v)| format!("{n}={}", show(v))).collect::<Vec<_>>().join(",")
+                        )
+                    })
                     .collect();
                 println!("{pad}  timeline {}: {}", t.target, ks.join(" | "));
             }

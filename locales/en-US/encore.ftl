@@ -69,3 +69,33 @@ game-update = Update
 game-not-installed = Not installed
 # The launcher does not support this game yet
 game-not-available = Not available
+
+## Settings screens (the rows of a list; the right panel shows the focused row's current setting)
+
+current-setting = Current Setting
+row-theme = Theme
+theme-fh2mp = FH2MP
+theme-xbox360 = Xbox 360
+row-language = Language
+# The language Windows (or the system) uses
+language-system = System language
+row-sounds = Navigation sounds
+value-on = On
+value-off = Off
+row-gamer-picture = Gamer Picture
+# $n (number): which of the stock gamer pictures
+gamer-picture-n = Picture { $n }
+row-gamertag = Gamertag
+# Which FH2MP servers the launcher uses
+row-server = Server
+server-stable = FH2MP
+server-dev = FH2MP test servers
+# A folder setting that has not been chosen yet
+value-not-set = Not set
+row-controller = Controller
+pad-connected = Connected
+pad-not-connected = Not connected
+# In a folder list: the folder that contains this one
+folder-up = Up one level
+# Legend: picks the folder whose contents are shown
+button-choose-folder = Choose This Folder

@@ -26,6 +26,17 @@ pub struct Theme {
     pub text: Rgba,
     pub panel: Rgba,
     pub legend: Rgba,
+    /// A settings screen: the list panel, the darker description panel, the row ink at rest, dimmed and focused, the focus bar, the
+    /// rules between rows, the description panel's text.
+    pub form_panel: &'static [(f32, Rgba)],
+    pub form_shader: &'static [(f32, Rgba)],
+    pub form_ink: Rgba,
+    pub form_ink_dim: Rgba,
+    pub form_ink_focus: Rgba,
+    pub form_bar: Rgba,
+    pub form_bar_press: Rgba,
+    pub form_rule: Rgba,
+    pub form_meta: Rgba,
 }
 
 /// Video levels (16..235, how every capture XB360_DASH measured is stored) back to full range.
@@ -45,6 +56,11 @@ const BACKDROP_CAPTURED: [(f32, [u8; 3]); 8] = [
     (1.0, [142, 141, 143]),
 ];
 
+const X360_PANEL: &[(f32, Rgba)] = &[(0.0, rgb(232, 235, 235)), (1.0, rgb(201, 207, 209))];
+const X360_SHADER: &[(f32, Rgba)] = &[(0.0, rgb(151, 157, 161)), (1.0, rgb(105, 110, 115))];
+const FH2MP_PANEL: &[(f32, Rgba)] = &[(0.0, rgb(0x1f, 0x21, 0x34)), (1.0, rgb(0x1f, 0x21, 0x34))];
+const FH2MP_SHADER: &[(f32, Rgba)] = &[(0.0, rgb(0x26, 0x29, 0x44)), (1.0, rgb(0x26, 0x29, 0x44))];
+
 impl Theme {
     pub fn xbox360() -> Theme {
         Theme {
@@ -63,6 +79,16 @@ impl Theme {
             // SlotBackground FillColor
             panel: rgb(15, 15, 15),
             legend: rgb(255, 255, 255),
+            // skin.xur BackgroundPanel, RightPanelShader, btn_1line_icon_1text
+            form_panel: X360_PANEL,
+            form_shader: X360_SHADER,
+            form_ink: rgb(51, 58, 64),
+            form_ink_dim: rgb(101, 109, 114),
+            form_ink_focus: rgb(235, 235, 235),
+            form_bar: rgb(0, 138, 0),
+            form_bar_press: rgb(28, 182, 28),
+            form_rule: rgb(159, 172, 178),
+            form_meta: rgb(235, 235, 235),
         }
     }
 
@@ -80,6 +106,16 @@ impl Theme {
             text: rgb(0xd5, 0xd9, 0xf5),
             panel: rgb(0x1f, 0x21, 0x34),
             legend: rgb(255, 255, 255),
+            // surface, card head, text, muted, accent and its ink, border (the press colour is the accent lightened, mine)
+            form_panel: FH2MP_PANEL,
+            form_shader: FH2MP_SHADER,
+            form_ink: rgb(0xd5, 0xd9, 0xf5),
+            form_ink_dim: rgb(0xb5, 0xba, 0xd8),
+            form_ink_focus: rgb(0x1a, 0x16, 0x30),
+            form_bar: rgb(0xc9, 0xa0, 0xf7),
+            form_bar_press: rgb(0xdd, 0xc4, 0xfa),
+            form_rule: rgb(0x31, 0x34, 0x4e),
+            form_meta: rgb(0xd5, 0xd9, 0xf5),
         }
     }
 

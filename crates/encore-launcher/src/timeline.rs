@@ -1,22 +1,32 @@
-//! XUI timelines: named frames (60 a second) and keyframed tracks, played the way a XuiVisual plays them. Every keyframe in this file is
-//! copied from the 360's own scenes (17559), printed by `xurdump xur`; the source of each table is named beside it. Keys are linear
-//! between frames, as the dumped keyframes carry no easing.
+//! XUI timelines: named frames (60 a second) and keyframed tracks, played the way a XuiVisual plays them. Every key in this file is
+//! copied from the 360's own scenes (17559), printed by `xurdump xur`; the source of each table is named beside it. A key the file marks
+//! `none` holds its value until the next key; every other key blends linearly into the next.
 
 use crate::art::FPS;
 
-/// A track: (frame, value), frames rising.
-pub type Track = &'static [(f32, f32)];
+/// (frame, value, held): `held` for a key whose interpolation is `none`.
+pub type Track = &'static [(f32, f32, bool)];
 
-/// The value of `t` at `frame`: linear between keys, held before the first and after the last.
+/// A key that blends into the next.
+const fn l(f: f32, v: f32) -> (f32, f32, bool) {
+    (f, v, false)
+}
+
+/// A key that holds until the next (`none`).
+const fn n(f: f32, v: f32) -> (f32, f32, bool) {
+    (f, v, true)
+}
+
+/// The value of `t` at `frame`, held before the first key and after the last.
 pub fn sample(t: Track, frame: f32) -> f32 {
-    let Some(&(f0, v0)) = t.first() else { return 0.0 };
+    let Some(&(f0, v0, _)) = t.first() else { return 0.0 };
     if frame <= f0 {
         return v0;
     }
     for w in t.windows(2) {
-        let ((a, va), (b, vb)) = (w[0], w[1]);
-        if frame <= b {
-            return if b > a { va + (vb - va) * (frame - a) / (b - a) } else { vb };
+        let ((a, va, held), (b, vb, _)) = (w[0], w[1]);
+        if frame < b {
+            return if held || b <= a { va } else { va + (vb - va) * (frame - a) / (b - a) };
         }
     }
     t[t.len() - 1].1
@@ -92,7 +102,7 @@ impl<const N: usize> Player<N> {
 
 /// skin.xur (dash, xzp17) `btn_LiveTile`: every hub tile.
 pub mod live_tile {
-    use super::{Seg, Track, seg};
+    use super::{Seg, Track, l, n, seg};
 
     pub const NORMAL: Seg = seg(0.0, 1.0);
     pub const INIT_FOCUS: Seg = seg(2.0, 18.0);
@@ -104,101 +114,104 @@ pub mod live_tile {
     pub const PRESS_DISABLE: Seg = seg(90.0, 105.0);
     pub const KILL_FOCUS_DISABLE: Seg = seg(106.0, 120.0);
 
-    /// `_slotGroup` (icon and caption) and `Background` Scale
+    /// `_slotGroup` (icon and caption) Scale; `Background` keys the same scales
     pub const SCALE: Track = &[
-        (0.0, 1.0),
-        (2.0, 1.0),
-        (18.0, 1.08),
-        (19.0, 1.0),
-        (35.0, 1.08),
-        (43.0, 1.0),
-        (55.0, 1.08),
-        (70.0, 1.0),
-        (120.0, 1.0),
+        n(0.0, 1.0),
+        l(2.0, 1.0),
+        l(18.0, 1.08),
+        l(19.0, 1.0),
+        l(35.0, 1.08),
+        l(43.0, 1.0),
+        l(55.0, 1.08),
+        l(70.0, 1.0),
+        n(71.0, 1.0),
+        l(105.0, 1.0),
+        l(120.0, 1.0),
     ];
     /// `_slotGroup` Opacity
-    pub const CONTENT: Track = &[(0.0, 1.0), (70.0, 1.0), (71.0, 0.3), (105.0, 0.3), (120.0, 1.0)];
+    pub const CONTENT: Track = &[n(0.0, 1.0), l(2.0, 1.0), l(70.0, 1.0), n(71.0, 0.3), l(105.0, 0.3), l(120.0, 1.0)];
     /// `Shadow` (hubslotshadow.png nine-grid, black) Opacity
     pub const SHADOW: Track = &[
-        (0.0, 0.0),
-        (2.0, 0.0),
-        (18.0, 0.4),
-        (19.0, 0.0),
-        (35.0, 0.4),
-        (43.0, 0.1),
-        (55.0, 0.4),
-        (70.0, 0.0),
-        (73.0, 0.0),
-        (89.0, 0.1),
-        (94.0, 0.05),
-        (105.0, 0.1),
-        (120.0, 0.0),
+        n(0.0, 0.0),
+        l(2.0, 0.0),
+        l(18.0, 0.4),
+        l(19.0, 0.0),
+        l(35.0, 0.4),
+        l(43.0, 0.1),
+        l(55.0, 0.4),
+        n(70.0, 0.0),
+        l(73.0, 0.0),
+        l(89.0, 0.1),
+        l(94.0, 0.05),
+        l(105.0, 0.1),
+        n(120.0, 0.0),
     ];
     /// `figFlash` Opacity
     pub const FLASH: Track = &[
-        (0.0, 0.0),
-        (2.0, 0.0),
-        (9.0, 0.08),
-        (18.0, 0.0),
-        (19.0, 0.0),
-        (26.0, 0.08),
-        (35.0, 0.0),
-        (43.0, 0.08),
-        (55.0, 0.0),
-        (62.0, 0.08),
-        (70.0, 0.0),
-        (73.0, 0.0),
-        (81.0, 0.08),
-        (89.0, 0.0),
-        (94.0, 0.08),
-        (105.0, 0.0),
-        (120.0, 0.0),
+        n(0.0, 0.0),
+        l(2.0, 0.0),
+        l(9.0, 0.08),
+        l(18.0, 0.0),
+        l(19.0, 0.0),
+        l(26.0, 0.08),
+        l(35.0, 0.0),
+        l(43.0, 0.08),
+        l(55.0, 0.0),
+        l(62.0, 0.08),
+        n(70.0, 0.0),
+        l(73.0, 0.0),
+        l(81.0, 0.08),
+        l(89.0, 0.0),
+        l(94.0, 0.08),
+        l(105.0, 0.0),
+        l(120.0, 0.0),
     ];
     /// `imgCornerHighlight` (focus_state_white.png) Opacity
     pub const HIGHLIGHT: Track = &[
-        (0.0, 0.0),
-        (9.0, 0.0),
-        (18.0, 0.44),
-        (19.0, 0.0),
-        (26.0, 0.0),
-        (35.0, 0.44),
-        (43.0, 0.0),
-        (55.0, 0.44),
-        (70.0, 0.0),
-        (73.0, 0.0),
-        (89.0, 0.17),
-        (94.0, 0.0),
-        (105.0, 0.17),
-        (120.0, 0.0),
+        n(0.0, 0.0),
+        n(2.0, 0.0),
+        l(9.0, 0.0),
+        l(18.0, 0.44),
+        n(19.0, 0.0),
+        l(26.0, 0.0),
+        l(35.0, 0.44),
+        l(43.0, 0.0),
+        l(55.0, 0.44),
+        n(70.0, 0.0),
+        l(73.0, 0.0),
+        l(89.0, 0.17),
+        l(94.0, 0.0),
+        l(105.0, 0.17),
+        l(120.0, 0.0),
     ];
     /// `imgCornerHighlight` Scale
     pub const HIGHLIGHT_SCALE: Track = &[
-        (0.0, 1.0),
-        (2.0, 1.04),
-        (9.0, 1.05),
-        (18.0, 1.08),
-        (19.0, 1.05),
-        (26.0, 1.05),
-        (35.0, 1.08),
-        (43.0, 1.0),
-        (55.0, 1.08),
-        (70.0, 1.0),
-        (120.0, 1.0),
+        n(0.0, 1.0),
+        n(2.0, 1.04),
+        l(9.0, 1.05),
+        l(18.0, 1.08),
+        n(19.0, 1.05),
+        l(26.0, 1.05),
+        l(35.0, 1.08),
+        l(43.0, 1.0),
+        l(55.0, 1.08),
+        n(70.0, 1.0),
+        l(120.0, 1.0),
     ];
     /// `figFlash` Scale
     pub const FLASH_SCALE: Track = &[
-        (0.0, 1.0),
-        (2.0, 1.0),
-        (9.0, 1.05),
-        (18.0, 1.08),
-        (19.0, 1.0),
-        (26.0, 1.05),
-        (35.0, 1.08),
-        (43.0, 1.0),
-        (55.0, 1.08),
-        (62.0, 1.02),
-        (70.0, 1.0),
-        (120.0, 1.0),
+        n(0.0, 1.0),
+        l(2.0, 1.0),
+        l(9.0, 1.05),
+        l(18.0, 1.08),
+        l(19.0, 1.0),
+        l(26.0, 1.05),
+        l(35.0, 1.08),
+        l(43.0, 1.0),
+        l(55.0, 1.08),
+        l(62.0, 1.02),
+        n(70.0, 1.0),
+        l(120.0, 1.0),
     ];
 
     pub const TRACKS: [Track; 7] = [SCALE, CONTENT, SHADOW, FLASH, HIGHLIGHT, HIGHLIGHT_SCALE, FLASH_SCALE];
@@ -225,7 +238,7 @@ pub mod live_tile {
 /// skin.xur (dash, xzp17) `HubScene_TwistSelButton`: the selected page's name; its `glow` (twist_glow.png nine-grid) while the selector
 /// has the focus.
 pub mod twist_sel {
-    use super::{Seg, Track, seg};
+    use super::{Seg, Track, l, n, seg};
 
     pub const NORMAL: Seg = seg(1.0, 26.0);
     pub const FOCUS: Seg = Seg {
@@ -235,47 +248,163 @@ pub mod twist_sel {
     };
     pub const KILL_FOCUS: Seg = seg(289.0, 298.0);
     pub const GLOW: Track = &[
-        (0.0, 0.0),
-        (26.0, 0.0),
-        (39.0, 0.9),
-        (90.0, 0.0),
-        (109.0, 0.0),
-        (198.0, 0.7),
-        (288.0, 0.0),
-        (289.0, 0.4),
-        (298.0, 0.0),
+        n(0.0, 0.0),
+        l(26.0, 0.0),
+        l(39.0, 0.9),
+        n(90.0, 0.0),
+        l(109.0, 0.0),
+        l(198.0, 0.7),
+        l(288.0, 0.0),
+        l(289.0, 0.4),
+        l(298.0, 0.0),
     ];
     pub const TRACKS: [Track; 1] = [GLOW];
 }
 
+/// skin.xur (dash, xzp17) `btn_1line_icon_1text`: a row of a settings list. Colours are carried by their green channel, which tells the
+/// file's colours apart: text 109 = (101,109,114), 58 = (51,58,64), 235 = (235,235,235); the bar 138 = (0,138,0), 50 = (50,50,50),
+/// 182 = (28,182,28); the icon 58 and 235 as the text.
+pub mod list_row {
+    use super::{Seg, Track, l, n, seg};
+
+    pub const KILL_FOCUS: Seg = seg(0.0, 4.0);
+    pub const NORMAL: Seg = seg(5.0, 6.0);
+    pub const FOCUS: Seg = seg(7.0, 8.0);
+    pub const NORMAL_DISABLE: Seg = seg(369.0, 370.0);
+    pub const FOCUS_DISABLE: Seg = seg(371.0, 386.0);
+    pub const PRESS: Seg = seg(387.0, 397.0);
+    pub const PRESS_DISABLE: Seg = seg(398.0, 408.0);
+    pub const INIT_FOCUS: Seg = seg(409.0, 419.0);
+
+    /// txt_line3 TextColor
+    pub const TEXT_G: Track = &[
+        l(0.0, 109.0),
+        n(4.0, 58.0),
+        n(7.0, 235.0),
+        l(368.0, 235.0),
+        n(369.0, 58.0),
+        n(371.0, 109.0),
+        n(387.0, 235.0),
+        n(398.0, 109.0),
+        l(409.0, 58.0),
+        l(419.0, 235.0),
+        n(420.0, 109.0),
+        n(430.0, 109.0),
+    ];
+    /// txt_line3 Opacity
+    pub const TEXT_OPACITY: Track = &[l(0.0, 1.0), l(368.0, 1.0), n(369.0, 0.5), n(371.0, 1.0), n(430.0, 1.0)];
+    /// GreenHighlight Opacity
+    pub const BAR: Track = &[
+        n(0.0, 0.0),
+        n(7.0, 1.0),
+        l(368.0, 1.0),
+        n(369.0, 0.0),
+        n(371.0, 0.3),
+        l(387.0, 1.0),
+        l(397.0, 1.0),
+        l(398.0, 0.5),
+        n(408.0, 0.3),
+        l(409.0, 0.0),
+        n(419.0, 1.0),
+        n(420.0, 0.3),
+        n(430.0, 0.3),
+    ];
+    /// GreenHighlight FillColor
+    pub const BAR_G: Track = &[
+        n(0.0, 138.0),
+        n(7.0, 138.0),
+        l(368.0, 138.0),
+        n(369.0, 50.0),
+        n(371.0, 50.0),
+        l(387.0, 138.0),
+        l(397.0, 182.0),
+        l(398.0, 50.0),
+        n(408.0, 50.0),
+        l(409.0, 138.0),
+        n(419.0, 138.0),
+        n(420.0, 50.0),
+        n(430.0, 50.0),
+    ];
+    /// image_presenter ColorFactor
+    pub const ICON_G: Track = &[
+        n(0.0, 58.0),
+        n(7.0, 235.0),
+        l(368.0, 235.0),
+        n(369.0, 58.0),
+        l(387.0, 235.0),
+        l(397.0, 235.0),
+        n(398.0, 58.0),
+        l(409.0, 58.0),
+        l(419.0, 235.0),
+        n(420.0, 58.0),
+        n(430.0, 58.0),
+    ];
+    /// image_presenter Opacity
+    pub const ICON_OPACITY: Track = &[
+        n(0.0, 1.0),
+        n(7.0, 1.0),
+        l(368.0, 1.0),
+        n(369.0, 0.5),
+        l(387.0, 1.0),
+        l(397.0, 0.7),
+        n(398.0, 0.5),
+        l(409.0, 1.0),
+        l(419.0, 1.0),
+        n(420.0, 0.5),
+        n(430.0, 0.5),
+    ];
+    /// Top and Bottom Show
+    pub const RULES: Track = &[
+        n(0.0, 1.0),
+        n(7.0, 0.0),
+        n(369.0, 1.0),
+        n(387.0, 0.0),
+        n(398.0, 1.0),
+        n(409.0, 0.0),
+        n(420.0, 1.0),
+        n(430.0, 1.0),
+    ];
+    pub const TRACKS: [Track; 7] = [TEXT_G, TEXT_OPACITY, BAR, BAR_G, ICON_G, ICON_OPACITY, RULES];
+
+    /// The file Xaudio_Sound01 plays as each segment starts.
+    pub fn sound(s: Seg) -> Option<&'static str> {
+        match s {
+            FOCUS | FOCUS_DISABLE => Some("xam/btn_Focus"),
+            PRESS => Some("xam/btn_Select"),
+            PRESS_DISABLE => Some("xam/btn_InactiveSelect"),
+            _ => None,
+        }
+    }
+}
+
 /// hubscene.xur (dash, xzp31) `HostScene`, timeline `Hub`: the hub arriving and leaving, about the screen's centre.
-#[allow(dead_code)] // TransFrom and the way back play when the screens behind the tiles open
 pub mod host_scene {
-    use super::{Seg, Track, seg};
+    use super::{Seg, Track, l, n, seg};
 
     pub const TRANS_TO: Seg = seg(1.0, 46.0);
     pub const TRANS_FROM: Seg = seg(47.0, 75.0);
     pub const TRANS_BACK_TO: Seg = seg(76.0, 126.0);
+    #[allow(dead_code)] // the hub leaving backwards: when Encore closes to the game
     pub const TRANS_BACK_FROM: Seg = seg(127.0, 156.0);
     pub const OPACITY: Track = &[
-        (0.0, 0.0),
-        (1.0, 0.0),
-        (5.0, 0.0),
-        (46.0, 1.0),
-        (75.0, 0.0),
-        (84.0, 0.0),
-        (126.0, 1.0),
-        (156.0, 0.0),
+        l(0.0, 0.0),
+        n(1.0, 0.0),
+        l(5.0, 0.0),
+        l(46.0, 1.0),
+        n(75.0, 0.0),
+        l(84.0, 0.0),
+        l(126.0, 1.0),
+        l(156.0, 0.0),
     ];
     pub const SCALE: Track = &[
-        (0.0, 1.0),
-        (1.0, 0.8),
-        (5.0, 0.8),
-        (46.0, 1.0),
-        (75.0, 1.5),
-        (84.0, 1.5),
-        (126.0, 1.0),
-        (156.0, 0.7),
+        l(0.0, 1.0),
+        n(1.0, 0.8),
+        l(5.0, 0.8),
+        l(46.0, 1.0),
+        n(75.0, 1.5),
+        l(84.0, 1.5),
+        l(126.0, 1.0),
+        l(156.0, 0.7),
     ];
     pub const TRACKS: [Track; 2] = [OPACITY, SCALE];
 }
@@ -285,11 +414,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_track_is_linear_between_keys_and_held_outside() {
-        let t: Track = &[(10.0, 0.0), (20.0, 1.0)];
+    fn keys_blend_or_hold_as_the_file_marks_them() {
+        const T: Track = &[l(10.0, 0.0), n(20.0, 1.0), l(30.0, 0.0)];
+        let t = T;
         assert_eq!(sample(t, 0.0), 0.0);
         assert_eq!(sample(t, 15.0), 0.5);
-        assert_eq!(sample(t, 30.0), 1.0);
+        assert_eq!(sample(t, 25.0), 1.0, "held until the next key");
+        assert_eq!(sample(t, 30.0), 0.0);
     }
 
     #[test]
@@ -319,6 +450,18 @@ mod tests {
             p.tick(1.0 / 60.0);
         }
         assert!((p.values(&live_tile::TRACKS)[live_tile::I_SCALE] - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_resting_row_has_no_bar_and_a_focused_one_has() {
+        let p = Player::<7>::at_rest(list_row::NORMAL);
+        let v = p.values(&list_row::TRACKS);
+        assert_eq!((v[0], v[2], v[6]), (58.0, 0.0, 1.0));
+        let mut p = Player::<7>::at_rest(list_row::NORMAL);
+        p.play(list_row::FOCUS, &list_row::TRACKS);
+        p.tick(1.0);
+        let v = p.values(&list_row::TRACKS);
+        assert_eq!((v[0], v[2], v[6]), (235.0, 1.0, 0.0));
     }
 
     #[test]
