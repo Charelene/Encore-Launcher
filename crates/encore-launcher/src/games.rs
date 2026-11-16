@@ -199,8 +199,17 @@ impl Games {
     pub fn pad(&mut self, e: crate::pad::PadEvent) {
         use crate::pad::PadEvent as P;
         match e {
-            P::Left | P::Lb => self.step(false),
-            P::Right | P::Rb => self.step(true),
+            P::Left => self.step(false),
+            P::Right => self.step(true),
+            P::Lb | P::Rb => {
+                // one title, with the channel sound instead of the focus sound; nothing past the row's end
+                let (before, queued) = (self.focus, self.sounds.len());
+                self.step(e == P::Rb);
+                if self.focus != before {
+                    self.sounds.truncate(queued);
+                    self.sounds.push(crate::sfx::channel(e == P::Rb).into());
+                }
+            }
             P::A => self.press(),
             P::X if self.titles[self.focus].game.is_some() => {
                 self.sounds.push("cue/snd_buttonselect".into()); // legend_X

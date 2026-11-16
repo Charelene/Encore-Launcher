@@ -33,6 +33,9 @@ pub enum Cue {
     Back,
     /// X / Y on a legend
     Legend,
+    /// LB / RB stepping along My Games' row: left (down) and right (up)
+    ChannelDown,
+    ChannelUp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,12 +73,20 @@ pub fn file(kind: Kind, cue: Cue) -> Option<&'static str> {
         // legend_B -> snd_buttonback; legend_A / X / Y -> snd_buttonselect (AudioEngine.h:27; Variables.xur SoundButtonBack / SoundButtonSelect)
         (_, Back) => "cue/snd_buttonback",
         (_, Legend) => "cue/snd_buttonselect",
+        // user, matched to a 360 recording; Variables.xur SoundChannelUp / SoundChannelDown
+        (_, ChannelDown) => "cue/snd_channeldown",
+        (_, ChannelUp) => "cue/snd_channelup",
     })
 }
 
 /// `file` on the hub's kind of screen.
 pub fn tiles(cue: Cue) -> &'static str {
     file(Kind::Tiles, cue).unwrap_or("")
+}
+
+/// LB / RB on My Games: the channel sound, rightwards (`true`) up, leftwards down.
+pub fn channel(right: bool) -> &'static str {
+    tiles(if right { Cue::ChannelUp } else { Cue::ChannelDown })
 }
 
 /// The page sound: the surface slid a page right (`true`) or left.
@@ -99,6 +110,8 @@ pub fn all() -> Vec<&'static str> {
             SelectInactive,
             Back,
             Legend,
+            ChannelDown,
+            ChannelUp,
         ] {
             if let Some(f) = file(kind, cue)
                 && !out.contains(&f)
@@ -140,6 +153,8 @@ mod tests {
         assert_eq!(l(SelectInactive), Some("xam/btn_InactiveSelect"));
         assert_eq!(l(Back), Some("cue/snd_buttonback"));
         assert_eq!(l(Legend), Some("cue/snd_buttonselect"));
+        assert_eq!(t(ChannelUp), Some("cue/snd_channelup"));
+        assert_eq!(t(ChannelDown), Some("cue/snd_channeldown"));
     }
 
     /// The segment tables in timeline.rs name the same files as this table.
@@ -159,7 +174,7 @@ mod tests {
     #[test]
     fn all_lists_each_file_once() {
         let a = all();
-        assert_eq!(a.len(), 13);
+        assert_eq!(a.len(), 15);
         assert!(a.contains(&"dash/snd_panelleft") && a.contains(&"xam/btn_InactiveSelect"));
     }
 }
@@ -216,5 +231,35 @@ mod list_tests {
         f.step(true);
         f.press();
         assert_eq!(f.sounds.last().map(String::as_str), Some("xam/btn_Select"));
+    }
+}
+
+#[cfg(test)]
+mod games_tests {
+    use crate::games::Games;
+    use crate::pad::PadEvent;
+
+    #[test]
+    fn my_games_shoulders_play_the_channel_sounds() {
+        let mut g = Games::new(vec![String::new(); 6], 0, String::new(), vec![String::new(); 6]);
+        g.sounds.clear();
+        // nothing further left: no step, no sound
+        g.pad(PadEvent::Lb);
+        assert_eq!((g.focus, g.sounds.len()), (0, 0));
+        g.pad(PadEvent::Rb);
+        assert_eq!((g.focus, std::mem::take(&mut g.sounds)), (1, vec!["cue/snd_channelup".to_string()]));
+        g.pad(PadEvent::Lb);
+        assert_eq!((g.focus, std::mem::take(&mut g.sounds)), (0, vec!["cue/snd_channeldown".to_string()]));
+        // the d-pad keeps the focus sound
+        g.pad(PadEvent::Right);
+        assert_eq!(g.sounds.len(), 1);
+        assert_ne!(g.sounds[0], "cue/snd_channelup");
+        for _ in 0..4 {
+            g.pad(PadEvent::Right);
+        }
+        assert_eq!(g.focus, 5);
+        g.sounds.clear();
+        g.pad(PadEvent::Rb);
+        assert_eq!((g.focus, g.sounds.len()), (5, 0), "nothing further right");
     }
 }
