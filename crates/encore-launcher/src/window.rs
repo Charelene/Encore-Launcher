@@ -21,6 +21,10 @@ const GLYPH: f32 = 10.0;
 const BAND: f32 = 90.0;
 /// How near an edge (points) the pointer resizes the window.
 const EDGE: f32 = 5.0;
+/// The window's title, drawn where Windows puts a caption's.
+const TITLE: &str = "Encore Launcher";
+const TITLE_SIZE: f32 = 12.0;
+const TITLE_INSET: f32 = 12.0;
 /// The family the caption glyph font is added as.
 pub const ICON_FAMILY: &str = "caption-icons";
 
@@ -109,6 +113,19 @@ pub fn draw(s: &Surface, th: &Theme, ctx: &egui::Context, full: Rect, pointer: O
     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
     let at = pointer.map_or(Spot::Dash, |p| spot(s, full, maximized, p));
     let px = 1.0 / ctx.pixels_per_point();
+    // the window's title at its top left, as Windows sets a caption: Segoe UI 9 pt (12 points), 12 in, centred on the buttons' height
+    let family = if s.art.segoe {
+        FontFamily::Name("regular".into())
+    } else {
+        FontFamily::Proportional
+    };
+    s.p.text(
+        Pos2::new(full.left() + TITLE_INSET, full.top() + BUTTON.1 / 2.0),
+        Align2::LEFT_CENTER,
+        TITLE,
+        FontId::new(TITLE_SIZE, family),
+        colour(th.text, 1.0),
+    );
     for (b, a) in buttons(full) {
         let lit = at == Spot::Button(b) || hover == Some(b);
         if lit {

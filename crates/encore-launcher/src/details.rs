@@ -807,7 +807,7 @@ impl Details {
 
     fn draw_cover(&self, s: &Surface, alpha: f32) {
         chrome::soft_shadow(s, COVER, 14.0, 0.35 * alpha);
-        chrome::cover(s, COVER, alpha);
+        chrome::cover(s, COVER, &format!("art:cover-{}", self.game.id()), alpha);
         let x = COVER.x;
         s.text(
             self.game.name(),

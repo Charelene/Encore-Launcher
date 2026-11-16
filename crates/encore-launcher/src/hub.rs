@@ -248,6 +248,8 @@ pub struct Hub {
     pub sounds: Vec<String>,
     /// An item whose press finished: the dash acts on it.
     pub activated: Option<Item>,
+    /// Home's panel picture (art:keyart-<game>), set by the dash for the selected game.
+    pub panel_art: Option<String>,
     /// The News headlines on the social page: (title, link).
     pub news: Vec<(String, String)>,
 }
@@ -273,6 +275,7 @@ impl Hub {
             sounds,
             activated: None,
             news: Vec::new(),
+            panel_art: None,
         }
     }
 
@@ -797,7 +800,16 @@ impl Hub {
                     }
                     Item::Panel(_) => {
                         let lines = panel(p);
-                        self.panel(s, th, PANEL.moved(dx, 0.0), &lines, v, &beside, pa);
+                        self.panel(
+                            s,
+                            th,
+                            PANEL.moved(dx, 0.0),
+                            &lines,
+                            v,
+                            &beside,
+                            if p == 0 { self.panel_art.as_deref() } else { None },
+                            pa,
+                        );
                     }
                     Item::Twist(_) | Item::Side(..) => {}
                 }
@@ -880,11 +892,16 @@ impl Hub {
     /// The panel beside a column (hub_build.py content_panel): flat, its focus a white wash from the top-left corner, popping by the edge
     /// movement a tile's focus gives a tile, its shadow falling on the column beside it.
     #[allow(clippy::too_many_arguments)]
-    fn panel(&self, s: &Surface, th: &Theme, rest: R, lines: &[String; 2], v: [f32; 7], receivers: &[R], alpha: f32) {
+    #[allow(clippy::too_many_arguments)]
+    fn panel(&self, s: &Surface, th: &Theme, rest: R, lines: &[String; 2], v: [f32; 7], receivers: &[R], art: Option<&str>, alpha: f32) {
         let k = 1.0 + (v[lt::I_SCALE] - 1.0) * PANEL_POP;
         let box_ = rest.scaled(k, k);
         livetile::shadow(s, box_, receivers, v[lt::I_SHADOW], alpha);
         s.fill(box_, th.panel, alpha);
+        // the selected game's key art, filling the panel as the canvas places it
+        if let Some(a) = art {
+            s.photo(a, box_, alpha);
+        }
         // the canvas darkens the panel's lower part under its caption: black from 0 at 62 % to 62 % at the bottom
         s.gradient(box_, &[(0.0, [0, 0, 0, 0]), (0.62, [0, 0, 0, 0]), (1.0, [0, 0, 0, 158])], -90.0, alpha);
         s.gradient(box_, th.panel_focus, -45.0, alpha * livetile::lit(v, true));

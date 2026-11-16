@@ -343,7 +343,7 @@ pub fn run(o: Options) -> eframe::Result {
                 hub.skip_intro();
             }
             let mut dash = Dash {
-                art: Art::new(pack.clone(), segoe),
+                art: Art::new(pack.clone(), segoe).with_art_dir(Some(art_dir(dev))),
                 sounds: Sounds::new(pack, settings.sounds && o.screenshot.is_none()),
                 hub,
                 theme: Theme::named(o.theme.as_deref().unwrap_or(&settings.theme)),
@@ -381,6 +381,13 @@ pub fn run(o: Options) -> eframe::Result {
             Ok(Box::new(dash))
         }),
     )
+}
+
+/// Where cover and key art are: `ENCORE_ART_DIR`, else `<cache>/art` (filled from the server; the art is never in this repository).
+fn art_dir(dev: bool) -> PathBuf {
+    std::env::var_os("ENCORE_ART_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| encore_core::paths::cache_dir(dev).join("art"))
 }
 
 /// Segoe UI and Segoe UI Light from Windows, the stand-ins for the 360's Xbox TC and Segoe Xbox Light. -> whether they were found.
@@ -910,7 +917,7 @@ impl eframe::App for Dash {
         {
             self.pack = None;
             if let Ok(p) = r {
-                self.art = Art::new(Some(p.clone()), self.art.segoe);
+                self.art = Art::new(Some(p.clone()), self.art.segoe).with_art_dir(self.art.art_dir.clone());
                 self.preload = true;
                 let on = self.sounds.on;
                 self.sounds = Sounds::new(Some(p), on);
@@ -1014,6 +1021,7 @@ impl eframe::App for Dash {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.hub.panel_art = Some(format!("art:keyart-{}", self.selected.id()));
         // the 1280 x 720 design keeps its proportions in the middle of the window, as XB360_DASH letterboxes its canvas
         // (QuadRenderer::SetLetterboxViewport); what lies beyond it is not bars: the backdrop runs to the window's edges and the hub's
         // neighbouring pages show into the extra width

@@ -32,6 +32,8 @@ const RIGHT_EDGE: f32 = 1184.0;
 pub struct Title {
     pub name: &'static str,
     pub game: Option<Game>,
+    /// Its cover art's name (art:cover-<id>).
+    pub art: &'static str,
 }
 
 /// The six titles, in the board's order.
@@ -40,26 +42,32 @@ pub fn titles() -> Vec<Title> {
         Title {
             name: encore_fh2::NAME,
             game: Some(Game::Fh2),
+            art: "fh2",
         },
         Title {
             name: encore_fh3::NAME,
             game: Some(Game::Fh3),
+            art: "fh3",
         },
         Title {
             name: "Forza Horizon",
             game: None,
+            art: "fh",
         },
         Title {
             name: "Forza Motorsport 4",
             game: None,
+            art: "fm4",
         },
         Title {
             name: "Forza Motorsport 5",
             game: None,
+            art: "fm5",
         },
         Title {
             name: "Forza Motorsport 6",
             game: None,
+            art: "fm6",
         },
     ]
 }
@@ -223,7 +231,9 @@ impl Games {
                 .collect();
             livetile::shadow(s, b, &others, v[lt::I_SHADOW], alpha);
             s.fill(b, CASE_EDGE, a);
-            s.fill(r(b.x + 1.0, b.y + 1.0, b.w - 2.0, b.h - 2.0), CASE_FILL, a);
+            let inner = r(b.x + 1.0, b.y + 1.0, b.w - 2.0, b.h - 2.0);
+            s.fill(inner, CASE_FILL, a);
+            s.photo(&format!("art:cover-{}", self.titles[i].art), inner, a);
             // the caption under the case drops a little further when the case is focused (board: 8 below, 20 focused)
             let pad = 8.0 + 12.0 * ((k - 1.0) / 0.08).clamp(0.0, 1.0);
             let y = rest.y + rest.h + pad;

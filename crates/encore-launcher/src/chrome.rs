@@ -68,9 +68,11 @@ pub fn soft_shadow(s: &Surface, a: R, blur: f32, alpha: f32) {
 
 /// The cover's box where a game's cover art would be (the boards' `background:#181c22; border:1px solid #464e5a`); the art itself is
 /// never shipped, so the box is all there is.
-pub fn cover(s: &Surface, a: R, alpha: f32) {
+pub fn cover(s: &Surface, a: R, art: &str, alpha: f32) {
     s.fill(a, rgb(0x46, 0x4e, 0x5a), alpha);
-    s.fill(r(a.x + 1.0, a.y + 1.0, a.w - 2.0, a.h - 2.0), rgb(0x18, 0x1c, 0x22), alpha);
+    let inner = r(a.x + 1.0, a.y + 1.0, a.w - 2.0, a.h - 2.0);
+    s.fill(inner, rgb(0x18, 0x1c, 0x22), alpha);
+    s.photo(art, inner, alpha);
 }
 
 /// Text wrapped to `w` from (x, y), with the boards' shadow. -> its height in units.

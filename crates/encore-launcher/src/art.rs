@@ -105,6 +105,8 @@ pub struct Art {
     names: HashMap<String, String>,
     tex: RefCell<HashMap<String, Option<TextureHandle>>>,
     pub segoe: bool,
+    /// Cover art and key art (`art:<name>`): never in this repository; a folder on this PC (`ENCORE_ART_DIR`, else the cache's `art`).
+    pub art_dir: Option<std::path::PathBuf>,
 }
 
 impl Art {
@@ -123,13 +125,36 @@ impl Art {
             names,
             tex: RefCell::new(HashMap::new()),
             segoe,
+            art_dir: None,
         }
+    }
+
+    pub fn with_art_dir(mut self, d: Option<std::path::PathBuf>) -> Art {
+        self.art_dir = d;
+        self
     }
 
     /// A picture by file name (any module; case does not matter), or `module/name` for one module's.
     pub fn tex(&self, ctx: &egui::Context, name: &str) -> Option<TextureHandle> {
         if let Some(t) = self.tex.borrow().get(name) {
             return t.clone();
+        }
+        if let Some(art) = name.strip_prefix("art:") {
+            let t = self.art_dir.as_ref().and_then(|d| {
+                let p = ["webp", "png", "jpg"]
+                    .iter()
+                    .map(|e| d.join(format!("{art}.{e}")))
+                    .find(|p| p.is_file())?;
+                let img = image::open(&p).ok()?.to_rgba8();
+                let size = [img.width() as usize, img.height() as usize];
+                Some(ctx.load_texture(
+                    name,
+                    ColorImage::from_rgba_unmultiplied(size, img.as_raw()),
+                    TextureOptions::LINEAR_MIPMAP,
+                ))
+            });
+            self.tex.borrow_mut().insert(name.to_string(), t.clone());
+            return t;
         }
         let path = if name.contains('/') {
             Some(format!("pictures/{name}"))
@@ -364,6 +389,18 @@ impl<'a> Surface<'a> {
                 colour(tint, alpha),
             );
         }
+    }
+
+    /// A picture filling `a` with its shape kept and its middle shown (CSS `object-fit: cover`, as the boards place art). -> whether it
+    /// was there to draw.
+    pub fn photo(&self, name: &str, a: R, alpha: f32) -> bool {
+        let Some(t) = self.art.tex(&self.ctx, name) else { return false };
+        let [tw, th] = t.size().map(|v| v as f32);
+        let k = (a.w / tw).max(a.h / th);
+        let (u, v) = (a.w / (tw * k), a.h / (th * k));
+        let uv = Rect::from_min_max(Pos2::new((1.0 - u) / 2.0, (1.0 - v) / 2.0), Pos2::new((1.0 + u) / 2.0, (1.0 + v) / 2.0));
+        self.p.image(t.id(), self.rect(a), uv, colour([255, 255, 255, 255], alpha));
+        true
     }
 
     /// A nine-grid: the picture's corners keep their size (`l t r b` in its pixels, drawn as units), its edges and centre stretch.
