@@ -29,6 +29,7 @@ pub mod saves;
 pub mod settings;
 pub mod tunnel;
 pub mod version;
+pub mod x360;
 
 /// This launcher's version, as the server compares it with minLauncher.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
