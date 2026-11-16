@@ -1,0 +1,15 @@
+[package]
+name = "xur-tools"
+version = "0.1.0"
+description = "Reads the Xbox 360 dashboard's own UI files (XZP packs, XUS string tables, XUR8 scenes) from a dump on this PC, for drawing Encore's screens after them"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "xurdump"
+path = "src/main.rs"
+
+[dependencies]
+regex = "1"
+serde_json = { workspace = true }

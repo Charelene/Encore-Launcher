@@ -1,0 +1,2 @@
+The XUI class schema for XUR version 8 (builds 12611-17559), copied unchanged from SGCSam/XUIHelper
+(XUIHelper.Core/Assets/Extensions/V8, GPL-3.0): https://github.com/SGCSam/XUIHelper

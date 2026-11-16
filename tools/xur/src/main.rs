@@ -1,0 +1,52 @@
+//! xurdump: the Xbox 360 dashboard's UI files, read from a dump on this PC (nothing from a console is in this repository).
+//!
+//!   xurdump xex <module.xex> <out-dir>      an unencrypted XEX2 module: its memory image and every UI pack among its resources
+//!   xurdump xzp <file> <out-dir>            every XUIZ pack inside a file (an unpacked XEX image holds several), extracted
+//!   xurdump xus <file.xus>                  a string table, one string per line (with its id when the table has them)
+//!   xurdump xur <file.xur> [--json]         a scene: its element tree with each element's own properties
+//!
+//! Formats: XUIZ and XUIS as Trinculo54's XB360_DASH documents them (XZP/xzp_extract.py); XUR version 8 as SGCSam's XUIHelper reads
+//! it (GPL-3.0), with the class schema from XUIHelper's V8 extension XMLs in `tools/xur/schema` (`--schema <dir>` for another copy).
+
+mod schema;
+mod xex;
+mod xur;
+mod xzp;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let schema_dir = args
+        .iter()
+        .position(|a| a == "--schema")
+        .and_then(|i| args.get(i + 1))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("schema"));
+    let r = match args.first().map(String::as_str) {
+        Some("xzp") if args.len() >= 3 => xzp::extract_all(&PathBuf::from(&args[1]), &PathBuf::from(&args[2])),
+        Some("xex") if args.len() >= 3 => xex::extract(&PathBuf::from(&args[1]), &PathBuf::from(&args[2])),
+        Some("xus") if args.len() >= 2 => xzp::print_xus(&PathBuf::from(&args[1])),
+        Some("xur") if args.len() >= 2 => schema::Schema::load(&schema_dir).and_then(|s| {
+            let data = std::fs::read(&args[1]).map_err(|e| format!("{}: {e}", args[1]))?;
+            let x = xur::parse(&data, &s)?;
+            if args.iter().any(|a| a == "--json") {
+                println!("{}", serde_json::to_string_pretty(&x.to_json()).unwrap());
+            } else {
+                x.print();
+            }
+            Ok(())
+        }),
+        _ => {
+            Err("usage: xurdump xex <module.xex> <out-dir> | xzp <file> <out-dir> | xus <file.xus> | xur <file.xur> [--json] [--schema <dir>]".into())
+        }
+    };
+    match r {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
