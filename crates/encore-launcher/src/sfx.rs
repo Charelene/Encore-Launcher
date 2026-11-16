@@ -51,9 +51,10 @@ pub fn file(kind: Kind, cue: Cue) -> Option<&'static str> {
         // hub tiles: focus -> slot_roll_on, disabled focus -> btn_InactiveFocus (AudioEngine.h:16-19)
         (Kind::Tiles, Focus) => "cue/slot_roll_on",
         (Kind::Tiles, FocusInactive) => "cue/btn_InactiveFocus",
-        // btn_1line_icon_1text: focus -> sharedres://btn_Focus.xma (AudioEngine.h:23-24); the template names no other sound for a
-        // disabled row's focus (timeline.rs list_row::sound, from the 17559 skin)
-        (Kind::List, Focus | FocusInactive) => "xam/btn_Focus",
+        // btn_1line_icon_1text: focus -> sharedres://btn_Focus.xma (AudioEngine.h:23-24); a disabled row's focus plays
+        // sharedres://btn_InactiveFocus.xma (the user's choice 2026-11-16: XB360_DASH's binding for it is in its unpublished sounds.txt)
+        (Kind::List, Focus) => "xam/btn_Focus",
+        (Kind::List, FocusInactive) => "xam/btn_InactiveFocus",
         // HubScene_Twist, HubScene_TwistButton -> roll_on (AudioEngine.h:21-22, Navigator.cpp:822-826)
         (Kind::Tiles, TwistFocus) => "cue/roll_on",
         (Kind::List, TwistFocus) => return None,
@@ -131,7 +132,7 @@ mod tests {
         assert_eq!(t(Legend), Some("cue/snd_buttonselect"));
         assert_eq!(l(FirstStart), None);
         assert_eq!(l(Focus), Some("xam/btn_Focus"));
-        assert_eq!(l(FocusInactive), Some("xam/btn_Focus"));
+        assert_eq!(l(FocusInactive), Some("xam/btn_InactiveFocus"));
         assert_eq!(l(TwistFocus), None);
         assert_eq!(l(TwistLeft), Some("dash/snd_panelleft"));
         assert_eq!(l(TwistRight), Some("dash/snd_panelright"));
@@ -158,7 +159,7 @@ mod tests {
     #[test]
     fn all_lists_each_file_once() {
         let a = all();
-        assert_eq!(a.len(), 12);
+        assert_eq!(a.len(), 13);
         assert!(a.contains(&"dash/snd_panelleft") && a.contains(&"xam/btn_InactiveSelect"));
     }
 }
@@ -209,7 +210,7 @@ mod list_tests {
         let mut f = Form::new("t", "T", rows, "Current Setting", 0);
         f.sounds.clear();
         f.step(true);
-        assert_eq!(f.sounds, vec!["xam/btn_Focus"]);
+        assert_eq!(f.sounds, vec!["xam/btn_InactiveFocus"]);
         f.press();
         assert_eq!(f.sounds.last().map(String::as_str), Some("xam/btn_InactiveSelect"));
         f.step(true);

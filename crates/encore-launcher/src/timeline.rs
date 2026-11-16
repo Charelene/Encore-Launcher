@@ -369,7 +369,8 @@ pub mod list_row {
     /// The file Xaudio_Sound01 plays as each segment starts.
     pub fn sound(s: Seg) -> Option<&'static str> {
         match s {
-            FOCUS | FOCUS_DISABLE => Some("xam/btn_Focus"),
+            FOCUS => Some("xam/btn_Focus"),
+            FOCUS_DISABLE => Some("xam/btn_InactiveFocus"),
             PRESS => Some("xam/btn_Select"),
             PRESS_DISABLE => Some("xam/btn_InactiveSelect"),
             _ => None,

@@ -635,7 +635,7 @@ impl Details {
         } else {
             let seg = if on { lr::FOCUS } else { lr::KILL_FOCUS };
             p.play(seg, &lr::TRACKS);
-            if let Some(s) = lr::sound(seg) {
+            if let Some(s) = lr::sound(if on && !enabled { lr::FOCUS_DISABLE } else { seg }) {
                 self.sounds.push(s.into());
             }
         }
