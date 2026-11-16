@@ -1,3 +1,8 @@
+> **en-core** *(n)*<br>
+> /ˈɑːnkɔːr/
+>
+> 1. an extra short performance given at the end of a concert or other performance; a request for this made by an audience calling out
+
 # Encore Launcher
 
 One launcher for the Forza games served by the FH2MP service, with the look of the Xbox 360 dashboard. Written in Rust (egui). It also
