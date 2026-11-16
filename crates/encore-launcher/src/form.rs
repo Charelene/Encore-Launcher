@@ -30,6 +30,8 @@ pub struct Row {
     pub tint: bool,
     /// Shown in the right panel under "Current Setting".
     pub value: Option<String>,
+    /// Under the value, smaller and dimmer (settings_pages.py: the right panel's body at (470, 100), 16 pt, 60 %).
+    pub note: Option<String>,
     pub enabled: bool,
 }
 
@@ -41,6 +43,7 @@ impl Row {
             icon: None,
             tint: true,
             value: None,
+            note: None,
             enabled: true,
         }
     }
@@ -109,6 +112,17 @@ impl Form {
         };
         f.scroll();
         f
+    }
+
+    /// After rows were added or removed: new rows rest, the focus stays where it was when it still can.
+    pub fn resync(&mut self) {
+        self.players.truncate(self.rows.len());
+        while self.players.len() < self.rows.len() {
+            let enabled = self.rows[self.players.len()].enabled;
+            self.players.push(Player::at_rest(if enabled { lr::NORMAL } else { lr::NORMAL_DISABLE }));
+        }
+        self.focus = self.focus.min(self.rows.len().saturating_sub(1));
+        self.scroll();
     }
 
     fn scroll(&mut self) {
@@ -272,6 +286,19 @@ impl Form {
                 Al::Start,
                 Al::Start,
                 alpha,
+            );
+        }
+        if let Some(note) = self.rows.get(self.focus).and_then(|row| row.note.as_ref()) {
+            s.text(
+                note,
+                r(ox + 470.0, oy + 100.0, META_W, 26.0),
+                16.0,
+                Face::Regular,
+                th.form_meta,
+                [0; 4],
+                Al::Start,
+                Al::Start,
+                alpha * 0.6,
             );
         }
     }

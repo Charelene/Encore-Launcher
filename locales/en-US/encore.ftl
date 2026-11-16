@@ -99,3 +99,17 @@ pad-not-connected = Not connected
 folder-up = Up one level
 # Legend: picks the folder whose contents are shown
 button-choose-folder = Choose This Folder
+
+## Game Details: what can be done with the selected game, then each part of its setup (installed, and what is needed)
+
+row-play-online = Play Online
+row-play-offline = Play Offline
+# Installs or updates the FH2MP (or FH3MP) files in the Azimuth folder
+row-install = Install or Update
+# Heading over what is installed of the focused part
+installed-head = Installed
+# $version: the version the launcher needs
+needs-version = Needs { $version }
+# $percent (number): how much is downloaded
+install-progress = { $percent } %
+install-done = Up to date

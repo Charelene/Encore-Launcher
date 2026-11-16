@@ -7,6 +7,7 @@
 mod art;
 mod cli;
 mod dash;
+mod details;
 mod form;
 mod hub;
 #[allow(dead_code)] // the Guide's pad helpers (window placement) come with the launcher Guide

@@ -13,6 +13,7 @@ use eframe::egui::{self, Color32, FontFamily, Key, epaint::text::FontInsert, epa
 use encore_core::x360::Pack;
 
 use crate::art::{Al, Art, Face, H, R, Surface, W, r, rgb};
+use crate::details;
 use crate::form::Form;
 use crate::hub::{Dir, Hub, Item, Theme};
 use crate::pad::PadEvent;
@@ -50,32 +51,12 @@ struct Dash {
     fade: Option<Fade>,
     /// `--theme`: that theme whatever the settings say.
     theme_override: Option<String>,
+    /// Game Details' threads report here.
+    details_tx: std::sync::mpsc::Sender<details::Msg>,
+    details_rx: Receiver<details::Msg>,
 }
 
-/// The games Home can show.
-#[derive(Clone, Copy, PartialEq)]
-enum Game {
-    Fh2,
-    Fh3,
-}
-
-impl Game {
-    fn from_setting(s: &str) -> Game {
-        if s == "fh3" { Game::Fh3 } else { Game::Fh2 }
-    }
-    fn id(self) -> &'static str {
-        match self {
-            Game::Fh2 => "fh2",
-            Game::Fh3 => "fh3",
-        }
-    }
-    fn name(self) -> &'static str {
-        match self {
-            Game::Fh2 => encore_fh2::NAME,
-            Game::Fh3 => encore_fh3::NAME,
-        }
-    }
-}
+use crate::details::Game;
 
 /// What Play Game is doing, shared with its thread.
 #[derive(Clone, PartialEq)]
@@ -89,13 +70,17 @@ enum PlayState {
 
 /// Every Play step, then the game; the thread stays while the game runs (FH3's UDP relay lives in it) and cleans up after it.
 macro_rules! play_through {
-    ($f:expr, $set:expr) => {{
+    ($f:expr, $set:expr, $offline:expr) => {{
         let mut f = $f;
-        if f.identity.is_none() {
-            return Err("No account key on this PC.".to_string());
-        }
-        for n in f.play(false).map_err(|b| b.message)? {
-            tracing::info!(target: "play", note = %n, "note");
+        if $offline {
+            f.play_offline(false).map_err(|b| b.message)?;
+        } else {
+            if f.identity.is_none() {
+                return Err("No account key on this PC.".to_string());
+            }
+            for n in f.play(false).map_err(|b| b.message)? {
+                tracing::info!(target: "play", note = %n, "note");
+            }
         }
         $set(PlayState::Running);
         while f.game_running() {
@@ -106,7 +91,8 @@ macro_rules! play_through {
     }};
 }
 
-fn start_play(game: Game, dev: bool, state: Arc<Mutex<PlayState>>, ctx: egui::Context) {
+/// Play (online, or offline for Forza Horizon 2) on a thread of its own.
+fn start_play(game: Game, offline: bool, dev: bool, state: Arc<Mutex<PlayState>>, ctx: egui::Context) {
     let set = move |s: PlayState| {
         *state.lock().unwrap_or_else(|e| e.into_inner()) = s;
         ctx.request_repaint();
@@ -115,14 +101,28 @@ fn start_play(game: Game, dev: bool, state: Arc<Mutex<PlayState>>, ctx: egui::Co
     std::thread::spawn(move || {
         let r = (|| -> Result<(), String> {
             match game {
-                Game::Fh3 => play_through!(crate::cli::fh3(dev, &[])?, set),
-                Game::Fh2 => play_through!(crate::cli::fh2(dev, &[])?, set),
+                Game::Fh3 => {
+                    let mut f = crate::cli::fh3(dev, &[])?;
+                    if f.identity.is_none() {
+                        return Err("No account key on this PC.".to_string());
+                    }
+                    for n in f.play(false).map_err(|b| b.message)? {
+                        tracing::info!(target: "play", note = %n, "note");
+                    }
+                    set(PlayState::Running);
+                    while f.game_running() {
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                    }
+                    f.after_game();
+                    Ok(())
+                }
+                Game::Fh2 => play_through!(crate::cli::fh2(dev, &[])?, set, offline),
             }
         })();
         set(match r {
             Ok(()) => PlayState::Idle,
             Err(e) => {
-                tracing::warn!(target: "play", game = game.id(), error = %e, "play.blocked");
+                tracing::warn!(target: "play", game = game.id(), offline, error = %e, "play.blocked");
                 PlayState::Failed(e)
             }
         });
@@ -187,6 +187,7 @@ pub fn run(o: Options) -> eframe::Result {
             } else {
                 None
             };
+            let (dtx, drx) = channel();
             let (ptx, prx) = channel();
             let wake = cc.egui_ctx.clone();
             crate::pad::start(ptx, move || wake.request_repaint(), move || crate::pad::in_front(title));
@@ -199,7 +200,15 @@ pub fn run(o: Options) -> eframe::Result {
             let mut stack = Vec::new();
             if let Some(id) = o.screen.as_deref() {
                 let c = screens::Ctx { dev, strings: &strings };
-                if let Some(f) = screens::for_tile(&c, id) {
+                let f = if id == "details" {
+                    let g = Game::from_id(&settings.selected_game);
+                    let wake = cc.egui_ctx.clone();
+                    details::load(g, dev, dtx.clone(), move || wake.request_repaint());
+                    Some(details::form(g, &strings))
+                } else {
+                    screens::for_tile(&c, id)
+                };
+                if let Some(f) = f {
                     stack.push(f);
                     hub.host = crate::timeline::Player::at_rest(host_scene::TRANS_FROM);
                 }
@@ -215,7 +224,7 @@ pub fn run(o: Options) -> eframe::Result {
                 frames: 0,
                 strings,
                 dev,
-                selected: Game::from_setting(&settings.selected_game),
+                selected: Game::from_id(&settings.selected_game),
                 play: Arc::new(Mutex::new(PlayState::Idle)),
                 pad: prx,
                 pack: pending,
@@ -223,6 +232,8 @@ pub fn run(o: Options) -> eframe::Result {
                 stack,
                 fade: None,
                 theme_override: o.theme.clone(),
+                details_tx: dtx,
+                details_rx: drx,
             }))
         }),
     )
@@ -289,7 +300,7 @@ impl Dash {
         match self.hub.tile_id(it) {
             Some("play") if it.page() == 0 => {
                 if !self.busy() {
-                    start_play(self.selected, self.dev, self.play.clone(), ctx.clone());
+                    start_play(self.selected, false, self.dev, self.play.clone(), ctx.clone());
                 }
             }
             Some("exit") => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -374,6 +385,88 @@ impl Dash {
         }
     }
 
+    /// X on Home: the game's details; its setup is read on a thread.
+    fn open_details(&mut self, g: Game, ctx: &egui::Context) {
+        self.sounds.play("cue/snd_buttonselect"); // legend_X
+        self.open(details::form(g, &self.strings));
+        let wake = ctx.clone();
+        details::load(g, self.dev, self.details_tx.clone(), move || wake.request_repaint());
+    }
+
+    fn details_row(&mut self, g: Game, row: usize, ctx: &egui::Context) {
+        let Some(key) = self.stack.last().and_then(|f| f.rows.get(row)).map(|r| r.key.clone()) else {
+            return;
+        };
+        match key.as_str() {
+            "play" | "offline" => {
+                if !self.busy() {
+                    self.selected = g;
+                    start_play(g, key == "offline", self.dev, self.play.clone(), ctx.clone());
+                }
+            }
+            "install" => {
+                if let Some(r) = self.stack.last_mut().and_then(|f| f.rows.get_mut(row)) {
+                    r.value = Some(
+                        self.strings
+                            .tr_args("install-progress", &[("percent", encore_core::i18n::FluentValue::from(0))]),
+                    );
+                    r.enabled = false;
+                }
+                if let Some(f) = self.stack.last_mut() {
+                    f.resync();
+                }
+                let wake = ctx.clone();
+                details::install(g, self.dev, self.details_tx.clone(), move || wake.request_repaint());
+            }
+            _ => {}
+        }
+    }
+
+    /// What Game Details' threads found, into its screen if it is open; what Play is doing, into its Play row.
+    fn details_messages(&mut self) {
+        let msgs: Vec<details::Msg> = self.details_rx.try_iter().collect();
+        for m in msgs {
+            let g = match &m {
+                details::Msg::Status(g, _) | details::Msg::Progress(g, ..) | details::Msg::Installed(g, _) => *g,
+            };
+            let tag = details::tag(g);
+            let Some(f) = self.stack.iter_mut().find(|f| f.tag == tag) else {
+                continue;
+            };
+            match m {
+                details::Msg::Status(_, lines) => details::set_status(f, &lines, &self.strings),
+                details::Msg::Progress(_, done, total) => {
+                    let pct = (done * 100).checked_div(total).unwrap_or(0) as i64;
+                    if let Some(r) = f.rows.iter_mut().find(|r| r.key == "install") {
+                        r.value = Some(
+                            self.strings
+                                .tr_args("install-progress", &[("percent", encore_core::i18n::FluentValue::from(pct))]),
+                        );
+                    }
+                }
+                details::Msg::Installed(_, r) => {
+                    if let Some(row) = f.rows.iter_mut().find(|r| r.key == "install") {
+                        row.enabled = true;
+                        row.value = Some(match r {
+                            Ok(notes) if notes.is_empty() => self.strings.tr("install-done"),
+                            Ok(notes) => notes.join(" "),
+                            Err(e) => e,
+                        });
+                    }
+                    f.resync();
+                }
+            }
+        }
+        let caption = self.panel_caption(0)[0].clone();
+        let idle = matches!(*self.play.lock().unwrap_or_else(|e| e.into_inner()), PlayState::Idle);
+        if let Some(f) = self.stack.last_mut()
+            && f.tag.starts_with("details:")
+            && let Some(r) = f.rows.iter_mut().find(|r| r.key == "play")
+        {
+            r.value = (!idle).then_some(caption);
+        }
+    }
+
     fn input(&mut self, ctx: &egui::Context, pointer: Option<egui::Pos2>, hit: Hit, clicked: bool) {
         let mut events: Vec<PadEvent> = self.pad.try_iter().collect();
         ctx.input(|i| {
@@ -426,6 +519,7 @@ impl Dash {
                 PadEvent::Rb => self.hub.shoulder(true),
                 PadEvent::A => self.hub.press(),
                 PadEvent::Y if self.hub.focus.page() == 0 => self.switch_game(),
+                PadEvent::X if self.hub.focus.page() == 0 => self.open_details(self.selected, ctx),
                 _ => {}
             }
         }
@@ -532,7 +626,10 @@ impl eframe::App for Dash {
             for name in sounds {
                 self.sounds.play(&name);
             }
-            if let Some(row) = done {
+            let details = self.stack.last().and_then(|f| f.tag.strip_prefix("details:").map(Game::from_id));
+            if let (Some(row), Some(g)) = (done, details) {
+                self.details_row(g, row, ctx);
+            } else if let Some(row) = done {
                 let c = screens::Ctx {
                     dev: self.dev,
                     strings: &self.strings,
@@ -548,6 +645,7 @@ impl eframe::App for Dash {
                 }
             }
         }
+        self.details_messages();
         if let Some(fd) = &mut self.fade {
             fd.t += dt * crate::art::FPS / FADE_FRAMES;
             moving = true;
