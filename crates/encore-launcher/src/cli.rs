@@ -38,7 +38,7 @@ fn api(dev: bool) -> Result<Api, String> {
 }
 
 fn status(dev: bool) -> Result<(), String> {
-    let api = api(dev)?;
+    let mut api = api(dev)?;
     let st = api.status().map_err(|e| e.to_string())?;
     let cf = api.config().map_err(|e| e.to_string())?;
     let field = |v: &serde_json::Value, k: &str| v.get(k).map(|x| x.to_string()).unwrap_or_else(|| "-".into());
