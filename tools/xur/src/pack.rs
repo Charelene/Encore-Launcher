@@ -31,7 +31,8 @@ fn wanted_picture(name: &str) -> bool {
                 "disabled-button.png",
             ]
             .contains(&n.as_str())
-            || ["lb.png", "lt.png", "rb.png", "rt.png", "caps.png", "done.png"].contains(&n.as_str()))
+            || ["lb.png", "lt.png", "rb.png", "rt.png", "caps.png", "done.png"].contains(&n.as_str())
+            || ["avatarsilhouette.png", "emptyicon.png", "livelogo.png"].contains(&n.as_str()))
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -100,22 +101,34 @@ pub fn build(dump: &Path, out: &Path, ffmpeg: &Path) -> Result<(), String> {
         std::fs::create_dir_all(pics.join(short)).map_err(|e| e.to_string())?;
         put(out, &mut manifest, format!("pictures/{short}/{name}"), &bytes)?;
     }
-    // sounds: the dash bank's cues, the dash's loose files, xam's shared ones; each decoded with ffmpeg
+    // sounds, each decoded with ffmpeg, by where they come from: the dash bank's cues (sounds/cue), the dash's loose files
+    // (sounds/dash), xam's shared ones (sounds/xam: sharedres://, xam://) and the Guide's (sounds/hud). The same name can be two
+    // different sounds: the bank's btn_Focus cue is not sharedres://btn_Focus.xma.
     let mut sounds = Vec::new();
-    for sub in ["snd/dashbank", "snd/dash", "xzp/$flash_xam", "xzp/$flash_hud"] {
+    for (sub, short) in [
+        ("snd/dashbank", "cue"),
+        ("snd/dash", "dash"),
+        ("xzp/$flash_xam", "xam"),
+        ("xzp/$flash_hud", "hud"),
+    ] {
         let mut v = Vec::new();
         walk(&dump.join(sub), &mut v);
-        sounds.extend(v.into_iter().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("xma"))));
+        sounds.extend(
+            v.into_iter()
+                .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("xma")))
+                .map(|p| (short, p)),
+        );
+        std::fs::create_dir_all(snds.join(short)).map_err(|e| e.to_string())?;
     }
     let tmp = out.join(".tmp");
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-    for s in sounds {
+    for (short, s) in sounds {
         let stem = s.file_stem().unwrap().to_string_lossy().to_string();
-        let rel = format!("sounds/{stem}.wav");
+        let rel = format!("sounds/{short}/{stem}.wav");
         if manifest.contains_key(&rel) {
             continue;
         }
-        let wav = tmp.join(format!("{stem}.wav"));
+        let wav = tmp.join(format!("{short}-{stem}.wav"));
         let ok = Command::new(ffmpeg)
             .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
             .arg(&s)
@@ -133,7 +146,7 @@ pub fn build(dump: &Path, out: &Path, ffmpeg: &Path) -> Result<(), String> {
     }
     let _ = std::fs::remove_dir_all(&tmp);
     let cues = std::fs::read(dump.join("snd/dashbank/cues.tsv")).map_err(|e| format!("cues.tsv (run `xurdump xact` first): {e}"))?;
-    put(out, &mut manifest, "sounds/cues.tsv".into(), &cues)?;
+    put(out, &mut manifest, "sounds/cue/cues.tsv".into(), &cues)?;
     let files: Vec<_> = manifest
         .iter()
         .map(|(n, (size, sha))| json!({"name": n, "size": size, "sha256": sha}))

@@ -1,5 +1,5 @@
 //! The Xbox 360 asset pack: the dashboard's own pictures (icons, legend buttons, blades, tabs, key edges, stock gamer pictures) and UI
-//! sounds, which the dash draws and plays. Microsoft's files never go in this repository or in Encore's download: the pack is built from a
+//! sounds (sounds/cue: the dash bank's cues and cues.tsv; sounds/dash, sounds/xam, sounds/hud: the loose files), which the dash draws and plays. Microsoft's files never go in this repository or in Encore's download: the pack is built from a
 //! 17559 dump with `xurdump pack` and fetched from the FH2MP mirror, pinned by the SHA-256 of its manifest, and every file is checked
 //! against the manifest. `ENCORE_X360_DIR` uses a pack folder on this PC instead (development).
 
@@ -11,9 +11,9 @@ use serde_json::Value;
 use crate::download::{self, Entry, sha256_bytes, sha256_file};
 
 /// SHA-256 of the pack's manifest.json (dashboard 2.0.17559.0, built by `xurdump pack`).
-pub const MANIFEST_SHA256: &str = "8df7e43420c9760801dce7e415c9d805270ff31e51dd2cb0678453994042fac6";
+pub const MANIFEST_SHA256: &str = "1b7b249aa519fdc3b91052ab096ed0d0fe557f862dd24ac62dbec82dc53326ae";
 /// Its size in bytes.
-pub const MANIFEST_SIZE: u64 = 73814;
+pub const MANIFEST_SIZE: u64 = 77054;
 
 pub fn mirror_url() -> String {
     format!("{}encore-360/{MANIFEST_SHA256}/", crate::azimuth_install::MIRROR_BASE)
