@@ -11,14 +11,14 @@ cd "$(dirname "$0")"
 CXX=${CXX:-g++}
 OBJCOPY=${OBJCOPY:-objcopy}
 mkdir -p build
-root=..
+root=.                  # third_party/ and include/ live inside guide/ (Encore Launcher); FH2MP's copy had them at the repository root
 PLATFORM=$(tr -d '[:space:]' < "$root/third_party/fh2-mod-platform/VERSION")
 imgui=$root/third_party/imgui
 # the icon font as an object file: symbols _binary_MaterialIcons_Regular_ttf_start/_end
 (cd "$root/third_party/material-icons" && "$OBJCOPY" -I binary -O pe-x86-64 -B i386:x86-64 MaterialIcons-Regular.ttf "$OLDPWD/build/icons.o")
 flags=(-O2 -std=c++17 -static -static-libgcc -static-libstdc++ -DWIDL_EXPLICIT_AGGREGATE_RETURNS -DNOMINMAX
        -Wall -Wno-unused-function -Wno-missing-field-initializers
-       -I src -I "$imgui" -I "$root/third_party/fh2-mod-platform" -I "$root/third_party/stb")
+       -I src -I include -I "$imgui" -I "$root/third_party/fh2-mod-platform" -I "$root/third_party/stb")
 common=(src/guide.cpp src/theme.cpp src/theme_page.cpp src/voice_page.cpp src/notify_page.cpp src/community.cpp src/messages.cpp src/achievements.cpp src/assets.cpp src/gfx.cpp src/net.cpp src/probe.cpp src/join.cpp src/sysui.cpp src/d3dcompile.cpp
         "$imgui/imgui.cpp" "$imgui/imgui_draw.cpp" "$imgui/imgui_tables.cpp" "$imgui/imgui_widgets.cpp" "$imgui/backends/imgui_impl_dx12.cpp"
         build/icons.o)
