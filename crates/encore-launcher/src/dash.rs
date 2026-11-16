@@ -14,12 +14,14 @@ use encore_core::x360::Pack;
 
 use crate::art::{Al, Art, Face, H, R, Surface, W, r, rgb};
 use crate::details;
+use crate::games::Games;
 use crate::hub::{Dir, Hub, Item};
 use crate::pad::PadEvent;
 use crate::screen::Screen;
 use crate::screens;
 use crate::sound::Sounds;
 use crate::theme::Theme;
+use encore_core::i18n::FluentValue;
 
 /// xur_cook.py: the legend row (LegendScene.xur: origin x 96, the button picture 6 units left of the item, its caption 30 right, 14 pt,
 /// white with a 50 % black shadow one unit down and right; the next item 22 units after the caption).
@@ -259,7 +261,7 @@ pub fn run(o: Options) -> eframe::Result {
                     stack.push(sc);
                 }
             }
-            Ok(Box::new(Dash {
+            let mut dash = Dash {
                 art: Art::new(pack.clone(), segoe),
                 sounds: Sounds::new(pack, settings.sounds && o.screenshot.is_none()),
                 hub,
@@ -285,7 +287,12 @@ pub fn run(o: Options) -> eframe::Result {
                 loading,
                 started: std::time::Instant::now(),
                 shot: false,
-            }))
+            };
+            if o.screen.as_deref() == Some("mygames") {
+                let g = dash.my_games();
+                dash.stack.push(Screen::MyGames(Box::new(g)));
+            }
+            Ok(Box::new(dash))
         }),
     )
 }
@@ -363,6 +370,10 @@ impl Dash {
                 }
             }
             Some("exit") => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Some("mygames") => {
+                let g = self.my_games();
+                self.open(Screen::MyGames(Box::new(g)));
+            }
             Some(id) if it.page() == 3 => {
                 let c = screens::Ctx {
                     dev: self.dev,
@@ -378,6 +389,36 @@ impl Dash {
             }
             other => tracing::info!(target: "dash", item = ?it, tile = other.unwrap_or("panel"), "dash.no_screen_yet"),
         }
+    }
+
+    /// My Games, its focus on the selected game; a title Encore runs is Ready when its Azimuth folder is there.
+    fn my_games(&self) -> Games {
+        let c = screens::Ctx {
+            dev: self.dev,
+            strings: &self.strings,
+        };
+        let folder = c.settings().azimuth_dir;
+        let installed = !folder.is_empty() && std::path::Path::new(&folder).join("azimuth.exe").is_file();
+        let titles = crate::games::titles();
+        let states = titles
+            .iter()
+            .map(|t| {
+                self.strings.tr(match t.game {
+                    None => "game-not-available",
+                    Some(_) if installed => "game-ready",
+                    Some(_) => "game-not-installed",
+                })
+            })
+            .collect();
+        let total = titles.len() as i64;
+        let positions = (1..=total)
+            .map(|n| {
+                self.strings
+                    .tr_args("games-position", &[("n", FluentValue::from(n)), ("total", FluentValue::from(total))])
+            })
+            .collect();
+        let focus = titles.iter().position(|t| t.game == Some(self.selected)).unwrap_or(0);
+        Games::new(states, focus, self.strings.tr("my-games-title"), positions)
     }
 
     /// A screen opens over the hub or over another screen (XB360_DASH Navigator::BeginTransition, forward).
@@ -766,6 +807,7 @@ impl eframe::App for Dash {
         // what the top screen finished: a row or a Game Details tile
         let mut row = None;
         let mut tile = None;
+        let (mut launch, mut details_of) = (None, None);
         if let Some(sc) = self.stack.last_mut() {
             moving |= sc.tick(dt);
             for name in sc.take_sounds() {
@@ -774,7 +816,21 @@ impl eframe::App for Dash {
             match sc {
                 Screen::Form(f) => row = f.activated.take(),
                 Screen::Details(d) => tile = d.activated.take().map(|a| (d.game, a)),
+                Screen::MyGames(g) => {
+                    launch = g.activated.take().and_then(|i| g.titles[i].game);
+                    details_of = g.details.take().and_then(|i| g.titles[i].game);
+                }
             }
+        }
+        if let Some(g) = launch {
+            self.select(g);
+            if !self.busy() {
+                start_play(g, false, false, self.dev, self.play.clone(), ctx.clone());
+            }
+        }
+        if let Some(g) = details_of {
+            self.select(g);
+            self.open_details(g, ctx);
         }
         if let Some(row) = row {
             let c = screens::Ctx {

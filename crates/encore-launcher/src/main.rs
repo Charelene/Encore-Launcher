@@ -10,7 +10,6 @@ mod cli;
 mod dash;
 mod details;
 mod form;
-#[allow(dead_code)] // wired into the dash with the merge of Game Details
 mod games;
 mod hub;
 mod livetile;

@@ -71,12 +71,17 @@ pub struct Games {
     shift: f32,
     pressing: Option<usize>,
     pub sounds: Vec<String>,
-    /// A title whose press finished (A).
+    /// A title whose press finished (A: launch it).
     pub activated: Option<usize>,
+    /// X on a title: its Game Details.
+    pub details: Option<usize>,
+    title: String,
+    /// The position line for each focus ("1 of 6").
+    positions: Vec<String>,
 }
 
 impl Games {
-    pub fn new(states: Vec<String>, focus: usize) -> Games {
+    pub fn new(states: Vec<String>, focus: usize, title: String, positions: Vec<String>) -> Games {
         let titles = titles();
         let focus = focus.min(titles.len() - 1);
         let players = titles
@@ -99,6 +104,9 @@ impl Games {
             pressing: None,
             sounds: Vec::new(),
             activated: None,
+            details: None,
+            title,
+            positions,
         };
         g.shift = g.target_shift();
         g
@@ -179,15 +187,44 @@ impl Games {
         r(CASE_X + i as f32 * CASE_PITCH - self.shift, CASE_Y, CASE_W, CASE_H)
     }
 
+    /// The board's legend: A Launch, B Back, X Game Details.
+    pub fn legend(&self) -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("Legend_A.png", "button-launch"),
+            ("Legend_B.png", "button-back"),
+            ("Legend_X.png", "button-game-details"),
+        ]
+    }
+
+    pub fn pad(&mut self, e: crate::pad::PadEvent) {
+        use crate::pad::PadEvent as P;
+        match e {
+            P::Left | P::Lb => self.step(false),
+            P::Right | P::Rb => self.step(true),
+            P::A => self.press(),
+            P::X if self.titles[self.focus].game.is_some() => {
+                self.sounds.push("cue/snd_buttonselect".into()); // legend_X
+                self.details = Some(self.focus);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn click(&mut self, i: usize) {
+        if self.focus == i {
+            self.press();
+        }
+    }
+
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
         (0..self.titles.len()).find(|&i| self.case(i).contains(x, y))
     }
 
-    /// `title`: "my games"; `count`: the position line.
-    pub fn draw(&self, s: &Surface, th: &Theme, title: &str, count: &str, alpha: f32) {
+    pub fn draw(&self, s: &Surface, th: &Theme, alpha: f32) {
         if alpha <= 0.0 {
             return;
         }
+        let (title, count) = (self.title.as_str(), self.positions.get(self.focus).map(String::as_str).unwrap_or(""));
         s.text(title, TITLE, TITLE_PT, Face::Light, th.text, [0; 4], Al::End, Al::Center, alpha);
         s.text(count, COUNT, COUNT_PT, Face::Regular, th.text, [0; 4], Al::End, Al::Center, alpha);
         let mut order: Vec<usize> = (0..self.titles.len()).collect();
@@ -244,7 +281,7 @@ mod tests {
 
     #[test]
     fn the_row_slides_to_keep_the_last_case_on_screen() {
-        let mut g = Games::new(vec![String::new(); 6], 0);
+        let mut g = Games::new(vec![String::new(); 6], 0, String::new(), vec![String::new(); 6]);
         assert_eq!(g.target_shift(), 0.0);
         for _ in 0..5 {
             g.step(true);
@@ -257,7 +294,7 @@ mod tests {
 
     #[test]
     fn a_title_that_cannot_run_is_never_activated() {
-        let mut g = Games::new(vec![String::new(); 6], 3);
+        let mut g = Games::new(vec![String::new(); 6], 3, String::new(), vec![String::new(); 6]);
         g.press();
         for _ in 0..40 {
             g.tick(1.0 / 60.0);

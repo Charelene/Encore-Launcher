@@ -1,15 +1,17 @@
-//! A screen open over the hub: a settings list (form.rs) or Game Details (details.rs). The dash keeps a stack of
+//! A screen open over the hub: a settings list (form.rs) Game Details (details.rs) or My Games (games.rs). The dash keeps a stack of
 //! them and talks to the top one through this.
 
 use crate::art::Surface;
 use crate::details::Details;
 use crate::form::Form;
+use crate::games::Games;
 use crate::pad::PadEvent;
 use crate::theme::Theme;
 
 pub enum Screen {
     Form(Box<Form>),
     Details(Box<Details>),
+    MyGames(Box<Games>),
 }
 
 impl Screen {
@@ -17,6 +19,7 @@ impl Screen {
         match self {
             Screen::Form(f) => f.tag.clone(),
             Screen::Details(d) => d.tag(),
+            Screen::MyGames(_) => "mygames".into(),
         }
     }
 
@@ -38,6 +41,7 @@ impl Screen {
         match self {
             Screen::Form(f) => f.tick(dt),
             Screen::Details(d) => d.tick(dt),
+            Screen::MyGames(g) => g.tick(dt),
         }
     }
 
@@ -45,6 +49,7 @@ impl Screen {
         match self {
             Screen::Form(f) => f.draw(s, th, alpha),
             Screen::Details(d) => d.draw(s, th, alpha),
+            Screen::MyGames(g) => g.draw(s, th, alpha),
         }
     }
 
@@ -53,6 +58,7 @@ impl Screen {
         match self {
             Screen::Form(f) => f.legend.clone(),
             Screen::Details(d) => d.legend(),
+            Screen::MyGames(g) => g.legend(),
         }
     }
 
@@ -61,6 +67,7 @@ impl Screen {
         std::mem::take(match self {
             Screen::Form(f) => &mut f.sounds,
             Screen::Details(d) => &mut d.sounds,
+            Screen::MyGames(g) => &mut g.sounds,
         })
     }
 
@@ -69,6 +76,7 @@ impl Screen {
         match self {
             Screen::Form(f) => f.hit(x, y),
             Screen::Details(d) => d.hit(x, y),
+            Screen::MyGames(g) => g.hit(x, y),
         }
     }
 
@@ -77,6 +85,7 @@ impl Screen {
         match self {
             Screen::Form(f) => f.set_focus(i),
             Screen::Details(d) => d.hover(i),
+            Screen::MyGames(g) => g.set_focus(i),
         }
     }
 
@@ -89,6 +98,7 @@ impl Screen {
                 }
             }
             Screen::Details(d) => d.click(i),
+            Screen::MyGames(g) => g.click(i),
         }
     }
 
@@ -102,6 +112,7 @@ impl Screen {
                 _ => {}
             },
             Screen::Details(d) => d.pad(e),
+            Screen::MyGames(g) => g.pad(e),
         }
     }
 }
