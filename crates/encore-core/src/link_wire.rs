@@ -1,5 +1,6 @@
-//! Chat link v1 wire format between the shim (in the game) and this core: loopback TCP frames, laid out in
-//! `shim/tests/vectors/chat_link.txt`. The C side is `shim/src/chat_link_wire.h`; both are tested against those vectors.
+//! Chat link v1 wire format between the shim (in the game) and the launcher's chat service: loopback TCP frames, laid out in
+//! `testdata/chat_link.txt` (FH2MP's `shim/tests/vectors/chat_link.txt`). The C side is `guide/include/chat_link_wire.h`; both are tested
+//! against those vectors. v2 (the Guide's Messages pages) builds on it.
 
 /// The protocol version both sides speak.
 pub const VERSION: u16 = 1;

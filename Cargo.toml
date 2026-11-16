@@ -7,7 +7,6 @@ members = [
     "crates/encore-launcher",
     "crates/fh2mp-tl",
     "crates/fh2mp-mtproto",
-    "crates/fh2mp-chat",
 ]
 
 [workspace.package]

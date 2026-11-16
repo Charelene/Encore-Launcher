@@ -5,6 +5,8 @@
 
 mod cli;
 mod dash;
+#[allow(dead_code)] // the dash's pad focus comes with the screens (P2)
+mod pad;
 
 use std::process::ExitCode;
 

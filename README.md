@@ -12,7 +12,7 @@ Forza Horizon 2 is the only game it starts today; Forza Horizon, Forza Horizon 3
 - `crates/encore-fh2/`: Forza Horizon 2: the pinned mods, the FH2MP shim, the car database, the session hand-over, the Play checklist.
 - `crates/encore-launcher/`: the program (`encore-launcher`): the dash, and `--cli` for tests, rigs and support.
 - `crates/fh2mp-tl/`, `crates/fh2mp-mtproto/`: the chat schema's Rust types and the MTProto 2.0 client, carried from FH2MP's `client/`
-  with their history. `crates/fh2mp-chat/` is the earlier chat window; its parts move into the launcher and it goes.
+  with their history. The chat itself (session, friends, presence, club chat) is `encore-core::chat`; the dash draws it.
 - `proto/fh2mp.tl`, `testdata/`: copies of FH2MP's chat schema and cross-language vectors at the commit in `proto/FH2MP_COMMIT`. FH2MP's
   copies are the masters (the server owns the schema); `release/ci.sh interop` checks that the copies match.
 - `guide/`: the in-game Guide (C++, Dear ImGui), carried from FH2MP's `guide/` with its history; `guide/build.sh` builds it. Branch
@@ -42,7 +42,9 @@ encore-launcher                      the dash
 encore-launcher --dev                the dev launcher: its own settings, the test server
 encore-launcher --cli status         the server's status and launcher config
 encore-launcher --cli key            where this PC's account key is, and its public half
-encore-launcher --cli chat           signs in to the chat server and lists the friends
+encore-launcher --cli chat           signs in to the chat server and lists the friends and the club
+encore-launcher --cli setup          the Forza Horizon 2 setup, as a support request starts with it
+encore-launcher --cli session        every Play step up to starting the game (`--folder`, `--key-file` for a rig)
 encore-launcher --screenshot a.png   draws the dash once and saves it
 ```
 

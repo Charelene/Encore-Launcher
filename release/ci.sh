@@ -66,7 +66,7 @@ lane_interop() {
     # the test server from the pinned commit, not from whatever the FH2MP checkout holds now
     if git -C "$fh2mp" archive "$commit" native | tar -x -C "$work" && (cd "$work/native" && go build -o "$work/fh2mp-mt-testserver$(go env GOEXE)" ./cmd/fh2mp-mt-testserver); then
         run "chat interop" env FH2MP_MT_TESTSERVER="$work/fh2mp-mt-testserver$(go env GOEXE)" ENCORE_REQUIRE_INTEROP=1 \
-            cargo test --locked -p fh2mp-mtproto -p fh2mp-chat
+            cargo test --locked -p fh2mp-mtproto -p encore-core
     else
         echo "the Go chat test server did not build from FH2MP ${commit:0:7}" >&2
         failed+=("chat interop")

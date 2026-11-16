@@ -16,8 +16,6 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use encore_core::api::Api;
 use encore_core::{keystore, paths, realm};
-use fh2mp_mtproto::tl::{enums, functions};
-use fh2mp_mtproto::{Account, Config, Event, start};
 
 pub fn run(dev: bool, args: &[String]) -> ExitCode {
     let cmd = args.iter().find(|a| !a.starts_with("--")).map(String::as_str).unwrap_or("");
@@ -74,44 +72,43 @@ fn key(dev: bool) -> Result<(), String> {
 }
 
 fn chat(dev: bool) -> Result<(), String> {
+    use encore_core::chat::{Blocked, Service, Shown, Status, user};
     let realm = realm::pick(dev)?;
-    let (key, _) = keystore::load(dev)?.ok_or("no account key on this PC")?;
-    let config = paths::config_dir(dev);
-    std::fs::create_dir_all(&config).map_err(|e| format!("{}: {e}", config.display()))?;
-    let account = Account {
-        key,
-        device_id: realm::device_id(&config),
-    };
-    let mut cfg = Config::new(realm.addr.clone(), realm.key.clone());
-    cfg.app_version = format!("encore-launcher {}", encore_core::version());
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
-    rt.block_on(async move {
-        let (client, mut ev) = start(cfg, account, None);
-        let wait = tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                match ev.recv().await {
-                    Some(Event::Connected { user, .. }) => return Ok(user),
-                    Some(Event::Refused { error }) => return Err(format!("the chat server refused the sign-in: {error}")),
-                    Some(Event::SignedOut { reason }) => return Err(format!("signed out: {reason}")),
-                    Some(Event::Disconnected { why, .. }) => eprintln!("not connected yet: {why}"),
-                    Some(_) => {}
-                    None => return Err("the chat session ended".into()),
-                }
+    let mut s = Service::start(dev, std::sync::Arc::new(|| {})).map_err(|b| match b {
+        Blocked::NoAccount => "no account key on this PC".to_string(),
+        Blocked::NoServer(e) => e,
+    })?;
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    let mut have_friends = false;
+    while std::time::Instant::now() < end && !have_friends {
+        for x in s.pump_wait(Duration::from_millis(200)) {
+            if let Shown::Error(e) = x {
+                eprintln!("{e}");
             }
-        });
-        let user = match wait.await {
-            Ok(r) => r?,
-            Err(_) => return Err(format!("no sign-in at {} in 20 s", realm.addr)),
-        };
-        println!("signed in to the {} chat as {} ({:#x})", realm.name, user.gamertag, user.id);
-        let enums::friends::List::List(l) = client.invoke(&functions::friends::Get {}).await.map_err(|e| e.to_string())?;
-        println!("{} friends", l.friends.len());
-        client.stop();
-        Ok(())
-    })
+        }
+        match &s.state.status {
+            Status::Refused { why } => return Err(format!("the chat server refused the sign-in: {why}")),
+            Status::SignedOut { reason } => return Err(format!("signed out: {reason}")),
+            _ => have_friends = s.state.me.is_some(),
+        }
+    }
+    let Status::Online { xuid, gamertag } = s.state.status.clone() else {
+        return Err(format!("no sign-in at {} in 20 s ({:?})", realm.addr, s.state.status));
+    };
+    println!("signed in to the {} chat as {gamertag} ({xuid:#x})", realm.name);
+    println!(
+        "{} friends, {} online, {} requests",
+        s.state.friends.len(),
+        s.state.friends_online(),
+        s.state.incoming.len()
+    );
+    for f in &s.state.friends {
+        println!("  {} {:?}", user(f).gamertag, f.presence);
+    }
+    if let Some(c) = &s.state.club {
+        println!("club [{}] {}: {} members", c.tag, c.name, c.members);
+    }
+    Ok(())
 }
 
 fn manifest(dev: bool) -> Result<(), String> {
