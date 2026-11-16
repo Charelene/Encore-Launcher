@@ -13,3 +13,6 @@
 /reference/fh2mp-launcher/docs/
 
 __pycache__/
+
+# The Guide's build output
+/guide/build/

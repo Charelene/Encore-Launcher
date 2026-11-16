@@ -41,7 +41,7 @@
 #include "sysui.h"
 #include "ui.h"
 #include "voice.h"
-#include "../../shim/src/fh2mp_online.h"
+#include "fh2mp_online.h"
 
 // probe.cpp
 void party_probe_start(const FH2ModApi* api, FH2Mod* mod, unsigned char* game, void (*log)(const char*));
