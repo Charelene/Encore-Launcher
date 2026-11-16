@@ -34,42 +34,30 @@ pub struct Title {
     pub game: Option<Game>,
     /// Its cover art's name (art:cover-<id>).
     pub art: &'static str,
+    /// Where a panel cuts its splash (art:splash-<id>, 16:9, wider than a hub panel): 0 keeps the left edge, 0.5 the middle, 1 the right
+    /// edge. The side its logo is on, so the logo stays whole: on the 1920-wide splashes Forza Motorsport 6's logo starts 3.6 % in from
+    /// the left and 5's ends 3.4 % in from the right, while a centred cut for a 639 x 397 panel takes 4.7 % off each side.
+    pub splash_x: f32,
 }
 
 /// The six titles, in the board's order.
 pub fn titles() -> Vec<Title> {
+    let t = |name, game, art, splash_x| Title { name, game, art, splash_x };
     vec![
-        Title {
-            name: encore_fh2::NAME,
-            game: Some(Game::Fh2),
-            art: "fh2",
-        },
-        Title {
-            name: encore_fh3::NAME,
-            game: Some(Game::Fh3),
-            art: "fh3",
-        },
-        Title {
-            name: "Forza Horizon",
-            game: None,
-            art: "fh",
-        },
-        Title {
-            name: "Forza Motorsport 4",
-            game: None,
-            art: "fm4",
-        },
-        Title {
-            name: "Forza Motorsport 5",
-            game: None,
-            art: "fm5",
-        },
-        Title {
-            name: "Forza Motorsport 6",
-            game: None,
-            art: "fm6",
-        },
+        t(encore_fh2::NAME, Some(Game::Fh2), "fh2", 0.5),
+        t(encore_fh3::NAME, Some(Game::Fh3), "fh3", 0.5),
+        t("Forza Horizon", None, "fh", 0.5),
+        t("Forza Motorsport 4", None, "fm4", 0.5),
+        t("Forza Motorsport 5", None, "fm5", 1.0),
+        t("Forza Motorsport 6", None, "fm6", 0.0),
     ]
+}
+
+/// Where a panel cuts the picture `art` (see `Title::splash_x`): a title's splash (`art:splash-<id>`) at its logo's side, anything else
+/// in the middle.
+pub fn splash_x(art: &str) -> f32 {
+    let id = art.strip_prefix("art:splash-");
+    titles().iter().find(|t| id == Some(t.art)).map_or(0.5, |t| t.splash_x)
 }
 
 pub struct Games {

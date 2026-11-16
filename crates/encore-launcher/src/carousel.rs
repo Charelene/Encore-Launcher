@@ -14,6 +14,10 @@ const SLIDE_MOVE: f32 = 60.0;
 const SLIDE_LEN: f32 = 62.0;
 /// At most this many markers (Marker1..Marker10).
 pub const MARKERS: usize = 10;
+/// ctl_CarouselMarker (skin.xur): a marker becomes the current one by NormalDisable (frames 25 -> 40) and stops being it by Normal
+/// (frames 1 -> 25), both keyed linearly.
+const MARKER_IN: f32 = 15.0;
+const MARKER_OUT: f32 = 24.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Slide {
@@ -50,6 +54,13 @@ impl Carousel {
         self.cur = keep.unwrap_or(0);
     }
 
+    /// Shows picture `i` (wrapped round) at once, its hold starting.
+    pub fn show(&mut self, i: usize) {
+        self.cur = i % self.items.len().max(1);
+        self.slide = None;
+        self.hold = 0.0;
+    }
+
     fn after(&self, forward: bool) -> usize {
         let n = self.items.len().max(1);
         if forward { (self.cur + 1) % n } else { (self.cur + n - 1) % n }
@@ -77,6 +88,17 @@ impl Carousel {
                 let p = 1.0 - (1.0 - u).powi(4);
                 (self.cur, if s.forward { -p } else { p })
             }
+        }
+    }
+
+    /// How far marker `i` has the current picture's look: 1 for the shown picture's, 0 for the others. A slide hands it over from its
+    /// first frame: the incoming picture's marker takes it over MARKER_IN frames while the leaving one's gives it up over MARKER_OUT.
+    pub fn marker(&self, i: usize) -> f32 {
+        match self.slide {
+            None => f32::from(u8::from(i == self.cur)),
+            Some(s) if i == self.after(s.forward) => (s.frame / MARKER_IN).min(1.0),
+            Some(s) if i == self.cur => 1.0 - (s.frame / MARKER_OUT).min(1.0),
+            Some(_) => 0.0,
         }
     }
 
@@ -177,6 +199,23 @@ mod tests {
             c.tick(SLIDE_LEN / FPS);
         }
         assert_eq!(c.shown(), 0);
+    }
+
+    #[test]
+    fn the_shown_pictures_marker_is_the_current_one_and_a_slide_hands_it_over_at_the_skins_pace() {
+        let mut c = three();
+        assert_eq!([c.marker(0), c.marker(1), c.marker(2)], [1.0, 0.0, 0.0]);
+        c.tick(HOLD);
+        // 7.5 frames in: NormalDisable (15 frames) is half done on the incoming marker, Normal (24 frames) 7.5/24 done on the leaving one
+        c.tick(7.5 / FPS);
+        let (incoming, leaving) = (c.marker(1), c.marker(0));
+        assert!((incoming - 0.5).abs() < 1e-3, "incoming {incoming}");
+        assert!((leaving - (1.0 - 7.5 / 24.0)).abs() < 1e-3, "leaving {leaving}");
+        assert_eq!(c.marker(2), 0.0);
+        // past 24 frames the hand-over is complete although the slide still plays
+        c.tick(17.0 / FPS);
+        assert!(c.direction().is_some());
+        assert_eq!([c.marker(0), c.marker(1), c.marker(2)], [0.0, 1.0, 0.0]);
     }
 
     #[test]

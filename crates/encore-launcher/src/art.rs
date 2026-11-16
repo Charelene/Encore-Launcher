@@ -98,6 +98,15 @@ pub enum Al {
     End,
 }
 
+/// The part of a `pic`-sized picture (w, h) that covers a `box_`-sized area with its shape kept: [left, top, right, bottom] in 0..1 of the
+/// picture, cut in the middle top to bottom and at `x` across (0 keeps its left edge, 1 its right).
+pub fn cover_uv(pic: [f32; 2], box_: [f32; 2], x: f32) -> [f32; 4] {
+    let k = (box_[0] / pic[0]).max(box_[1] / pic[1]);
+    let (u, v) = (box_[0] / (pic[0] * k), box_[1] / (pic[1] * k));
+    let left = (1.0 - u) * x.clamp(0.0, 1.0);
+    [left, (1.0 - v) / 2.0, left + u, (1.0 + v) / 2.0]
+}
+
 /// The pack's pictures as textures, loaded on first use.
 pub struct Art {
     pack: Option<Pack>,
@@ -394,11 +403,14 @@ impl<'a> Surface<'a> {
     /// A picture filling `a` with its shape kept and its middle shown (CSS `object-fit: cover`, as the boards place art). -> whether it
     /// was there to draw.
     pub fn photo(&self, name: &str, a: R, alpha: f32) -> bool {
+        self.photo_at(name, a, 0.5, alpha)
+    }
+
+    /// `photo` with the cut placed across: a picture wider than `a` keeps its left edge at `x` 0, its middle at 0.5, its right edge at 1.
+    pub fn photo_at(&self, name: &str, a: R, x: f32, alpha: f32) -> bool {
         let Some(t) = self.art.tex(&self.ctx, name) else { return false };
-        let [tw, th] = t.size().map(|v| v as f32);
-        let k = (a.w / tw).max(a.h / th);
-        let (u, v) = (a.w / (tw * k), a.h / (th * k));
-        let uv = Rect::from_min_max(Pos2::new((1.0 - u) / 2.0, (1.0 - v) / 2.0), Pos2::new((1.0 + u) / 2.0, (1.0 + v) / 2.0));
+        let [u0, v0, u1, v1] = cover_uv(t.size().map(|v| v as f32), [a.w, a.h], x);
+        let uv = Rect::from_min_max(Pos2::new(u0, v0), Pos2::new(u1, v1));
         self.p.image(t.id(), self.rect(a), uv, colour([255, 255, 255, 255], alpha));
         true
     }
@@ -543,5 +555,30 @@ mod tests {
         assert!((erf(1.0) - 0.842_700_8).abs() < 1e-5);
         assert!((erf(-2.0) + 0.995_322_3).abs() < 1e-5);
         assert!((erf(5.0) - 1.0).abs() < 1e-6);
+    }
+
+    /// The hub panel (639 x 397) cutting the 1920 x 1080 splashes: the Motorsport logos measured on the files, Forza Motorsport 6's from
+    /// x 70 and 5's to x 1855, stay inside what is shown.
+    #[test]
+    fn a_panel_keeps_the_motorsport_logos_whole() {
+        let (pic, panel) = ([1920.0, 1080.0], [639.0, 397.0]);
+        let shown = |art: &str| {
+            let [u0, _, u1, _] = cover_uv(pic, panel, crate::games::splash_x(art));
+            (u0 * 1920.0, u1 * 1920.0)
+        };
+        let (fm6_left, _) = shown("art:splash-fm6");
+        assert!(
+            fm6_left <= 70.0,
+            "Forza Motorsport 6's logo starts at x 70; the panel shows from x {fm6_left}"
+        );
+        let (_, fm5_right) = shown("art:splash-fm5");
+        assert!(
+            fm5_right >= 1855.0,
+            "Forza Motorsport 5's logo ends at x 1855; the panel shows to x {fm5_right}"
+        );
+        // the shape is kept: the full height and (639/397) / (1920/1080) = 90.5 % of the width
+        let [u0, v0, u1, v1] = cover_uv(pic, panel, 0.5);
+        assert_eq!((v0, v1), (0.0, 1.0));
+        assert!(((u1 - u0) - (639.0 / 397.0) / (1920.0 / 1080.0)).abs() < 1e-4, "width shown {}", u1 - u0);
     }
 }

@@ -51,7 +51,8 @@ const GAMERTAG: R = r(900.0, 30.0, 247.2, 40.0);
 const GAMERTAG_PT: f32 = 18.0;
 const GAMERPIC: R = r(1158.1, 37.5, 32.6, 32.6);
 const PANEL: R = r(411.0, 180.0, 639.0, 397.2);
-const PANEL_CAPTION: (f32, f32, f32) = (9.0, 50.55, 23.5);
+/// The caption band's height (skin.xur HubSlotContainer `_descPromo` `fade`).
+const BAND_H: f32 = 33.0;
 /// The panel pops by the edge movement a tile's 1.08 gives a tile (hub_build.py: 1.025 against the tiles' 1.077).
 const PANEL_POP: f32 = 0.025 / 0.08;
 /// Origins of home, social, games and settings along the surface: XB360_DASH's measured gaps for home->social->games; games->settings
@@ -901,37 +902,41 @@ impl Hub {
                 ctx: s.ctx.clone(),
             };
             let (leaving, moved) = c.at();
-            clip.photo(&c.items[leaving], box_.moved(moved * box_.w, 0.0), alpha);
-            if let Some(forward) = c.direction() {
-                let side = if forward { 1.0 } else { -1.0 };
-                clip.photo(&c.items[c.incoming()], box_.moved((moved + side) * box_.w, 0.0), alpha);
-            }
-        }
-        // the canvas darkens the panel's lower part under its caption: black from 0 at 62 % to 62 % at the bottom
-        s.gradient(box_, &[(0.0, [0, 0, 0, 0]), (0.62, [0, 0, 0, 0]), (1.0, [0, 0, 0, 158])], -90.0, alpha);
-        s.gradient(box_, th.panel_focus, -45.0, alpha * livetile::lit(v, true));
-        if let Some(c) = car.filter(|c| c.items.len() > 1) {
-            markers(s, box_, c.items.len().min(MARKERS), alpha);
-        }
-        let (inset, rise, pitch) = PANEL_CAPTION;
-        for (i, line) in lines.iter().enumerate() {
-            s.text(
-                line,
-                r(
-                    box_.x + inset * k,
-                    box_.y + box_.h - (rise - i as f32 * pitch) * k,
-                    box_.w - 2.0 * inset * k,
-                    24.0 * k,
-                ),
-                LABEL_PT * k,
-                Face::Regular,
-                th.ink,
-                [0; 4],
-                Al::Start,
-                Al::Center,
+            clip.photo_at(
+                &c.items[leaving],
+                box_.moved(moved * box_.w, 0.0),
+                crate::games::splash_x(&c.items[leaving]),
                 alpha,
             );
+            if let Some(forward) = c.direction() {
+                let side = if forward { 1.0 } else { -1.0 };
+                clip.photo_at(
+                    &c.items[c.incoming()],
+                    box_.moved((moved + side) * box_.w, 0.0),
+                    crate::games::splash_x(&c.items[c.incoming()]),
+                    alpha,
+                );
+            }
         }
+        // the caption's stripe: 33 units high along the slot's bottom (skin.xur HubSlotContainer `_descPromo` `fade`), flat black at 57 %
+        // as a 360 recording shows it (the user's capture: grey 221 behind it reads 96 inside it, top to bottom)
+        s.fill(r(box_.x, box_.y + box_.h - BAND_H * k, box_.w, BAND_H * k), [0, 0, 0, 145], alpha);
+        s.gradient(box_, th.panel_focus, -45.0, alpha * livetile::lit(v, true));
+        if let Some(c) = car.filter(|c| c.items.len() > 1) {
+            markers(s, box_, c, alpha);
+        }
+        // its caption (`slotDescription`: 10 in, 27 high, 4 above the bottom, 235 with a 127 shadow)
+        s.text(
+            &lines[0],
+            r(box_.x + 10.0 * k, box_.y + box_.h - 31.0 * k, box_.w - 20.0 * k, 27.0 * k),
+            LABEL_PT * k,
+            Face::Regular,
+            th.ink,
+            [15, 15, 15, 127],
+            Al::Start,
+            Al::Center,
+            alpha,
+        );
     }
 
     /// The social page's profile: the player's gamertag and the avatar's stand-in on its shadow.
@@ -965,19 +970,24 @@ impl Hub {
     }
 }
 
-/// The carousel's markers (CarouselSlotScene `Markers` at (-4, 305) of its 300-high slot: 5 under the slot, from 4 left of it; 16-unit
-/// ctl_CarouselMarker discs 12 apart, white fading out from 40 % of their radius), each as the skin's Normal frame leaves it: 235 white at
-/// 80 of 255. The files mark no marker as the current one, so none is.
-fn markers(s: &Surface, slot: R, n: usize, alpha: f32) {
-    for i in 0..n {
-        let a = 80;
-        let d = r(slot.x - 4.0 + i as f32 * 12.0, slot.y + slot.h + 5.0, 16.0, 16.0);
+/// The carousel's markers (CarouselSlotScene `Markers` at (-4, 305) of its 300-high slot: 5 under the slot, from 4 left of it, 16-unit
+/// ctl_CarouselMarker discs 12 apart). Each is skin.xur's figure: 235 white, solid to 40 % of its radius (stop 0), then stops 1 and 2
+/// (60 %, 84 %) at the alpha its timeline gives, clear at the rim. The others rest on Normal (scale 1, stops 1-2 at 80: a small dot in a
+/// faint ring); the shown picture's on NormalDisable (scale 1.7, stops 1-2 clear: a larger solid dot), as a 360 recording shows the
+/// current one (youtube HWaLixLK_5Q at 0:46.5: the first of four dots twice as wide). Scaled about its centre, as that recording has it.
+fn markers(s: &Surface, slot: R, c: &Carousel, alpha: f32) {
+    for i in 0..c.items.len().min(MARKERS) {
+        let w = c.marker(i);
+        let (k, ring) = (1.0 + 0.7 * w, (80.0_f32 * (1.0 - w)).round() as u8);
+        let (cx, cy) = (slot.x - 4.0 + i as f32 * 12.0 + 8.0, slot.y + slot.h + 5.0 + 8.0);
+        let half = 8.0 * k;
         s.radial(
-            d,
+            r(cx - half, cy - half, 2.0 * half, 2.0 * half),
             &[
-                (0.0, [235, 235, 235, a]),
-                (0.4, [235, 235, 235, a]),
-                (0.6, [235, 235, 235, 0]),
+                (0.0, [235, 235, 235, 255]),
+                (0.4, [235, 235, 235, 255]),
+                (0.6, [235, 235, 235, ring]),
+                (0.84, [235, 235, 235, ring]),
                 (1.0, [235, 235, 235, 0]),
             ],
             alpha,

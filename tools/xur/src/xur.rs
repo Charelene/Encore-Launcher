@@ -407,7 +407,7 @@ fn timeline(r: &mut R, pools: &mut Pools, schema: &Schema, parent: &Element) -> 
     h.reverse();
     let n = r.packed()?;
     let mut defs: Vec<PropDef> = Vec::new();
-    let mut indices = Vec::new();
+    let mut indices: Vec<Option<u32>> = Vec::new();
     for _ in 0..n {
         let b = r.u8()?;
         let (depth, indexed) = (b & 0x7F, b & 0x80 != 0);
@@ -427,9 +427,7 @@ fn timeline(r: &mut R, pools: &mut Pools, schema: &Schema, parent: &Element) -> 
             }
         }
         defs.push(class.props[pi].clone());
-        if indexed {
-            indices.push(r.packed()?);
-        }
+        indices.push(if indexed { Some(r.packed()?) } else { None });
     }
     let kn = r.packed()? as usize;
     let base = r.packed()? as usize;
@@ -448,7 +446,7 @@ fn timeline(r: &mut R, pools: &mut Pools, schema: &Schema, parent: &Element) -> 
                 Kind::Bool => V::Bool(raw != 0),
                 _ => V::Int(raw as u32),
             };
-            vals.push((pd.name.clone(), v));
+            vals.push((indices[i].map_or_else(|| pd.name.clone(), |n| format!("{}[{n}]", pd.name)), v));
         }
         keys.push((frame, interp, vals));
     }

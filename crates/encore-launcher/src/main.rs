@@ -1,7 +1,7 @@
 //! Encore Launcher. Without arguments it opens the dash (dash.rs). `--cli <command>` works without a window (cli.rs). `--dev` is the dev
 //! launcher: its own settings, the test server and the dev account key. `--screenshot <file.png>` draws the dash once, saves it and quits; `--theme <key>` (theme.rs),
 //! `--page <n>` and `--screen <tile>` choose what it shows, `--size <w>x<h>` the window's size, `--maximized` and
-//! `--hover min|max|close` how its buttons look.
+//! `--hover min|max|close` how its buttons look, `--carousel <n>` which picture the carousels show.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -48,6 +48,7 @@ fn main() -> ExitCode {
         }),
         hover: value("--hover").as_deref().and_then(window::Button::named),
         maximized: args.iter().any(|a| a == "--maximized"),
+        carousel: value("--carousel").and_then(|n| n.parse().ok()),
     };
     match dash::run(options) {
         Ok(()) => ExitCode::SUCCESS,

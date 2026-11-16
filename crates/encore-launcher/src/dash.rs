@@ -225,6 +225,8 @@ pub struct Options {
     /// `--hover min|max|close` (screenshots): that window button drawn lit; `--maximized`: the window opens maximized.
     pub hover: Option<window::Button>,
     pub maximized: bool,
+    /// `--carousel <n>` (screenshots): every carousel on its n-th picture.
+    pub carousel: Option<usize>,
 }
 
 /// The pack: `ENCORE_X360_DIR`, else the cache if it is complete; else None and `locate` fetches it on a thread.
@@ -382,6 +384,9 @@ pub fn run(o: Options) -> eframe::Result {
                 hover: o.hover,
             };
             dash.fill_carousels();
+            if let Some(n) = o.carousel {
+                dash.hub.carousels.values_mut().for_each(|c| c.show(n));
+            }
             if o.screen.as_deref() == Some("mygames") {
                 let g = dash.my_games(None);
                 dash.hub.skip_intro();
