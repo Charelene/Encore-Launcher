@@ -1,0 +1,14 @@
+[package]
+name = "encore-icon"
+version = "0.1.0"
+description = "Renders Encore's logo (assets/fh2mp-color-E.svg) into the exe's multi-size icon (assets/encore.ico)"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "encore-icon"
+path = "src/main.rs"
+
+[dependencies]
+resvg = { version = "0.50", default-features = false }

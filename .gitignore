@@ -13,3 +13,6 @@ __pycache__/
 
 # The Guide's build output
 /guide/build/
+
+# The installer (packaging/windows/build.ps1)
+/dist/

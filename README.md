@@ -24,6 +24,9 @@ Forza Motorsport 4, 5 and 6 are listed as not available.
 - `guide/`: the in-game Guide (C++, Dear ImGui), carried from FH2MP's `guide/` with its history; `guide/build.sh` builds it. Branch
   `guide-xbox-one` holds FH2MP develop's Xbox One layout line of the Guide.
 - `release/ci.sh`: the checks, by lane (`rust`, `guide`, `interop`).
+- `packaging/windows/`: the Windows installer (Inno Setup 6, `encore.iss`) and its build script (`build.ps1`).
+- `assets/`: the logo (`fh2mp-color-E.svg`, `.png`) and the exe's icon `encore.ico`, made from the SVG by `tools/icon`
+  (`cargo run -p encore-icon -- assets/fh2mp-color-E.svg assets/encore.ico`).
 - `assets-xb1/`, `scratch/` (not in git): files unpacked from console software (never committed) and working files.
 
 ## Building
@@ -38,6 +41,12 @@ bash release/ci.sh rust guide interop
 ```
 
 `interop` needs Go and an FH2MP checkout (`FH2MP_SRC`, default `../FH2MP`).
+
+The Windows installer `dist/EncoreSetup-<version>.exe` needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`):
+
+```
+powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
+```
 
 ## Running
 

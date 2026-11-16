@@ -8,6 +8,7 @@ members = [
     "crates/encore-launcher",
     "crates/fh2mp-tl",
     "crates/fh2mp-mtproto",
+    "tools/icon",
     "tools/xur",
 ]
 
