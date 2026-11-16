@@ -8,6 +8,10 @@
 //!   mods     Forza Horizon 2's mod registry: each mod, and whether it installs with one click, is kept at the launcher's pin, or opens its page
 //!   setup    the Forza Horizon 2 setup as a support request starts with it (`--folder <Azimuth folder>` for another folder)
 //!   session  every Play step for Forza Horizon 2 up to starting the game: mods, sign-in, car database, the session for the shim (`--key-file <rig>/dev-identity.json` signs in as a test rig)
+//!   fh3-manifest  the newest signed FH3MP release manifest (Charelene/FH3MP), verified with the FH3MP release key
+//!   fh3-setup     the Forza Horizon 3 setup (`--folder <FH3 Azimuth folder>`; `ENCORE_FH3_API` names another FH3MP server)
+//!   fh3-session   every Play step for Forza Horizon 3 up to starting the game: server status, pack, game folder, sign-in, profile, ini, session
+//!   fh3-play      the same, then starts the game and stays (the UDP relay runs in this process) until it ends
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -29,7 +33,13 @@ pub fn run(dev: bool, args: &[String]) -> ExitCode {
         "home" => home(dev),
         "setup" => setup(dev, args),
         "session" => session(dev, args),
-        _ => Err("commands: status, key, chat, manifest, pins, mods, home, setup, session".to_string()),
+        "fh3-manifest" => fh3_manifest(dev),
+        "fh3-setup" => fh3_setup(dev, args),
+        "fh3-session" => fh3_session(dev, args, false),
+        "fh3-play" => fh3_session(dev, args, true),
+        _ => {
+            Err("commands: status, key, chat, manifest, pins, mods, home, setup, session, fh3-manifest, fh3-setup, fh3-session, fh3-play".to_string())
+        }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -278,4 +288,104 @@ fn rig_key(path: &str) -> Result<encore_core::identity::Identity, String> {
         *b = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).map_err(|_| format!("{path}: the seed is not hex"))?;
     }
     Ok(encore_core::identity::Identity::from_seed(&seed))
+}
+
+/// Forza Horizon 3's state as Play sees it: Encore's settings, the account key, `--folder` (FH3's own Azimuth folder).
+fn fh3(dev: bool, args: &[String]) -> Result<encore_fh3::play::Fh3, String> {
+    let config = paths::config_dir(dev);
+    let mut settings = encore_core::settings::Settings::load(&config, Some(&keystore::config_dir(dev)), dev);
+    if let Ok(base) = std::env::var("ENCORE_API") {
+        settings.api_base = base;
+    }
+    let mut f = encore_fh3::play::Fh3::new(settings, dev, config, paths::cache_dir(dev));
+    if let Some(i) = args.iter().position(|a| a == "--folder") {
+        f.fh3.azimuth_dir = args.get(i + 1).ok_or("--folder needs a folder")?.clone();
+        f.save();
+    }
+    f.identity = match args.iter().position(|a| a == "--key-file") {
+        Some(i) => Some(rig_key(args.get(i + 1).ok_or("--key-file needs a file")?)?),
+        None => keystore::load(dev)?.map(|(k, _)| encore_core::identity::Identity::from_seed(&k.to_bytes())),
+    };
+    Ok(f)
+}
+
+fn fh3_manifest(dev: bool) -> Result<(), String> {
+    let r = encore_fh3::releases();
+    let tag = if dev { Some(r.highest_tag().map_err(|e| e.to_string())?) } else { None };
+    let m = r.fetch_manifest(tag.as_deref()).map_err(|e| e.to_string())?;
+    println!("verified {} ({})", m["tag"], m["kind"]);
+    println!("pack {} {}, shim {}", m["mod"]["version"], m["mod"]["name"], m["mod"]["shimVersion"]);
+    for (flavour, e) in m["launcher"]["assets"].as_object().into_iter().flatten() {
+        println!("launcher {flavour}: {} ({} bytes)", e["name"], e["size"]);
+    }
+    Ok(())
+}
+
+fn fh3_setup(dev: bool, args: &[String]) -> Result<(), String> {
+    let mut f = fh3(dev, args)?;
+    if let Err(e) = f.refresh_status() {
+        println!("server: {e}");
+    }
+    if let Err(e) = f.check_updates() {
+        println!("signed release: {e}");
+    }
+    for (name, have, need, ok) in f.status_lines() {
+        let mark = match ok {
+            Some(true) => "ok",
+            Some(false) => "FIX",
+            None => "",
+        };
+        println!("{mark:<4}{name:<22} {have} (needs {need})");
+    }
+    Ok(())
+}
+
+/// Every Play step for FH3 up to starting the game; `play` also starts it and stays until it ends (the relay runs in this process).
+fn fh3_session(dev: bool, args: &[String], start: bool) -> Result<(), String> {
+    let mut f = fh3(dev, args)?;
+    if f.identity.is_none() {
+        return Err("no account key on this PC".into());
+    }
+    let running = encore_core::launch::game_processes(&f.folder());
+    if !running.is_empty() {
+        return Err(format!(
+            "a game runs from {} (pid {}); Play waits until it ends",
+            f.folder().display(),
+            running[0]
+        ));
+    }
+    let notes = if start { f.play(false) } else { f.prepare_play(true) }.map_err(|b| format!("{} ({})", b.message, b.code))?;
+    for n in notes {
+        println!("note {n}");
+    }
+    println!(
+        "ready for {} ({:#x}) on {}; relay {}",
+        f.settings.gamertag,
+        f.settings.xuid,
+        f.server_base(),
+        f.relay.as_ref().map_or("off".to_string(), |r| format!("{} -> {}", r.listen, r.server))
+    );
+    if !start {
+        // --keep-session leaves the hand-over for the cloud helper to be tried by hand (fh3mp-cloud -once)
+        if !args.iter().any(|a| a == "--keep-session") {
+            f.after_game();
+        }
+        return Ok(());
+    }
+    println!("the game is starting; this window stays open while it runs");
+    while f.game_running() {
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    if let Some(r) = &f.relay {
+        use std::sync::atomic::Ordering::Relaxed;
+        println!(
+            "relay: {} datagrams to the server, {} to the game, {} dropped",
+            r.stats.to_server.load(Relaxed),
+            r.stats.to_game.load(Relaxed),
+            r.stats.dropped.load(Relaxed)
+        );
+    }
+    f.after_game();
+    println!("the game ended");
+    Ok(())
 }

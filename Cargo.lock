@@ -1334,6 +1334,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "encore-fh3"
+version = "2.0.0"
+dependencies = [
+ "encore-core",
+ "regex",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "encore-launcher"
 version = "2.0.0"
 dependencies = [
@@ -1341,6 +1352,7 @@ dependencies = [
  "eframe",
  "encore-core",
  "encore-fh2",
+ "encore-fh3",
  "fh2mp-mtproto",
  "image",
  "serde_json",

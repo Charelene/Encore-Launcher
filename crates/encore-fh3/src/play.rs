@@ -1,0 +1,513 @@
+//! Playing Forza Horizon 3 online: every step from the server's status to the running game, in the shape of encore-fh2's Play.
+//!
+//! 1. the FH3MP server's /fh3mp/v1/status (is it up, which shim it wants, whether the launcher relays the game's UDP)
+//! 2. the signed release manifest of Charelene/FH3MP (dev channel: the highest tag)
+//! 3. Azimuth 1.0.4 in FH3's own Azimuth folder (its exe as released, or patched by the FH3 expansions installer)
+//! 4. the FH3MP pack (shim and cloud helper) from the release when missing or not the release's
+//! 5. the game folder (Opus 1.0.125.0) written into azimuth.ini
+//! 6. the account signed in at the FH2MP server (the same account and key as Forza Horizon 2)
+//! 7. the save profile under the account's id (profile.rs), the shim's ini (shimini.rs), the session for the cloud helper (pack.rs)
+//! 8. the relay of the game's UDP when the server asks for it (encore_core::relay), then azimuth.exe
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Child;
+
+use encore_core::api::{Api, ApiError, friendly};
+use encore_core::azimuth::{self, Ini, title_folder};
+use encore_core::identity::Identity;
+use encore_core::manifest::{entry, refuse_replay};
+use encore_core::relay::UdpRelay;
+use encore_core::settings::Settings;
+use encore_core::{launch, logs};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::pack::{self, Installed};
+use crate::{NAME, PACKAGE, PACKAGE_VERSION, SERVER_DEV, SERVER_STABLE, TITLE, profile, releases, shimini};
+
+/// FH3's own settings (`games.fh3` in settings.json).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fh3Settings {
+    /// FH3's Azimuth folder. Not Forza Horizon 2's: FH2's mod platform is a DWrite.dll as well.
+    pub azimuth_dir: String,
+    /// Another FH3MP server than the channel's ("" = the channel's own).
+    pub server: String,
+    /// {launcher, version, tag}: the pack last installed from a signed manifest.
+    pub pack_signed: Value,
+}
+
+/// Something the player has to fix first; `code` names it for the window (which action to offer).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Blocked {
+    pub message: String,
+    pub code: &'static str,
+}
+
+fn blocked(message: impl Into<String>, code: &'static str) -> Blocked {
+    Blocked {
+        message: message.into(),
+        code,
+    }
+}
+
+impl std::fmt::Display for Blocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// The section the FH3 expansions installer adds to azimuth.exe (FH3MP tools/azimuth-dlc).
+const EXPANSIONS_SECTION: &[u8] = b".fh3dlc\0";
+
+/// The launcher's state for FH3.
+pub struct Fh3 {
+    pub settings: Settings,
+    pub fh3: Fh3Settings,
+    pub dev: bool,
+    pub config_dir: PathBuf,
+    pub cache_dir: PathBuf,
+    pub status: Value,
+    pub manifest: Option<Value>,
+    pub identity: Option<Identity>,
+    pub token: String,
+    pub account: Value,
+    pub game_env: BTreeMap<String, String>,
+    pub process: Option<Child>,
+    pub relay: Option<UdpRelay>,
+}
+
+impl Fh3 {
+    pub fn new(settings: Settings, dev: bool, config_dir: PathBuf, cache_dir: PathBuf) -> Fh3 {
+        let fh3 = serde_json::from_value(settings.game("fh3")).unwrap_or_default();
+        Fh3 {
+            settings,
+            fh3,
+            dev,
+            config_dir,
+            cache_dir,
+            status: json!({}),
+            manifest: None,
+            identity: None,
+            token: String::new(),
+            account: Value::Null,
+            game_env: BTreeMap::new(),
+            process: None,
+            relay: None,
+        }
+    }
+
+    pub fn folder(&self) -> PathBuf {
+        PathBuf::from(&self.fh3.azimuth_dir)
+    }
+
+    pub fn save(&mut self) {
+        self.settings.set_game("fh3", serde_json::to_value(&self.fh3).expect("json"));
+        if let Err(e) = self.settings.save(&self.config_dir) {
+            tracing::warn!(target: "settings", error = %e, "settings.not_saved");
+        }
+    }
+
+    /// The FH3MP server: `ENCORE_FH3_API`, else the setting, else the channel's.
+    pub fn server_base(&self) -> String {
+        std::env::var("ENCORE_FH3_API")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .or_else(|| (!self.fh3.server.is_empty()).then(|| self.fh3.server.clone()))
+            .unwrap_or_else(|| if self.settings.channel == "dev" { SERVER_DEV } else { SERVER_STABLE }.to_string())
+            .trim_end_matches('/')
+            .to_string()
+    }
+
+    fn server(&self) -> Result<Api, Blocked> {
+        Api::new(&self.server_base(), self.settings.allow_insecure).map_err(|e| blocked(e, "server"))
+    }
+
+    /// The account server (FH2MP's: the accounts are shared).
+    fn accounts(&self) -> Result<Api, Blocked> {
+        Api::from_settings(&self.settings.api_base, &self.settings.channel, self.settings.allow_insecure)
+            .map(|a| a.with_run(logs::run()))
+            .map_err(|e| blocked(e, "server"))
+    }
+
+    /// The FH3MP server's status. On the dev channel a server from before the status route counts as one without a relay or minimum.
+    pub fn refresh_status(&mut self) -> Result<(), Blocked> {
+        let api = self.server()?;
+        match api.get_json("/fh3mp/v1/status") {
+            Ok(v) if v["service"] == "fh3mp" => self.status = v,
+            Ok(_) => return Err(blocked(format!("{} is not an FH3MP server.", self.server_base()), "unreachable")),
+            // a dev server from before the status route: 404, or 401 where the account gate comes first
+            Err(ApiError::Refused { status: 401 | 404, .. }) if self.settings.channel == "dev" => {
+                tracing::warn!(target: "api", server = %self.server_base(), "fh3.status_missing");
+                self.status = json!({"service": "fh3mp"});
+            }
+            Err(e) => {
+                return Err(blocked(
+                    format!("The Forza Horizon 3 server can't be reached: {}", friendly(&e)),
+                    "unreachable",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The newest signed FH3MP release manifest of the channel (dev: the highest tag), remembered; a replay is refused.
+    pub fn check_updates(&mut self) -> Result<&Value, String> {
+        let r = releases();
+        let tag = if self.settings.channel == "dev" {
+            Some(r.highest_tag().map_err(|e| e.0)?)
+        } else {
+            None
+        };
+        let m = r.fetch_manifest(tag.as_deref()).map_err(|e| e.0)?;
+        let key = format!("fh3:{}", self.settings.channel);
+        let seen = refuse_replay(self.settings.seen_release.get(&key).map(String::as_str), &key, &m).map_err(|e| e.0)?;
+        if self.settings.seen_release.get(&key) != Some(&seen) {
+            self.settings.seen_release.insert(key, seen);
+            self.save();
+        }
+        self.manifest = Some(m);
+        Ok(self.manifest.as_ref().unwrap())
+    }
+
+    /// The installed shim is the one to play with: the signed release's (with its cloud helper) when one is known, and at least the
+    /// server's minimum.
+    pub fn pack_current(&self, ver: &str) -> bool {
+        let wanted = self.manifest.as_ref().and_then(pack::wanted);
+        let release_ok = wanted.is_none_or(|w| w["shimVersion"].as_str() == Some(ver) && pack::cloud_ok(&self.folder(), w["cloudSha256"].as_str()));
+        release_ok && pack::cloud_ok(&self.folder(), None) && pack::shim_at_least(ver, self.status["minShim"].as_str().unwrap_or(""))
+    }
+
+    /// Downloads the signed release's FH3MP package and installs it. -> things done.
+    pub fn install_pack(&mut self, progress: &mut dyn FnMut(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<Vec<String>, String> {
+        if self.manifest.is_none() {
+            self.check_updates()?;
+        }
+        let m = self.manifest.clone().ok_or("no signed release")?;
+        let tag = m["tag"].as_str().unwrap_or("").to_string();
+        let w = pack::wanted(&m).ok_or("The signed release has no FH3MP package.")?.clone();
+        let ent = entry(&w).ok_or("The signed release's package entry is not readable.")?;
+        let zip = releases()
+            .download(&tag, &ent, &self.cache_dir, progress, cancelled)
+            .map_err(|x| x.to_string())?;
+        let (dll, cloud) = pack::extract(&zip, &w)?;
+        let did = pack::install(&self.folder(), &dll, &cloud)?;
+        self.fh3.pack_signed = json!({"launcher": encore_core::VERSION, "version": w["version"], "tag": tag});
+        self.save();
+        tracing::info!(target: "shim", version = w["shimVersion"].as_str().unwrap_or(""), tag = %tag, "fh3.pack_installed");
+        Ok(did)
+    }
+
+    fn check_azimuth(&self) -> Result<(), Blocked> {
+        let folder = self.folder();
+        let info = azimuth::inspect(&folder);
+        if !info.found {
+            return Err(blocked("azimuth.exe not found.", "no_azimuth"));
+        }
+        if !info.runtime_bad.is_empty() {
+            return Err(blocked(
+                format!(
+                    "Azimuth's own files in {} come from a different Azimuth version, so Azimuth would stop at start. Install Azimuth {} into this folder.",
+                    folder.display(),
+                    azimuth::VERSION
+                ),
+                "azimuth_unsupported",
+            ));
+        }
+        if !info.supported && !(info.version == azimuth::VERSION && expansions_patched(&folder)) {
+            return Err(blocked(format!("FH3MP requires Azimuth {}.", azimuth::VERSION), "azimuth_unsupported"));
+        }
+        Ok(())
+    }
+
+    /// The game folder Azimuth starts for FH3: kept when it holds FH3; else an FH3 install found on this PC is written in (with the
+    /// expansions' content line kept).
+    pub fn ensure_game(&self) {
+        let folder = self.folder();
+        if !folder.is_dir() || azimuth::has_game_configured(&folder, &TITLE) {
+            return;
+        }
+        let own = Ini::read(&folder).map(|i| title_folder(&i, &TITLE)).unwrap_or_default();
+        if !own.is_empty() && azimuth::other_game_name(&TITLE, Path::new(&own)).is_empty() {
+            let _ = azimuth::configure_game(&folder, &TITLE, &own, true);
+            return;
+        }
+        if let Some((_, win)) = azimuth::find_game_installs(&TITLE).into_iter().next() {
+            let _ = azimuth::configure_game(&folder, &TITLE, &win, true);
+        }
+    }
+
+    /// The configured game is the build FH3MP is made for.
+    fn check_game(&self) -> Result<(), Blocked> {
+        let folder = self.folder();
+        if !azimuth::has_game_configured(&folder, &TITLE) {
+            return Err(blocked(format!("Couldn't find your {NAME} files."), "no_game"));
+        }
+        let game = Ini::read(&folder).map(|i| title_folder(&i, &TITLE)).unwrap_or_default();
+        let (name, ver) = azimuth::package_identity(Path::new(&game));
+        if name == PACKAGE && ver != PACKAGE_VERSION {
+            return Err(blocked(
+                format!("FH3MP is made for {NAME} {PACKAGE_VERSION}; the game folder holds {ver}."),
+                "game_version",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Signs in with the account key. -> the account.
+    pub fn sign_in(&mut self) -> Result<Value, ApiError> {
+        let id = self.identity.clone().ok_or(ApiError::Refused {
+            status: 0,
+            code: "no_key".into(),
+            message: "no key yet".into(),
+        })?;
+        let mut api = self.accounts().map_err(|b| ApiError::Unreachable { detail: b.message })?;
+        let r = api.login(&id, &format!("launcher/{} {}", encore_core::version(), std::env::consts::OS))?;
+        self.token = r["token"].as_str().unwrap_or("").to_string();
+        self.account = r["account"].clone();
+        let xuid = self.account["xuid"].as_u64().unwrap_or(0);
+        tracing::info!(target: "auth", xuid = %format!("{xuid:#x}"), game = "fh3", "auth.signed_in");
+        self.settings.gamertag = self.account["gamertag"].as_str().unwrap_or("").to_string();
+        self.settings.xuid = xuid;
+        self.save();
+        Ok(self.account.clone())
+    }
+
+    /// Everything up to (not including) starting the process. -> notes for the player.
+    pub fn prepare_play(&mut self, require_game: bool) -> Result<Vec<String>, Blocked> {
+        let folder = self.folder();
+        if self.fh3.azimuth_dir.is_empty() || !folder.is_dir() {
+            return Err(blocked(
+                format!("Choose an Azimuth folder for {NAME} (its own, not the one Forza Horizon 2 plays from)."),
+                "no_azimuth",
+            ));
+        }
+        self.refresh_status()?;
+        if let Err(e) = self.check_updates() {
+            tracing::warn!(target: "api", error = %e, "fh3.update_check_failed");
+        }
+        self.check_azimuth()?;
+        let mut notes = Vec::new();
+        match pack::installed(&folder) {
+            Installed::Fh2Platform => {
+                return Err(blocked(
+                    format!(
+                        "{} is set up for Forza Horizon 2 (its mod platform is DWrite.dll there too). Give {NAME} an Azimuth folder of its own.",
+                        folder.display()
+                    ),
+                    "fh2_folder",
+                ));
+            }
+            Installed::Ours(v) if self.pack_current(&v) => {}
+            _ => {
+                let did = self
+                    .install_pack(&mut |_, _| {}, &|| false)
+                    .map_err(|e| blocked(format!("The FH3MP files could not be installed: {e}"), "no_shim"))?;
+                notes.extend(did);
+            }
+        }
+        self.ensure_game();
+        if require_game {
+            self.check_game()?;
+        }
+        if let Some(m) = self.status["maintenance"].as_str().filter(|m| !m.is_empty()) {
+            return Err(blocked(m, "maintenance"));
+        }
+        let acct = self.sign_in().map_err(|e| blocked(friendly(&e), "sign_in"))?;
+        let xuid = acct["xuid"].as_u64().unwrap_or(0);
+        if xuid >> 48 != 0x0009 {
+            return Err(blocked(format!("The account id {xuid:#x} cannot be given to the game."), "sign_in"));
+        }
+        let previous = shimini::get(&folder, "xuid").and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok());
+        let adopted = profile::adopt(&folder, xuid, previous).map_err(|e| blocked(e.to_string(), "saves"))?;
+        if !adopted.is_empty() {
+            notes.push(adopted);
+        }
+        shimini::write_online(&folder, &self.server_base(), xuid).map_err(|e| blocked(format!("{}: {e}", shimini::INI_FILE), "session"))?;
+        pack::write_session(&folder, xuid, &self.token, acct["gamertag"].as_str().unwrap_or("")).map_err(|e| blocked(e.to_string(), "session"))?;
+        if let Some(n) = self.start_relay()? {
+            notes.push(n);
+        }
+        tracing::info!(target: "play", game = "fh3", name = %acct["gamertag"].as_str().unwrap_or(""), azimuth_dir = %folder.display(), "play.prepared");
+        Ok(notes)
+    }
+
+    /// The relay of the game's UDP, when the server's sessions name a loopback host. A second launcher on this PC (two test games) finds
+    /// the address taken and leaves it to the first.
+    fn start_relay(&mut self) -> Result<Option<String>, Blocked> {
+        if let Some(mut r) = self.relay.take() {
+            r.stop();
+        }
+        let Some(server) = self.status["relay"]["server"].as_str().filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        let host = self.status["game"]["host"].as_str().unwrap_or("127.0.0.2");
+        let port = self.status["game"]["port"].as_u64().unwrap_or(5000);
+        let listen = format!("{host}:{port}");
+        match UdpRelay::start(&listen, server) {
+            Ok(r) => {
+                self.relay = Some(r);
+                Ok(None)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                tracing::warn!(target: "relay", listen = %listen, "relay.address_taken");
+                Ok(Some(format!("{listen} is already relayed by another launcher on this PC")))
+            }
+            Err(e) => Err(blocked(
+                format!("The game's connection to the server could not be set up ({listen} -> {server}): {e}"),
+                "relay",
+            )),
+        }
+    }
+
+    /// Play online. `azimuth_window`: Azimuth's own window first instead of straight into the game. -> notes.
+    pub fn play(&mut self, azimuth_window: bool) -> Result<Vec<String>, Blocked> {
+        logs::new_run();
+        tracing::info!(target: "play", game = "fh3", azimuth_window, "play.start");
+        let notes = self
+            .prepare_play(!azimuth_window)
+            .inspect_err(|b| tracing::warn!(target: "play", code = b.code, error = %b.message, "play.blocked"))?;
+        let folder = self.folder();
+        match launch::start(
+            &self.settings,
+            &folder,
+            &TITLE,
+            !azimuth_window,
+            &self.game_env,
+            (&self.config_dir, &self.cache_dir),
+        ) {
+            Ok(child) => self.process = Some(child),
+            Err(e) => {
+                pack::clear_session(&folder);
+                if let Some(mut r) = self.relay.take() {
+                    r.stop();
+                }
+                return Err(blocked(e.0, "launch"));
+            }
+        }
+        tracing::info!(target: "play", game = "fh3", "play.done");
+        Ok(notes)
+    }
+
+    /// The game of the current Play runs: the process Play started, or once that one ended, any azimuth.exe of this folder.
+    pub fn game_running(&mut self) -> bool {
+        let Some(p) = self.process.as_mut() else { return false };
+        matches!(p.try_wait(), Ok(None)) || !launch::game_processes(&self.folder()).is_empty()
+    }
+
+    /// After the game: the session file goes (the helper normally took it already) and the relay stops. The sign-in is not ended here:
+    /// the cloud helper makes its last upload with it after the game has closed, and the server lets it expire.
+    pub fn after_game(&mut self) {
+        pack::clear_session(&self.folder());
+        if let Some(mut r) = self.relay.take() {
+            r.stop();
+        }
+        self.token.clear();
+    }
+
+    /// The setup as (component, installed, needed, ok): what a support request starts with.
+    pub fn status_lines(&self) -> Vec<(String, String, String, Option<bool>)> {
+        let folder = self.folder();
+        let l = |a: &str, b: String, c: String, d: Option<bool>| (a.to_string(), b, c, d);
+        let mut out = vec![l("FH3MP server", self.server_base(), "-".into(), Some(self.status["service"] == "fh3mp"))];
+        if self.fh3.azimuth_dir.is_empty() || !folder.is_dir() {
+            out.push(l(
+                "FH3 Azimuth folder",
+                "not chosen".into(),
+                "an Azimuth folder of its own".into(),
+                Some(false),
+            ));
+            return out;
+        }
+        let info = azimuth::inspect(&folder);
+        let patched = expansions_patched(&folder);
+        out.push(l(
+            "Azimuth",
+            if !info.found {
+                "not found".into()
+            } else if patched {
+                format!("{} with the FH3 expansions", info.version)
+            } else {
+                info.version.clone()
+            },
+            azimuth::VERSION.into(),
+            Some(self.check_azimuth().is_ok()),
+        ));
+        let want = self
+            .manifest
+            .as_ref()
+            .and_then(pack::wanted)
+            .and_then(|w| w["shimVersion"].as_str().map(str::to_string))
+            .unwrap_or_else(|| "-".into());
+        let (have, ok) = match pack::installed(&folder) {
+            Installed::Ours(v) => (v.clone(), self.pack_current(&v)),
+            Installed::Fh2Platform => ("FH2's mod platform (this is FH2's folder)".into(), false),
+            Installed::Foreign => ("another DWrite.dll".into(), false),
+            Installed::None => ("not installed".into(), false),
+        };
+        out.push(l("FH3MP shim", have, want, Some(ok)));
+        let game = Ini::read(&folder).map(|i| title_folder(&i, &TITLE)).unwrap_or_default();
+        let (name, ver) = azimuth::package_identity(Path::new(&game));
+        out.push(l(
+            NAME,
+            if game.is_empty() { "not set".into() } else { format!("{name} {ver}") },
+            format!("{PACKAGE} {PACKAGE_VERSION}"),
+            Some(name == PACKAGE && ver == PACKAGE_VERSION),
+        ));
+        out.push(l(
+            "Account",
+            if self.settings.gamertag.is_empty() {
+                "not signed in".into()
+            } else {
+                self.settings.gamertag.clone()
+            },
+            "-".into(),
+            None,
+        ));
+        out
+    }
+}
+
+/// azimuth.exe carries the FH3 expansions installer's section (its hash is then not the released one).
+pub fn expansions_patched(folder: &Path) -> bool {
+    use std::io::Read;
+    let mut head = vec![0u8; 4096];
+    std::fs::File::open(folder.join(azimuth::EXE))
+        .and_then(|mut f| f.read(&mut head))
+        .is_ok_and(|n| head[..n].windows(EXPANSIONS_SECTION.len()).any(|w| w == EXPANSIONS_SECTION))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_server_of_each_channel() {
+        let mut s = Settings {
+            channel: "stable".into(),
+            ..Default::default()
+        };
+        let f = Fh3::new(s.clone(), false, PathBuf::new(), PathBuf::new());
+        if std::env::var("ENCORE_FH3_API").is_err() {
+            assert_eq!(f.server_base(), SERVER_STABLE);
+            s.channel = "dev".into();
+            assert_eq!(Fh3::new(s, true, PathBuf::new(), PathBuf::new()).server_base(), SERVER_DEV);
+        }
+    }
+
+    #[test]
+    fn an_unreachable_server_stops_play_first() {
+        let d = std::env::temp_dir().join(format!("encore-fh3-play-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut s = Settings::default();
+        s.set_game("fh3", json!({"azimuth_dir": d.display().to_string()}));
+        let mut f = Fh3::new(s, true, d.join("config"), d.join("cache"));
+        assert_eq!(f.folder(), d);
+        f.fh3.server = "http://127.0.0.1:9".into();
+        let b = f.prepare_play(true).unwrap_err();
+        assert_eq!(b.code, "unreachable", "{b}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

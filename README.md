@@ -5,13 +5,17 @@
 One launcher for the Forza games served by the FH2MP service, with the look of the Xbox 360 dashboard. Written in Rust (egui). It also
 carries the in-game Guide (`FH2MPGuide.dll`) and the FH2MP chat client (MTProto 2.0 on the service's own schema).
 
-Forza Horizon 2 is the only game it starts today; Forza Horizon, Forza Horizon 3 and Forza Motorsport 4, 5 and 6 are listed as not available.
+Forza Horizon 2 is the game it starts today; Forza Horizon 3 has its Play steps (`--cli fh3-play`) and comes to the dash next; Forza Horizon and
+Forza Motorsport 4, 5 and 6 are listed as not available.
 
 ## Layout
 
 - `crates/encore-core/`: everything that is neither drawing nor about one game: the account key, the service's HTTP API, the folders,
   the chat server realms. Names no game.
 - `crates/encore-fh2/`: Forza Horizon 2: the pinned mods, the FH2MP shim, the car database, the session hand-over, the Play checklist.
+- `crates/encore-fh3/`: Forza Horizon 3: the FH3MP pack from the signed releases of Charelene/FH3MP, the shim's settings, the save
+  profile, the relay of the game's UDP and the Play checklist. FH3 needs an Azimuth folder of its own (FH2's mod platform is a DWrite.dll
+  as well).
 - `crates/encore-launcher/`: the program (`encore-launcher`): the dash, and `--cli` for tests, rigs and support.
 - `crates/fh2mp-tl/`, `crates/fh2mp-mtproto/`: the chat schema's Rust types and the MTProto 2.0 client, carried from FH2MP's `client/`
   with their history. The chat itself (session, friends, presence, club chat) is `encore-core::chat`; the dash draws it.

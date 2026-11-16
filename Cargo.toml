@@ -4,6 +4,7 @@ resolver = "3"
 members = [
     "crates/encore-core",
     "crates/encore-fh2",
+    "crates/encore-fh3",
     "crates/encore-launcher",
     "crates/fh2mp-tl",
     "crates/fh2mp-mtproto",
@@ -25,6 +26,7 @@ grammers-tl-gen = "0.12"
 grammers-tl-parser = "2"
 encore-core = { path = "crates/encore-core" }
 encore-fh2 = { path = "crates/encore-fh2" }
+encore-fh3 = { path = "crates/encore-fh3" }
 fh2mp-tl = { path = "crates/fh2mp-tl" }
 fh2mp-mtproto = { path = "crates/fh2mp-mtproto" }
 base64 = "0.22"

@@ -24,6 +24,7 @@ pub mod memguard;
 pub mod mods;
 pub mod paths;
 pub mod realm;
+pub mod relay;
 pub mod saves;
 pub mod settings;
 pub mod tunnel;

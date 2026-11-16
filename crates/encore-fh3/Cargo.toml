@@ -1,0 +1,14 @@
+[package]
+name = "encore-fh3"
+version.workspace = true
+description = "Forza Horizon 3 for Encore Launcher: the FH3MP pack from its signed GitHub release, the shim's settings, the save profile, the game relay and the Play checklist"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+encore-core = { workspace = true }
+regex = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
