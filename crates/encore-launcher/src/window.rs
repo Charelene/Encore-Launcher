@@ -2,27 +2,48 @@
 //! at its top right, is moved by dragging the band above the page selector (a double-click there maximizes or restores), and is resized
 //! from its edges. Only the mouse uses them; the pad and the keys never reach them.
 //!
-//! The close and maximize glyphs are the 360's own pictures (dash `ico_40x_Close.png`, `ico_32x_FullScreen.png`); the pack has no
-//! minimize or restore glyph, so those are plain shapes (a bar, two overlapping boxes), drawn in the same ink.
+//! The buttons are Windows' own caption buttons: 46 x 32 at 96 dpi with a 10-pixel glyph (in points here, so they follow the display's
+//! scale, not the dash's), the glyphs Windows draws them with (Segoe Fluent Icons, or Segoe MDL2 Assets before Windows 11: ChromeMinimize
+//! U+E921, ChromeMaximize U+E922, ChromeRestore U+E923, ChromeClose U+E8BB), in the theme's ink. Without that font the same shapes are
+//! drawn as one-pixel lines.
 
-use eframe::egui::{self, CursorIcon, Pos2, Rect, ResizeDirection, Stroke, ViewportCommand};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::art::{R, Surface, colour, r};
+use eframe::egui::{self, Align2, CursorIcon, FontFamily, FontId, Pos2, Rect, ResizeDirection, Stroke, Vec2, ViewportCommand};
+
+use crate::art::{Surface, colour};
 use crate::theme::Theme;
 
-/// A button, in design units (it scales with the dash), and its glyph.
+/// A button and its glyph, in points.
 const BUTTON: (f32, f32) = (46.0, 32.0);
-const GLYPH: f32 = 16.0;
+const GLYPH: f32 = 10.0;
 /// The band the window is moved by: from the window's top down to here (design units), just above the page selector (y 97).
 const BAND: f32 = 90.0;
 /// How near an edge (points) the pointer resizes the window.
 const EDGE: f32 = 5.0;
+/// The family the caption glyph font is added as.
+pub const ICON_FAMILY: &str = "caption-icons";
+
+/// Whether the caption glyph font was found (dash.rs adds it).
+pub static ICONS: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Button {
     Minimize,
     Maximize,
     Close,
+}
+
+impl Button {
+    /// `--hover <name>` (screenshots): min, max, close.
+    pub fn named(s: &str) -> Option<Button> {
+        match s {
+            "min" => Some(Button::Minimize),
+            "max" => Some(Button::Maximize),
+            "close" => Some(Button::Close),
+            _ => None,
+        }
+    }
 }
 
 /// What the pointer is over.
@@ -45,15 +66,17 @@ pub struct State {
     moving: bool,
 }
 
-/// The three buttons at the window's top right (the visible part of the design plane).
-fn buttons(view: R) -> [(Button, R); 3] {
+/// The caption glyph font: Segoe Fluent Icons (Windows 11), else Segoe MDL2 Assets (Windows 10). -> its bytes.
+pub fn icon_font() -> Option<Vec<u8>> {
+    let dir = std::path::PathBuf::from(std::env::var_os("WINDIR")?).join("Fonts");
+    ["SegoeIcons.ttf", "segmdl2.ttf"].iter().find_map(|f| std::fs::read(dir.join(f)).ok())
+}
+
+/// The three buttons at the window's top right, in points.
+fn buttons(full: Rect) -> [(Button, Rect); 3] {
     let (w, h) = BUTTON;
-    let right = view.x + view.w;
-    [
-        (Button::Minimize, r(right - 3.0 * w, view.y, w, h)),
-        (Button::Maximize, r(right - 2.0 * w, view.y, w, h)),
-        (Button::Close, r(right - w, view.y, w, h)),
-    ]
+    let at = |n: f32| Rect::from_min_size(Pos2::new(full.right() - n * w, full.top()), Vec2::new(w, h));
+    [(Button::Minimize, at(3.0)), (Button::Maximize, at(2.0)), (Button::Close, at(1.0))]
 }
 
 fn spot(s: &Surface, full: Rect, maximized: bool, p: Pos2) -> Spot {
@@ -75,53 +98,66 @@ fn spot(s: &Surface, full: Rect, maximized: bool, p: Pos2) -> Spot {
             return Spot::Edge(d);
         }
     }
-    let (x, y) = s.design(p);
-    if let Some((b, _)) = buttons(s.visible()).into_iter().find(|(_, a)| a.contains(x, y)) {
+    if let Some((b, _)) = buttons(full).into_iter().find(|(_, a)| a.contains(p)) {
         return Spot::Button(b);
     }
-    if y < BAND { Spot::Band } else { Spot::Dash }
+    if s.design(p).1 < BAND { Spot::Band } else { Spot::Dash }
 }
 
-/// Draws the buttons (the one under the pointer lit in the theme's focus colour). -> what the pointer is over.
-pub fn draw(s: &Surface, th: &Theme, ctx: &egui::Context, full: Rect, pointer: Option<Pos2>) -> Spot {
+/// Draws the buttons (the one under the pointer, or `hover`, lit in the theme's focus colour). -> what the pointer is over.
+pub fn draw(s: &Surface, th: &Theme, ctx: &egui::Context, full: Rect, pointer: Option<Pos2>, hover: Option<Button>) -> Spot {
     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
     let at = pointer.map_or(Spot::Dash, |p| spot(s, full, maximized, p));
-    for (b, a) in buttons(s.visible()) {
-        let lit = at == Spot::Button(b);
+    let px = 1.0 / ctx.pixels_per_point();
+    for (b, a) in buttons(full) {
+        let lit = at == Spot::Button(b) || hover == Some(b);
         if lit {
-            s.fill(a, th.form_bar, 1.0);
+            s.p.rect_filled(a, 0.0, colour(th.form_bar, 1.0));
         }
-        let (ink, alpha) = if lit { (th.form_ink_focus, 1.0) } else { (th.text, 0.8) };
-        let g = r(a.x + (a.w - GLYPH) / 2.0, a.y + (a.h - GLYPH) / 2.0, GLYPH, GLYPH);
-        let stroke = Stroke::new(1.5 * s.s, colour(ink, alpha));
-        let picture = |name: &str| {
-            let there = s.art.tex(&s.ctx, name).is_some();
-            if there {
-                s.image(name, g, ink, alpha);
-            }
-            there
-        };
+        let ink = colour(if lit { th.form_ink_focus } else { th.text }, 1.0);
+        let c = a.center();
+        if ICONS.load(Ordering::Relaxed) {
+            let glyph = match b {
+                Button::Minimize => '\u{E921}',
+                Button::Maximize if maximized => '\u{E923}',
+                Button::Maximize => '\u{E922}',
+                Button::Close => '\u{E8BB}',
+            };
+            let font = FontId::new(GLYPH, FontFamily::Name(ICON_FAMILY.into()));
+            s.p.text(c, Align2::CENTER_CENTER, glyph, font, ink);
+            continue;
+        }
+        // the same shapes in one-pixel lines, on the pixel grid
+        let stroke = Stroke::new(px, ink);
+        let snap = |v: f32| (v / px).round() * px + px / 2.0;
+        let (x0, y0) = (snap(c.x - GLYPH / 2.0), snap(c.y - GLYPH / 2.0));
+        let (x1, y1) = (x0 + GLYPH, y0 + GLYPH);
+        let p = |x: f32, y: f32| Pos2::new(x, y);
+        let line = |a: Pos2, b: Pos2| s.p.line_segment([a, b], stroke);
         match b {
-            Button::Minimize => s.fill(r(g.x + 2.0, g.y + GLYPH / 2.0, GLYPH - 4.0, 1.5), ink, alpha),
+            Button::Minimize => {
+                let y = snap(c.y);
+                line(p(x0, y), p(x1, y));
+            }
             Button::Maximize if maximized => {
-                // restore: two boxes, one behind the other
-                let back = r(g.x + 5.0, g.y + 2.0, GLYPH - 7.0, GLYPH - 7.0);
-                let front = r(g.x + 2.0, g.y + 5.0, GLYPH - 7.0, GLYPH - 7.0);
-                s.p.rect_stroke(s.rect(back), 0.0, stroke, egui::StrokeKind::Inside);
-                s.fill(front, th.form_bar, if lit { 1.0 } else { 0.0 });
-                s.p.rect_stroke(s.rect(front), 0.0, stroke, egui::StrokeKind::Inside);
+                // the front box, and the back one's top and right edges
+                s.p.rect_stroke(
+                    Rect::from_min_max(p(x0, y0 + 2.0), p(x1 - 2.0, y1)),
+                    0.0,
+                    stroke,
+                    egui::StrokeKind::Middle,
+                );
+                line(p(x0 + 2.0, y0 + 2.0), p(x0 + 2.0, y0));
+                line(p(x0 + 2.0, y0), p(x1, y0));
+                line(p(x1, y0), p(x1, y1 - 2.0));
+                line(p(x1, y1 - 2.0), p(x1 - 2.0, y1 - 2.0));
             }
             Button::Maximize => {
-                if !picture("ico_32x_FullScreen.png") {
-                    s.p.rect_stroke(s.rect(g.grown(-2.0)), 0.0, stroke, egui::StrokeKind::Inside);
-                }
+                s.p.rect_stroke(Rect::from_min_max(p(x0, y0), p(x1, y1)), 0.0, stroke, egui::StrokeKind::Middle);
             }
             Button::Close => {
-                if !picture("ico_40x_Close.png") {
-                    let q = g.grown(-3.0);
-                    s.p.line_segment([s.pos(q.x, q.y), s.pos(q.x + q.w, q.y + q.h)], stroke);
-                    s.p.line_segment([s.pos(q.x + q.w, q.y), s.pos(q.x, q.y + q.h)], stroke);
-                }
+                line(p(x0, y0), p(x1, y1));
+                line(p(x1, y0), p(x0, y1));
             }
         }
     }

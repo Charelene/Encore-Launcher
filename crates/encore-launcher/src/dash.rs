@@ -67,6 +67,8 @@ struct Dash {
     shot: bool,
     /// The window's own frame: a drag on its top band.
     window: window::State,
+    /// `--hover`: a window button drawn lit.
+    hover: Option<window::Button>,
 }
 
 use crate::details::Game;
@@ -153,6 +155,9 @@ pub struct Options {
     pub screen: Option<String>,
     /// `--size <w>x<h>`: the window's size in points (1280 x 720 otherwise).
     pub size: Option<[f32; 2]>,
+    /// `--hover min|max|close` (screenshots): that window button drawn lit; `--maximized`: the window opens maximized.
+    pub hover: Option<window::Button>,
+    pub maximized: bool,
 }
 
 /// The pack: `ENCORE_X360_DIR`, else the cache if it is complete; else None and `locate` fetches it on a thread.
@@ -175,6 +180,7 @@ pub fn run(o: Options) -> eframe::Result {
             // no frame: the dash draws its own minimize, maximize and close, and is moved and resized from its own area
             .with_decorations(false)
             .with_inner_size(o.size.unwrap_or([W, H]))
+            .with_maximized(o.maximized)
             .with_min_inner_size([640.0, 360.0]),
         ..Default::default()
     };
@@ -300,6 +306,7 @@ pub fn run(o: Options) -> eframe::Result {
                 started: std::time::Instant::now(),
                 shot: false,
                 window: window::State::default(),
+                hover: o.hover,
             };
             if o.screen.as_deref() == Some("mygames") {
                 let g = dash.my_games();
@@ -326,6 +333,18 @@ fn add_fonts(ctx: &egui::Context) -> bool {
             )),
             Err(_) => found = false,
         }
+    }
+    // Windows' caption glyphs, for the window's buttons (window.rs)
+    if let Some(bytes) = window::icon_font() {
+        ctx.add_font(FontInsert::new(
+            window::ICON_FAMILY,
+            egui::FontData::from_owned(bytes),
+            vec![InsertFontFamily {
+                family: FontFamily::Name(window::ICON_FAMILY.into()),
+                priority: egui::epaint::text::FontPriority::Highest,
+            }],
+        ));
+        window::ICONS.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     found
 }
@@ -960,7 +979,7 @@ impl eframe::App for Dash {
                 None => draw(current, 1.0, 1.0),
             }
             self.legend(&s);
-            let on_window = window::draw(&s, &self.theme, &ctx, full, pointer.filter(|_| self.screenshot.is_none()));
+            let on_window = window::draw(&s, &self.theme, &ctx, full, pointer.filter(|_| self.screenshot.is_none()), self.hover);
             let hit = match pointer.filter(|_| on_window == window::Spot::Dash).map(|p| s.design(p)) {
                 Some((x, y)) => match self.stack.last() {
                     Some(sc) => sc.hit(x, y).map(Hit::Row).unwrap_or(Hit::None),
