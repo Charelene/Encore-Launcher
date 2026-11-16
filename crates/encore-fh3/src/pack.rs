@@ -1,7 +1,9 @@
-//! The FH3MP pack in an Azimuth folder: the shim (`DWrite.dll`, which Azimuth loads into the game) and the cloud save helper
+//! The FH3MP pack in an Azimuth folder: the shim (`bcrypt.dll`, which Azimuth loads at start) and the cloud save helper
 //! (`fh3mp-cloud.exe`, which the shim starts), both beside azimuth.exe, from the signed release's `FH3MP-<version>.zip`.
 //!
-//! FH2's mod platform is a `DWrite.dll` as well, so one Azimuth folder cannot hold both games' mods: FH3 has an Azimuth folder of its own.
+//! One Azimuth folder serves every game. FH2's mod platform is `DWrite.dll` (and `d3dcompiler_47.dll`), Extra Options is `winmm.dll`;
+//! the shim takes `bcrypt.dll`, passes every bcrypt call on to Windows' own, and only wakes when Encore starts Forza Horizon 3. Shims
+//! before v24 were `DWrite.dll`: one of those is moved aside, so that two copies never run.
 
 use std::path::{Path, PathBuf};
 
@@ -10,10 +12,13 @@ use encore_core::paths::atomic_write;
 use regex::bytes::Regex;
 use serde_json::Value;
 
-pub const SHIM_DLL: &str = "DWrite.dll";
+pub const SHIM_DLL: &str = "bcrypt.dll";
 pub const CLOUD_EXE: &str = "fh3mp-cloud.exe";
-/// A `DWrite.dll` that is not ours is kept under this name when ours goes in.
-pub const FOREIGN_BACKUP: &str = "DWrite.dll.before-fh3mp";
+/// A `bcrypt.dll` that is not ours is kept under this name when ours goes in.
+pub const FOREIGN_BACKUP: &str = "bcrypt.dll.before-fh3mp";
+/// Where a shim from before v24 (`DWrite.dll`) goes.
+pub const OLD_SHIM: &str = "DWrite.dll";
+pub const OLD_SHIM_BACKUP: &str = "DWrite.dll.fh3mp-before-v24";
 
 fn marker() -> &'static Regex {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
@@ -28,7 +33,7 @@ pub fn shim_version(data: &[u8]) -> String {
         .unwrap_or_default()
 }
 
-/// Shim versions are whole numbers (v23); nothing is required of an empty minimum, and a version that is not a number never passes one.
+/// Shim versions are whole numbers (v24); nothing is required of an empty minimum, and a version that is not a number never passes one.
 pub fn shim_at_least(have: &str, need: &str) -> bool {
     let need = need.trim();
     need.is_empty() || matches!((have.trim().parse::<u64>(), need.parse::<u64>()), (Ok(h), Ok(n)) if h >= n)
@@ -38,14 +43,18 @@ fn utf16(s: &str) -> Vec<u8> {
     s.encode_utf16().flat_map(u16::to_le_bytes).collect()
 }
 
-/// What is in the Azimuth folder as `DWrite.dll`.
+/// A DLL is some build of the FH3MP shim: the version marker (v23 on) or the name of its ini as the shim opens it (every build).
+pub fn is_fh3mp_shim(data: &[u8]) -> bool {
+    let ini = utf16("fh3mp-shim.ini");
+    !shim_version(data).is_empty() || data.windows(ini.len()).any(|w| w == ini)
+}
+
+/// What is in the Azimuth folder as `bcrypt.dll`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Installed {
     /// Our shim, with its version.
     Ours(String),
-    /// FH2's mod platform: this Azimuth folder is set up for Forza Horizon 2.
-    Fh2Platform,
-    /// Some other DWrite.dll.
+    /// Some other bcrypt.dll.
     Foreign,
     None,
 }
@@ -58,15 +67,22 @@ pub fn installed(folder: &Path) -> Installed {
     let Ok(d) = std::fs::read(dll_path(folder)) else {
         return Installed::None;
     };
-    let v = shim_version(&d);
-    if !v.is_empty() {
-        return Installed::Ours(v);
+    match shim_version(&d) {
+        v if v.is_empty() => Installed::Foreign,
+        v => Installed::Ours(v),
     }
-    let fh2 = utf16("FH2 Mod Platform");
-    if d.windows(fh2.len()).any(|w| w == fh2) || d.windows(16).any(|w| w == b"FH2 Mod Platform") {
-        return Installed::Fh2Platform;
+}
+
+/// A shim from before v24 still sits in the folder as DWrite.dll (FH2's mod platform there is left alone). It is moved aside: two
+/// copies would both wake for FH3. -> what was done, None when there was nothing to do.
+pub fn retire_old_shim(folder: &Path) -> Result<Option<String>, String> {
+    let p = folder.join(OLD_SHIM);
+    let Ok(d) = std::fs::read(&p) else { return Ok(None) };
+    if !is_fh3mp_shim(&d) {
+        return Ok(None);
     }
-    Installed::Foreign
+    std::fs::rename(&p, folder.join(OLD_SHIM_BACKUP)).map_err(|e| format!("could not move the old FH3MP DWrite.dll aside: {e}"))?;
+    Ok(Some(format!("moved the old FH3MP shim (DWrite.dll) aside as {OLD_SHIM_BACKUP}")))
 }
 
 /// The cloud helper is there and is the one the release names (by SHA-256; None = any).
@@ -87,7 +103,7 @@ pub fn wanted(manifest: &Value) -> Option<&Value> {
 pub fn extract(zip: &Path, entry: &Value) -> Result<(Vec<u8>, Vec<u8>), String> {
     let files = encore_core::mods::zip_files(zip).map_err(|e| e.0)?;
     let get = |n: &str| files.iter().find(|(k, _)| k.replace('\\', "/") == n).map(|(_, v)| v.clone());
-    let dll = get(SHIM_DLL).ok_or("the FH3MP package has no DWrite.dll")?;
+    let dll = get(SHIM_DLL).ok_or("the FH3MP package has no bcrypt.dll")?;
     let cloud = get(CLOUD_EXE).ok_or("the FH3MP package has no fh3mp-cloud.exe")?;
     if Some(sha256_bytes(&dll).as_str()) != entry["dllSha256"].as_str() || shim_version(&dll) != entry["shimVersion"].as_str().unwrap_or("") {
         return Err("the FH3MP shim does not match its signed release".into());
@@ -98,19 +114,16 @@ pub fn extract(zip: &Path, entry: &Value) -> Result<(Vec<u8>, Vec<u8>), String> 
     Ok((dll, cloud))
 }
 
-/// Puts the shim and the helper beside azimuth.exe. A DWrite.dll that is not ours is kept as DWrite.dll.before-fh3mp (FH2's mod
-/// platform is refused before this: Play asks for an Azimuth folder of FH3's own). -> what was done.
+/// Puts the shim and the helper beside azimuth.exe. A bcrypt.dll that is not ours is kept as bcrypt.dll.before-fh3mp, an old FH3MP
+/// DWrite.dll is moved aside. -> what was done.
 pub fn install(folder: &Path, dll: &[u8], cloud: &[u8]) -> Result<Vec<String>, String> {
     let mut did = Vec::new();
     let path = dll_path(folder);
-    match installed(folder) {
-        Installed::Fh2Platform => return Err("this Azimuth folder is set up for Forza Horizon 2 (its mod platform is DWrite.dll)".into()),
-        Installed::Foreign => {
-            std::fs::rename(&path, folder.join(FOREIGN_BACKUP)).map_err(|e| format!("could not move the other DWrite.dll away: {e}"))?;
-            did.push(format!("kept the DWrite.dll that was there as {FOREIGN_BACKUP}"));
-        }
-        _ => {}
+    if installed(folder) == Installed::Foreign {
+        std::fs::rename(&path, folder.join(FOREIGN_BACKUP)).map_err(|e| format!("could not move the other bcrypt.dll away: {e}"))?;
+        did.push(format!("kept the bcrypt.dll that was there as {FOREIGN_BACKUP}"));
     }
+    did.extend(retire_old_shim(folder)?);
     atomic_write(&folder.join(CLOUD_EXE), cloud, 0o755, false).map_err(|e| format!("{CLOUD_EXE}: {e}"))?;
     atomic_write(&path, dll, 0o644, false).map_err(|e| format!("{SHIM_DLL}: {e}"))?;
     did.push(format!("installed FH3MP shim {}", shim_version(dll)));
@@ -142,32 +155,35 @@ mod tests {
 
     #[test]
     fn shim_minimums() {
-        assert!(shim_at_least("23", "") && shim_at_least("23", "23") && shim_at_least("24", "23"));
-        assert!(!shim_at_least("22", "23") && !shim_at_least("", "23") && !shim_at_least("x", "23"));
+        assert!(shim_at_least("24", "") && shim_at_least("24", "24") && shim_at_least("25", "24"));
+        assert!(!shim_at_least("23", "24") && !shim_at_least("", "24") && !shim_at_least("x", "24"));
     }
 
     #[test]
-    fn what_dwrite_is() {
+    fn the_shim_slot_and_the_old_one() {
         let d = std::env::temp_dir().join(format!("encore-fh3-pack-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         assert_eq!(installed(&d), Installed::None);
-        std::fs::write(dll_path(&d), b"MZ..FH3MP-SHIM-VERSION:23:END..").unwrap();
-        assert_eq!(installed(&d), Installed::Ours("23".into()));
+
+        // FH2's platform as DWrite.dll stays; a v22 FH3MP DWrite.dll (no marker, its ini name in UTF-16) goes aside
         let mut fh2 = b"MZ..".to_vec();
         fh2.extend(utf16("FH2 Mod Platform"));
-        std::fs::write(dll_path(&d), &fh2).unwrap();
-        assert_eq!(installed(&d), Installed::Fh2Platform);
-        assert!(
-            install(&d, b"MZ FH3MP-SHIM-VERSION:24:END", b"MZ").is_err(),
-            "FH2's platform is never replaced"
-        );
-        std::fs::write(dll_path(&d), b"MZ some other dll").unwrap();
+        std::fs::write(d.join(OLD_SHIM), &fh2).unwrap();
+        assert_eq!(retire_old_shim(&d).unwrap(), None);
+        assert_eq!(std::fs::read(d.join(OLD_SHIM)).unwrap(), fh2);
+        let mut v22 = b"MZ..".to_vec();
+        v22.extend(utf16("fh3mp-shim.ini"));
+        std::fs::write(d.join(OLD_SHIM), &v22).unwrap();
+        std::fs::write(dll_path(&d), b"MZ some other bcrypt").unwrap();
         assert_eq!(installed(&d), Installed::Foreign);
+
         let did = install(&d, b"MZ FH3MP-SHIM-VERSION:24:END", b"MZ cloud").unwrap();
         assert_eq!(installed(&d), Installed::Ours("24".into()));
-        assert_eq!(std::fs::read(d.join(FOREIGN_BACKUP)).unwrap(), b"MZ some other dll");
-        assert!(did.iter().any(|x| x.contains("installed FH3MP shim 24")));
+        assert_eq!(std::fs::read(d.join(FOREIGN_BACKUP)).unwrap(), b"MZ some other bcrypt");
+        assert_eq!(std::fs::read(d.join(OLD_SHIM_BACKUP)).unwrap(), v22);
+        assert!(!d.join(OLD_SHIM).exists());
+        assert!(did.iter().any(|x| x.contains("installed FH3MP shim 24")), "{did:?}");
         assert!(cloud_ok(&d, Some(&sha256_bytes(b"MZ cloud"))) && !cloud_ok(&d, Some("00")));
 
         write_session(&d, 0x900004a770bbf, "fh2.token", "FH3Rig2").unwrap();

@@ -31,7 +31,6 @@ pub const SERVER_DEV: &str = "https://fh3-dev-api.forza.scuffed.af";
 
 pub mod pack;
 pub mod play;
-pub mod profile;
 pub mod shimini;
 
 pub fn release_pubkey() -> String {

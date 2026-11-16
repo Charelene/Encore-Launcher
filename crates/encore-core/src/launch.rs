@@ -10,7 +10,7 @@ use crate::azimuth::{EXE, Ini, Title, title_folder};
 use crate::settings::Settings;
 
 /// Wine and Proton use their own winmm.dll (Extra Options) and d3dcompiler_47.dll / DWrite.dll (the platform) unless told otherwise.
-pub const WINE_DLL_OVERRIDES: &str = "winmm,dwrite,d3dcompiler_47=n,b";
+pub const WINE_DLL_OVERRIDES: &str = "winmm,dwrite,d3dcompiler_47,bcrypt=n,b";
 
 #[derive(Debug, PartialEq)]
 pub struct LaunchError(pub String);
@@ -467,7 +467,7 @@ pub fn gpu_check_advice() -> &'static str {
     if cfg!(windows) {
         ""
     } else {
-        "Azimuth stopped at the graphics check (\"Your graphics card or driver is not supported\"). Your GPU is probably fine: on some AMD systems the game only starts from Steam. Workaround: leave this launcher open, add Azimuth to Steam as a non-Steam game with the launch option WINEDLLOVERRIDES=\"winmm,dwrite,d3dcompiler_47=n,b\" %command% , and start it from Steam."
+        "Azimuth stopped at the graphics check (\"Your graphics card or driver is not supported\"). Your GPU is probably fine: on some AMD systems the game only starts from Steam. Workaround: leave this launcher open, add Azimuth to Steam as a non-Steam game with the launch option WINEDLLOVERRIDES=\"winmm,dwrite,d3dcompiler_47,bcrypt=n,b\" %command% , and start it from Steam."
     }
 }
 

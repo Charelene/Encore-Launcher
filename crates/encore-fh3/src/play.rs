@@ -2,11 +2,14 @@
 //!
 //! 1. the FH3MP server's /fh3mp/v1/status (is it up, which shim it wants, whether the launcher relays the game's UDP)
 //! 2. the signed release manifest of Charelene/FH3MP (dev channel: the highest tag)
-//! 3. Azimuth 1.0.4 in FH3's own Azimuth folder (its exe as released, or patched by the FH3 expansions installer)
-//! 4. the FH3MP pack (shim and cloud helper) from the release when missing or not the release's
-//! 5. the game folder (Opus 1.0.125.0) written into azimuth.ini
+//! 3. Azimuth 1.0.4 (its exe as released, or patched by the FH3 expansions installer), in the same folder as the player's other Forza
+//!    games: the shim is bcrypt.dll and only wakes for FH3, so FH2's mod platform (DWrite.dll) and Extra Options (winmm.dll) stay
+//! 4. the FH3MP pack (shim and cloud helper) from the release when missing or not the release's; a shim from before v24 (DWrite.dll)
+//!    is moved aside
+//! 5. the game folder (Opus 1.0.125.0) and [launcher] game=4ce1dfab written into azimuth.ini, so --skip-launcher starts FH3 directly
 //! 6. the account signed in at the FH2MP server (the same account and key as Forza Horizon 2)
-//! 7. the save profile under the account's id (profile.rs), the shim's ini (shimini.rs), the session for the cloud helper (pack.rs)
+//! 7. the shim's ini (shimini.rs) and the session for the cloud helper (pack.rs). Saves: the cloud copy is the only truth; an
+//!    account's first online start begins from a fresh save, and nothing played offline is ever taken online (fh3mp-cloud)
 //! 8. the relay of the game's UDP when the server asks for it (encore_core::relay), then azimuth.exe
 
 use std::collections::BTreeMap;
@@ -24,13 +27,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::pack::{self, Installed};
-use crate::{NAME, PACKAGE, PACKAGE_VERSION, SERVER_DEV, SERVER_STABLE, TITLE, profile, releases, shimini};
+use crate::{NAME, PACKAGE, PACKAGE_VERSION, SERVER_DEV, SERVER_STABLE, TITLE, releases, shimini};
 
 /// FH3's own settings (`games.fh3` in settings.json).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Fh3Settings {
-    /// FH3's Azimuth folder. Not Forza Horizon 2's: FH2's mod platform is a DWrite.dll as well.
+    /// The Azimuth folder FH3 plays from ("" = the one in the global settings, shared with the other games).
     pub azimuth_dir: String,
     /// Another FH3MP server than the channel's ("" = the channel's own).
     pub server: String,
@@ -98,8 +101,13 @@ impl Fh3 {
         }
     }
 
+    /// FH3's Azimuth folder: its own setting, else the folder the other games share.
     pub fn folder(&self) -> PathBuf {
-        PathBuf::from(&self.fh3.azimuth_dir)
+        PathBuf::from(if self.fh3.azimuth_dir.is_empty() {
+            &self.settings.azimuth_dir
+        } else {
+            &self.fh3.azimuth_dir
+        })
     }
 
     pub fn save(&mut self) {
@@ -277,11 +285,8 @@ impl Fh3 {
     /// Everything up to (not including) starting the process. -> notes for the player.
     pub fn prepare_play(&mut self, require_game: bool) -> Result<Vec<String>, Blocked> {
         let folder = self.folder();
-        if self.fh3.azimuth_dir.is_empty() || !folder.is_dir() {
-            return Err(blocked(
-                format!("Choose an Azimuth folder for {NAME} (its own, not the one Forza Horizon 2 plays from)."),
-                "no_azimuth",
-            ));
+        if folder.as_os_str().is_empty() || !folder.is_dir() {
+            return Err(blocked("Choose your Azimuth folder.", "no_azimuth"));
         }
         self.refresh_status()?;
         if let Err(e) = self.check_updates() {
@@ -289,16 +294,8 @@ impl Fh3 {
         }
         self.check_azimuth()?;
         let mut notes = Vec::new();
+        notes.extend(pack::retire_old_shim(&folder).map_err(|e| blocked(e, "no_shim"))?);
         match pack::installed(&folder) {
-            Installed::Fh2Platform => {
-                return Err(blocked(
-                    format!(
-                        "{} is set up for Forza Horizon 2 (its mod platform is DWrite.dll there too). Give {NAME} an Azimuth folder of its own.",
-                        folder.display()
-                    ),
-                    "fh2_folder",
-                ));
-            }
             Installed::Ours(v) if self.pack_current(&v) => {}
             _ => {
                 let did = self
@@ -318,11 +315,6 @@ impl Fh3 {
         let xuid = acct["xuid"].as_u64().unwrap_or(0);
         if xuid >> 48 != 0x0009 {
             return Err(blocked(format!("The account id {xuid:#x} cannot be given to the game."), "sign_in"));
-        }
-        let previous = shimini::get(&folder, "xuid").and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok());
-        let adopted = profile::adopt(&folder, xuid, previous).map_err(|e| blocked(e.to_string(), "saves"))?;
-        if !adopted.is_empty() {
-            notes.push(adopted);
         }
         shimini::write_online(&folder, &self.server_base(), xuid).map_err(|e| blocked(format!("{}: {e}", shimini::INI_FILE), "session"))?;
         pack::write_session(&folder, xuid, &self.token, acct["gamertag"].as_str().unwrap_or("")).map_err(|e| blocked(e.to_string(), "session"))?;
@@ -411,13 +403,8 @@ impl Fh3 {
         let folder = self.folder();
         let l = |a: &str, b: String, c: String, d: Option<bool>| (a.to_string(), b, c, d);
         let mut out = vec![l("FH3MP server", self.server_base(), "-".into(), Some(self.status["service"] == "fh3mp"))];
-        if self.fh3.azimuth_dir.is_empty() || !folder.is_dir() {
-            out.push(l(
-                "FH3 Azimuth folder",
-                "not chosen".into(),
-                "an Azimuth folder of its own".into(),
-                Some(false),
-            ));
+        if folder.as_os_str().is_empty() || !folder.is_dir() {
+            out.push(l("Azimuth folder", "not chosen".into(), "choose it in Settings".into(), Some(false)));
             return out;
         }
         let info = azimuth::inspect(&folder);
@@ -442,8 +429,7 @@ impl Fh3 {
             .unwrap_or_else(|| "-".into());
         let (have, ok) = match pack::installed(&folder) {
             Installed::Ours(v) => (v.clone(), self.pack_current(&v)),
-            Installed::Fh2Platform => ("FH2's mod platform (this is FH2's folder)".into(), false),
-            Installed::Foreign => ("another DWrite.dll".into(), false),
+            Installed::Foreign => ("another bcrypt.dll".into(), false),
             Installed::None => ("not installed".into(), false),
         };
         out.push(l("FH3MP shim", have, want, Some(ok)));
