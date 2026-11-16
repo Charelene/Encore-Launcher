@@ -19,9 +19,16 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+    # Until the Crowdin project exists the secrets are empty and the job does nothing, rather than failing every day.
+    env:
+      CROWDIN_READY: ${{ secrets.CROWDIN_PROJECT_ID != '' && secrets.CROWDIN_PERSONAL_TOKEN != '' }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: crowdin/github-action@959dc74ac104447731cba99a016f85d0ae719788 # v3.5.0
+      - if: env.CROWDIN_READY != 'true'
+        run: echo "No Crowdin secrets yet (CROWDIN_PROJECT_ID, CROWDIN_PERSONAL_TOKEN); nothing to sync."
+      - if: env.CROWDIN_READY == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - if: env.CROWDIN_READY == 'true'
+        uses: crowdin/github-action@959dc74ac104447731cba99a016f85d0ae719788 # v3.5.0
         with:
           upload_sources: ${{ github.event_name == 'push' }}
           upload_translations: false
