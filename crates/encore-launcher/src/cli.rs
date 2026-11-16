@@ -4,6 +4,7 @@
 //!   chat     signs in to the chat server and lists the friends (`FH2MP_CHAT_ADDR` + `FH2MP_CHAT_KEY` for a local server)
 //!   manifest the newest signed FH2MP release manifest of the channel, verified (dev: the highest tag, pre-releases included)
 //!   pins     downloads every pinned FH2 mod release into the cache and checks it (zip, DLL and file hashes)
+//!   home     the home page's cards from the server's /v1/home
 //!   mods     Forza Horizon 2's mod registry: each mod, and whether it installs with one click, is kept at the launcher's pin, or opens its page
 
 use std::process::ExitCode;
@@ -25,7 +26,8 @@ pub fn run(dev: bool, args: &[String]) -> ExitCode {
         "manifest" => manifest(dev),
         "pins" => pins(dev),
         "mods" => mods(),
-        _ => Err("commands: status, key, chat, manifest, pins, mods".to_string()),
+        "home" => home(dev),
+        _ => Err("commands: status, key, chat, manifest, pins, mods, home".to_string()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -165,5 +167,16 @@ fn mods() -> Result<(), String> {
         "{} mods: {one_click} one click, {page} by their page, {pinned} kept at the launcher's pins",
         list.len()
     );
+    Ok(())
+}
+
+fn home(dev: bool) -> Result<(), String> {
+    let h = api(dev)?.home().map_err(|e| e.to_string())?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    for c in encore_core::home::cards(&h, now, "FH2MP", "https://forza.scuffed.af") {
+        println!("{:<18} {} | {}", c.tag, c.title, c.text);
+    }
     Ok(())
 }
