@@ -1,5 +1,6 @@
 //! The Rust client against the Go chat server (native/cmd/fh2mp-mt-testserver: the real internal/mt server with in-memory accounts and
-//! updates). The server binary is FH2MP_MT_TESTSERVER, else it is built with `go build`; without Go the test is skipped.
+//! updates). The server binary is FH2MP_MT_TESTSERVER, else it is built with `go build` from the FH2MP checkout in FH2MP_SRC (default: the
+//! FH2MP folder next to this repository); without Go the test is skipped, unless ENCORE_REQUIRE_INTEROP is set (release/ci.sh interop).
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -18,7 +19,8 @@ fn server_binary() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("FH2MP_MT_TESTSERVER") {
         return Some(p.into());
     }
-    let native = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../native");
+    let src = std::env::var_os("FH2MP_SRC").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../FH2MP"));
+    let native = src.join("native");
     let out = std::env::temp_dir().join(format!("fh2mp-mt-testserver-{}{}", std::process::id(), std::env::consts::EXE_SUFFIX));
     let st = std::process::Command::new("go")
         .args(["build", "-o"])
@@ -41,6 +43,7 @@ struct Server {
 impl Server {
     async fn start(accounts: &[(&SigningKey, i64, &str)]) -> Option<Server> {
         let Some(bin) = server_binary() else {
+            assert!(std::env::var_os("ENCORE_REQUIRE_INTEROP").is_none(), "no MT test server: set FH2MP_MT_TESTSERVER or FH2MP_SRC");
             eprintln!("skipped: no Go toolchain and no FH2MP_MT_TESTSERVER");
             return None;
         };

@@ -7,7 +7,7 @@ use grammers_crypto::{AuthKey, decrypt_data_v2, encrypt_data_v2};
 use serde_json::Value;
 
 fn vectors() -> Value {
-    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../native/testdata/mt_vectors.json");
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/mt_vectors.json");
     serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
 }
 

@@ -272,7 +272,7 @@ mod tests {
     use super::*;
 
     fn vectors() -> Vec<(String, Vec<u8>)> {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../shim/tests/vectors/chat_link.txt");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/chat_link.txt");
         let text = std::fs::read_to_string(path).expect("chat_link.txt");
         text.lines()
             .filter(|l| !l.starts_with('#') && !l.trim().is_empty())

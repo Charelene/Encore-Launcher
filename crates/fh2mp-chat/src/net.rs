@@ -274,7 +274,10 @@ mod tests {
         if let Ok(p) = std::env::var("FH2MP_MT_TESTSERVER") {
             return Some(p.into());
         }
-        let native = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../native");
+        let src = std::env::var_os("FH2MP_SRC")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../FH2MP"));
+        let native = src.join("native");
         let out = std::env::temp_dir().join(format!("fh2mp-mt-demo-{}{}", std::process::id(), std::env::consts::EXE_SUFFIX));
         let ok = Command::new("go")
             .args(["build", "-o"])
@@ -302,6 +305,7 @@ mod tests {
     #[test]
     fn bridge_against_the_demo_server() {
         let Some(bin) = server() else {
+            assert!(std::env::var_os("ENCORE_REQUIRE_INTEROP").is_none(), "no MT test server: set FH2MP_MT_TESTSERVER or FH2MP_SRC");
             eprintln!("skipped: no Go toolchain and no FH2MP_MT_TESTSERVER");
             return;
         };
