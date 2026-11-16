@@ -195,7 +195,9 @@ pub fn run(dev: bool, screenshot: Option<PathBuf>) -> eframe::Result {
             .with_min_inner_size([640.0, 360.0]),
         ..Default::default()
     };
-    let gamertag = legacy_gamertag(dev);
+    let config = encore_core::paths::config_dir(dev);
+    let settings = encore_core::settings::Settings::load(&config, Some(&encore_core::keystore::config_dir(dev)), dev);
+    let gamertag = settings.gamertag.clone();
     eframe::run_native(
         title,
         options,
@@ -214,16 +216,6 @@ pub fn run(dev: bool, screenshot: Option<PathBuf>) -> eframe::Result {
             }))
         }),
     )
-}
-
-/// The gamertag the FH2MP launcher last saw (its settings.json), until Encore has its own settings (P1).
-fn legacy_gamertag(dev: bool) -> String {
-    let path = encore_core::keystore::config_dir(dev).join("settings.json");
-    std::fs::read(path)
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
-        .and_then(|v| v.get("gamertag").and_then(|g| g.as_str()).map(str::to_string))
-        .unwrap_or_default()
 }
 
 /// Segoe UI (light, regular, semibold) from Windows and the icon font. -> whether Segoe UI was found.

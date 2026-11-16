@@ -1,5 +1,6 @@
-//! The account key, read the way the launcher stores it (launcher/fh2mp_launcher/keystore.py), read-only: python-keyring under service
-//! `fh2mp-launcher`, account `identity-v1` (dev launcher: `identity-v1-dev`), else the private file `<config dir>/identity.key`
+//! Where the account key rests, exactly where the FH2MP launcher keeps it (launcher/fh2mp_launcher/keystore.py), so every launcher of the
+//! account (and a rolled-back FH2MP launcher) finds the same key: the system keyring as python-keyring writes it, service `fh2mp-launcher`,
+//! account `identity-v1` (dev launcher: `identity-v1-dev`), else the private file `<FH2MP config dir>/identity.key`
 //! (`{"v": 1, "seed": "<b64url>"}`). The seed never leaves this process and is never logged.
 
 use std::path::{Path, PathBuf};
@@ -161,6 +162,144 @@ fn read_seed(_service: &str, _user: &str) -> Result<Option<Zeroizing<[u8; 32]>>,
     Ok(None)
 }
 
+/// Stores the key in the keyring, or in the private file when the keyring refuses or loses it (it is read back). A key that went into the
+/// keyring takes the private file's place. -> where it went.
+pub fn save(dev: bool, key: &SigningKey) -> Result<Source, String> {
+    let seed = Zeroizing::new(URL_SAFE_NO_PAD.encode(key.to_bytes()));
+    if std::env::var_os("FH2MP_NO_KEYRING").is_none() {
+        match write_seed(SERVICE, account(dev), &seed) {
+            Ok(()) => match read_seed(SERVICE, account(dev)) {
+                Ok(Some(back)) if *back == key.to_bytes() => {
+                    let _ = std::fs::remove_file(config_dir(dev).join("identity.key"));
+                    return Ok(Source::Keyring);
+                }
+                _ => tracing::warn!(target: "keys", then = "private file", "keys.keyring_write_lost"),
+            },
+            // the kind only: a keyring error can quote what it was handling
+            Err(kind) => tracing::warn!(target: "keys", error = %kind, then = "private file", "keys.keyring_write_failed"),
+        }
+    }
+    let dir = config_dir(dev);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let body = Zeroizing::new(format!(r#"{{"v": 1, "seed": "{}"}}"#, *seed));
+    crate::paths::atomic_write(&dir.join("identity.key"), body.as_bytes(), 0o600, false).map_err(|e| format!("identity.key: {e}"))?;
+    Ok(Source::File)
+}
+
+/// Removes the key from the keyring and the private file (forget this account on this PC).
+pub fn delete(dev: bool) {
+    if std::env::var_os("FH2MP_NO_KEYRING").is_none()
+        && let Err(kind) = delete_seed(SERVICE, account(dev))
+    {
+        tracing::warn!(target: "keys", error = %kind, "keys.keyring_delete_failed");
+    }
+    let _ = std::fs::remove_file(config_dir(dev).join("identity.key"));
+}
+
+/// python-keyring's WinVaultKeyring.set_password: an entry already under the plain target (another account of the same service) is first
+/// saved again under "account@service", then the new one takes the plain target. Generic credential, password as UTF-16-LE, comment
+/// "Stored using python-keyring", persisted for the user's logon sessions everywhere (CRED_PERSIST_ENTERPRISE).
+#[cfg(windows)]
+fn write_seed(service: &str, user: &str, seed: &str) -> Result<(), String> {
+    if let Some((old_user, blob)) = read_credential(service) {
+        write_credential(&format!("{old_user}@{service}"), &old_user, &blob)?;
+    }
+    let blob: Zeroizing<Vec<u8>> = Zeroizing::new(seed.encode_utf16().flat_map(u16::to_le_bytes).collect());
+    write_credential(service, user, &blob)
+}
+
+#[cfg(windows)]
+fn write_credential(target: &str, user: &str, blob: &[u8]) -> Result<(), String> {
+    use windows_sys::Win32::Security::Credentials::{CRED_PERSIST_ENTERPRISE, CRED_TYPE_GENERIC, CREDENTIALW, CredWriteW};
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let (mut t, mut u, mut c) = (wide(target), wide(user), wide("Stored using python-keyring"));
+    // SAFETY: every pointer refers to a buffer alive for the call; CredWriteW copies what it keeps.
+    let ok = unsafe {
+        let mut cred: CREDENTIALW = std::mem::zeroed();
+        cred.Type = CRED_TYPE_GENERIC;
+        cred.TargetName = t.as_mut_ptr();
+        cred.UserName = u.as_mut_ptr();
+        cred.Comment = c.as_mut_ptr();
+        cred.CredentialBlobSize = blob.len() as u32;
+        cred.CredentialBlob = blob.as_ptr() as *mut u8;
+        cred.Persist = CRED_PERSIST_ENTERPRISE;
+        CredWriteW(&cred, 0)
+    };
+    if ok == 0 {
+        Err(format!("CredWriteW failed ({})", std::io::Error::last_os_error().kind()))
+    } else {
+        Ok(())
+    }
+}
+
+/// python-keyring's delete_password: the plain target and "account@service", each only when it holds this account.
+#[cfg(windows)]
+fn delete_seed(service: &str, user: &str) -> Result<(), String> {
+    use windows_sys::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CredDeleteW};
+    for target in [service.to_string(), format!("{user}@{service}")] {
+        if matches!(read_credential(&target), Some((u, _)) if u == user) {
+            let wide: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+            // SAFETY: wide is NUL-terminated and alive for the call.
+            if unsafe { CredDeleteW(wide.as_ptr(), CRED_TYPE_GENERIC, 0) } == 0 {
+                return Err(format!("CredDeleteW failed ({})", std::io::Error::last_os_error().kind()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// python-keyring's SecretService backend: an item in the default collection with the attributes {application, service, username}, the
+/// label "Password for '<user>' on '<service>'", replacing an item with the same attributes.
+#[cfg(target_os = "linux")]
+fn write_seed(service: &str, user: &str, seed: &str) -> Result<(), String> {
+    use secret_service::EncryptionType;
+    use secret_service::blocking::SecretService;
+    use std::collections::HashMap;
+    let ss = SecretService::connect(EncryptionType::Dh).map_err(|e| format!("secret service: {e}"))?;
+    let coll = ss.get_default_collection().map_err(|e| format!("default collection: {e}"))?;
+    coll.ensure_unlocked().map_err(|e| format!("unlock collection: {e}"))?;
+    let attrs = HashMap::from([("application", "Python keyring library"), ("service", service), ("username", user)]);
+    coll.create_item(
+        &format!("Password for '{user}' on '{service}'"),
+        attrs,
+        seed.as_bytes(),
+        true,
+        "text/plain",
+    )
+    .map(|_| ())
+    .map_err(|e| format!("create item: {e}"))
+}
+
+#[cfg(target_os = "linux")]
+fn delete_seed(service: &str, user: &str) -> Result<(), String> {
+    use secret_service::blocking::SecretService;
+    use secret_service::{EncryptionType, Error};
+    use std::collections::HashMap;
+    let ss = SecretService::connect(EncryptionType::Dh).map_err(|e| format!("secret service: {e}"))?;
+    let coll = match ss.get_default_collection() {
+        Ok(c) => c,
+        Err(Error::NoResult) => return Ok(()),
+        Err(e) => return Err(format!("default collection: {e}")),
+    };
+    let items = coll
+        .search_items(HashMap::from([("service", service), ("username", user)]))
+        .map_err(|e| format!("search: {e}"))?;
+    for item in items {
+        item.delete().map_err(|e| format!("delete: {e}"))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn write_seed(_service: &str, _user: &str, _seed: &str) -> Result<(), String> {
+    Err("no keyring on this system".into())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn delete_seed(_service: &str, _user: &str) -> Result<(), String> {
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,5 +323,52 @@ mod tests {
         assert_eq!(pk[..4], [0xd7, 0x5a, 0x98, 0x01]);
         std::fs::remove_dir_all(&dir).ok();
         assert!(read_file(&dir).unwrap().is_none());
+    }
+
+    #[test]
+    fn without_a_keyring_the_key_goes_to_the_private_file_and_comes_back() {
+        let dir = std::env::temp_dir().join(format!("encore-keystore-{}", std::process::id()));
+        // SAFETY: the only test in this binary that sets these variables.
+        unsafe {
+            std::env::set_var("FH2MP_LAUNCHER_HOME", &dir);
+            std::env::set_var("FH2MP_NO_KEYRING", "1");
+        }
+        let key = SigningKey::from_bytes(&[7u8; 32]);
+        assert_eq!(save(true, &key).unwrap(), Source::File);
+        let text = std::fs::read_to_string(dir.join("identity.key")).unwrap();
+        assert!(text.starts_with(r#"{"v": 1, "seed": ""#), "{text}");
+        let (back, src) = load(true).unwrap().unwrap();
+        assert_eq!((back.to_bytes(), src), (key.to_bytes(), Source::File));
+        delete(true);
+        assert!(load(true).unwrap().is_none());
+        unsafe {
+            std::env::remove_var("FH2MP_LAUNCHER_HOME");
+            std::env::remove_var("FH2MP_NO_KEYRING");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Writes two accounts of a test service into the Windows Credential Manager the way python-keyring does, reads both back (the first
+    /// one moved to "account@service") and deletes them. Touches the user's credential store, so it runs only when asked:
+    /// `cargo test -p encore-core -- --ignored windows_credential`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn windows_credential_round_trip_as_python_keyring() {
+        let service = format!("encore-launcher-test-{}", std::process::id());
+        let (a, b) = (
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA",
+        );
+        write_seed(&service, "identity-v1", a).unwrap();
+        write_seed(&service, "identity-v1-dev", b).unwrap();
+        assert_eq!(*read_seed(&service, "identity-v1").unwrap().unwrap(), *decode_seed(a).unwrap());
+        assert_eq!(*read_seed(&service, "identity-v1-dev").unwrap().unwrap(), *decode_seed(b).unwrap());
+        assert_eq!(read_credential(&service).unwrap().0, "identity-v1-dev");
+        assert_eq!(read_credential(&format!("identity-v1@{service}")).unwrap().0, "identity-v1");
+        delete_seed(&service, "identity-v1").unwrap();
+        delete_seed(&service, "identity-v1-dev").unwrap();
+        assert!(read_seed(&service, "identity-v1").unwrap().is_none());
+        assert!(read_credential(&service).is_none() && read_credential(&format!("identity-v1@{service}")).is_none());
     }
 }

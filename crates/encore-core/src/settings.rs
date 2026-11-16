@@ -1,0 +1,285 @@
+//! The player's settings: `<config dir>/settings.json`. Nothing secret lives here; the key is in keystore.rs.
+//!
+//! What every game shares is a field here; what one game needs is in `games.<id>`, which only that game's pack reads (encore-fh2's
+//! settings), so this file names no game. On the first start the FH2MP launcher's settings.json is copied in (`import_legacy`); that file
+//! is never written, so the FH2MP launcher keeps working beside Encore.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// launcher/fh2mp_launcher/settings.py DEFAULTS that every game shares. The rest of that file's keys belong to Forza Horizon 2.
+pub const SHARED_LEGACY_KEYS: &[&str] = &[
+    "setup_revision",
+    "azimuth_dir",
+    "channel",
+    "api_base",
+    "allow_insecure",
+    "launch_mode",
+    "proton",
+    "prefix",
+    "custom_command",
+    "check_updates",
+    "seen_release",
+    "offline_mode",
+    "gamertag",
+    "xuid",
+    "extra_args",
+    "tcp_fallback",
+    "tcp_auto",
+    "crash_report_ask",
+    "crash_handled",
+    "last_game_memory",
+    "pin_shim",
+    "extra_env",
+];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Set on the first-run wizard's last page; independent of the account.
+    pub setup_revision: u32,
+    /// The game picked on Home (the canvas's disc in the tray): what Play Game starts.
+    pub selected_game: String,
+    pub azimuth_dir: String,
+    /// `stable` or `dev`.
+    pub channel: String,
+    /// Empty: the channel's own server.
+    pub api_base: String,
+    /// Plain http to a server that is not this computer (testing only).
+    pub allow_insecure: bool,
+    /// auto | proton | wine | custom (Windows always starts azimuth.exe itself).
+    pub launch_mode: String,
+    /// The `proton` script (Linux).
+    pub proton: String,
+    /// The Proton prefix, STEAM_COMPAT_DATA_PATH (Linux).
+    pub prefix: String,
+    /// e.g. `steam steam://rungameid/1234567890`; `{exe}` and `{dir}` are replaced.
+    pub custom_command: String,
+    pub check_updates: bool,
+    /// channel -> newest signed manifest tag seen: an older one served later (a replay) is refused.
+    pub seen_release: BTreeMap<String, String>,
+    /// Solo play without sign-in, server checks or downloads.
+    pub offline_mode: bool,
+    /// Last known, for display before the server answers.
+    pub gamertag: String,
+    pub xuid: u64,
+    pub extra_args: String,
+    /// Carry the game's UDP over TCP always.
+    pub tcp_fallback: bool,
+    /// Switch to TCP for a start when the server's UDP probe gets no answer.
+    pub tcp_auto: bool,
+    /// Offer to send a report when the game crashed.
+    pub crash_report_ask: bool,
+    /// Crashes recorded before this time (epoch seconds) were already offered; 0 = not set up yet.
+    pub crash_handled: f64,
+    /// What the memory watch saw of the last game, for its crash report.
+    pub last_game_memory: Value,
+    /// Developer: never replace the installed shim automatically.
+    pub pin_shim: bool,
+    /// Developer: KEY=VALUE lines added to the game's environment.
+    pub extra_env: String,
+    /// Each game's own settings, by game id; read and written by that game's pack.
+    pub games: BTreeMap<String, Value>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            setup_revision: 0,
+            selected_game: String::new(),
+            azimuth_dir: String::new(),
+            channel: "stable".into(),
+            api_base: String::new(),
+            allow_insecure: false,
+            launch_mode: "auto".into(),
+            proton: String::new(),
+            prefix: String::new(),
+            custom_command: String::new(),
+            check_updates: true,
+            seen_release: BTreeMap::new(),
+            offline_mode: false,
+            gamertag: String::new(),
+            xuid: 0,
+            extra_args: String::new(),
+            tcp_fallback: false,
+            tcp_auto: true,
+            crash_report_ask: true,
+            crash_handled: 0.0,
+            last_game_memory: Value::Object(Map::new()),
+            pin_shim: false,
+            extra_env: String::new(),
+            games: BTreeMap::new(),
+        }
+    }
+}
+
+impl Settings {
+    /// The dev launcher's defaults: the test stack, plain http allowed, the installed shim left alone.
+    pub fn dev_defaults() -> Settings {
+        Settings {
+            channel: "dev".into(),
+            allow_insecure: true,
+            pin_shim: true,
+            ..Settings::default()
+        }
+    }
+
+    /// `settings.json` in `dir`. A missing file is a first start; an unreadable one is an error in the log and every setting falls back to
+    /// its default (its content is not logged). When Encore has no file yet, the FH2MP launcher's in `legacy_dir` is copied in.
+    /// `FH2MP_API` overrides the server, as for the FH2MP launcher.
+    pub fn load(dir: &Path, legacy_dir: Option<&Path>, dev: bool) -> Settings {
+        let path = dir.join("settings.json");
+        let base = if dev { Settings::dev_defaults() } else { Settings::default() };
+        let mut s = match std::fs::read(&path) {
+            Ok(raw) => match merge(&base, serde_json::from_slice::<Value>(&raw).ok()) {
+                Some(s) => s,
+                None => {
+                    tracing::error!(target: "settings", path = %path.display(), error = "not a settings object", effect = "defaults used",
+                        "settings.unreadable");
+                    base
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match legacy_dir.and_then(|d| import_legacy(d, &base)) {
+                Some(s) => {
+                    tracing::info!(target: "settings", from = %legacy_dir.unwrap_or(Path::new("")).display(), "settings.imported");
+                    s
+                }
+                None => base,
+            },
+            Err(e) => {
+                tracing::error!(target: "settings", path = %path.display(), error = %e.kind(), effect = "defaults used", "settings.unreadable");
+                base
+            }
+        };
+        if let Ok(api) = std::env::var("FH2MP_API") {
+            s.api_base = api;
+        }
+        s
+    }
+
+    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let text = serde_json::to_vec_pretty(self).expect("settings serialise");
+        crate::paths::atomic_write(&dir.join("settings.json"), &text, 0o600, false)
+    }
+
+    /// The settings file's path in `dir`.
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("settings.json")
+    }
+
+    /// One game's own settings (`games.<id>`), `null` when it has none yet.
+    pub fn game(&self, id: &str) -> Value {
+        self.games.get(id).cloned().unwrap_or(Value::Null)
+    }
+
+    pub fn set_game(&mut self, id: &str, v: Value) {
+        self.games.insert(id.to_string(), v);
+    }
+}
+
+/// `v` over `base`, field by field: a field of the wrong type keeps its default instead of losing the whole file.
+fn merge(base: &Settings, v: Option<Value>) -> Option<Settings> {
+    let Value::Object(loaded) = v? else { return None };
+    let Value::Object(mut out) = serde_json::to_value(base).expect("settings serialise") else {
+        unreachable!()
+    };
+    for (k, val) in loaded {
+        if let Some(slot) = out.get(&k) {
+            let mut trial = out.clone();
+            trial.insert(k.clone(), val.clone());
+            if serde_json::from_value::<Settings>(Value::Object(trial)).is_ok() {
+                out.insert(k, val);
+            } else {
+                tracing::warn!(target: "settings", key = %k, kept = %slot, "settings.value_ignored");
+            }
+        }
+    }
+    serde_json::from_value(Value::Object(out)).ok()
+}
+
+/// The FH2MP launcher's settings.json in `legacy_dir` as Encore settings: the shared keys at the top, every other key under `games.fh2`
+/// (they were all Forza Horizon 2's), and Forza Horizon 2 as the selected game. None when there is no readable file.
+pub fn import_legacy(legacy_dir: &Path, base: &Settings) -> Option<Settings> {
+    let raw = std::fs::read(legacy_dir.join("settings.json")).ok()?;
+    let Value::Object(old) = serde_json::from_slice::<Value>(&raw).ok()? else {
+        return None;
+    };
+    let mut shared = Map::new();
+    let mut fh2 = Map::new();
+    for (k, v) in old {
+        if SHARED_LEGACY_KEYS.contains(&k.as_str()) {
+            shared.insert(k, v);
+        } else if k != "dev_api_revision" {
+            fh2.insert(k, v);
+        }
+    }
+    let mut s = merge(base, Some(Value::Object(shared)))?;
+    s.selected_game = "fh2".into();
+    s.games.insert("fh2".into(), Value::Object(fh2));
+    Some(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("encore-settings-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_first_start_has_the_defaults_and_saves_them() {
+        let d = dir("first");
+        let s = Settings::load(&d, None, false);
+        assert_eq!(s, Settings::default());
+        assert_eq!((s.channel.as_str(), s.tcp_auto, s.check_updates), ("stable", true, true));
+        s.save(&d).unwrap();
+        assert_eq!(Settings::load(&d, None, false), s);
+        assert_eq!(Settings::load(&dir("dev"), None, true).channel, "dev");
+    }
+
+    #[test]
+    fn the_fh2mp_launchers_settings_are_copied_in_once() {
+        let (legacy, d) = (dir("legacy"), dir("encore"));
+        std::fs::write(
+            legacy.join("settings.json"),
+            r#"{"azimuth_dir": "S:/Azimuth", "gamertag": "DebugFox", "xuid": 2533274790395904, "keep_car_packs": true,
+                "shim_signed": {"version": "1.4.1"}, "dev_api_revision": 1, "tcp_auto": false}"#,
+        )
+        .unwrap();
+        let s = Settings::load(&d, Some(&legacy), false);
+        assert_eq!(
+            (s.azimuth_dir.as_str(), s.gamertag.as_str(), s.xuid, s.tcp_auto),
+            ("S:/Azimuth", "DebugFox", 2533274790395904, false)
+        );
+        assert_eq!(s.selected_game, "fh2");
+        assert_eq!(s.game("fh2")["keep_car_packs"], Value::Bool(true));
+        assert_eq!(s.game("fh2")["shim_signed"]["version"], "1.4.1");
+        assert!(s.game("fh2").get("dev_api_revision").is_none());
+        // the legacy file is never written, and once Encore has its own file it is not read again
+        s.save(&d).unwrap();
+        std::fs::write(legacy.join("settings.json"), r#"{"gamertag": "Other"}"#).unwrap();
+        assert_eq!(Settings::load(&d, Some(&legacy), false).gamertag, "DebugFox");
+    }
+
+    #[test]
+    fn an_unreadable_file_falls_back_to_defaults_and_a_bad_value_only_loses_itself() {
+        let d = dir("bad");
+        std::fs::write(d.join("settings.json"), r#"{"azimuth_dir": "C:/secret-looking""#).unwrap();
+        assert_eq!(Settings::load(&d, None, false), Settings::default());
+        std::fs::write(
+            d.join("settings.json"),
+            r#"{"azimuth_dir": "C:/A", "xuid": "not a number", "unknown": 1}"#,
+        )
+        .unwrap();
+        let s = Settings::load(&d, None, false);
+        assert_eq!((s.azimuth_dir.as_str(), s.xuid), ("C:/A", 0));
+    }
+}

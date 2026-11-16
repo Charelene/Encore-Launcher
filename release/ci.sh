@@ -60,6 +60,7 @@ lane_interop() {
     run "schema" same_as_fh2mp proto/fh2mp.tl proto/fh2mp.tl
     run "vectors mt" same_as_fh2mp testdata/mt_vectors.json native/testdata/mt_vectors.json
     run "vectors chat link" same_as_fh2mp testdata/chat_link.txt shim/tests/vectors/chat_link.txt
+    run "vectors auth" same_as_fh2mp testdata/auth.json native/testdata/auth.json
     local work
     work=$(mktemp -d)
     # the test server from the pinned commit, not from whatever the FH2MP checkout holds now

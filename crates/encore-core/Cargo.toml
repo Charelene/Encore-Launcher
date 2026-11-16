@@ -16,6 +16,10 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 ureq = { workspace = true }
 zeroize = { workspace = true }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+regex = "1"
+sha2 = "0.10"
+tracing-subscriber = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }

@@ -11,8 +11,8 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dev = args.iter().any(|a| a == "--dev") || std::env::var("ENCORE_DEV").as_deref() == Ok("1");
-    let filter = tracing_subscriber::EnvFilter::try_from_env("ENCORE_LOG").unwrap_or_else(|_| "info".into());
-    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
+    let cli = args.iter().any(|a| a == "--cli");
+    encore_core::logs::start(dev, cli || cfg!(debug_assertions));
     if let Some(i) = args.iter().position(|a| a == "--cli") {
         return cli::run(dev, &args[i + 1..]);
     }

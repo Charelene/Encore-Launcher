@@ -2,9 +2,12 @@
 //! window (`encore-launcher`) build on it; nothing here names a game.
 
 pub mod api;
+pub mod identity;
 pub mod keystore;
+pub mod logs;
 pub mod paths;
 pub mod realm;
+pub mod settings;
 
 /// This launcher's version, as the server compares it with minLauncher.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
