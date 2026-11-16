@@ -245,12 +245,19 @@ fn pack_now(dev: bool) -> Option<Pack> {
     Pack::open(&dir, true).ok()
 }
 
+/// The window's and the taskbar's icon: the logo the exe's icon is made from (assets/fh2mp-color-E.svg, rendered at 512).
+const ICON_PNG: &[u8] = include_bytes!("../../../assets/fh2mp-color-E.png");
+
 /// Opens the dash.
 pub fn run(o: Options) -> eframe::Result {
     let title = if o.dev { "Encore (dev)" } else { "Encore" };
+    let icon = eframe::icon_data::from_png_bytes(ICON_PNG)
+        .inspect_err(|e| tracing::warn!(target: "dash", error = %e, "window.icon_unusable"))
+        .unwrap_or_default();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
+            .with_icon(icon)
             // no frame: the dash draws its own minimize, maximize and close, and is moved and resized from its own area
             .with_decorations(false)
             .with_inner_size(o.size.unwrap_or([W, H]))
@@ -1356,5 +1363,14 @@ mod tests {
         for id in used {
             assert!(english.contains_key(id), "{id} is not in locales/en-US");
         }
+    }
+
+    #[test]
+    fn the_window_icon_is_the_512_logo() {
+        let icon = eframe::icon_data::from_png_bytes(super::ICON_PNG).unwrap();
+        assert_eq!((icon.width, icon.height), (512, 512));
+        // the rounded square's corner is transparent, its middle is not
+        assert_eq!(icon.rgba[3], 0);
+        assert_eq!(icon.rgba[(256 * 512 + 40) * 4 + 3], 255);
     }
 }
