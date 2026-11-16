@@ -1,18 +1,27 @@
-//! A carousel in a hub panel, as the dash's CarouselSlotScene.xur (dash, xzp10) moves one: the next picture slides in from the right
-//! while the shown one slides out to the left, linearly over frames 1 to 61 of its 62-frame RightToLeft timeline (ImagesGridPanel
-//! Param0 25 -> 0), and the next title shows from the slide's first frame. Up to ten markers (ctl_CarouselMarker) sit 5 units under the
-//! slot, 12 apart. How long a picture stays is not in the files: the user chose 8 seconds.
+//! A carousel in a hub panel, as the dash's CarouselSlotScene.xur (dash, xzp10) moves one. Its `Images` group has two timelines:
+//! RightToLeft (frames 1-62: the next picture slides in from the right while the shown one leaves to the left, ImagesGridPanel Param0
+//! 25 -> 0 linearly over frames 1 to 61) and LeftToRight (frames 63-124: the previous picture slides in from the left, Param0 0 -> 25
+//! over 63 to 123); the new title shows from a slide's first frame. Up to ten markers (ctl_CarouselMarker) sit 5 units under the slot,
+//! 12 apart. On its own it turns forward; the right stick turns it either way. How long a picture stays is not in the files: the user
+//! chose 8 seconds. It runs on real time (`tick` takes the seconds that really passed), not on frames drawn: an idle dash draws few.
 
 use crate::art::FPS;
 
 /// Seconds a picture stays before the next slides in (the user's choice).
 pub const HOLD: f32 = 8.0;
-/// CarouselSlotScene: the slide runs from frame 1 to 61; the timeline ends at 62.
-const SLIDE_FROM: f32 = 1.0;
-const SLIDE_TO: f32 = 61.0;
-const SLIDE_END: f32 = 62.0;
+/// Both slides move over 60 frames (1 -> 61, 63 -> 123) of a 62-frame timeline.
+const SLIDE_MOVE: f32 = 60.0;
+const SLIDE_LEN: f32 = 62.0;
 /// At most this many markers (Marker1..Marker10).
 pub const MARKERS: usize = 10;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Slide {
+    /// Frames since the timeline's start (0..62).
+    frame: f32,
+    /// RightToLeft (the next picture) or LeftToRight (the previous one).
+    forward: bool,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Carousel {
@@ -20,8 +29,7 @@ pub struct Carousel {
     pub items: Vec<String>,
     cur: usize,
     hold: f32,
-    /// Frames into a slide, while one plays.
-    slide: Option<f32>,
+    slide: Option<Slide>,
 }
 
 impl Carousel {
@@ -42,45 +50,67 @@ impl Carousel {
         self.cur = keep.unwrap_or(0);
     }
 
-    /// The picture after the shown one.
-    pub fn next(&self) -> usize {
-        if self.items.is_empty() { 0 } else { (self.cur + 1) % self.items.len() }
+    fn after(&self, forward: bool) -> usize {
+        let n = self.items.len().max(1);
+        if forward { (self.cur + 1) % n } else { (self.cur + n - 1) % n }
     }
 
-    /// The picture the slot stands for: the next one from the moment its slide starts (its title shows from frame 1).
+    /// The picture coming in while a slide plays (the shown one otherwise).
+    pub fn incoming(&self) -> usize {
+        self.slide.map_or(self.cur, |s| self.after(s.forward))
+    }
+
+    /// The picture the slot stands for: the incoming one from the moment its slide starts (its title shows from frame 1).
     pub fn shown(&self) -> usize {
-        if self.slide.is_some() { self.next() } else { self.cur }
+        self.incoming()
     }
 
-    /// The picture leaving (or staying), and how far the pictures have moved left, 0..1 of the slot's width.
+    /// The picture leaving (or staying) and where the pictures are: how far the leaving one has moved, -1..1 of the slot's width (to the
+    /// left is negative). The incoming one sits one width behind it on the other side.
     pub fn at(&self) -> (usize, f32) {
-        let f = self.slide.unwrap_or(0.0);
-        (self.cur, ((f - SLIDE_FROM) / (SLIDE_TO - SLIDE_FROM)).clamp(0.0, 1.0))
+        match self.slide {
+            None => (self.cur, 0.0),
+            Some(s) => {
+                let p = ((s.frame - 1.0) / SLIDE_MOVE).clamp(0.0, 1.0);
+                (self.cur, if s.forward { -p } else { p })
+            }
+        }
     }
 
-    pub fn sliding(&self) -> bool {
-        self.slide.is_some()
+    /// The slide playing: true for RightToLeft (the next picture), false for LeftToRight.
+    pub fn direction(&self) -> Option<bool> {
+        self.slide.map(|s| s.forward)
     }
 
-    /// Advances `dt` seconds; true while a slide plays.
-    pub fn tick(&mut self, dt: f32) -> bool {
+    /// Turns by hand (the right stick): the next or the previous picture slides in now. Not while a slide plays.
+    pub fn turn(&mut self, forward: bool) -> bool {
+        if self.items.len() < 2 || self.slide.is_some() {
+            return false;
+        }
+        self.slide = Some(Slide { frame: 0.0, forward });
+        true
+    }
+
+    /// Advances `secs` real seconds; true while a slide plays.
+    pub fn tick(&mut self, secs: f32) -> bool {
         if self.items.len() < 2 {
             return false;
         }
         match &mut self.slide {
-            Some(f) => {
-                *f += dt * FPS;
-                if *f >= SLIDE_END {
-                    self.cur = self.next();
+            Some(s) => {
+                s.frame += secs * FPS;
+                if s.frame >= SLIDE_LEN {
+                    let forward = s.forward;
+                    self.cur = self.after(forward);
                     self.slide = None;
                     self.hold = 0.0;
                 }
                 true
             }
             None => {
-                self.hold += dt;
+                self.hold += secs;
                 if self.hold >= HOLD {
-                    self.slide = Some(0.0);
+                    self.slide = Some(Slide { frame: 0.0, forward: true });
                     return true;
                 }
                 false
@@ -103,25 +133,37 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_stays_eight_seconds_then_the_next_slides_in_over_the_files_frames() {
+    fn a_picture_stays_eight_real_seconds_then_the_next_slides_in_over_the_files_frames() {
         let mut c = three();
-        // just short of the hold: nothing moves
+        // one long tick, as an idle dash gives: 7.99 s pass, nothing moves
         assert!(!c.tick(HOLD - 0.01));
         assert_eq!((c.shown(), c.at()), (0, (0, 0.0)));
-        // the hold ends: the slide starts and the slot stands for the next picture at once
+        // the hold ends: RightToLeft starts and the slot stands for the next picture at once
         assert!(c.tick(0.01));
-        assert!(c.sliding());
         assert_eq!(c.shown(), 1);
-        // half way through frames 1..61 (frame 31): half the width
+        // frame 31 of 1..61: the leaving picture is half a width to the left
         c.tick(31.0 / FPS);
         let (leaving, moved) = c.at();
         assert_eq!(leaving, 0);
-        assert!((moved - 0.5).abs() < 1e-3, "moved {moved}");
-        // past frame 62: the next picture is the shown one and the hold starts again
+        assert!((moved + 0.5).abs() < 1e-3, "moved {moved}");
+        // past frame 62 the next picture is the shown one and the hold starts again
         c.tick(32.0 / FPS);
-        assert!(!c.sliding());
+        assert!(!c.direction().is_some());
         assert_eq!(c.shown(), 1);
         assert!((c.wait().unwrap() - HOLD).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_right_stick_turns_it_back_with_left_to_right() {
+        let mut c = three();
+        assert!(c.turn(false));
+        assert_eq!(c.shown(), 2, "the last picture comes in from the left");
+        c.tick(31.0 / FPS);
+        let (_, moved) = c.at();
+        assert!((moved - 0.5).abs() < 1e-3, "the leaving picture goes right: {moved}");
+        assert!(!c.turn(true), "no second turn while a slide plays");
+        c.tick(32.0 / FPS);
+        assert_eq!(c.shown(), 2);
     }
 
     #[test]
@@ -129,7 +171,7 @@ mod tests {
         let mut c = three();
         for _ in 0..3 {
             c.tick(HOLD);
-            c.tick(SLIDE_END / FPS);
+            c.tick(SLIDE_LEN / FPS);
         }
         assert_eq!(c.shown(), 0);
     }
@@ -138,15 +180,15 @@ mod tests {
     fn one_picture_never_moves() {
         let mut c = Carousel::new(vec!["a".into()]);
         assert!(!c.tick(60.0));
+        assert!(!c.turn(true));
         assert_eq!(c.wait(), None);
-        assert_eq!(c.shown(), 0);
     }
 
     #[test]
     fn new_pictures_keep_the_shown_one_when_it_is_still_there() {
         let mut c = three();
         c.tick(HOLD);
-        c.tick(SLIDE_END / FPS);
+        c.tick(SLIDE_LEN / FPS);
         c.set_items(vec!["x".into(), "b".into()]);
         assert_eq!(c.items[c.shown()], "b");
         c.set_items(vec!["y".into()]);

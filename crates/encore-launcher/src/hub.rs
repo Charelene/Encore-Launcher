@@ -590,9 +590,6 @@ impl Hub {
             self.activated = Some(it);
         }
         moving |= self.intro.tick(dt);
-        for c in self.carousels.values_mut() {
-            moving |= c.tick(dt);
-        }
         // the glow breathes for as long as the selector has the focus
         if matches!(self.focus, Item::Twist(_)) || self.glow() > 0.0 {
             self.clock += dt;
@@ -904,16 +901,17 @@ impl Hub {
                 ctx: s.ctx.clone(),
             };
             let (leaving, moved) = c.at();
-            clip.photo(&c.items[leaving], box_.moved(-moved * box_.w, 0.0), alpha);
-            if c.sliding() {
-                clip.photo(&c.items[c.next()], box_.moved((1.0 - moved) * box_.w, 0.0), alpha);
+            clip.photo(&c.items[leaving], box_.moved(moved * box_.w, 0.0), alpha);
+            if let Some(forward) = c.direction() {
+                let side = if forward { 1.0 } else { -1.0 };
+                clip.photo(&c.items[c.incoming()], box_.moved((moved + side) * box_.w, 0.0), alpha);
             }
         }
         // the canvas darkens the panel's lower part under its caption: black from 0 at 62 % to 62 % at the bottom
         s.gradient(box_, &[(0.0, [0, 0, 0, 0]), (0.62, [0, 0, 0, 0]), (1.0, [0, 0, 0, 158])], -90.0, alpha);
         s.gradient(box_, th.panel_focus, -45.0, alpha * livetile::lit(v, true));
         if let Some(c) = car.filter(|c| c.items.len() > 1) {
-            markers(s, box_, c.items.len().min(MARKERS), c.shown(), alpha);
+            markers(s, box_, c.items.len().min(MARKERS), alpha);
         }
         let (inset, rise, pitch) = PANEL_CAPTION;
         for (i, line) in lines.iter().enumerate() {
@@ -968,11 +966,11 @@ impl Hub {
 }
 
 /// The carousel's markers (CarouselSlotScene `Markers` at (-4, 305) of its 300-high slot: 5 under the slot, from 4 left of it; 16-unit
-/// ctl_CarouselMarker discs 12 apart, white fading out from 40 % of their radius). The current one full, the others at the 80 of 255 the
-/// skin's Normal frame gives (which of them is lit is my reading; the files leave it to the code).
-fn markers(s: &Surface, slot: R, n: usize, cur: usize, alpha: f32) {
+/// ctl_CarouselMarker discs 12 apart, white fading out from 40 % of their radius), each as the skin's Normal frame leaves it: 235 white at
+/// 80 of 255. The files mark no marker as the current one, so none is.
+fn markers(s: &Surface, slot: R, n: usize, alpha: f32) {
     for i in 0..n {
-        let a = if i == cur { 255 } else { 80 };
+        let a = 80;
         let d = r(slot.x - 4.0 + i as f32 * 12.0, slot.y + slot.h + 5.0, 16.0, 16.0);
         s.radial(
             d,

@@ -21,6 +21,9 @@ pub enum PadEvent {
     Lb,
     Rb,
     Start,
+    /// The right stick pushed left or right (a carousel turns).
+    RsLeft,
+    RsRight,
 }
 
 pub const GUIDE_HOLD_MS: u64 = 1000;
@@ -51,6 +54,8 @@ pub struct Reader {
     guide_fired: bool,
     dir: Option<PadEvent>,
     next_at: u64,
+    rs: Option<PadEvent>,
+    rs_next: u64,
 }
 
 fn direction(buttons: u16, lx: i16, ly: i16) -> Option<PadEvent> {
@@ -129,6 +134,25 @@ impl Reader {
         }
         self.prev = buttons;
         out
+    }
+
+    /// The right stick's left and right, as the d-pad repeats (a first push at once, held: after 400 ms, then every 80 ms).
+    pub fn right_stick(&mut self, rx: i16, now_ms: u64) -> Option<PadEvent> {
+        let d = match rx {
+            x if x <= -18000 => Some(PadEvent::RsLeft),
+            x if x >= 18000 => Some(PadEvent::RsRight),
+            _ => None,
+        };
+        if d != self.rs {
+            self.rs = d;
+            self.rs_next = now_ms + REPEAT_DELAY_MS;
+            return d;
+        }
+        if d.is_some() && now_ms >= self.rs_next {
+            self.rs_next = now_ms + REPEAT_EVERY_MS;
+            return d;
+        }
+        None
     }
 }
 
@@ -473,6 +497,9 @@ mod win {
                     }
                     if slot.is_some() {
                         events.extend(reader.feed(st.buttons, st.lx, st.ly, now.as_millis() as u64, open()));
+                        if open() {
+                            events.extend(reader.right_stick(st.rx, now.as_millis() as u64));
+                        }
                     }
                     if !events.is_empty() {
                         for e in events {
@@ -492,6 +519,17 @@ mod win {
 mod tests {
     use super::bits::*;
     use super::*;
+
+    #[test]
+    fn the_right_stick_turns_once_then_repeats_while_held() {
+        let mut r = Reader::default();
+        assert_eq!(r.right_stick(0, 0), None, "at rest");
+        assert_eq!(r.right_stick(30000, 10), Some(PadEvent::RsRight), "a push turns at once");
+        assert_eq!(r.right_stick(30000, 300), None, "held, before the repeat delay");
+        assert_eq!(r.right_stick(30000, 420), Some(PadEvent::RsRight), "held past 400 ms");
+        assert_eq!(r.right_stick(-30000, 430), Some(PadEvent::RsLeft), "the other way at once");
+        assert_eq!(r.right_stick(-10000, 440), None, "inside the dead zone");
+    }
 
     #[test]
     fn guide_hold_toggles_once() {

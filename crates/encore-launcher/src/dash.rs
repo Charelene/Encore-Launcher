@@ -62,6 +62,8 @@ struct Dash {
     /// The server's news headlines for the social page: (title, link).
     news_rx: Receiver<Vec<(String, String)>>,
     /// Home's carousel: the installed games; the games page's: (name, art id) of every title with a splash.
+    /// The input clock at the last frame (seconds), for the carousels' real time.
+    clock: Option<f64>,
     home_games: Vec<Game>,
     all_titles: Vec<(&'static str, &'static str)>,
     /// Setup reads still running (a screenshot waits for them, up to 10 s).
@@ -368,6 +370,7 @@ pub fn run(o: Options) -> eframe::Result {
                 details_tx: dtx,
                 details_rx: drx,
                 news_rx: nrx,
+                clock: None,
                 home_games: Vec::new(),
                 all_titles: Vec::new(),
                 loading,
@@ -826,6 +829,13 @@ impl Dash {
                 PadEvent::Lb => self.hub.shoulder(false),
                 PadEvent::Rb => self.hub.shoulder(true),
                 PadEvent::A => self.hub.press(),
+                // the right stick turns the focused page's carousel
+                PadEvent::RsLeft | PadEvent::RsRight if !self.hub.arriving() => {
+                    let p = self.hub.focus.page();
+                    if let Some(c) = self.hub.carousels.get_mut(&p) {
+                        c.turn(e == PadEvent::RsRight);
+                    }
+                }
                 PadEvent::X if self.hub.focus.page() == 0 && !self.hub.arriving() => {
                     self.sounds.play("cue/snd_buttonselect"); // legend_X
                     let g = self.home_game();
@@ -986,6 +996,13 @@ impl eframe::App for Dash {
         }
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
         let mut moving = self.hub.tick(dt);
+        // the carousels run on real time: an idle dash draws few frames, and `dt` is a frame's
+        let now = ctx.input(|i| i.time);
+        let real = self.clock.map_or(0.0, |t| (now - t).clamp(0.0, 60.0)) as f32;
+        self.clock = Some(now);
+        for c in self.hub.carousels.values_mut() {
+            moving |= c.tick(real);
+        }
         if let Some(w) = self.hub.carousels.values().filter_map(|c| c.wait()).reduce(f32::min) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f32(w));
         }
