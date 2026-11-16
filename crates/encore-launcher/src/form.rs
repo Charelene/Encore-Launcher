@@ -9,16 +9,16 @@ use crate::art::{Al, Face, R, Rgba, Surface, at, r};
 use crate::theme::Theme;
 use crate::timeline::{CAMERA_K, Focus, LIST_FOCUS_K, chase, list_row as lr};
 
-const ORIGIN: (f32, f32) = (200.0, 114.0);
-const PANEL: (f32, f32) = (880.0, 480.0);
-const LIST: R = r(0.0, 1.0, 440.0, 444.0);
-const ROW_H: f32 = 47.0;
-const ROW_PT: f32 = 18.0;
-const HEADER: R = r(96.0, 56.0, 855.0, 47.0);
-const HEADER_PT: f32 = 22.0;
-const META_HEAD: (f32, f32) = (470.0, 20.0);
-const META_VALUE: (f32, f32) = (480.0, 60.0);
-const META_W: f32 = 380.0;
+pub(crate) const ORIGIN: (f32, f32) = (200.0, 114.0);
+pub(crate) const PANEL: (f32, f32) = (880.0, 480.0);
+pub(crate) const LIST: R = r(0.0, 1.0, 440.0, 444.0);
+pub(crate) const ROW_H: f32 = 47.0;
+pub(crate) const ROW_PT: f32 = 18.0;
+pub(crate) const HEADER: R = r(96.0, 56.0, 855.0, 47.0);
+pub(crate) const HEADER_PT: f32 = 22.0;
+pub(crate) const META_HEAD: (f32, f32) = (470.0, 20.0);
+pub(crate) const META_VALUE: (f32, f32) = (480.0, 60.0);
+pub(crate) const META_W: f32 = 380.0;
 pub const VISIBLE: usize = 9;
 
 #[derive(Clone, Debug, Default)]
@@ -85,6 +85,8 @@ pub struct Form {
     pub legend: Vec<(&'static str, &'static str)>,
     /// "Current Setting", translated.
     pub current: String,
+    /// In the right panel when the focused row has no value: what the screen just refused or did.
+    pub message: Option<String>,
 }
 
 impl Form {
@@ -102,6 +104,7 @@ impl Form {
             activated: None,
             legend: vec![("Legend_A.png", "button-select"), ("Legend_B.png", "button-back")],
             current: current.into(),
+            message: None,
         };
         f.snap();
         f
@@ -283,6 +286,23 @@ impl Form {
             s.text(
                 value,
                 r(ox + META_VALUE.0, oy + META_VALUE.1, META_W - 10.0, 30.0),
+                18.0,
+                Face::Regular,
+                th.form_meta,
+                [0; 4],
+                Al::Start,
+                Al::Start,
+                alpha,
+            );
+        }
+        if let Some(m) = self
+            .message
+            .as_ref()
+            .filter(|_| self.rows.get(self.focus).is_none_or(|row| row.value.is_none()))
+        {
+            s.text(
+                m,
+                r(ox + META_HEAD.0, oy + META_HEAD.1, META_W, 120.0),
                 18.0,
                 Face::Regular,
                 th.form_meta,

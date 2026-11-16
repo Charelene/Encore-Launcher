@@ -5,6 +5,7 @@ use crate::art::Surface;
 use crate::details::Details;
 use crate::form::Form;
 use crate::games::Games;
+use crate::input::Input;
 use crate::pad::PadEvent;
 use crate::theme::Theme;
 
@@ -12,6 +13,7 @@ pub enum Screen {
     Form(Box<Form>),
     Details(Box<Details>),
     MyGames(Box<Games>),
+    Input(Box<Input>),
 }
 
 impl Screen {
@@ -20,6 +22,14 @@ impl Screen {
             Screen::Form(f) => f.tag.clone(),
             Screen::Details(d) => d.tag(),
             Screen::MyGames(_) => "mygames".into(),
+            Screen::Input(i) => i.tag.clone(),
+        }
+    }
+
+    pub fn input_mut(&mut self) -> Option<&mut Input> {
+        match self {
+            Screen::Input(i) => Some(i.as_mut()),
+            _ => None,
         }
     }
 
@@ -42,6 +52,7 @@ impl Screen {
             Screen::Form(f) => f.tick(dt),
             Screen::Details(d) => d.tick(dt),
             Screen::MyGames(g) => g.tick(dt),
+            Screen::Input(i) => i.tick(dt),
         }
     }
 
@@ -50,6 +61,7 @@ impl Screen {
             Screen::Form(f) => f.draw(s, th, alpha),
             Screen::Details(d) => d.draw(s, th, alpha),
             Screen::MyGames(g) => g.draw(s, th, alpha),
+            Screen::Input(i) => i.draw(s, th, alpha),
         }
     }
 
@@ -59,6 +71,7 @@ impl Screen {
             Screen::Form(f) => f.legend.clone(),
             Screen::Details(d) => d.legend(),
             Screen::MyGames(g) => g.legend(),
+            Screen::Input(i) => i.legend(),
         }
     }
 
@@ -68,6 +81,7 @@ impl Screen {
             Screen::Form(f) => &mut f.sounds,
             Screen::Details(d) => &mut d.sounds,
             Screen::MyGames(g) => &mut g.sounds,
+            Screen::Input(i) => &mut i.sounds,
         })
     }
 
@@ -77,6 +91,7 @@ impl Screen {
             Screen::Form(f) => f.hit(x, y),
             Screen::Details(d) => d.hit(x, y),
             Screen::MyGames(g) => g.hit(x, y),
+            Screen::Input(_) => None,
         }
     }
 
@@ -86,6 +101,7 @@ impl Screen {
             Screen::Form(f) => f.set_focus(i),
             Screen::Details(d) => d.hover(i),
             Screen::MyGames(g) => g.set_focus(i),
+            Screen::Input(_) => {}
         }
     }
 
@@ -99,6 +115,7 @@ impl Screen {
             }
             Screen::Details(d) => d.click(i),
             Screen::MyGames(g) => g.click(i),
+            Screen::Input(_) => {}
         }
     }
 
@@ -113,6 +130,11 @@ impl Screen {
             },
             Screen::Details(d) => d.pad(e),
             Screen::MyGames(g) => g.pad(e),
+            Screen::Input(i) => {
+                if e == PadEvent::A {
+                    i.submit();
+                }
+            }
         }
     }
 }

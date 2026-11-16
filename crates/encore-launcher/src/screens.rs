@@ -6,14 +6,67 @@ use std::path::{Path, PathBuf};
 use encore_core::i18n::{FluentValue, Strings};
 use encore_core::settings::Settings;
 
+use encore_core::azimuth::{Ini, Title, title_folder};
+
+use crate::account;
 use crate::form::{Form, Row};
+use crate::input::Input;
 
 /// What a finished row does.
 pub enum Outcome {
     Nothing,
     Open(Box<Form>),
+    /// A line to type (input.rs).
+    Type(Box<Input>),
     /// Back one screen (a choice was made); the screen under it is rebuilt from the settings.
     Back,
+    /// This text onto the clipboard.
+    Copy(String),
+    /// Under the focused row's value: what the row just did.
+    Note(String),
+}
+
+/// The games whose folder Azimuth is told: (row key, title).
+const GAMES: [(&str, Title); 2] = [("game-fh2", encore_fh2::TITLE), ("game-fh3", encore_fh3::TITLE)];
+
+/// The Azimuth folder's ini: the game folder Azimuth has for `t`, or "".
+fn game_folder(azimuth_dir: &str, t: &Title) -> String {
+    Ini::read(Path::new(azimuth_dir)).map(|i| title_folder(&i, t)).unwrap_or_default()
+}
+
+/// Account > Recovery Code (and the screen a new account ends on): the code as the rows' value, to copy or save.
+pub fn recovery_form(c: &Ctx, code: &str) -> Form {
+    let note = c.tr("recovery-note");
+    let row = |key: &str, id: &str, icon: &str| {
+        let mut r = Row::new(key, c.tr(id)).icon(icon).value(code);
+        r.note = Some(note.clone());
+        r
+    };
+    Form::new(
+        "recovery",
+        c.tr("row-recovery-code"),
+        vec![
+            row("copy", "row-copy", "ico_32x_AllItems.png"),
+            row("save", "row-save-code", "ico_32x_Download.png"),
+            row("done", "row-done", "ico_32x_ok.png"),
+        ],
+        c.tr("row-recovery-code"),
+        0,
+    )
+}
+
+/// The recovery code into Documents\encore-recovery-code.txt, readable by this user only. -> where.
+fn save_code(code: &str) -> Result<PathBuf, String> {
+    let home = PathBuf::from(
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .ok_or("no home folder")?,
+    );
+    let docs = home.join("Documents");
+    let path = if docs.is_dir() { docs } else { home }.join("encore-recovery-code.txt");
+    let body = format!("Encore / FH2MP recovery code. Whoever has it can play as you.\n\n{code}\n");
+    encore_core::paths::atomic_write(&path, body.as_bytes(), 0o600, false).map_err(|e| e.to_string())?;
+    Ok(path)
 }
 
 fn open(f: Form) -> Outcome {
@@ -90,22 +143,37 @@ pub fn for_tile(c: &Ctx, tile: &str) -> Option<Form> {
                 .picture(&gamerpic(s.gamerpic))
                 .value(c.strings.tr_args("gamer-picture-n", &[("n", FluentValue::from(s.gamerpic as i64 + 1))])),
         ],
-        "account" => vec![
+        "account" if account::has_key(c.dev) => vec![
             Row::new("gamertag", c.tr("row-gamertag"))
                 .icon("ico_32x_Friend.png")
                 .value(s.gamertag.clone())
                 .enabled(!s.gamertag.is_empty()),
+            Row::new("recovery", c.tr("row-recovery-code")).icon("ico_32x_lock.png"),
+        ],
+        "account" => vec![
+            Row::new("new-account", c.tr("row-new-account")).icon("ico_32x_addfriend.png"),
+            Row::new("restore", c.tr("row-restore-account")).icon("ico_32x_lock.png"),
         ],
         "servers" => vec![
             Row::new("channel", c.tr("row-server"))
                 .icon("ico_32x_network.png")
                 .value(server_name(c, &s.channel)),
         ],
-        "folders" => vec![
-            Row::new("azimuth", "Azimuth")
-                .icon("ico_32x_Folder.png")
-                .value(folder_value(c, &s.azimuth_dir)),
-        ],
+        "folders" => {
+            let has_azimuth = Path::new(&s.azimuth_dir).join("azimuth.exe").is_file();
+            let mut rows = vec![
+                Row::new("azimuth", "Azimuth")
+                    .icon("ico_32x_Folder.png")
+                    .value(folder_value(c, &s.azimuth_dir)),
+            ];
+            rows.extend(GAMES.iter().map(|(key, t)| {
+                Row::new(*key, t.name)
+                    .icon("ico_32x_Folder.png")
+                    .value(folder_value(c, &game_folder(&s.azimuth_dir, t)))
+                    .enabled(has_azimuth)
+            }));
+            rows
+        }
         "controller" => vec![
             Row::new("pad", c.tr("row-controller"))
                 .icon("ico_32x_controller.png")
@@ -220,6 +288,27 @@ pub fn act(c: &Ctx, form: &Form, row: usize) -> Outcome {
             let start = (!s.azimuth_dir.is_empty()).then(|| PathBuf::from(&s.azimuth_dir));
             open(folder_list(c, "azimuth", start.as_deref()))
         }
+        k if k.starts_with("game-") => {
+            let cur = GAMES
+                .iter()
+                .find(|(g, _)| *g == k)
+                .map(|(_, t)| game_folder(&s.azimuth_dir, t))
+                .unwrap_or_default();
+            let start = (!cur.is_empty()).then(|| PathBuf::from(&cur));
+            open(folder_list(c, k, start.as_deref()))
+        }
+        "new-account" => Outcome::Type(Box::new(Input::new("input:gamertag", c.tr("row-gamertag"), account::GAMERTAG_MAX, false))),
+        "restore" => Outcome::Type(Box::new(Input::new("input:recovery", c.tr("row-recovery-code"), account::CODE_MAX, true))),
+        "recovery" => match account::recovery_code(c.dev) {
+            Some(code) => open(recovery_form(c, &code)),
+            None => Outcome::Nothing,
+        },
+        "copy" if form.tag == "recovery" => Outcome::Copy(r.value.clone().unwrap_or_default()),
+        "save" if form.tag == "recovery" => match save_code(r.value.as_deref().unwrap_or("")) {
+            Ok(p) => Outcome::Note(c.strings.tr_args("saved-to", &[("path", FluentValue::from(p.display().to_string()))])),
+            Err(e) => Outcome::Note(e),
+        },
+        "done" if form.tag == "recovery" => Outcome::Back,
         _ => Outcome::Nothing,
     }
 }
@@ -236,6 +325,19 @@ pub fn choose_folder(c: &Ctx, form: &Form) -> Outcome {
     let mut s = c.settings();
     if key == "azimuth" {
         s.azimuth_dir = path.to_string();
+    } else if let Some((_, t)) = GAMES.iter().find(|(g, _)| *g == key) {
+        // the game's own folder, written where Azimuth reads it; Play makes it the one Azimuth starts
+        if !encore_core::azimuth::is_game_dir(t, Path::new(path)) {
+            return Outcome::Note(c.strings.tr_args("folder-not-game", &[("game", FluentValue::from(t.name))]));
+        }
+        let az = Path::new(&s.azimuth_dir);
+        let mut ini = Ini::read(az).unwrap_or_else(|_| Ini::new_file());
+        let sec = format!("title-{}", t.id);
+        ini.set(&sec, "folder", path);
+        ini.set(&sec, "name", t.name);
+        if let Err(e) = ini.write(az) {
+            return Outcome::Note(e.to_string());
+        }
     }
     c.save(&s);
     tracing::info!(target: "settings", setting = key, folder = %path, "settings.folder_chosen");

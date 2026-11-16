@@ -1,0 +1,210 @@
+//! The account on this PC: making one (gamertag, proof of work, registration) or bringing one back with a recovery code, on a thread,
+//! as the FH2MP launcher's first run did (launcher/fh2mp_launcher/ui/wizard.py, core.sign_up). The key goes where that launcher keeps
+//! it (keystore), so both launchers, and every game, use the same account.
+
+use std::sync::mpsc::Sender;
+
+use encore_core::api::{Api, ApiError, friendly};
+use encore_core::identity::Identity;
+use encore_core::settings::Settings;
+use encore_core::{keystore, paths};
+use serde_json::Value;
+
+/// The longest gamertag the server takes.
+pub const GAMERTAG_MAX: usize = 15;
+/// A recovery code with its dashes is about 60 characters; anything longer is not one.
+pub const CODE_MAX: usize = 80;
+
+#[derive(Clone, Debug)]
+pub enum Job {
+    Register { gamertag: String, invite: String },
+    Restore { code: String },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Done {
+    /// A new account and its recovery code, shown once.
+    Registered {
+        gamertag: String,
+        code: String,
+    },
+    Restored {
+        gamertag: String,
+    },
+    /// The server takes new accounts with an invite code only.
+    NeedsInvite {
+        gamertag: String,
+    },
+    Failed(String),
+}
+
+/// This PC has an account key (Encore's or the FH2MP launcher's: the same entry).
+pub fn has_key(dev: bool) -> bool {
+    matches!(keystore::load(dev), Ok(Some(_)))
+}
+
+/// The key's recovery code, when there is a key.
+pub fn recovery_code(dev: bool) -> Option<String> {
+    let (k, _) = keystore::load(dev).ok().flatten()?;
+    Some(Identity::from_key(k).recovery_code().to_string())
+}
+
+/// Runs `job` on a thread; its result goes to `tx`.
+pub fn start(job: Job, dev: bool, tx: Sender<Done>, wake: impl Fn() + Send + 'static) {
+    std::thread::spawn(move || {
+        let done = work(job, dev);
+        match &done {
+            Done::Failed(e) => tracing::warn!(target: "auth", error = %e, "account.failed"),
+            Done::NeedsInvite { .. } => tracing::info!(target: "auth", "account.invite_required"),
+            Done::Registered { gamertag, .. } => tracing::info!(target: "auth", gamertag = %gamertag, "account.registered"),
+            Done::Restored { gamertag } => tracing::info!(target: "auth", gamertag = %gamertag, "account.restored"),
+        }
+        let _ = tx.send(done);
+        wake();
+    });
+}
+
+fn client() -> String {
+    format!("launcher/{} {}", encore_core::version(), std::env::consts::OS)
+}
+
+/// The account's gamertag and id into the settings, as a sign-in leaves them.
+fn remember(dev: bool, account: &Value) -> String {
+    let dir = paths::config_dir(dev);
+    let mut s = Settings::load(&dir, Some(&keystore::config_dir(dev)), dev);
+    s.gamertag = account["gamertag"].as_str().unwrap_or("").to_string();
+    s.xuid = account["xuid"].as_u64().unwrap_or(0);
+    if let Err(e) = s.save(&dir) {
+        tracing::warn!(target: "settings", error = %e, "settings.not_saved");
+    }
+    s.gamertag
+}
+
+/// Whether a key made for a registration that failed is kept. A key that was here before is always kept. A new one goes only when the
+/// failure proves no account was made: the server refused it outright, or, when the answer never came (or the key was already
+/// registered), a sign-in with it says the key has no account. Any other doubt keeps it: it may be the only way into a new account.
+pub fn keep_new_key(err: &ApiError, login_after: Option<&ApiError>) -> bool {
+    if err.uncertain() || err.code() == "key_exists" {
+        return login_after.is_none_or(|e| e.code() != "unknown_account");
+    }
+    false
+}
+
+fn work(job: Job, dev: bool) -> Done {
+    let mut api = Api::for_channel(dev);
+    match job {
+        Job::Restore { code } => {
+            let id = match Identity::from_recovery_code(&code) {
+                Ok(id) => id,
+                Err(e) => return Done::Failed(capital(&e.to_string())),
+            };
+            match api.login(&id, &client()) {
+                Ok(r) => {
+                    if let Err(e) = keystore::save(dev, id.key()) {
+                        return Done::Failed(format!("The key could not be kept on this PC: {e}"));
+                    }
+                    Done::Restored {
+                        gamertag: remember(dev, &r["account"]),
+                    }
+                }
+                Err(e) if e.code() == "unknown_account" => Done::Failed("No account for that code.".into()),
+                Err(e) => Done::Failed(friendly(&e)),
+            }
+        }
+        Job::Register { gamertag, invite } => {
+            // the name first: the proof of work takes a while
+            match api.check_name(&gamertag) {
+                Ok(v) if v["valid"] == true && v["available"] == true => {}
+                Ok(v) => {
+                    let reason = v["reason"].as_str().filter(|r| !r.is_empty()).unwrap_or("that gamertag is not available");
+                    return Done::Failed(capital(reason));
+                }
+                Err(e) => return Done::Failed(friendly(&e)),
+            }
+            let (id, had_key) = match keystore::load(dev) {
+                Ok(Some((k, _))) => (Identity::from_key(k), true),
+                _ => {
+                    let id = Identity::generate();
+                    if let Err(e) = keystore::save(dev, id.key()) {
+                        return Done::Failed(format!("The key could not be kept on this PC: {e}"));
+                    }
+                    (id, false)
+                }
+            };
+            let code = id.recovery_code().to_string();
+            match api.register(&id, &gamertag, &invite, &mut |_| {}, &|| false) {
+                Ok(acct) => Done::Registered {
+                    gamertag: remember(dev, &acct),
+                    code,
+                },
+                Err(e) => {
+                    let after = (e.uncertain() || e.code() == "key_exists").then(|| api.login(&id, &client()));
+                    if let Some(Ok(r)) = &after {
+                        return Done::Registered {
+                            gamertag: remember(dev, &r["account"]),
+                            code,
+                        };
+                    }
+                    let login_err = after.as_ref().and_then(|r| r.as_ref().err());
+                    if !had_key && !keep_new_key(&e, login_err) {
+                        keystore::delete(dev);
+                    }
+                    if e.code() == "invite_required" {
+                        return Done::NeedsInvite { gamertag };
+                    }
+                    Done::Failed(friendly(&e))
+                }
+            }
+        }
+    }
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    let mut out: String = c.next().map(|f| f.to_uppercase().collect()).unwrap_or_default();
+    out.push_str(c.as_str());
+    if !out.ends_with('.') {
+        out.push('.');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused(code: &str) -> ApiError {
+        ApiError::Refused {
+            status: 400,
+            code: code.into(),
+            message: String::new(),
+        }
+    }
+
+    /// The FH2MP launcher's rule (core.sign_up, wizard._start_account): a new key is dropped only when the failure proves there is no
+    /// account behind it.
+    #[test]
+    fn a_new_key_is_dropped_only_when_no_account_can_be_behind_it() {
+        let lost = ApiError::Unreachable { detail: "timed out".into() };
+        assert!(!keep_new_key(&refused("name_taken"), None), "a plain refusal made no account");
+        assert!(
+            !keep_new_key(&lost, Some(&refused("unknown_account"))),
+            "the sign-in says the key has no account"
+        );
+        assert!(
+            keep_new_key(&lost, Some(&ApiError::Unreachable { detail: "down".into() })),
+            "still unknown: keep it"
+        );
+        assert!(keep_new_key(&lost, None), "no sign-in tried: keep it");
+        assert!(
+            keep_new_key(&refused("key_exists"), Some(&refused("banned"))),
+            "registered before, refused now: keep it"
+        );
+    }
+
+    #[test]
+    fn server_reasons_read_as_sentences() {
+        assert_eq!(capital("that gamertag is taken"), "That gamertag is taken.");
+        assert_eq!(capital("Done."), "Done.");
+    }
+}

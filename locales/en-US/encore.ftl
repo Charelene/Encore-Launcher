@@ -144,3 +144,24 @@ install-done = Up to date
 my-games-title = my games
 # $n: the focused title's place, $total: how many titles
 games-position = { $n } of { $total }
+
+## Account (Settings > Account, and the first screen when this PC has no account)
+
+button-done = Done
+row-new-account = Create Account
+row-restore-account = Enter Recovery Code
+# The code that brings an account back on another PC
+row-recovery-code = Recovery Code
+row-invite-code = Invite Code
+row-copy = Copy
+row-save-code = Save to Documents
+row-done = Done
+copied = Copied
+# $path: the file the code was saved in
+saved-to = Saved to { $path }
+account-creating = Creating account…
+account-restoring = Signing in…
+invite-needed = This server takes new accounts with an invite code.
+recovery-note = Whoever has this code has your account.
+# $game: the game's name
+folder-not-game = This folder doesn't hold { $game }.

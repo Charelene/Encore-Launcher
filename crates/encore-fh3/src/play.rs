@@ -187,8 +187,32 @@ impl Fh3 {
         release_ok && pack::cloud_ok(&self.folder(), None) && pack::shim_at_least(ver, self.status["minShim"].as_str().unwrap_or(""))
     }
 
-    /// Downloads the signed release's FH3MP package and installs it. -> things done.
+    /// An Azimuth folder to play from: with none chosen, Encore's own (the setting the other games share, so they find it too); with
+    /// no azimuth.exe in it, the pinned Azimuth installed there. -> things done.
+    pub fn ensure_azimuth(&mut self, progress: &mut dyn FnMut(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<Vec<String>, String> {
+        let mut did = Vec::new();
+        if self.folder().as_os_str().is_empty() {
+            let d = encore_core::azimuth_install::default_folder(self.dev);
+            self.settings.azimuth_dir = d.display().to_string();
+            self.save();
+            tracing::info!(target: "settings", folder = %d.display(), reason = "no Azimuth folder chosen", "settings.azimuth_default");
+        }
+        let folder = self.folder();
+        if encore_core::azimuth_install::ensure(&folder, &self.cache_dir, progress, cancelled)? {
+            did.push(format!("Installed Azimuth {} in {}.", azimuth::VERSION, folder.display()));
+        }
+        Ok(did)
+    }
+
+    /// Downloads the signed release's FH3MP package and installs it (and Azimuth first when the folder has none). -> things done.
     pub fn install_pack(&mut self, progress: &mut dyn FnMut(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<Vec<String>, String> {
+        let mut first = self.ensure_azimuth(progress, cancelled)?;
+        let mut did = self.install_pack_only(progress, cancelled)?;
+        first.append(&mut did);
+        Ok(first)
+    }
+
+    fn install_pack_only(&mut self, progress: &mut dyn FnMut(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<Vec<String>, String> {
         if self.manifest.is_none() {
             self.check_updates()?;
         }
@@ -284,16 +308,13 @@ impl Fh3 {
 
     /// Everything up to (not including) starting the process. -> notes for the player.
     pub fn prepare_play(&mut self, require_game: bool) -> Result<Vec<String>, Blocked> {
+        let mut notes = self.ensure_azimuth(&mut |_, _| {}, &|| false).map_err(|e| blocked(e, "no_azimuth"))?;
         let folder = self.folder();
-        if folder.as_os_str().is_empty() || !folder.is_dir() {
-            return Err(blocked("Choose your Azimuth folder.", "no_azimuth"));
-        }
         self.refresh_status()?;
         if let Err(e) = self.check_updates() {
             tracing::warn!(target: "api", error = %e, "fh3.update_check_failed");
         }
         self.check_azimuth()?;
-        let mut notes = Vec::new();
         notes.extend(pack::retire_old_shim(&folder).map_err(|e| blocked(e, "no_shim"))?);
         match pack::installed(&folder) {
             Installed::Ours(v) if self.pack_current(&v) => {}

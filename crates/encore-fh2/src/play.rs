@@ -215,7 +215,31 @@ impl Fh2 {
     }
 
     /// Downloads the signed release's shim package and installs it, with the platform when needed. -> things done.
+    /// An Azimuth folder to play from: with none chosen, Encore's own (the setting every game shares); with no azimuth.exe in it, the
+    /// pinned Azimuth installed there. -> things done.
+    pub fn ensure_azimuth(&mut self, progress: &mut dyn FnMut(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<Vec<String>, String> {
+        if self.settings.azimuth_dir.is_empty() {
+            let d = encore_core::azimuth_install::default_folder(self.dev);
+            self.settings.azimuth_dir = d.display().to_string();
+            self.save();
+            tracing::info!(target: "settings", folder = %d.display(), reason = "no Azimuth folder chosen", "settings.azimuth_default");
+        }
+        let folder = self.folder();
+        Ok(if encore_core::azimuth_install::ensure(&folder, &self.cache_dir, progress, cancelled)? {
+            vec![format!("Installed Azimuth {} in {}.", encore_core::azimuth::VERSION, folder.display())]
+        } else {
+            Vec::new()
+        })
+    }
+
     pub fn install_shim(&mut self, progress: &mut dyn FnMut(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<Vec<String>, String> {
+        let mut first = self.ensure_azimuth(progress, cancelled)?;
+        let mut did = self.install_shim_only(progress, cancelled)?;
+        first.append(&mut did);
+        Ok(first)
+    }
+
+    fn install_shim_only(&mut self, progress: &mut dyn FnMut(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<Vec<String>, String> {
         if self.manifest.is_none() {
             self.check_updates()?;
         }
@@ -528,10 +552,8 @@ impl Fh2 {
 
     /// Everything up to (not including) starting the process. -> notes for the player.
     pub fn prepare_play(&mut self, require_game: bool) -> Result<Vec<String>, Blocked> {
+        let installed = self.ensure_azimuth(&mut |_, _| {}, &|| false).map_err(|e| blocked(e, "no_azimuth"))?;
         let folder = self.folder();
-        if self.settings.azimuth_dir.is_empty() {
-            return Err(blocked("Choose your Azimuth folder.", "no_azimuth"));
-        }
         self.refresh_server()?;
         if self.manifest.is_none()
             && let Err(e) = self.check_updates()
@@ -548,7 +570,7 @@ impl Fh2 {
             ));
         }
         self.check_azimuth()?;
-        let mut notes = Vec::new();
+        let mut notes = installed;
         let state = shim::installed(&folder);
         let shim_ver = if let Installed::Ours(v) = &state { v.clone() } else { String::new() };
         self.apply_hotfix(&shim_ver)?;

@@ -78,6 +78,11 @@ struct Dash {
     window: window::State,
     /// `--hover`: a window button drawn lit.
     hover: Option<window::Button>,
+    /// The account thread (account.rs) reports here.
+    account_tx: std::sync::mpsc::Sender<crate::account::Done>,
+    account_rx: Receiver<crate::account::Done>,
+    /// The gamertag a registration that needs an invite code is for.
+    pending_gamertag: String,
 }
 
 /// `ENCORE_FRAME_STATS=1`: one `dash.frame_stats` line a second in launcher.log, with the frames drawn in it, the time between them and
@@ -349,6 +354,16 @@ pub fn run(o: Options) -> eframe::Result {
             if !stack.is_empty() {
                 hub.skip_intro();
             }
+            // no account on this PC: the dash opens on Account (Create Account / Enter Recovery Code)
+            if stack.is_empty() && o.screenshot.is_none() && !crate::account::has_key(dev) {
+                let c = screens::Ctx { dev, strings: &strings };
+                if let Some(f) = screens::for_tile(&c, "account") {
+                    tracing::info!(target: "auth", reason = "no account key on this PC", "dash.first_run");
+                    stack.push(Screen::Form(Box::new(f)));
+                    hub.skip_intro();
+                }
+            }
+            let (atx, arx) = channel();
             let mut dash = Dash {
                 art: Art::new(pack.clone(), segoe).with_art_dir(Some(art_dir(dev))),
                 sounds: Sounds::new(pack, settings.sounds && o.screenshot.is_none()),
@@ -382,6 +397,9 @@ pub fn run(o: Options) -> eframe::Result {
                 preload: true,
                 window: window::State::default(),
                 hover: o.hover,
+                account_tx: atx,
+                account_rx: arx,
+                pending_gamertag: String::new(),
             };
             dash.fill_carousels();
             if let Some(n) = o.carousel {
@@ -612,7 +630,7 @@ impl Dash {
         let mut leaving = None;
         while self.stack.last().is_some_and(|f| {
             let tag = f.tag();
-            tag.starts_with("folder:") || tag.starts_with("choice:")
+            tag.starts_with("folder:") || tag.starts_with("choice:") || tag.starts_with("input:") || tag == "recovery"
         }) {
             let f = self.stack.pop();
             if leaving.is_none() {
@@ -637,6 +655,43 @@ impl Dash {
                 f.snap();
                 if let Some(last) = self.stack.last_mut() {
                     *last = Screen::Form(Box::new(f));
+                }
+            }
+        }
+    }
+
+    /// The account thread's answer: a new account shows its recovery code in place of the line typed; a restored one goes back to
+    /// Account, now signed in; an invite code is asked for; a refusal goes under the line.
+    fn account_done(&mut self, done: crate::account::Done) {
+        use crate::account::Done;
+        let c = screens::Ctx {
+            dev: self.dev,
+            strings: &self.strings,
+        };
+        match done {
+            Done::Registered { code, .. } => {
+                let f = screens::recovery_form(&c, &code);
+                if let Some(top) = self.stack.last_mut() {
+                    *top = Screen::Form(Box::new(f));
+                }
+                self.sounds.play("cue/snd_buttonselect");
+                self.apply_settings();
+            }
+            Done::Restored { .. } => {
+                self.sounds.play("cue/snd_buttonselect");
+                self.chosen();
+            }
+            Done::NeedsInvite { .. } => {
+                let mut line = crate::input::Input::new("input:invite", self.strings.tr("row-invite-code"), 64, false);
+                line.note = Some(self.strings.tr("invite-needed"));
+                if let Some(top) = self.stack.last_mut() {
+                    *top = Screen::Input(Box::new(line));
+                }
+            }
+            Done::Failed(why) => {
+                self.sounds.play("xam/btn_InactiveFocus");
+                if let Some(line) = self.stack.last_mut().and_then(Screen::input_mut) {
+                    line.refused(why);
                 }
             }
         }
@@ -757,23 +812,54 @@ impl Dash {
 
     fn input(&mut self, ctx: &egui::Context, pointer: Option<egui::Pos2>, hit: Hit, clicked: bool) {
         let mut events: Vec<PadEvent> = self.pad.try_iter().collect();
+        // a line being typed takes the keyboard: what is typed or pasted is text, Backspace deletes, Enter is A, Escape is B
+        let typing = matches!(self.stack.last(), Some(Screen::Input(_)));
+        if let Some(line) = self.stack.last_mut().and_then(Screen::input_mut) {
+            ctx.input(|i| {
+                for ev in &i.events {
+                    match ev {
+                        egui::Event::Text(t) | egui::Event::Paste(t) => line.type_text(t),
+                        egui::Event::Key {
+                            key: Key::Backspace,
+                            pressed: true,
+                            ..
+                        } => line.backspace(),
+                        egui::Event::Key {
+                            key: Key::Enter,
+                            pressed: true,
+                            ..
+                        } => events.push(PadEvent::A),
+                        egui::Event::Key {
+                            key: Key::Escape,
+                            pressed: true,
+                            ..
+                        } => events.push(PadEvent::B),
+                        _ => {}
+                    }
+                }
+            });
+        }
         ctx.input(|i| {
-            for (k, e) in [
-                (Key::ArrowUp, PadEvent::Up),
-                (Key::ArrowDown, PadEvent::Down),
-                (Key::ArrowLeft, PadEvent::Left),
-                (Key::ArrowRight, PadEvent::Right),
-                (Key::Enter, PadEvent::A),
-                (Key::Space, PadEvent::A),
-                (Key::Escape, PadEvent::B),
-                (Key::Backspace, PadEvent::B),
-                (Key::X, PadEvent::X),
-                (Key::Y, PadEvent::Y),
-                (Key::PageUp, PadEvent::Lb),
-                (Key::PageDown, PadEvent::Rb),
-                (Key::Q, PadEvent::Lb),
-                (Key::E, PadEvent::Rb),
-            ] {
+            for (k, e) in if typing {
+                Vec::new()
+            } else {
+                vec![
+                    (Key::ArrowUp, PadEvent::Up),
+                    (Key::ArrowDown, PadEvent::Down),
+                    (Key::ArrowLeft, PadEvent::Left),
+                    (Key::ArrowRight, PadEvent::Right),
+                    (Key::Enter, PadEvent::A),
+                    (Key::Space, PadEvent::A),
+                    (Key::Escape, PadEvent::B),
+                    (Key::Backspace, PadEvent::B),
+                    (Key::X, PadEvent::X),
+                    (Key::Y, PadEvent::Y),
+                    (Key::PageUp, PadEvent::Lb),
+                    (Key::PageDown, PadEvent::Rb),
+                    (Key::Q, PadEvent::Lb),
+                    (Key::E, PadEvent::Rb),
+                ]
+            } {
                 if i.key_pressed(k) {
                     events.push(e);
                 }
@@ -815,11 +901,19 @@ impl Dash {
                             dev: self.dev,
                             strings: &self.strings,
                         };
-                        if let Some(f) = sc.form_mut()
-                            && let screens::Outcome::Back = screens::choose_folder(&c, f)
-                        {
-                            self.sounds.play("cue/snd_buttonselect"); // legend_X
-                            self.chosen();
+                        let outcome = sc.form_mut().map(|f| screens::choose_folder(&c, f));
+                        match outcome {
+                            Some(screens::Outcome::Back) => {
+                                self.sounds.play("cue/snd_buttonselect"); // legend_X
+                                self.chosen();
+                            }
+                            Some(screens::Outcome::Note(m)) => {
+                                self.sounds.play("xam/btn_InactiveFocus");
+                                if let Some(f) = self.stack.last_mut().and_then(Screen::form_mut) {
+                                    f.message = Some(m);
+                                }
+                            }
+                            _ => {}
                         }
                     }
                     e => sc.pad(e),
@@ -1021,6 +1115,7 @@ impl eframe::App for Dash {
         let mut row = None;
         let mut tile = None;
         let (mut launch, mut details_of) = (None, None);
+        let mut typed = None;
         if let Some(sc) = self.stack.last_mut() {
             moving |= sc.tick(dt);
             for name in sc.take_sounds() {
@@ -1033,7 +1128,39 @@ impl eframe::App for Dash {
                     launch = g.activated.take().and_then(|i| g.titles[i].game);
                     details_of = g.details.take().and_then(|i| g.titles[i].game);
                 }
+                Screen::Input(i) => {
+                    if std::mem::take(&mut i.submitted) {
+                        typed = Some((i.tag.clone(), i.text.trim().to_string()));
+                        let id = if i.tag == "input:recovery" {
+                            "account-restoring"
+                        } else {
+                            "account-creating"
+                        };
+                        i.note = Some(self.strings.tr(id));
+                    }
+                }
             }
+        }
+        if let Some((tag, text)) = typed {
+            let job = match tag.as_str() {
+                "input:recovery" => crate::account::Job::Restore { code: text },
+                "input:invite" => crate::account::Job::Register {
+                    gamertag: self.pending_gamertag.clone(),
+                    invite: text,
+                },
+                _ => {
+                    self.pending_gamertag = text.clone();
+                    crate::account::Job::Register {
+                        gamertag: text,
+                        invite: String::new(),
+                    }
+                }
+            };
+            let wake = ctx.clone();
+            crate::account::start(job, self.dev, self.account_tx.clone(), move || wake.request_repaint());
+        }
+        if let Ok(done) = self.account_rx.try_recv() {
+            self.account_done(done);
         }
         if let Some(g) = launch {
             self.select(g);
@@ -1056,6 +1183,23 @@ impl eframe::App for Dash {
             };
             match outcome {
                 screens::Outcome::Open(next) => self.open(Screen::Form(next)),
+                screens::Outcome::Type(line) => self.open(Screen::Input(line)),
+                screens::Outcome::Copy(text) => {
+                    ctx.copy_text(text);
+                    let copied = self.strings.tr("copied");
+                    if let Some(f) = self.stack.last_mut().and_then(Screen::form_mut)
+                        && let Some(r) = f.rows.get_mut(row)
+                    {
+                        r.note = Some(copied);
+                    }
+                }
+                screens::Outcome::Note(m) => {
+                    if let Some(f) = self.stack.last_mut().and_then(Screen::form_mut)
+                        && let Some(r) = f.rows.get_mut(row)
+                    {
+                        r.note = Some(m);
+                    }
+                }
                 screens::Outcome::Back => {
                     // a row that goes back: B's sound once its press has played (XB360_DASH main.cpp:418-421, Navigator.cpp:1193)
                     self.sounds.play(crate::sfx::tiles(crate::sfx::Cue::Back));

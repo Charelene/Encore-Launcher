@@ -5,6 +5,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod account;
 mod art;
 mod carousel;
 mod chrome;
@@ -14,6 +15,7 @@ mod details;
 mod form;
 mod games;
 mod hub;
+mod input;
 mod livetile;
 #[allow(dead_code)] // the Guide's pad helpers (window placement) come with the launcher Guide
 mod pad;

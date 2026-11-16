@@ -128,6 +128,25 @@ fn keeps(name: &str) -> bool {
         || n.starts_with("fh2-mods/")
 }
 
+/// The Azimuth folder Encore installs into when the player has none: `<data>/Azimuth` beside the cache (`%LOCALAPPDATA%\Encore\Azimuth`).
+pub fn default_folder(dev: bool) -> PathBuf {
+    let cache = crate::paths::cache_dir(dev);
+    cache.parent().map_or_else(|| cache.join("Azimuth"), |p| p.join("Azimuth"))
+}
+
+/// Azimuth in `folder` when it has no azimuth.exe yet: the pinned ZIP from the mirror (size and SHA-256 checked) into `cache`, then
+/// installed. A folder that already has Azimuth is left as it is, whatever its version. -> whether it installed.
+pub fn ensure(folder: &Path, cache: &Path, progress: &mut dyn FnMut(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<bool, String> {
+    if folder.join(EXE).is_file() {
+        return Ok(false);
+    }
+    let (url, entry) = archive();
+    let zip = crate::download::fetch(&url, &entry, cache, progress, cancelled).map_err(|e| e.to_string())?;
+    install(&zip, folder, cancelled)?;
+    tracing::info!(target: "setup", folder = %folder.display(), version = VERSION, "azimuth.installed");
+    Ok(true)
+}
+
 /// Installs (or updates) Azimuth from `archive` into `destination`, which the player chose. -> the folder.
 pub fn install(archive: &Path, destination: &Path, cancelled: &dyn Fn() -> bool) -> Result<PathBuf, String> {
     let files = archive_files(archive)?;
