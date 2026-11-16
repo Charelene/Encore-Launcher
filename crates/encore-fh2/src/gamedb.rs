@@ -270,7 +270,10 @@ fn read_json(p: &Path) -> Option<Value> {
 }
 
 /// The cars the car packs add (mod.json naming a database.json with Data_Car rows) -> car id -> (bucket, class, PI).
-pub fn pack_cars(folder: &Path) -> BTreeMap<i64, (Option<Value>, Option<Value>, Option<Value>)> {
+/// A car a pack adds: (its category, class, performance index) as the pack wrote them.
+pub type PackCar = (Option<Value>, Option<Value>, Option<Value>);
+
+pub fn pack_cars(folder: &Path) -> BTreeMap<i64, PackCar> {
     let mut out = BTreeMap::new();
     for pack in pack_dirs(folder) {
         let Some(manifest) = read_json(&pack.join("mod.json")) else { continue };
