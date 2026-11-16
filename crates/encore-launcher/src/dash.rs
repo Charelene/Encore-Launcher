@@ -15,10 +15,11 @@ use encore_core::x360::Pack;
 use crate::art::{Al, Art, Face, H, R, Surface, W, r, rgb};
 use crate::details;
 use crate::form::Form;
-use crate::hub::{Dir, Hub, Item, Theme};
+use crate::hub::{Dir, Hub, Item};
 use crate::pad::PadEvent;
 use crate::screens;
 use crate::sound::Sounds;
+use crate::theme::Theme;
 use crate::timeline::host_scene;
 
 /// xur_cook.py: the legend row (LegendScene.xur: origin x 96, the button picture 6 units left of the item, its caption 30 right, 14 pt,
@@ -135,7 +136,7 @@ pub struct Options {
     pub screenshot: Option<PathBuf>,
     pub theme: Option<String>,
     pub page: Option<usize>,
-    /// `--screen <tile>`: a settings screen open from the start.
+    /// `--screen <tile>`: a settings screen open from the start (`theme`: Preferences > Theme's list).
     pub screen: Option<String>,
 }
 
@@ -205,6 +206,8 @@ pub fn run(o: Options) -> eframe::Result {
                     let wake = cc.egui_ctx.clone();
                     details::load(g, dev, dtx.clone(), move || wake.request_repaint());
                     Some(details::form(g, &strings))
+                } else if id == "theme" {
+                    Some(screens::theme_list(&c))
                 } else {
                     screens::for_tile(&c, id)
                 };

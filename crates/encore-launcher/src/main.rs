@@ -1,5 +1,5 @@
 //! Encore Launcher. Without arguments it opens the dash (dash.rs). `--cli <command>` works without a window (cli.rs). `--dev` is the dev
-//! launcher: its own settings, the test server and the dev account key. `--screenshot <file.png>` draws the dash once, saves it and quits; `--theme fh2mp|xbox360` and
+//! launcher: its own settings, the test server and the dev account key. `--screenshot <file.png>` draws the dash once, saves it and quits; `--theme <key>` (theme.rs) and
 //! `--page <n>` choose what it shows.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -14,6 +14,7 @@ mod hub;
 mod pad;
 mod screens;
 mod sound;
+mod theme;
 mod timeline;
 
 use std::process::ExitCode;

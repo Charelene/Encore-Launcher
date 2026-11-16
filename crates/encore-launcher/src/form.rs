@@ -5,7 +5,7 @@
 //! `btn_1line_icon_1text`, played from its own frames (timeline::list_row) with the files it plays.
 
 use crate::art::{Al, Face, R, Rgba, Surface, at, r};
-use crate::hub::Theme;
+use crate::theme::Theme;
 use crate::timeline::{Player, list_row as lr};
 
 const ORIGIN: (f32, f32) = (200.0, 114.0);
