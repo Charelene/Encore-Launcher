@@ -12,6 +12,7 @@ pub mod keystore;
 pub mod launch;
 pub mod logs;
 pub mod manifest;
+pub mod memguard;
 pub mod mods;
 pub mod paths;
 pub mod realm;
