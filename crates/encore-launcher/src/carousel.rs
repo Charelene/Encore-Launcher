@@ -1,7 +1,7 @@
 //! A carousel in a hub panel, as the dash's CarouselSlotScene.xur (dash, xzp10) moves one. Its `Images` group has two timelines:
 //! RightToLeft (frames 1-62: the next picture slides in from the right while the shown one leaves to the left, ImagesGridPanel Param0
 //! 25 -> 0 linearly over frames 1 to 61) and LeftToRight (frames 63-124: the previous picture slides in from the left, Param0 0 -> 25
-//! over 63 to 123); the new title shows from a slide's first frame. Up to ten markers (ctl_CarouselMarker) sit 5 units under the slot,
+//! over 63 to 123), eased out as a 360 recording shows (see `at`); the new title shows from a slide's first frame. Up to ten markers (ctl_CarouselMarker) sit 5 units under the slot,
 //! 12 apart. On its own it turns forward; the right stick turns it either way. How long a picture stays is not in the files: the user
 //! chose 8 seconds. It runs on real time (`tick` takes the seconds that really passed), not on frames drawn: an idle dash draws few.
 
@@ -71,7 +71,10 @@ impl Carousel {
         match self.slide {
             None => (self.cur, 0.0),
             Some(s) => {
-                let p = ((s.frame - 1.0) / SLIDE_MOVE).clamp(0.0, 1.0);
+                let u = ((s.frame - 1.0) / SLIDE_MOVE).clamp(0.0, 1.0);
+                // the shape of a 360 recording (youtube HWaLixLK_5Q at 0:47.6, stepped frame by frame): full speed at once, slowing to a stop,
+                // its per-frame movement falling 24, 19, 12, 11, 9, 7, 5, 4 px: a quartic ease-out. The file keys it linearly.
+                let p = 1.0 - (1.0 - u).powi(4);
                 (self.cur, if s.forward { -p } else { p })
             }
         }
@@ -141,11 +144,11 @@ mod tests {
         // the hold ends: RightToLeft starts and the slot stands for the next picture at once
         assert!(c.tick(0.01));
         assert_eq!(c.shown(), 1);
-        // frame 31 of 1..61: the leaving picture is half a width to the left
+        // frame 31, half way through frames 1..61: a quartic ease-out has covered 1 - 0.5^4 = 15/16 of the width
         c.tick(31.0 / FPS);
         let (leaving, moved) = c.at();
         assert_eq!(leaving, 0);
-        assert!((moved + 0.5).abs() < 1e-3, "moved {moved}");
+        assert!((moved + 0.9375).abs() < 1e-3, "moved {moved}");
         // past frame 62 the next picture is the shown one and the hold starts again
         c.tick(32.0 / FPS);
         assert!(!c.direction().is_some());
@@ -160,7 +163,7 @@ mod tests {
         assert_eq!(c.shown(), 2, "the last picture comes in from the left");
         c.tick(31.0 / FPS);
         let (_, moved) = c.at();
-        assert!((moved - 0.5).abs() < 1e-3, "the leaving picture goes right: {moved}");
+        assert!((moved - 0.9375).abs() < 1e-3, "the leaving picture goes right: {moved}");
         assert!(!c.turn(true), "no second turn while a slide plays");
         c.tick(32.0 / FPS);
         assert_eq!(c.shown(), 2);
