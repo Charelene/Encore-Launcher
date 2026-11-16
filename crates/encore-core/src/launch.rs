@@ -23,6 +23,55 @@ impl std::fmt::Display for LaunchError {
 
 impl std::error::Error for LaunchError {}
 
+const BUNDLE_PATH_VARS: [&str; 6] = [
+    "LD_LIBRARY_PATH",
+    "LD_PRELOAD",
+    "PATH",
+    "XDG_DATA_DIRS",
+    "GIO_EXTRA_MODULES",
+    "GDK_PIXBUF_MODULE_FILE",
+];
+const APPIMAGE_VARS: [&str; 4] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD"];
+
+/// The environment for a program that is not part of the launcher (Proton, Wine, pkexec, butler): without the AppImage's own paths in
+/// it. A bundle's libstdc++ older than the one a current Mesa needs made Vulkan fail inside Proton and Azimuth say "Your graphics card or
+/// driver is not supported" (FH2MP GitHub #10).
+pub fn host_env() -> BTreeMap<String, String> {
+    host_env_from(std::env::vars().collect())
+}
+
+pub fn host_env_from(mut env: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    if cfg!(windows) {
+        return env;
+    }
+    if let Some(orig) = env.remove("LD_LIBRARY_PATH_ORIG") {
+        env.insert("LD_LIBRARY_PATH".into(), orig);
+    }
+    let real = |p: &str| {
+        std::fs::canonicalize(p)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| p.to_string())
+    };
+    let bundle: Vec<String> = env.get("APPDIR").filter(|d| !d.is_empty()).map(|d| real(d)).into_iter().collect();
+    for k in BUNDLE_PATH_VARS {
+        let Some(v) = env.get(k) else { continue };
+        let keep: Vec<&str> = v
+            .split(':')
+            .filter(|e| !e.is_empty() && !bundle.iter().any(|b| real(e) == *b || real(e).starts_with(&format!("{b}/"))))
+            .collect();
+        if keep.is_empty() {
+            env.remove(k);
+        } else {
+            let joined = keep.join(":");
+            env.insert(k.into(), joined);
+        }
+    }
+    for k in APPIMAGE_VARS {
+        env.remove(k);
+    }
+    env
+}
+
 fn home() -> PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -272,7 +321,7 @@ pub fn start(
 ) -> Result<Child, LaunchError> {
     let (config_dir, cache_dir) = dirs;
     let (argv, env_add, cwd) = build_command(s, folder, title, &[], skip_launcher, config_dir)?;
-    let mut env: BTreeMap<String, String> = std::env::vars().collect();
+    let mut env = host_env();
     env.extend(env_add.clone());
     env.extend(extra_env.clone());
     for line in s.extra_env.lines() {
@@ -528,5 +577,29 @@ mod tests {
         .unwrap();
         assert!(gpu_check_failure(&d, since));
         std::fs::remove_dir_all(&d).ok();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod host_env_tests {
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn the_appimages_paths_leave_the_environment() {
+        let env: BTreeMap<String, String> = [
+            ("APPDIR", "/tmp/.mount_enc"),
+            ("LD_LIBRARY_PATH", "/tmp/.mount_enc/usr/lib:/opt/lib"),
+            ("LD_LIBRARY_PATH_ORIG", "/usr/lib32"),
+            ("PATH", "/tmp/.mount_enc/usr/bin:/usr/bin"),
+            ("XDG_DATA_DIRS", "/tmp/.mount_enc/usr/share"),
+            ("APPIMAGE", "/home/a/Encore.AppImage"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let out = super::host_env_from(env);
+        assert_eq!(out.get("LD_LIBRARY_PATH").map(String::as_str), Some("/usr/lib32"));
+        assert_eq!(out.get("PATH").map(String::as_str), Some("/usr/bin"));
+        assert!(!out.contains_key("XDG_DATA_DIRS") && !out.contains_key("APPDIR") && !out.contains_key("APPIMAGE"));
     }
 }
