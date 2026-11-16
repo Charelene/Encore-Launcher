@@ -2,14 +2,17 @@
 //! window (`encore-launcher`) build on it; nothing here names a game.
 
 pub mod api;
+pub mod azimuth;
 pub mod download;
 pub mod hotfix;
 pub mod identity;
+pub mod images;
 pub mod keystore;
 pub mod logs;
 pub mod manifest;
 pub mod paths;
 pub mod realm;
+pub mod saves;
 pub mod settings;
 pub mod version;
 

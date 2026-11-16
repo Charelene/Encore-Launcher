@@ -1,0 +1,672 @@
+//! Azimuth, the compatibility layer every game runs on: finding it, recognising the build, and reading and editing the little of its
+//! configuration that matters (launcher/fh2mp_launcher/azimuth.py). What is one game's (its title id in `azimuth.ini`, its package, its
+//! save folder) comes in as a `Title` from the game pack; the supported Azimuth build is shared by all of them.
+
+use std::path::{Path, PathBuf};
+
+use regex::bytes::Regex;
+
+use crate::download::sha256_file;
+use crate::paths::atomic_write;
+
+pub const EXE: &str = "azimuth.exe";
+
+/// The one Azimuth build this launcher supports (FH2MP's pinned combination, 2026-11-15).
+pub const VERSION: &str = "1.0.4";
+pub const EXE_SHA256: &str = "56d2c9cb6ccf3ae1836dee9676b64285f3a247efa2d12cf02c6c742696b3b092";
+/// Azimuth 1.0.4's FFmpeg DLLs: it checks avcodec by hash at start and stops when an older install's data\bin is left under a newer exe
+/// ("STOPPED SHAPE graph", #450); avutil is the same FFmpeg build.
+pub const RUNTIME_FILES: &[(&str, &str)] = &[
+    (
+        "data/bin/avcodec-62.dll",
+        "c439b47af4780a800ff20379bb313d0fd2902e8cadacaafacdb81813311394c7",
+    ),
+    (
+        "data/bin/avutil-60.dll",
+        "22a5a7c70ec3541ad5e50aa973c438b66de4516002c90e1caa396ef29e4153af",
+    ),
+];
+/// The per-title helpers from the same installation.
+pub const TLS_HELPERS: &[(&str, &str)] = &[
+    ("azimuth-tls-1.dll", "c672413a9b068bbe789ecd6a5bd86c0548719e7e4bec72948fad9021f205107c"),
+    ("azimuth-tls-2.dll", "dac7202cdf9643172b5100ab7ee83b126b24ceab58c7208501b22dd86732c547"),
+];
+
+/// One game as Azimuth knows it.
+#[derive(Clone, Copy, Debug)]
+pub struct Title {
+    /// The id in `azimuth.ini` (`[title-<id>]`), lower case.
+    pub id: &'static str,
+    pub name: &'static str,
+    /// `<Identity Name=...>` in the package's Mount/AppxManifest.xml.
+    pub package: &'static str,
+    /// The game exe inside the package.
+    pub exe: &'static str,
+}
+
+/// Package names of the games we know, for saying which game a wrong folder holds.
+pub const KNOWN_PACKAGES: &[(&str, &str)] = &[("Anthem", "Forza Horizon 2"), ("Opus", "Forza Horizon 3")];
+
+// ---------------------------------------------------------------- azimuth.ini, edited without changing anything else
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Enc {
+    Utf16,
+    Utf8Bom,
+    Utf8,
+}
+
+/// `data/azimuth.ini` as lines, written back in its own encoding (UTF-16 with a BOM as Azimuth writes it) and line endings.
+#[derive(Clone, Debug)]
+pub struct Ini {
+    enc: Enc,
+    nl: &'static str,
+    lines: Vec<String>,
+}
+
+pub fn ini_path(folder: &Path) -> PathBuf {
+    folder.join("data").join("azimuth.ini")
+}
+
+fn decode(raw: &[u8]) -> (Enc, String) {
+    if raw.len() >= 2 && raw[..2] == [0xff, 0xfe] {
+        let u: Vec<u16> = raw[2..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        (Enc::Utf16, String::from_utf16_lossy(&u))
+    } else if raw.len() >= 2 && raw[..2] == [0xfe, 0xff] {
+        let u: Vec<u16> = raw[2..].as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
+        (Enc::Utf16, String::from_utf16_lossy(&u))
+    } else if raw.starts_with(&[0xef, 0xbb, 0xbf]) {
+        (Enc::Utf8Bom, String::from_utf8_lossy(&raw[3..]).into_owned())
+    } else {
+        (Enc::Utf8, String::from_utf8_lossy(raw).into_owned())
+    }
+}
+
+impl Ini {
+    pub fn parse(raw: &[u8]) -> Ini {
+        let (enc, text) = decode(raw);
+        let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        Ini {
+            enc,
+            nl,
+            lines: text.split(nl).map(str::to_string).collect(),
+        }
+    }
+
+    /// A new file as Azimuth would start one: UTF-16, CRLF, `[launcher]`.
+    pub fn new_file() -> Ini {
+        Ini {
+            enc: Enc::Utf16,
+            nl: "\r\n",
+            lines: vec!["[launcher]".into(), String::new()],
+        }
+    }
+
+    pub fn read(folder: &Path) -> std::io::Result<Ini> {
+        Ok(Ini::parse(&std::fs::read(ini_path(folder))?))
+    }
+
+    pub fn bytes(&self) -> Vec<u8> {
+        let text = self.lines.join(self.nl);
+        match self.enc {
+            Enc::Utf16 => [0xff, 0xfe].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect(),
+            Enc::Utf8Bom => [0xef, 0xbb, 0xbf].iter().copied().chain(text.bytes()).collect(),
+            Enc::Utf8 => text.into_bytes(),
+        }
+    }
+
+    pub fn write(&self, folder: &Path) -> std::io::Result<()> {
+        let p = ini_path(folder);
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        atomic_write(&p, &self.bytes(), 0o644, false)
+    }
+
+    fn section(&self, name: &str) -> Option<(usize, usize)> {
+        let head = format!("[{}]", name.to_lowercase());
+        let start = self.lines.iter().position(|l| l.trim().to_lowercase() == head)?;
+        let end = (start + 1..self.lines.len())
+            .find(|&i| self.lines[i].trim().starts_with('['))
+            .unwrap_or(self.lines.len());
+        Some((start, end))
+    }
+
+    /// The value of `key` in `[section]` (section name in any case).
+    pub fn get(&self, section: &str, key: &str) -> Option<String> {
+        let (s, e) = self.section(section)?;
+        self.lines[s + 1..e].iter().find_map(|l| {
+            let t = l.trim();
+            if t.starts_with(';') {
+                return None;
+            }
+            let (k, v) = t.split_once('=')?;
+            (k.trim() == key).then(|| v.trim().to_string())
+        })
+    }
+
+    /// Sets `key` in `[section]`: in place when it is there, at the end of the section when not, a new section at the end of the file
+    /// when the section is missing. -> whether anything changed.
+    pub fn set(&mut self, section: &str, key: &str, value: &str) -> bool {
+        let line = format!("{key}={value}");
+        let Some((s, e)) = self.section(section) else {
+            while self.lines.last().is_some_and(|l| l.is_empty()) {
+                self.lines.pop();
+            }
+            self.lines.push(format!("[{section}]"));
+            self.lines.push(line);
+            self.lines.push(String::new());
+            return true;
+        };
+        for i in s + 1..e {
+            if self.lines[i].split('=').next().is_some_and(|k| k.trim() == key) && self.lines[i].contains('=') {
+                if self.lines[i] == line {
+                    return false;
+                }
+                self.lines[i] = line;
+                return true;
+            }
+        }
+        // before the blank lines that end the section
+        let mut at = e;
+        while at > s + 1 && self.lines[at - 1].trim().is_empty() {
+            at -= 1;
+        }
+        self.lines.insert(at, line);
+        true
+    }
+}
+
+// ---------------------------------------------------------------- the build
+
+/// What an Azimuth folder holds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Info {
+    pub folder: PathBuf,
+    pub found: bool,
+    pub sha256: String,
+    /// Read from the exe, for display; support is decided by the hash.
+    pub version: String,
+    pub supported: bool,
+    /// Azimuth's own DLLs that are not the supported build's (relative paths): Azimuth would stop at start.
+    pub runtime_bad: Vec<String>,
+}
+
+/// Looks at an Azimuth folder: is azimuth.exe there, is it the supported build, are its own DLLs that build's.
+pub fn inspect(folder: &Path) -> Info {
+    let mut info = Info {
+        folder: folder.to_path_buf(),
+        ..Default::default()
+    };
+    let exe = folder.join(EXE);
+    if !exe.is_file() {
+        return info;
+    }
+    info.found = true;
+    info.sha256 = sha256_file(&exe).unwrap_or_default();
+    info.version = exe_version(&exe);
+    if info.sha256 == EXE_SHA256 {
+        info.runtime_bad = runtime_mismatches(folder);
+        info.supported = info.runtime_bad.is_empty();
+    }
+    info
+}
+
+/// Azimuth's DLLs that are missing or not the supported build's.
+pub fn runtime_mismatches(folder: &Path) -> Vec<String> {
+    RUNTIME_FILES
+        .iter()
+        .filter(|(rel, want)| sha256_file(&folder.join(rel)).ok().as_deref() != Some(*want))
+        .map(|(rel, _)| rel.to_string())
+        .collect()
+}
+
+/// The version string Azimuth carries (its FileVersion resource first; older builds name it next to "...: Azimuth "), "" if none.
+pub fn exe_version(path: &Path) -> String {
+    let Ok(data) = std::fs::read(path) else { return String::new() };
+    version_in_exe(&data)
+}
+
+pub fn version_in_exe(data: &[u8]) -> String {
+    let fv: Vec<u8> = "FileVersion".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    if let Some(i) = find(data, &fv) {
+        let mut j = i + fv.len();
+        while j + 1 < data.len() && data[j] == 0 && data[j + 1] == 0 {
+            j += 2;
+        }
+        let mut v = String::new();
+        while j + 1 < data.len() && data[j + 1] == 0 && (data[j].is_ascii_digit() || data[j] == b'.') && v.len() < 32 {
+            v.push(data[j] as char);
+            j += 2;
+        }
+        let parts: Vec<&str> = v.split('.').collect();
+        if (3..=4).contains(&parts.len()) && parts.iter().all(|p| (1..=3).contains(&p.len())) {
+            return v;
+        }
+    }
+    for re in [
+        r"\x00(\d{1,3}\.\d{1,3}\.\d{1,3})\x00+: Azimuth ",
+        r"\bby (\d{1,3}\.\d{1,3}\.\d{1,3})\x00",
+        r"\bv(\d{1,3}\.\d{1,3}\.\d{1,3})\b",
+    ] {
+        if let Some(c) = Regex::new(&format!("(?-u){re}")).expect("pattern").captures(data) {
+            return String::from_utf8_lossy(&c[1]).into_owned();
+        }
+    }
+    String::new()
+}
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Azimuth 1.0 keeps the player's picture in data/player.png (256 square RGBA); older builds used Gamerpic.png next to the exe.
+pub fn uses_native_gamerpic(folder: &Path) -> bool {
+    crate::version::vkey(&exe_version(&folder.join(EXE))).0 >= 1
+}
+
+// ---------------------------------------------------------------- finding things
+
+fn home() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn subdirs(d: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(d) else { return vec![] };
+    let mut v: Vec<PathBuf> = rd
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .take(200)
+        .collect();
+    v.sort();
+    v
+}
+
+pub fn steam_roots() -> Vec<PathBuf> {
+    let h = home();
+    [
+        ".local/share/Steam",
+        ".steam/steam",
+        ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+    ]
+    .iter()
+    .map(|r| h.join(r))
+    .filter(|p| p.is_dir())
+    .collect()
+}
+
+/// Folders of azimuth.exe entries in the player's Steam non-Steam shortcuts (shortcuts.vdf is binary; the exe path is a plain string).
+pub fn steam_shortcut_folders() -> Vec<PathBuf> {
+    let re = Regex::new(r#"(?i-u)([A-Za-z]:[\\/][^\x00"]*?|/[^\x00"]*?)azimuth\.exe"#).expect("pattern");
+    let mut found = Vec::new();
+    for root in steam_roots() {
+        for user in subdirs(&root.join("userdata")) {
+            let Ok(data) = std::fs::read(user.join("config").join("shortcuts.vdf")) else {
+                continue;
+            };
+            for m in re.find_iter(&data) {
+                let p = PathBuf::from(String::from_utf8_lossy(m.as_bytes()).into_owned());
+                if let Some(d) = p.parent()
+                    && d.join(EXE).is_file()
+                    && !found.iter().any(|f| f == d)
+                {
+                    found.push(d.to_path_buf());
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Folders that contain azimuth.exe in the places people unpack it (one or two levels deep), Steam shortcuts first.
+pub fn find_candidates(extra: &[PathBuf]) -> Vec<PathBuf> {
+    let h = home();
+    let mut roots: Vec<PathBuf> = extra.to_vec();
+    roots.extend(["Downloads", "Desktop", "Documents", "Games"].iter().map(|d| h.join(d)));
+    if cfg!(windows) {
+        roots.extend([PathBuf::from("C:\\Games"), PathBuf::from("C:\\Azimuth")]);
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd);
+    }
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut add = |p: PathBuf, out: &mut Vec<PathBuf>| {
+        let real = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+        if !seen.contains(&real) {
+            seen.push(real);
+            out.push(p);
+        }
+    };
+    for d in steam_shortcut_folders() {
+        add(d, &mut out);
+    }
+    for root in roots.iter().filter(|r| r.is_dir()) {
+        if root.join(EXE).is_file() {
+            add(root.clone(), &mut out);
+        }
+        for d in subdirs(root) {
+            if d.join(EXE).is_file() {
+                add(d.clone(), &mut out);
+            }
+            for dd in subdirs(&d) {
+                if dd.join(EXE).is_file() {
+                    add(dd, &mut out);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// -> (Name, Version) of the package in `game_dir` (Mount/AppxManifest.xml), empty when there is no readable manifest.
+pub fn package_identity(game_dir: &Path) -> (String, String) {
+    let Ok(data) = std::fs::read(game_dir.join("Mount").join("AppxManifest.xml")) else {
+        return Default::default();
+    };
+    let head = &data[..data.len().min(64 * 1024)];
+    let re = Regex::new(r#"(?s-u)<Identity[^>]*?\sName="([^"]+)"[^>]*?\sVersion="([^"]+)""#).expect("pattern");
+    re.captures(head)
+        .map(|c| (String::from_utf8_lossy(&c[1]).into_owned(), String::from_utf8_lossy(&c[2]).into_owned()))
+        .unwrap_or_default()
+}
+
+/// The game `game_dir` holds when its manifest names another package than `title`'s, e.g. "Forza Horizon 3 (Opus 1.0.125.0)"; "" for the
+/// title's own package and for a folder without a readable manifest (nothing to go by).
+pub fn other_game_name(title: &Title, game_dir: &Path) -> String {
+    let (name, version) = package_identity(game_dir);
+    if name.is_empty() || name == title.package {
+        return String::new();
+    }
+    let game = KNOWN_PACKAGES.iter().find(|(p, _)| *p == name).map_or("another game", |(_, g)| g);
+    format!("{game} ({name} {version})").replace(" )", ")")
+}
+
+/// The extracted Xbox One package of `title`: a Mount folder with its exe, or at least Mount + EmbeddedXvd; not another game's package.
+pub fn is_game_dir(title: &Title, p: &Path) -> bool {
+    (p.join("Mount").join(title.exe).is_file() || (p.join("Mount").is_dir() && p.join("EmbeddedXvd").is_dir()))
+        && other_game_name(title, p).is_empty()
+}
+
+/// -> [(host path, the path as Azimuth sees it)]: Proton prefixes first (C:\Games\ForzaHorizon2), then plain folders.
+pub fn find_game_installs(title: &Title) -> Vec<(PathBuf, String)> {
+    let mut out: Vec<(PathBuf, String)> = Vec::new();
+    let add = |host: PathBuf, win: String, out: &mut Vec<(PathBuf, String)>| {
+        if is_game_dir(title, &host) && !out.iter().any(|(h, _)| h == &host) {
+            out.push((host, win));
+        }
+    };
+    for root in steam_roots() {
+        for pre in subdirs(&root.join("steamapps").join("compatdata")) {
+            let c = pre.join("pfx").join("drive_c");
+            for top in subdirs(&c) {
+                for d in std::iter::once(top.clone()).chain(subdirs(&top)) {
+                    let rel = d.strip_prefix(&c).unwrap_or(&d).to_string_lossy().replace('/', "\\");
+                    add(d.clone(), format!("C:\\{rel}"), &mut out);
+                }
+            }
+        }
+    }
+    if cfg!(windows) {
+        for drive in "CDEFGS".chars() {
+            for top in [format!("{drive}:\\"), format!("{drive}:\\Games"), format!("{drive}:\\XboxGames")] {
+                let top = PathBuf::from(top);
+                for d in std::iter::once(top.clone()).chain(subdirs(&top)) {
+                    let w = d.to_string_lossy().into_owned();
+                    add(d, w, &mut out);
+                }
+            }
+        }
+    } else {
+        let h = home();
+        for top in [h.clone(), h.join("Games"), h.join("Downloads"), h.join("Documents"), h.join("Desktop")] {
+            for d in std::iter::once(top.clone()).chain(subdirs(&top)) {
+                for dd in std::iter::once(d.clone()).chain(subdirs(&d)) {
+                    let w = format!("Z:{}", dd.to_string_lossy().replace('/', "\\"));
+                    add(dd, w, &mut out);
+                }
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- the title's settings in azimuth.ini
+
+/// `[title-<id>]` folder=, or "".
+pub fn title_folder(ini: &Ini, title: &Title) -> String {
+    ini.get(&format!("title-{}", title.id), "folder").unwrap_or_default()
+}
+
+/// On Linux the folder is a Windows path inside a Wine prefix (C:\Games\...), which cannot be checked from here.
+pub fn game_folder_exists(path: &str) -> bool {
+    let b = path.as_bytes();
+    if !cfg!(windows) && b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') {
+        return true;
+    }
+    Path::new(path).is_dir()
+}
+
+/// Azimuth starts `title`, from a folder that holds it (or one that cannot be checked from here).
+pub fn has_game_configured(folder: &Path, title: &Title) -> bool {
+    let Ok(ini) = Ini::read(folder) else { return false };
+    let game = title_folder(&ini, title);
+    ini.get("launcher", "game").is_some_and(|g| g.eq_ignore_ascii_case(title.id))
+        && !game.is_empty()
+        && other_game_name(title, Path::new(&game)).is_empty()
+}
+
+/// Writes the game folder into azimuth.ini ([launcher] game=<id>, [title-<id>] folder=, name=; content= emptied unless kept).
+pub fn configure_game(folder: &Path, title: &Title, win_path: &str, preserve_content: bool) -> std::io::Result<()> {
+    let mut ini = Ini::read(folder).unwrap_or_else(|_| Ini::new_file());
+    let sec = format!("title-{}", title.id);
+    ini.set("launcher", "game", title.id);
+    ini.set(&sec, "folder", win_path);
+    if !preserve_content {
+        ini.set(&sec, "content", "");
+    }
+    ini.set(&sec, "name", title.name);
+    ini.write(folder)
+}
+
+pub const INGAME_NAME_MAX: usize = 15;
+/// Azimuth's own default, which it also shows for any player_name it does not accept.
+pub const INGAME_FALLBACK: &str = "Player 1";
+
+/// The gamertag as Azimuth accepts it for `player_name`: 1 to 15 letters, digits and single spaces, starting with a letter. Separators become
+/// spaces, other symbols go, a name that would start with a digit gets an X in front ("4K" -> "X4K").
+pub fn ingame_name(gamertag: &str) -> String {
+    let sep: String = gamertag.chars().map(|c| if matches!(c, '.' | '_' | '-') { ' ' } else { c }).collect();
+    let kept: String = sep.chars().filter(|c| c.is_ascii_alphanumeric() || *c == ' ').collect();
+    let mut text = kept.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    if text.chars().next().is_some_and(|c| !c.is_ascii_alphabetic()) {
+        text.insert(0, 'X');
+    }
+    let cut: String = text.chars().take(INGAME_NAME_MAX).collect();
+    let cut = cut.trim_end().to_string();
+    if cut.is_empty() { INGAME_FALLBACK.into() } else { cut }
+}
+
+/// Sets player_name in [launcher]. -> whether it changed (false also when there is no file or no [launcher]).
+pub fn set_player_name(folder: &Path, name: &str) -> std::io::Result<bool> {
+    let Ok(mut ini) = Ini::read(folder) else { return Ok(false) };
+    if ini.section("launcher").is_none() || !ini.set("launcher", "player_name", name) {
+        return Ok(false);
+    }
+    ini.write(folder)?;
+    Ok(true)
+}
+
+/// Writes [launcher] keys (Azimuth's own game settings: resolution, frame_rate, ...), keeping everything else.
+pub fn set_launcher_settings(folder: &Path, values: &[(&str, &str)]) -> std::io::Result<()> {
+    let mut ini = Ini::read(folder)?;
+    for (k, v) in values {
+        ini.set("launcher", k, v);
+    }
+    ini.write(folder)
+}
+
+/// Azimuth's settings a player may change: key -> (label, [(shown, value)]); the values are what Azimuth writes itself.
+/// One of Azimuth's settings: (key, label, [(shown, value)]).
+pub type Choice = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
+
+pub const SETTING_CHOICES: &[Choice] = &[
+    (
+        "resolution",
+        "Resolution",
+        &[("720p", "720"), ("900p", "900"), ("1080p", "1080"), ("1440p", "1440"), ("4K", "2160")],
+    ),
+    (
+        "frame_rate",
+        "Frame rate",
+        &[("30", "30"), ("60", "60"), ("90", "90"), ("120", "120"), ("144", "144")],
+    ),
+    ("frame_pacing", "Frame pacing", &[("Real-time", "real-time"), ("Fixed", "fixed")]),
+    ("vsync", "V-Sync", &[("On", "on"), ("Off", "off")]),
+    ("display", "Display", &[("Windowed", "windowed"), ("Fullscreen", "fullscreen")]),
+    ("antialiasing", "Anti-aliasing", &[("MSAA 2x", "msaax2"), ("MSAA 4x", "msaax4")]),
+];
+
+/// Writes the account picture for this Azimuth version. Azimuth 1.0: data/player.png, a centred 256x256 RGBA PNG (the first replaced file is
+/// kept as player.png.before-fh2mp); older: Gamerpic.png next to the exe as it is. -> whether it changed.
+pub fn write_gamerpic(folder: &Path, png: &[u8]) -> Result<bool, String> {
+    let native = uses_native_gamerpic(folder);
+    let (target, data) = if native {
+        (
+            folder.join("data").join("player.png"),
+            crate::images::square_png(png, 256, true).ok_or("The account picture could not be decoded for Azimuth.")?,
+        )
+    } else {
+        (folder.join("Gamerpic.png"), png.to_vec())
+    };
+    let previous = std::fs::read(&target).ok();
+    if previous.as_deref() == Some(data.as_slice()) {
+        return Ok(false);
+    }
+    if let Some(prev) = previous {
+        let mut b = target.clone().into_os_string();
+        b.push(".before-fh2mp");
+        let backup = PathBuf::from(b);
+        if native && !backup.exists() {
+            atomic_write(&backup, &prev, 0o644, false).map_err(|e| e.to_string())?;
+        }
+    }
+    if let Some(d) = target.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    atomic_write(&target, &data, 0o644, false).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FH2: Title = Title {
+        id: "1a96545b",
+        name: "Forza Horizon 2",
+        package: "Anthem",
+        exe: "forza_durango_release_final.exe",
+    };
+
+    fn utf16(s: &str) -> Vec<u8> {
+        [0xff, 0xfe].into_iter().chain(s.encode_utf16().flat_map(u16::to_le_bytes)).collect()
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("encore-az-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("data")).unwrap();
+        d
+    }
+
+    #[test]
+    fn the_ini_keeps_its_encoding_and_everything_it_does_not_change() {
+        let src = "[launcher]\r\ngame=4ce1dfab\r\nresolution=1080\r\n\r\n[title-4ce1dfab]\r\nfolder=S:\\FH3\r\n";
+        let mut ini = Ini::parse(&utf16(src));
+        assert_eq!(ini.bytes(), utf16(src), "read and written unchanged");
+        assert_eq!(ini.get("LAUNCHER", "resolution").as_deref(), Some("1080"));
+        assert!(ini.set("launcher", "player_name", "DebugFox"));
+        assert!(!ini.set("launcher", "player_name", "DebugFox"));
+        ini.set("title-1a96545b", "folder", "S:\\FH2");
+        let text = String::from_utf16(&ini.bytes()[2..].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).unwrap();
+        assert_eq!(
+            text,
+            "[launcher]\r\ngame=4ce1dfab\r\nresolution=1080\r\nplayer_name=DebugFox\r\n\r\n[title-4ce1dfab]\r\nfolder=S:\\FH3\r\n[title-1a96545b]\r\nfolder=S:\\FH2\r\n"
+        );
+    }
+
+    #[test]
+    fn configure_and_recognise_the_game() {
+        let az = tmp("cfg");
+        let game = az.join("FH2");
+        std::fs::create_dir_all(game.join("Mount")).unwrap();
+        std::fs::write(game.join("Mount").join(FH2.exe), b"MZ").unwrap();
+        std::fs::write(
+            game.join("Mount").join("AppxManifest.xml"),
+            br#"<Package><Identity Name="Anthem" Publisher="x" Version="1.0.0.64"/>"#,
+        )
+        .unwrap();
+        assert!(is_game_dir(&FH2, &game));
+        configure_game(&az, &FH2, &game.to_string_lossy(), false).unwrap();
+        assert!(has_game_configured(&az, &FH2));
+        let raw = std::fs::read(ini_path(&az)).unwrap();
+        assert_eq!(&raw[..2], &[0xff, 0xfe], "a new file is UTF-16 as Azimuth writes it");
+        // a folder holding FH3 is not FH2's (#470)
+        std::fs::write(
+            game.join("Mount").join("AppxManifest.xml"),
+            br#"<Identity Name="Opus" Version="1.0.125.0"/>"#,
+        )
+        .unwrap();
+        assert_eq!(other_game_name(&FH2, &game), "Forza Horizon 3 (Opus 1.0.125.0)");
+        assert!(!has_game_configured(&az, &FH2) && !is_game_dir(&FH2, &game));
+        std::fs::remove_dir_all(&az).ok();
+    }
+
+    #[test]
+    fn ingame_names_as_azimuth_accepts_them() {
+        for (tag, want) in [
+            ("DebugFox", "DebugFox"),
+            ("Maple_fox.21", "Maple fox 21"),
+            ("4K", "X4K"),
+            ("ÆØÅ", "Player 1"),
+            ("a--b", "a b"),
+        ] {
+            assert_eq!(ingame_name(tag), want.chars().take(15).collect::<String>(), "{tag}");
+        }
+        assert_eq!(ingame_name("Averyveryverylongname"), "Averyveryverylo");
+        let az = tmp("name");
+        std::fs::write(ini_path(&az), utf16("[launcher]\r\nplayer_name=Player 1\r\n")).unwrap();
+        assert!(set_player_name(&az, "DebugFox").unwrap());
+        assert!(!set_player_name(&az, "DebugFox").unwrap());
+        assert_eq!(Ini::read(&az).unwrap().get("launcher", "player_name").as_deref(), Some("DebugFox"));
+        std::fs::remove_dir_all(&az).ok();
+    }
+
+    #[test]
+    fn versions_in_the_exe() {
+        let mut fv: Vec<u8> = b"junk".to_vec();
+        fv.extend("FileVersion".encode_utf16().flat_map(u16::to_le_bytes));
+        fv.extend([0, 0]);
+        fv.extend("1.0.4.0".encode_utf16().flat_map(u16::to_le_bytes));
+        fv.extend([0, 0]);
+        assert_eq!(version_in_exe(&fv), "1.0.4.0");
+        assert_eq!(version_in_exe(b"abc\x000.9.10\x00\x00: Azimuth xyz"), "0.9.10");
+        assert_eq!(version_in_exe(b"nothing here"), "");
+    }
+
+    #[test]
+    fn an_exe_that_is_not_the_pinned_build_is_not_supported() {
+        let az = tmp("inspect");
+        assert!(!inspect(&az).found);
+        std::fs::write(az.join(EXE), b"not azimuth").unwrap();
+        let i = inspect(&az);
+        assert!(i.found && !i.supported);
+        std::fs::remove_dir_all(&az).ok();
+    }
+}
