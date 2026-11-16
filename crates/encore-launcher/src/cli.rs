@@ -2,6 +2,19 @@
 //!   status   the server's /v1/status and /v1/launcher/config (`ENCORE_API` overrides the channel's server)
 //!   key      where this PC's account key is and its public half (never the key itself)
 //!   chat     signs in to the chat server and lists the friends (`FH2MP_CHAT_ADDR` + `FH2MP_CHAT_KEY` for a local server)
+//!   manifest the newest signed FH2MP release manifest of the channel, verified (dev: the highest tag, pre-releases included)
+
+fn manifest(dev: bool) -> Result<(), String> {
+    let r = encore_core::manifest::Releases::github("Charelene/FH2MP");
+    let tag = if dev { Some(r.highest_tag().map_err(|e| e.to_string())?) } else { None };
+    let m = r.fetch_manifest(tag.as_deref()).map_err(|e| e.to_string())?;
+    println!("verified {} ({}), minLauncher {}", m["tag"], m["kind"], m["minLauncher"]);
+    println!("shim {} {}", m["shim"]["version"], m["shim"]["name"]);
+    for (flavour, e) in m["launcher"]["assets"].as_object().into_iter().flatten() {
+        println!("launcher {flavour}: {} ({} bytes)", e["name"], e["size"]);
+    }
+    Ok(())
+}
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -19,7 +32,8 @@ pub fn run(dev: bool, args: &[String]) -> ExitCode {
         "status" => status(dev),
         "key" => key(dev),
         "chat" => chat(dev),
-        _ => Err("commands: status, key, chat".to_string()),
+        "manifest" => manifest(dev),
+        _ => Err("commands: status, key, chat, manifest".to_string()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

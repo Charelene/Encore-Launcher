@@ -507,6 +507,46 @@ impl Api {
     }
 }
 
+/// A GET whose body is read as a stream (downloads), with the same connection rules as `Api::call`: IPv4, the system proxy then direct,
+/// the system's roots then the bundled ones. -> the response of a 2xx status.
+pub fn get_stream(url: &str, timeout: Duration) -> Result<ureq::http::Response<ureq::Body>, String> {
+    let proxy = system_proxy();
+    let mut bundled = USE_BUNDLED.load(Ordering::Relaxed);
+    loop {
+        let mut details = Vec::new();
+        let mut trust = false;
+        let routes: Vec<Option<&str>> = match &proxy {
+            Some(p) => vec![Some(p.as_str()), None],
+            None => vec![None],
+        };
+        for route in routes {
+            let attempt = Api::agent(timeout, bundled, route).and_then(|a| {
+                a.run(
+                    ureq::http::Request::builder()
+                        .uri(url)
+                        .header("User-Agent", format!("{USER_AGENT}/{}", crate::version()))
+                        .body(())?,
+                )
+            });
+            match attempt {
+                Ok(r) if r.status().is_success() => return Ok(r),
+                Ok(r) => return Err(format!("{} answered {}", host_of(url), r.status().as_u16())),
+                Err(e) => {
+                    let d = describe(&e);
+                    trust |= trust_error(&d);
+                    tracing::warn!(target: "download", url = %url, detail = %d, proxy = route.map(host_of).unwrap_or("none"), "call.failed");
+                    details.push(d);
+                }
+            }
+        }
+        if trust && !bundled {
+            bundled = true;
+            continue;
+        }
+        return Err(details.join("; then without the proxy: "));
+    }
+}
+
 /// Percent-encoding for a query value or path segment (unreserved characters stay).
 pub fn quote(s: &str) -> String {
     s.bytes()

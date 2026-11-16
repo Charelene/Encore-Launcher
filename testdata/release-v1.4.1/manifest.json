@@ -1,0 +1,42 @@
+{
+ "kind": "release",
+ "launcher": {
+  "assets": {
+   "linux-appimage": {
+    "name": "FH2MP-Launcher-1.4.1-x86_64.AppImage",
+    "sha256": "04c4beff661580c5287f74366b098592167dcb749336dc82dfc2033d170a55a0",
+    "size": 76032504
+   },
+   "linux-deb": {
+    "name": "fh2mp-launcher_1.4.1_amd64.deb",
+    "sha256": "75c76716df0f69d2f00a5c980fca7079c84c9c9f710706d694b3cd58ec94d3cb",
+    "size": 82185366
+   },
+   "windows-x64-installer": {
+    "name": "FH2MP-Launcher-1.4.1-windows-x64-setup.exe",
+    "sha256": "072182ac1e6345131aa83c0c2750237186b218d48c6e846ff5e81132d36d4772",
+    "size": 35209608
+   },
+   "windows-x64-portable": {
+    "name": "FH2MP-Launcher-1.4.1-windows-x64-portable.zip",
+    "sha256": "576b27548d690aa6e18a6a829dfd03f63083398af695385a6d66f2adcc691105",
+    "size": 50596177
+   }
+  },
+  "version": "1.4.1"
+ },
+ "line": "1.4",
+ "minLauncher": "1.4.1",
+ "notes": "",
+ "schema": 1,
+ "shim": {
+  "dllSha256": "e526de9bf0739e899dad21b5a72fb7237b126b47cb5a04b5a154879e699cbbee",
+  "guideSha256": "70df0b6541f83e199c8c4efcce6da731f1b3c4096cb49d8dbd996687718fb35c",
+  "name": "fh2mp-shim-1.4.1.zip",
+  "sha256": "725c2b923b4b7701ddb487c5f42df5e98bbefc8710630e73a7e558cb69bba551",
+  "size": 1604603,
+  "version": "1.4.1"
+ },
+ "tag": "v1.4.1",
+ "version": "1.4.1"
+}
