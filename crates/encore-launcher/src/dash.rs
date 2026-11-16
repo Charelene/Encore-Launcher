@@ -45,6 +45,8 @@ struct Dash {
     pad: Receiver<PadEvent>,
     pack: Option<Receiver<Result<Pack, String>>>,
     last_pointer: Option<egui::Pos2>,
+    /// Wheel movement not yet turned into steps.
+    wheel: f32,
     /// The screens open over the hub, the top one in front.
     stack: Vec<Form>,
     fade: Option<Fade>,
@@ -251,6 +253,7 @@ pub fn run(o: Options) -> eframe::Result {
                 pad: prx,
                 pack: pending,
                 last_pointer: None,
+                wheel: 0.0,
                 stack,
                 fade: None,
                 theme_override: o.theme.clone(),
@@ -515,12 +518,41 @@ impl Dash {
                 (Key::Y, PadEvent::Y),
                 (Key::PageUp, PadEvent::Lb),
                 (Key::PageDown, PadEvent::Rb),
+                (Key::Q, PadEvent::Lb),
+                (Key::E, PadEvent::Rb),
             ] {
                 if i.key_pressed(k) {
                     events.push(e);
                 }
             }
+            // the mouse's right button and its back button are B
+            if self.screenshot.is_none() && (i.pointer.secondary_clicked() || i.pointer.button_clicked(egui::PointerButton::Extra1)) {
+                events.push(PadEvent::B);
+            }
+            // the wheel: one step per notch; on the hub it slides the pages (up = left), in a list it moves the focus
+            if self.screenshot.is_none() {
+                for ev in &i.raw.events {
+                    if let egui::Event::MouseWheel { unit, delta, .. } = ev {
+                        let k = match unit {
+                            egui::MouseWheelUnit::Line => WHEEL_NOTCH,
+                            egui::MouseWheelUnit::Page => WHEEL_NOTCH * 3.0,
+                            egui::MouseWheelUnit::Point => 1.0,
+                        };
+                        self.wheel += k * if delta.y.abs() >= delta.x.abs() { -delta.y } else { delta.x };
+                    }
+                }
+            }
         });
+        while self.wheel.abs() >= WHEEL_NOTCH {
+            let fwd = self.wheel > 0.0;
+            self.wheel -= WHEEL_NOTCH.copysign(self.wheel);
+            events.push(match (self.stack.is_empty(), fwd) {
+                (true, true) => PadEvent::Rb,
+                (true, false) => PadEvent::Lb,
+                (false, true) => PadEvent::Down,
+                (false, false) => PadEvent::Up,
+            });
+        }
         for e in events {
             if let Some(f) = self.stack.last_mut() {
                 match e {
@@ -605,6 +637,9 @@ impl Dash {
         }
     }
 }
+
+/// Wheel movement (points) that makes one step: a notch of a Windows mouse wheel.
+const WHEEL_NOTCH: f32 = 50.0;
 
 /// What the pointer is over.
 #[derive(Clone, Copy)]

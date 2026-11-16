@@ -386,6 +386,8 @@ impl Hub {
         }
         let mut host = Player::at_rest(host_scene::TRANS_TO);
         host.play(host_scene::TRANS_TO, &host_scene::TRACKS);
+        // hubhomepage.xur: the hub's SoundXACT plays control_kinect on TransTo's first frame
+        let sounds = vec!["cue/control_kinect".to_string()];
         Hub {
             pages,
             origins,
@@ -396,7 +398,7 @@ impl Hub {
             twist: Player::at_rest(twist_sel::NORMAL),
             host,
             pressing: None,
-            sounds: Vec::new(),
+            sounds,
             activated: None,
             news: Vec::new(),
             sides: HashMap::new(),
