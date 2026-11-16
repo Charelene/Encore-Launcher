@@ -843,7 +843,11 @@ impl eframe::App for Dash {
             };
             match outcome {
                 screens::Outcome::Open(next) => self.open(Screen::Form(next)),
-                screens::Outcome::Back => self.chosen(),
+                screens::Outcome::Back => {
+                    // a row that goes back: B's sound once its press has played (XB360_DASH main.cpp:418-421, Navigator.cpp:1193)
+                    self.sounds.play(crate::sfx::tiles(crate::sfx::Cue::Back));
+                    self.chosen();
+                }
                 screens::Outcome::Nothing => {}
             }
         }
