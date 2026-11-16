@@ -13,6 +13,7 @@ pub mod extra;
 pub mod gamedb;
 pub mod modlayout;
 pub mod pins;
+pub mod play;
 pub mod shim;
 pub mod upstream;
 

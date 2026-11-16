@@ -14,3 +14,8 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 zip = { version = "9", default-features = false, features = ["deflate"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serde = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

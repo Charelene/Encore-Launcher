@@ -36,12 +36,19 @@ pub fn installed(folder: &Path) -> (bool, String, String) {
     if sha256_file(&p).ok().as_deref() == Some(EXTRA_OPTIONS.dll_sha256) {
         return (true, EXTRA_OPTIONS.version.into(), encore_core::azimuth::VERSION.into());
     }
+    // the DLL names its own version; the ini's header can be an older build's (EO keeps the ini of the first install)
     let text = std::fs::read_to_string(folder.join(EXTRA_INI)).unwrap_or_default();
-    let v = regex::Regex::new(r"(?i)(?:Release|Version) v([0-9][0-9.]*)")
-        .unwrap()
-        .captures(&text)
-        .map(|c| c[1].to_string())
-        .unwrap_or_default();
+    let v = std::fs::read(&p)
+        .ok()
+        .map(|d| dll_version(&d))
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| {
+            regex::Regex::new(r"(?i)(?:Release|Version) v([0-9][0-9.]*)")
+                .unwrap()
+                .captures(&text)
+                .map(|c| c[1].to_string())
+                .unwrap_or_default()
+        });
     let a = regex::Regex::new(r"Compatible with Azimuth ([0-9][0-9.]*)")
         .unwrap()
         .captures(&text)
@@ -375,6 +382,24 @@ pub fn read_controls_note(folder: &Path) -> Option<ControlsNote> {
     })
 }
 
+/// "Forza Horizon 2 Extra Options <version>" as the DLL carries it (ASCII, the first line of its log; 0.6.0 at file offset 0x7EA19).
+/// -> the version, "" when absent.
+pub fn dll_version(dll: &[u8]) -> String {
+    let needle = b"Forza Horizon 2 Extra Options ";
+    dll.windows(needle.len())
+        .enumerate()
+        .filter(|(_, w)| w == needle)
+        .map(|(at, _)| {
+            dll[at + needle.len()..]
+                .iter()
+                .take_while(|b| b.is_ascii_digit() || **b == b'.')
+                .map(|&b| b as char)
+                .collect::<String>()
+        })
+        .find(|v| v.contains('.'))
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,5 +479,15 @@ mod tests {
         std::fs::write(dir.join(CONTROLS_NOTE_FILE), "horn=Nose\n").unwrap();
         assert_eq!(read_controls_note(&dir), None);
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    #[test]
+    fn the_version_from_the_dlls_title() {
+        let d = b"..Forza Horizon 2 Extra Options \0..Forza Horizon 2 Extra Options 0.6.0\r\n";
+        assert_eq!(super::dll_version(d), "0.6.0");
+        assert_eq!(super::dll_version(b"nothing here"), "");
     }
 }

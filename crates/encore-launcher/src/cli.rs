@@ -6,6 +6,8 @@
 //!   pins     downloads every pinned FH2 mod release into the cache and checks it (zip, DLL and file hashes)
 //!   home     the home page's cards from the server's /v1/home
 //!   mods     Forza Horizon 2's mod registry: each mod, and whether it installs with one click, is kept at the launcher's pin, or opens its page
+//!   setup    the Forza Horizon 2 setup as a support request starts with it (`--folder <Azimuth folder>` for another folder)
+//!   session  every Play step for Forza Horizon 2 up to starting the game: mods, sign-in, car database, the session for the shim (`--key-file <rig>/dev-identity.json` signs in as a test rig)
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -27,7 +29,9 @@ pub fn run(dev: bool, args: &[String]) -> ExitCode {
         "pins" => pins(dev),
         "mods" => mods(),
         "home" => home(dev),
-        _ => Err("commands: status, key, chat, manifest, pins, mods, home".to_string()),
+        "setup" => setup(dev, args),
+        "session" => session(dev, args),
+        _ => Err("commands: status, key, chat, manifest, pins, mods, home, setup, session".to_string()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -134,6 +138,25 @@ fn pins(dev: bool) -> Result<(), String> {
             }
         }
     }
+    match encore_core::itch::binary(&cache, &mut |_, _| {}, &|| false) {
+        Ok(p) => println!("butler {}: ok, {}", encore_core::itch::VERSION, p.display()),
+        Err(e) => {
+            failed += 1;
+            println!("butler {}: {e}", encore_core::itch::VERSION);
+        }
+    }
+    let cab = encore_core::download::Entry {
+        name: encore_core::linux::CAB_NAME.into(),
+        sha256: encore_core::linux::CAB_SHA256.into(),
+        size: encore_core::linux::CAB_SIZE,
+    };
+    match encore_core::download::fetch(encore_core::linux::CAB_URL, &cab, &cache.join("linux"), &mut |_, _| {}, &|| false) {
+        Ok(_) => println!("shader compiler cab: ok"),
+        Err(e) => {
+            failed += 1;
+            println!("shader compiler cab: {e}");
+        }
+    }
     if failed == 0 { Ok(()) } else { Err(format!("{failed} pin(s) failed")) }
 }
 
@@ -179,4 +202,83 @@ fn home(dev: bool) -> Result<(), String> {
         println!("{:<18} {} | {}", c.tag, c.title, c.text);
     }
     Ok(())
+}
+
+/// Forza Horizon 2's state as Play sees it: Encore's settings (the FH2MP launcher's imported once), the account key, `--folder`.
+fn fh2(dev: bool, args: &[String]) -> Result<encore_fh2::play::Fh2, String> {
+    let config = paths::config_dir(dev);
+    let mut settings = encore_core::settings::Settings::load(&config, Some(&keystore::config_dir(dev)), dev);
+    if let Some(i) = args.iter().position(|a| a == "--folder") {
+        settings.azimuth_dir = args.get(i + 1).ok_or("--folder needs a folder")?.clone();
+    }
+    if let Ok(base) = std::env::var("ENCORE_API") {
+        settings.api_base = base;
+    }
+    let mut f = encore_fh2::play::Fh2::new(settings, dev, config, paths::cache_dir(dev));
+    f.identity = match args.iter().position(|a| a == "--key-file") {
+        Some(i) => Some(rig_key(args.get(i + 1).ok_or("--key-file needs a file")?)?),
+        None => keystore::load(dev)?.map(|(k, _)| encore_core::identity::Identity::from_seed(&k.to_bytes())),
+    };
+    Ok(f)
+}
+
+fn setup(dev: bool, args: &[String]) -> Result<(), String> {
+    let mut f = fh2(dev, args)?;
+    if let Err(e) = f.refresh_server() {
+        println!("server: {e}");
+    }
+    if let Err(e) = f.check_updates() {
+        println!("signed release: {e}");
+    }
+    for (name, have, need, ok) in f.status_lines() {
+        let mark = match ok {
+            Some(true) => "ok",
+            Some(false) => "FIX",
+            None => "",
+        };
+        println!("{mark:<4}{name:<22} {have} (needs {need})");
+    }
+    Ok(())
+}
+
+fn session(dev: bool, args: &[String]) -> Result<(), String> {
+    let mut f = fh2(dev, args)?;
+    if f.identity.is_none() {
+        return Err("no account key on this PC".into());
+    }
+    if f.settings.azimuth_dir.is_empty() {
+        return Err("no Azimuth folder: pass --folder".into());
+    }
+    let running = encore_core::launch::game_processes(&f.folder());
+    if !running.is_empty() {
+        return Err(format!(
+            "a game runs from {} (pid {}); Play waits until it ends",
+            f.folder().display(),
+            running[0]
+        ));
+    }
+    let notes = f.prepare_play(true).map_err(|b| format!("{} ({})", b.message, b.code))?;
+    for n in notes {
+        println!("note {n}");
+    }
+    println!(
+        "session written for {} ({:#x}), game env {:?}",
+        f.settings.gamertag, f.settings.xuid, f.game_env
+    );
+    if let Some(mut t) = f.tunnel.take() {
+        t.stop();
+    }
+    Ok(())
+}
+
+/// A test rig's own account key (`azimuth/<rig>/dev-identity.json`, `{"seed": "<64 hex>"}`), so a rig never uses this PC's account.
+fn rig_key(path: &str) -> Result<encore_core::identity::Identity, String> {
+    let v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).map_err(|e| format!("{path}: {e}"))?).map_err(|e| format!("{path}: {e}"))?;
+    let hex = v["seed"].as_str().filter(|s| s.len() == 64).ok_or(format!("{path}: no 32-byte seed"))?;
+    let mut seed = [0u8; 32];
+    for (i, b) in seed.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).map_err(|_| format!("{path}: the seed is not hex"))?;
+    }
+    Ok(encore_core::identity::Identity::from_seed(&seed))
 }

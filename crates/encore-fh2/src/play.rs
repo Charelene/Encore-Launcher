@@ -1,0 +1,1174 @@
+//! Playing Forza Horizon 2 online and offline (launcher/fh2mp_launcher/core.py: prepare_play, play, play_offline, after_game,
+//! status_lines). Every check of the Python launcher, in its order; the only difference is that a missing or outdated FH2MP shim is
+//! installed from its signed release as part of Play instead of stopping Play.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::process::Child;
+
+use encore_core::api::{Api, ApiError, friendly};
+use encore_core::azimuth::{self, Ini, title_folder};
+use encore_core::hotfix::{self, Outcome};
+use encore_core::identity::Identity;
+use encore_core::manifest::{Releases, entry};
+use encore_core::memguard::{self, Guard};
+use encore_core::settings::Settings;
+use encore_core::tunnel::{self, UdpOverTcp};
+use encore_core::{launch, logs, saves, version};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::shim::{self, Installed};
+use crate::{TITLE, TITLE_DIR, addons, extra, gamedb, pins, upstream};
+
+/// FH2's own settings (`games.fh2` in settings.json; the FH2MP launcher's keys).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fh2Settings {
+    /// {launcher, version, tag}: the shim last installed from a signed manifest.
+    pub shim_signed: Value,
+    /// Play online with the player's own car database (custom cars stay out of events, scores off the boards).
+    pub keep_car_packs: bool,
+    pub extra_options: bool,
+    pub achievements: bool,
+    pub nitro_system: bool,
+    pub underglow: bool,
+    pub anna_bindings_moved: bool,
+    /// The player's UnlockAeroTuning while an online game runs with it at 0.
+    pub eo_aero_restore: String,
+    pub controls_swapped: bool,
+    pub nitro_online_written: String,
+}
+
+impl Default for Fh2Settings {
+    fn default() -> Self {
+        Fh2Settings {
+            shim_signed: json!({}),
+            keep_car_packs: false,
+            extra_options: true,
+            achievements: true,
+            nitro_system: false,
+            underglow: false,
+            anna_bindings_moved: false,
+            eo_aero_restore: String::new(),
+            controls_swapped: false,
+            nitro_online_written: String::new(),
+        }
+    }
+}
+
+/// Something the player has to fix first; `code` names it for the window (which action to offer).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Blocked {
+    pub message: String,
+    pub code: &'static str,
+}
+
+fn blocked(message: impl Into<String>, code: &'static str) -> Blocked {
+    Blocked {
+        message: message.into(),
+        code,
+    }
+}
+
+impl std::fmt::Display for Blocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Under this much free space Azimuth's saves and caches fail with error 112 (#463, #464).
+pub const DISK_LOW_BYTES: u64 = 2 << 30;
+
+/// The game server's UDP port as the shim wants it (exactly four digits) and the networked-traffic switch of a server that says so.
+pub fn game_port_env(game: &Value) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    if let Some(p) = game["port"].as_u64().filter(|p| (1000..=9999).contains(p)) {
+        env.insert("FH2MP_SERVER_PORT".into(), p.to_string());
+    }
+    if game["traffic"].as_u64() == Some(1) {
+        env.insert("FH2MP_NET_TRAFFIC".into(), "1".into());
+    }
+    env
+}
+
+/// The launcher's state for FH2: settings, the server, the account and the game it started.
+pub struct Fh2 {
+    pub settings: Settings,
+    pub fh2: Fh2Settings,
+    pub dev: bool,
+    pub config_dir: PathBuf,
+    pub cache_dir: PathBuf,
+    pub server: Value,
+    pub manifest: Option<Value>,
+    pub identity: Option<Identity>,
+    pub token: String,
+    pub account: Value,
+    pub login: Value,
+    pub hotfix: Outcome,
+    pub hotfix_disabled: Vec<String>,
+    pub game_env: BTreeMap<String, String>,
+    pub process: Option<Child>,
+    pub guard: Option<Guard>,
+    pub tunnel: Option<UdpOverTcp>,
+    pub offline_run: Option<(bool, bool)>,
+    pub gamedb_synced: bool,
+    pub warnings: Vec<String>,
+}
+
+impl Fh2 {
+    pub fn new(settings: Settings, dev: bool, config_dir: PathBuf, cache_dir: PathBuf) -> Fh2 {
+        let fh2 = serde_json::from_value(settings.game("fh2")).unwrap_or_default();
+        Fh2 {
+            settings,
+            fh2,
+            dev,
+            config_dir,
+            cache_dir,
+            server: json!({}),
+            manifest: None,
+            identity: None,
+            token: String::new(),
+            account: Value::Null,
+            login: Value::Null,
+            hotfix: Outcome::default(),
+            hotfix_disabled: vec![],
+            game_env: BTreeMap::new(),
+            process: None,
+            guard: None,
+            tunnel: None,
+            offline_run: None,
+            gamedb_synced: false,
+            warnings: vec![],
+        }
+    }
+
+    pub fn folder(&self) -> PathBuf {
+        PathBuf::from(&self.settings.azimuth_dir)
+    }
+
+    pub fn save(&mut self) {
+        self.settings.set_game("fh2", serde_json::to_value(&self.fh2).expect("json"));
+        if let Err(e) = self.settings.save(&self.config_dir) {
+            tracing::warn!(target: "settings", error = %e, "settings.not_saved");
+        }
+    }
+
+    pub fn api(&self) -> Result<Api, Blocked> {
+        Api::from_settings(&self.settings.api_base, &self.settings.channel, self.settings.allow_insecure)
+            .map(|a| a.with_run(logs::run()))
+            .map_err(|e| blocked(e, "server"))
+    }
+
+    pub fn refresh_server(&mut self) -> Result<(), Blocked> {
+        let mut api = self.api()?;
+        self.server = api.config().map_err(|e| blocked(friendly(&e), "unreachable"))?;
+        Ok(())
+    }
+
+    /// The newest signed FH2MP release manifest of the channel (dev: the highest tag), remembered; a replay is refused.
+    pub fn check_updates(&mut self) -> Result<&Value, String> {
+        let r = Releases::github("Charelene/FH2MP");
+        let tag = if self.settings.channel == "dev" {
+            Some(r.highest_tag().map_err(|e| e.0)?)
+        } else {
+            None
+        };
+        let m = r.fetch_manifest(tag.as_deref()).map_err(|e| e.0)?;
+        let ch = self.settings.channel.clone();
+        let seen = encore_core::manifest::refuse_replay(self.settings.seen_release.get(&ch).map(String::as_str), &ch, &m).map_err(|e| e.0)?;
+        if self.settings.seen_release.get(&ch) != Some(&seen) {
+            self.settings.seen_release.insert(ch, seen);
+            self.save();
+        }
+        self.manifest = Some(m);
+        Ok(self.manifest.as_ref().unwrap())
+    }
+
+    /// The minimum of the server and the signed manifest; this launcher is too old for it.
+    pub fn launcher_outdated(&self) -> bool {
+        let need = [
+            self.manifest.as_ref().map(|m| m["minLauncher"].clone()),
+            Some(self.server["minLauncher"].clone()),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .max_by_key(|v| version::vkey(v))
+        .unwrap_or_default();
+        !version::at_least(&encore_core::version(), &need)
+    }
+
+    /// The shim the signed manifest offers (its entry with the manifest's tag).
+    pub fn wanted_shim(&self) -> Option<Value> {
+        let m = self.manifest.as_ref()?;
+        let mut e = m["shim"].clone();
+        e["tag"] = m["tag"].clone();
+        e["version"].is_string().then_some(e)
+    }
+
+    /// The installed shim is the one to play with: the signed release's when one is known, and at least the server's minimum.
+    pub fn shim_current(&self, ver: &str) -> bool {
+        let wanted = self.wanted_shim().and_then(|e| e["version"].as_str().map(str::to_string));
+        wanted.is_none_or(|w| w == ver || (self.dev && self.settings.pin_shim))
+            && version::at_least(ver, self.server["minShim"].as_str().unwrap_or(""))
+    }
+
+    /// Downloads the signed release's shim package and installs it, with the platform when needed. -> things done.
+    pub fn install_shim(&mut self, progress: &mut dyn FnMut(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<Vec<String>, String> {
+        if self.manifest.is_none() {
+            self.check_updates()?;
+        }
+        let e = self.wanted_shim().ok_or("The signed release has no FH2MP shim.")?;
+        let tag = e["tag"].as_str().unwrap_or("").to_string();
+        let ent = entry(&e).ok_or("The signed release's shim entry is not readable.")?;
+        let zip = Releases::github("Charelene/FH2MP")
+            .download(&tag, &ent, &self.cache_dir, progress, cancelled)
+            .map_err(|x| x.to_string())?;
+        let files = encore_core::mods::zip_files(&zip).map_err(|x| x.0)?;
+        let get = |n: &str| files.iter().find(|(k, _)| k.replace('\\', "/") == n).map(|(_, v)| v.clone());
+        let dll = get("fh2-mods/FH2MP.dll").ok_or("the shim package is not what was expected")?;
+        if shim::blob_version(&dll) != e["version"].as_str().unwrap_or("") {
+            return Err("The FH2MP DLL does not match its signed release.".into());
+        }
+        let guide = get("fh2-mods/FH2MPGuide.dll");
+        if e["guideSha256"].is_string() && guide.is_none() {
+            return Err("The FH2MP package has no Guide although its signed release names one.".into());
+        }
+        let folder = self.folder();
+        let platform = if shim::platform_ok(&folder) {
+            None
+        } else {
+            Some(upstream::fetch(&pins::PLATFORM, &self.cache_dir, progress, cancelled).map_err(|x| x.to_string())?)
+        };
+        let before = shim::installed(&folder);
+        let did = shim::install(
+            &folder,
+            &dll,
+            e["dllSha256"].as_str(),
+            platform.as_ref(),
+            guide.as_deref(),
+            e["guideSha256"].as_str(),
+        )
+        .map_err(|x| x.0)?;
+        self.fh2.shim_signed = json!({"launcher": encore_core::VERSION, "version": e["version"], "tag": tag});
+        self.save();
+        if before != Installed::Ours(e["version"].as_str().unwrap_or("").into()) {
+            tracing::info!(target: "shim", previous = ?before, version = e["version"].as_str().unwrap_or(""), tag = %tag, "shim.installed");
+        }
+        Ok(did)
+    }
+
+    fn fetch(&self, pin: &pins::Upstream) -> Result<upstream::Files, String> {
+        upstream::fetch(pin, &self.cache_dir, &mut |_, _| {}, &|| false).map_err(|e| e.to_string())
+    }
+
+    /// The signed hotfix document (the kept copy without an answer): what it asks of this setup; its mods go off now.
+    fn apply_hotfix(&mut self, shim_version: &str) -> Result<(), Blocked> {
+        let signed = self.api().ok().and_then(|a| {
+            a.hotfix()
+                .map_err(|e| tracing::info!(target: "hotfix", error = %e, "hotfix.fetch_failed"))
+                .ok()
+        });
+        let doc = hotfix::Store::new(&self.cache_dir).update(signed.as_ref());
+        let folder = self.folder();
+        let mods = mod_hashes(&folder);
+        let now = chrono::Utc::now().timestamp();
+        self.hotfix = hotfix::evaluate(
+            doc.as_ref(),
+            &encore_core::version(),
+            shim_version,
+            &mods,
+            hotfix::this_os(),
+            now,
+            self.server["env"].as_str(),
+        );
+        self.hotfix_disabled =
+            hotfix::apply_mods(&folder.join(shim::MODS_DIR), shim::MODS_DIR, shim::DISABLED_LIST, &self.hotfix, &mods).unwrap_or_default();
+        if !self.hotfix.rules.is_empty() {
+            tracing::info!(target: "hotfix", serial = self.hotfix.serial, rules = %self.hotfix.rules.join(","), switches = %self.hotfix.switches.join(","),
+                disabled = %self.hotfix_disabled.join(","), "hotfix.applies");
+        }
+        if !self.hotfix.refuse.is_empty() {
+            return Err(blocked(self.hotfix.refuse.clone(), "hotfix"));
+        }
+        Ok(())
+    }
+
+    /// The game folder Azimuth starts for FH2: kept when it holds FH2; else an FH2 install found on this PC is written in.
+    pub fn ensure_game(&self) -> String {
+        let folder = self.folder();
+        if !folder.is_dir() || azimuth::has_game_configured(&folder, &TITLE) {
+            return String::new();
+        }
+        let own = Ini::read(&folder).map(|i| title_folder(&i, &TITLE)).unwrap_or_default();
+        let other = if own.is_empty() {
+            String::new()
+        } else {
+            azimuth::other_game_name(&TITLE, Path::new(&own))
+        };
+        if !own.is_empty() && other.is_empty() {
+            let _ = azimuth::configure_game(&folder, &TITLE, &own, true);
+            return own;
+        }
+        let Some((host, win)) = azimuth::find_game_installs(&TITLE).into_iter().next() else {
+            if !other.is_empty() {
+                tracing::warn!(target: "play", folder = %own, game = %other, then = "no FH2 install found to put in its place", "game.folder_other_game");
+            }
+            return String::new();
+        };
+        if !other.is_empty() {
+            tracing::warn!(target: "play", folder = %own, game = %other, then = %format!("replaced by {win}"), "game.folder_other_game");
+        }
+        let _ = azimuth::configure_game(&folder, &TITLE, &win, false);
+        host.display().to_string()
+    }
+
+    fn no_game_blocked(&self) -> Blocked {
+        let own = Ini::read(&self.folder()).map(|i| title_folder(&i, &TITLE)).unwrap_or_default();
+        let other = if own.is_empty() {
+            String::new()
+        } else {
+            azimuth::other_game_name(&TITLE, Path::new(&own))
+        };
+        if other.is_empty() {
+            blocked("Couldn't find your Forza Horizon 2 files.", "no_game")
+        } else {
+            blocked(
+                format!("The game folder set for Forza Horizon 2 holds {other}. Pick your Forza Horizon 2 folder in Azimuth setup."),
+                "other_game",
+            )
+        }
+    }
+
+    fn check_azimuth(&self) -> Result<(), Blocked> {
+        let info = azimuth::inspect(&self.folder());
+        if !info.found {
+            return Err(blocked("azimuth.exe not found.", "no_azimuth"));
+        }
+        if !info.supported {
+            return Err(blocked(
+                if info.runtime_bad.is_empty() {
+                    format!(
+                        "This launcher requires Azimuth {}. Run setup to install the supported combination.",
+                        azimuth::VERSION
+                    )
+                } else {
+                    format!(
+                        "Azimuth's own files in {} come from a different Azimuth version ({}), so Azimuth would stop at start. Run setup and install Azimuth {} into this folder: your settings, saves and mods stay.",
+                        self.folder().display(),
+                        info.runtime_bad
+                            .iter()
+                            .map(|p| p.rsplit('/').next().unwrap_or(p))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        azimuth::VERSION
+                    )
+                },
+                "azimuth_unsupported",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The pinned add-ons in place (each only when missing or not the pinned build), with their settings rules. -> notes for the player.
+    fn ensure_mods(&mut self) -> Result<Vec<String>, Blocked> {
+        let folder = self.folder();
+        let mut notes = Vec::new();
+        let fail = |what: &str, e: &str, code| blocked(format!("{what} could not be installed: {e}. Run setup from Settings to get it."), code);
+        if self.fh2.extra_options {
+            let _ = shim::migrate_legacy(&folder);
+            if !extra::complete(&folder) {
+                let r = self
+                    .fetch(&pins::EXTRA_OPTIONS)
+                    .and_then(|f| logged(&pins::EXTRA_OPTIONS, extra::install(&folder, &f).map_err(|e| e.0)));
+                if let Err(e) = r {
+                    tracing::warn!(target: "play", error = %e, "play.extra_options_failed");
+                    if !extra::supported(&folder) {
+                        return Err(blocked(
+                            format!("FH2 Extra Options {} could not be installed: {e}", pins::EXTRA_OPTIONS.version),
+                            "extra_options",
+                        ));
+                    }
+                }
+            }
+        }
+        if !extra::supported(&folder) {
+            return Err(blocked(
+                format!(
+                    "FH2MP needs FH2 Extra Options {} (winmm.dll next to azimuth.exe) and yours is another version. Turn on \"Install FH2 Extra Options\" in Settings and press Play: the launcher installs it and keeps your old winmm.dll in the fh2extra folder.",
+                    pins::EXTRA_OPTIONS.version
+                ),
+                "extra_options",
+            ));
+        }
+        match extra::layout_repair(&folder) {
+            Ok((did, note)) => notes.extend(if note.is_empty() { did } else { vec![note] }),
+            Err(e) => tracing::warn!(target: "play", error = %e, "play.extra_layout_failed"),
+        }
+        if !addons::honk_complete(&folder) {
+            self.fetch(&pins::HONK_HONK)
+                .and_then(|f| logged(&pins::HONK_HONK, addons::install_honk(&folder, &f).map_err(|e| e.0)))
+                .map_err(|e| fail(&format!("HonkHonk {}", pins::HONK_HONK.version), &e, "honk"))?;
+        }
+        if !addons::anna_complete(&folder) {
+            self.fetch(&pins::ANNA)
+                .and_then(|f| logged(&pins::ANNA, addons::install_anna(&folder, &f).map_err(|e| e.0)))
+                .map_err(|e| fail(&format!("FH2 ANNA {}", pins::ANNA.version), &e, "anna"))?;
+        }
+        if !self.fh2.anna_bindings_moved
+            && let Ok((found, _)) = extra::anna_bindings(&folder)
+            && found
+        {
+            self.fh2.anna_bindings_moved = true;
+        }
+        // optional add-ons: the game starts without them
+        if self.fh2.achievements && !addons::achievements_installed(&folder).0 {
+            let _ = self
+                .fetch(&pins::ACHIEVEMENTS)
+                .and_then(|f| logged(&pins::ACHIEVEMENTS, addons::install_achievements(&folder, &f).map_err(|e| e.0)));
+        }
+        if self.fh2.nitro_system && addons::nitro_installed(&folder).0 != addons::Nitro::Switch {
+            let _ = self
+                .fetch(&pins::NITRO_SYSTEM)
+                .and_then(|f| logged(&pins::NITRO_SYSTEM, addons::install_nitro(&folder, &f).map_err(|e| e.0)));
+        }
+        if self.fh2.underglow && !addons::underglow_installed(&folder).0 {
+            let _ = self
+                .fetch(&pins::UNDERGLOW)
+                .and_then(|f| logged(&pins::UNDERGLOW, addons::install_underglow(&folder, &f).map_err(|e| e.0)));
+        }
+        if self.fh2.achievements {
+            self.ensure_ach_toast();
+        }
+        self.ensure_controls();
+        if let Ok(was) = extra::aero_unlock_off(&folder)
+            && !was.is_empty()
+        {
+            if self.fh2.eo_aero_restore.is_empty() {
+                self.fh2.eo_aero_restore = was.clone();
+            }
+            tracing::info!(target: "game", was = %was, why = "it raises a car's PI, online events refuse such cars", "eo.aero_unlock_off");
+            notes.push("Extra Options' aero unlock is off for online play (it raises a car's PI); it comes back for offline play".into());
+        }
+        if let Ok((written, note)) = addons::nitro_online(&folder, &self.fh2.nitro_online_written) {
+            self.fh2.nitro_online_written = written;
+            if !note.is_empty() {
+                tracing::info!(target: "play", note = %note, "note");
+            }
+        }
+        if let Ok(note) = addons::nitro_hud_default(&folder)
+            && !note.is_empty()
+        {
+            tracing::info!(target: "play", note = %note, "note");
+        }
+        self.save();
+        Ok(notes)
+    }
+
+    /// The achievement toast's sounds and pictures from the FH2MP mirror, each checked by size and SHA-256.
+    fn ensure_ach_toast(&self) {
+        let dest = self.folder().join(pins::ACH_TOAST_DIR);
+        for (name, sha, size) in pins::ACH_TOAST {
+            let e = encore_core::download::Entry {
+                name: name.to_string(),
+                sha256: sha.to_string(),
+                size: *size,
+            };
+            if let Err(err) = encore_core::download::fetch(&format!("{}{name}", pins::ACH_TOAST_BASE), &e, &dest, &mut |_, _| {}, &|| false) {
+                tracing::warn!(target: "play", file = name, error = %err, "play.ach_toast_failed");
+                return;
+            }
+        }
+    }
+
+    /// Extra Options' headlight and roof toggles leave the right stick (the horn) once; when the last game says the shim could not move the
+    /// horn, the toggles this launcher moved go back.
+    fn ensure_controls(&mut self) {
+        let folder = self.folder();
+        if let Some(note) = extra::read_controls_note(&folder)
+            && !note.movable
+        {
+            if self.fh2.controls_swapped {
+                let _ = extra::restore_stick_bindings(&folder);
+                self.fh2.controls_swapped = false;
+            }
+            return;
+        }
+        if !self.fh2.controls_swapped
+            && let Ok((found, _)) = extra::swap_stick_bindings(&folder)
+            && found
+        {
+            self.fh2.controls_swapped = true;
+        }
+    }
+
+    /// Signs in with the account key. -> the account.
+    pub fn sign_in(&mut self) -> Result<Value, ApiError> {
+        let id = self.identity.clone().ok_or(ApiError::Refused {
+            status: 0,
+            code: "no_key".into(),
+            message: "no key yet".into(),
+        })?;
+        let replacing = !self.token.is_empty();
+        let t0 = std::time::Instant::now();
+        let mut api = self.api().map_err(|b| ApiError::Unreachable { detail: b.message })?;
+        let r = api.login(&id, &format!("launcher/{} {}", encore_core::version(), std::env::consts::OS))?;
+        self.token = r["token"].as_str().unwrap_or("").to_string();
+        self.account = r["account"].clone();
+        self.login = r;
+        let xuid = self.account["xuid"].as_u64().unwrap_or(0);
+        tracing::info!(target: "auth", xuid = %format!("{xuid:#x}"), replacing_session = replacing, game_running = self.game_running(),
+            elapsed_ms = t0.elapsed().as_millis() as u64, "auth.signed_in");
+        self.settings.gamertag = self.account["gamertag"].as_str().unwrap_or("").to_string();
+        self.settings.xuid = xuid;
+        self.save();
+        Ok(self.account.clone())
+    }
+
+    /// Everything up to (not including) starting the process. -> notes for the player.
+    pub fn prepare_play(&mut self, require_game: bool) -> Result<Vec<String>, Blocked> {
+        let folder = self.folder();
+        if self.settings.azimuth_dir.is_empty() {
+            return Err(blocked("Choose your Azimuth folder.", "no_azimuth"));
+        }
+        self.refresh_server()?;
+        if self.manifest.is_none()
+            && let Err(e) = self.check_updates()
+        {
+            tracing::warn!(target: "api", error = %e, "update-check call.failed");
+        }
+        if self.launcher_outdated() {
+            return Err(blocked(
+                format!(
+                    "This launcher ({}) is out of date and can't connect any more. Update it to keep playing.",
+                    encore_core::version()
+                ),
+                "launcher_outdated",
+            ));
+        }
+        self.check_azimuth()?;
+        let mut notes = Vec::new();
+        let state = shim::installed(&folder);
+        let shim_ver = if let Installed::Ours(v) = &state { v.clone() } else { String::new() };
+        self.apply_hotfix(&shim_ver)?;
+        match &state {
+            Installed::Foreign => return Err(blocked("fh2-mods\\FH2MP.dll is not FH2MP's. Move it away, then press Play.", "no_shim")),
+            Installed::Ours(v) if self.shim_current(v) => {}
+            _ => {
+                let did = self
+                    .install_shim(&mut |_, _| {}, &|| false)
+                    .map_err(|e| blocked(format!("The FH2MP shim could not be installed: {e}"), "no_shim"))?;
+                notes.push(did.last().cloned().unwrap_or_default());
+            }
+        }
+        if shim::enable(&folder).unwrap_or(false) {
+            notes.push("turned FH2MP back on in the MODS tab".into());
+        }
+        shim::restore_tls_helper(&folder).map_err(|e| blocked(e.0, "tls_helper"))?;
+        notes.extend(self.ensure_mods()?);
+        self.ensure_game();
+        if require_game && !azimuth::has_game_configured(&folder, &TITLE) {
+            return Err(self.no_game_blocked());
+        }
+        if let Some(m) = self.server["maintenance"].as_str().filter(|m| !m.is_empty()) {
+            return Err(blocked(m, "maintenance"));
+        }
+        tracing::info!(target: "auth", why = "play", "auth.sign_in_needed");
+        let acct = self.sign_in().map_err(|e| blocked(friendly(&e), "sign_in"))?;
+        let xuid = acct["xuid"].as_u64().unwrap_or(0);
+        let others: Vec<PathBuf> = azimuth::find_candidates(&[])
+            .into_iter()
+            .filter(|c| std::fs::canonicalize(c).ok() != std::fs::canonicalize(&folder).ok())
+            .collect();
+        let adopted = saves::adopt_saves(&folder, TITLE_DIR, xuid, &others, &saves::copy_profile).map_err(|e| blocked(e.to_string(), "saves"))?;
+        if let Some(n) = self.car_database()? {
+            notes.push(n);
+        }
+        let lsp = self.login["lsp"]["url"]
+            .as_str()
+            .or(self.server["lsp"]["url"].as_str())
+            .unwrap_or("")
+            .to_string();
+        if lsp.is_empty() {
+            return Err(blocked("The server sent no address.", "no_lsp"));
+        }
+        let game = if self.login["game"].is_object() {
+            self.login["game"].clone()
+        } else {
+            self.server["game"].clone()
+        };
+        self.game_env = game_port_env(&game);
+        let gamedb_path = if self.gamedb_synced { gamedb::session_path() } else { String::new() };
+        shim::write_session(&folder, xuid, &self.token, &lsp, &gamedb_path, &logs::run(), &self.hotfix.switches)
+            .map_err(|e| blocked(e.to_string(), "session"))?;
+        let _ = shim::write_identity(&folder, xuid);
+        if !self.hotfix_disabled.is_empty() {
+            notes.push(format!("turned off for a known crash: {}", self.hotfix_disabled.join(", ")));
+        }
+        if let Some(n) = self.start_tunnel(&game) {
+            notes.push(n);
+        }
+        if !adopted.is_empty() {
+            notes.push(format!("kept your progress: {adopted}"));
+        }
+        let shown = azimuth::ingame_name(acct["gamertag"].as_str().unwrap_or(""));
+        if azimuth::set_player_name(&folder, &shown).unwrap_or(false) {
+            notes.push(format!("set the in-game name to {shown}"));
+        }
+        if Ini::read(&folder).ok().and_then(|i| i.get("launcher", "player_name")) != Some(shown.clone()) {
+            notes.push("could not set the in-game name".into());
+        }
+        let pic = self.sync_gamerpic(xuid);
+        tracing::info!(target: "play", name = %acct["gamertag"].as_str().unwrap_or(""), ingame = %shown, gamerpic = %pic, saves = %adopted, azimuth_dir = %folder.display(), "play.prepared");
+        Ok(notes.into_iter().filter(|n| !n.is_empty()).collect())
+    }
+
+    /// Every start: the server's car database goes in place, unless the player keeps their own car packs. -> a note.
+    fn car_database(&mut self) -> Result<Option<String>, Blocked> {
+        let folder = self.folder();
+        let api = self.api()?;
+        self.gamedb_synced = false;
+        if self.fh2.keep_car_packs {
+            let mut note =
+                "your own car packs are kept: custom cars stay out of online events and Road Trip, scores stay off the leaderboards".to_string();
+            let r = (|| -> Result<(), String> {
+                let Some(m) = api.gamedb(&self.token).map_err(|e| e.to_string())? else {
+                    return Ok(());
+                };
+                gamedb::sync(&api, &self.token, &m, &folder).map_err(|e| e.0)?;
+                gamedb::write_base_parts(&folder).map_err(|e| e.0)?;
+                let standins = gamedb::custom_standins(&folder).map_err(|e| e.0)?;
+                if !standins.is_empty() {
+                    api.put_standins(&self.token, &standins).map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            })();
+            if let Err(e) = r {
+                tracing::warn!(target: "gamedb", error = %e, "gamedb.base_parts_failed");
+                note += ", couldn't refresh the list of the game's parts: car pack parts may show their own PI in event car select";
+            }
+            return Ok(Some(note));
+        }
+        let Some(m) = api
+            .gamedb(&self.token)
+            .map_err(|e| blocked(format!("Couldn't get the car database: {}", friendly(&e)), "gamedb"))?
+        else {
+            return Ok(None);
+        };
+        let on = gamedb::ensure_media_overrides(&folder).map_err(|e| blocked(e.0, "gamedb"))?;
+        let synced = gamedb::sync(&api, &self.token, &m, &folder).map_err(|e| blocked(e.0, "gamedb"))?;
+        self.gamedb_synced = true;
+        let n: Vec<&str> = [if on { "turned on Extra Options media overrides" } else { "" }, synced.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect();
+        Ok((!n.is_empty()).then(|| n.join(", ")))
+    }
+
+    /// The account's picture into Azimuth's picture file; the copy kept in the config folder when the server cannot be asked.
+    fn sync_gamerpic(&self, xuid: u64) -> String {
+        let mine = encore_core::keystore::config_dir(self.dev).join("gamerpic.png");
+        let png = self.api().ok().and_then(|a| a.gamerpic(xuid).ok()).or_else(|| std::fs::read(&mine).ok());
+        match png {
+            None => "no picture".into(),
+            Some(p) => match azimuth::write_gamerpic(&self.folder(), &p) {
+                Ok(true) => format!("picture updated ({} bytes)", p.len()),
+                Ok(false) => String::new(),
+                Err(e) => {
+                    tracing::warn!(target: "play", error = %e, "play.gamerpic_failed");
+                    "picture not updated".into()
+                }
+            },
+        }
+    }
+
+    /// The TCP fallback: always with the setting, automatically when the server answers probes, offers TCP and the probe gets no answer.
+    fn start_tunnel(&mut self, game: &Value) -> Option<String> {
+        if let Some(mut t) = self.tunnel.take() {
+            t.stop();
+        }
+        let host = game["host"].as_str().unwrap_or("");
+        let tcp = game["tcp"].as_u64().filter(|p| (1..=65535).contains(p));
+        let udp = game["port"].as_u64().filter(|p| (1..=65535).contains(p));
+        let offered = tcp.is_some() && !host.is_empty();
+        let mut automatic = false;
+        if !self.settings.tcp_fallback {
+            if !(self.settings.tcp_auto && offered && game["probe"].as_u64() == Some(1) && udp.is_some()) {
+                return None;
+            }
+            if tunnel::probe_udp(host, udp.unwrap() as u16, 3, std::time::Duration::from_millis(1200)) {
+                tracing::info!(target: "play", note = %format!("UDP probe to {host}:{} answered: using UDP", udp.unwrap()), "note");
+                return None;
+            }
+            automatic = true;
+        }
+        if !offered {
+            return Some("the server has no TCP connection yet; using UDP".into());
+        }
+        let port = tunnel::free_udp_port();
+        if port == 0 {
+            return Some("no free local port for the TCP connection; using UDP".into());
+        }
+        match UdpOverTcp::start(host, tcp.unwrap() as u16, port) {
+            Ok(t) => {
+                self.tunnel = Some(t);
+                self.game_env.insert("FH2MP_TUNNEL".into(), "1".into());
+                self.game_env.insert("FH2MP_SERVER_PORT".into(), port.to_string());
+                Some(if automatic {
+                    "your network blocks UDP: connecting over TCP".into()
+                } else {
+                    "connecting over TCP".into()
+                })
+            }
+            Err(e) => Some(format!("the TCP connection could not start ({e}); using UDP")),
+        }
+    }
+
+    /// Free space of the drives with Azimuth and the game. -> the warning, "" when fine. Never blocks.
+    pub fn check_disk(&self) -> String {
+        let folder = self.folder();
+        let game = Ini::read(&folder).map(|i| title_folder(&i, &TITLE)).unwrap_or_default();
+        for d in [folder.display().to_string(), game] {
+            if let Some(free) = disk_free(Path::new(&d))
+                && free < DISK_LOW_BYTES
+            {
+                let drive = d.get(..2).unwrap_or(&d).to_string();
+                tracing::warn!(target: "play", drive = %drive, free_mb = free >> 20, floor_mb = DISK_LOW_BYTES >> 20, "game.disk_low");
+                return format!(
+                    "Drive {drive} has only {:.1} GB free, so the game may fail to save.",
+                    free as f64 / (1u64 << 30) as f64
+                );
+            }
+        }
+        String::new()
+    }
+
+    /// Windows: whether the system can still commit what a game takes to load. -> the warning, "" when fine. Never blocks.
+    pub fn check_memory(&self) -> String {
+        let Some(r) = memguard::commit_room() else { return String::new() };
+        let need = memguard::BOOT_NEED / memguard::MB;
+        if r.room_mb < need {
+            tracing::warn!(target: "play", room_mb = r.room_mb, limit_mb = r.limit_mb, used_mb = r.used_mb, grow_mb = r.grow_mb, need_mb = need, "game.commit_room");
+            return format!(
+                "Windows can give the game only {:.1} GB more memory and it needs about {} GB to load. Close other programs, or make the page file larger.",
+                r.room_mb as f64 / 1024.0,
+                memguard::BOOT_NEED / memguard::GB
+            );
+        }
+        String::new()
+    }
+
+    /// Play online. `azimuth_window`: Azimuth's own window first (its settings) instead of straight into the game. -> notes.
+    pub fn play(&mut self, azimuth_window: bool) -> Result<Vec<String>, Blocked> {
+        logs::new_run();
+        tracing::info!(target: "play", offline = self.settings.offline_mode, azimuth_window, "play.start");
+        let folder = self.folder();
+        let _ = shim::take_online_setup_note(&folder);
+        if self.settings.offline_mode {
+            self.play_offline(azimuth_window)?;
+            return Ok(vec!["offline mode: online features and progress sync are off".into()]);
+        }
+        let mut notes = self
+            .prepare_play(!azimuth_window)
+            .inspect_err(|b| tracing::warn!(target: "play", code = b.code, error = %b.message, "play.blocked"))?;
+        notes.extend([self.check_disk(), self.check_memory()].into_iter().filter(|w| !w.is_empty()));
+        self.start(azimuth_window)?;
+        tracing::info!(target: "play", "play.done");
+        Ok(notes)
+    }
+
+    fn start(&mut self, azimuth_window: bool) -> Result<(), Blocked> {
+        let folder = self.folder();
+        match launch::start(
+            &self.settings,
+            &folder,
+            &TITLE,
+            !azimuth_window,
+            &self.game_env,
+            (&self.config_dir, &self.cache_dir),
+        ) {
+            Ok(child) => {
+                let env: BTreeMap<String, String> = std::env::vars().chain(self.game_env.clone()).collect();
+                self.guard = Guard::start(child.id(), &folder, &env);
+                self.process = Some(child);
+                Ok(())
+            }
+            Err(e) => {
+                shim::clear_session(&folder);
+                Err(blocked(e.0, "launch"))
+            }
+        }
+    }
+
+    /// Solo play with the account's local save: the shim only sets the save id; its online hooks stay off (or it is turned off on the
+    /// MODS tab when there is no account on this PC).
+    pub fn play_offline(&mut self, azimuth_window: bool) -> Result<(), Blocked> {
+        let folder = self.folder();
+        if !folder.is_dir() {
+            return Err(blocked("Choose your Azimuth folder.", "no_azimuth"));
+        }
+        self.check_azimuth()?;
+        shim::restore_tls_helper(&folder).map_err(|e| blocked(e.0, "tls_helper"))?;
+        self.ensure_game();
+        if !azimuth_window && !azimuth::has_game_configured(&folder, &TITLE) {
+            return Err(self.no_game_blocked());
+        }
+        let xuid = self.settings.xuid;
+        let use_identity = xuid != 0 || shim::bin_dir(&folder).join(shim::IDENTITY_FILE).is_file();
+        if use_identity && (!matches!(shim::installed(&folder), Installed::Ours(_)) || !shim::supports_offline(&folder)) {
+            return Err(blocked(
+                "Update the FH2MP shim to use your account save offline.",
+                "offline_shim_outdated",
+            ));
+        }
+        if xuid != 0 {
+            saves::adopt_saves(&folder, TITLE_DIR, xuid, &[], &saves::copy_profile).map_err(|e| blocked(e.to_string(), "saves"))?;
+        }
+        self.aero_unlock_restore();
+        if let Some(mut t) = self.tunnel.take() {
+            t.stop();
+        }
+        self.token.clear();
+        self.account = Value::Null;
+        self.game_env = BTreeMap::from([("FH2MP_OFFLINE".to_string(), "1".to_string())]);
+        if xuid != 0 {
+            self.game_env.insert("FH2MP_XUID".into(), format!("{xuid:x}"));
+            let _ = shim::write_identity(&folder, xuid);
+        }
+        self.gamedb_synced = false;
+        shim::clear_session(&folder);
+        let enabled = use_identity && shim::enable(&folder).unwrap_or(false);
+        let disabled = !use_identity && shim::disable(&folder).unwrap_or(false);
+        self.offline_run = Some((enabled, disabled));
+        if let Err(b) = self.start(azimuth_window) {
+            self.undo_offline_switches();
+            return Err(b);
+        }
+        Ok(())
+    }
+
+    fn undo_offline_switches(&mut self) {
+        let folder = self.folder();
+        if let Some((enabled, disabled)) = self.offline_run.take() {
+            if disabled {
+                let _ = shim::enable(&folder);
+            }
+            if enabled {
+                let _ = shim::disable(&folder);
+            }
+        }
+    }
+
+    /// Puts back the aero unlock the online game turned off, when no game runs.
+    pub fn aero_unlock_restore(&mut self) -> bool {
+        if self.fh2.eo_aero_restore.is_empty() || self.game_running() {
+            return false;
+        }
+        match extra::aero_unlock_restore(&self.folder(), &self.fh2.eo_aero_restore.clone()) {
+            Ok(done) => {
+                if done {
+                    tracing::info!(target: "game", value = %self.fh2.eo_aero_restore, "eo.aero_unlock_restored");
+                }
+                self.fh2.eo_aero_restore.clear();
+                self.save();
+                done
+            }
+            Err(e) => {
+                tracing::warn!(target: "game", error = %e, then = "kept for the next try", "eo.aero_unlock_restore_failed");
+                false
+            }
+        }
+    }
+
+    /// The game of the current Play runs: the process Play started, or once that one ended, any azimuth.exe of this folder (a game that
+    /// restarted itself).
+    pub fn game_running(&mut self) -> bool {
+        let Some(p) = self.process.as_mut() else { return false };
+        matches!(p.try_wait(), Ok(None)) || !launch::game_processes(&PathBuf::from(&self.settings.azimuth_dir)).is_empty()
+    }
+
+    /// Keeps the session file fresh while the game runs (the shim takes one older than 30 minutes for a leftover).
+    pub fn touch_session(&self) {
+        let p = shim::bin_dir(&self.folder()).join(shim::SESSION_FILE);
+        if p.is_file() {
+            let _ = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&p)
+                .and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        }
+    }
+
+    /// The game's process ended: the exit code (NTSTATUS in hex), what the memory watch saw.
+    pub fn note_game_exit(&mut self, code: Option<i32>) {
+        let code_hex = code.filter(|c| *c != 0).map(|c| format!("{:#x}", c as u32));
+        tracing::info!(target: "game", code = ?code, code_hex = ?code_hex, offline = self.offline_run.is_some(), "game.exited");
+        if let Some(mut g) = self.guard.take()
+            && let Some(s) = g.close()
+        {
+            tracing::info!(target: "game", summary = %serde_json::to_string(&s).unwrap_or_default(), "game.memory_peak");
+            let mut v = serde_json::to_value(&s).unwrap_or(Value::Null);
+            v["ended"] = json!(chrono::Utc::now().timestamp() as f64);
+            self.settings.last_game_memory = v;
+            self.save();
+        }
+    }
+
+    /// After the game: the session file goes, the aero unlock comes back, offline switches are undone, the session ends.
+    pub fn after_game(&mut self) {
+        let folder = self.folder();
+        shim::clear_session(&folder);
+        self.aero_unlock_restore();
+        if let Some(mut t) = self.tunnel.take() {
+            t.stop();
+        }
+        if self.offline_run.is_some() {
+            self.undo_offline_switches();
+            return;
+        }
+        if !self.token.is_empty() {
+            if let Ok(a) = self.api() {
+                a.logout(&self.token);
+            }
+            self.token.clear();
+        }
+    }
+
+    /// The player's setup as (component, installed, needed, ok: Some(true/false) or None for nothing to judge): what a support request
+    /// starts with.
+    pub fn status_lines(&self) -> Vec<(String, String, String, Option<bool>)> {
+        let folder = self.folder();
+        let l = |a: &str, b: String, c: String, d: Option<bool>| (a.to_string(), b, c, d);
+        let mut out = vec![l(
+            "Encore Launcher",
+            encore_core::version(),
+            self.server["minLauncher"].as_str().unwrap_or("-").to_string(),
+            Some(!self.launcher_outdated()),
+        )];
+        if self.settings.azimuth_dir.is_empty() || !folder.is_dir() {
+            out.push(l("Azimuth folder", "not chosen".into(), "choose it in Settings".into(), Some(false)));
+            return out;
+        }
+        let info = azimuth::inspect(&folder);
+        out.push(l(
+            "Azimuth",
+            if info.found { info.version.clone() } else { "not found".into() },
+            azimuth::VERSION.into(),
+            Some(info.found && info.supported),
+        ));
+        let (shim_have, shim_ok) = match shim::installed(&folder) {
+            Installed::Ours(v) => (v.clone(), self.shim_current(&v)),
+            Installed::Old(v) if !v.is_empty() => (format!("{v}, needs installing again"), false),
+            Installed::Old(_) => ("needs installing again".into(), false),
+            Installed::Foreign => ("not FH2MP's".into(), false),
+            Installed::None => ("not installed".into(), false),
+        };
+        let want = self
+            .wanted_shim()
+            .and_then(|e| e["version"].as_str().map(str::to_string))
+            .unwrap_or_else(|| "-".into());
+        out.push(l("FH2MP shim", shim_have, want, Some(shim_ok)));
+        let pv = shim::platform_installed(&folder);
+        out.push(l(
+            "FH2 Mod Platform",
+            pv.clone().unwrap_or_else(|| "not installed".into()),
+            pins::PLATFORM.version.into(),
+            Some(shim::platform_ok(&folder)),
+        ));
+        let (eo_have, eo_ver, _) = extra::installed(&folder);
+        out.push(l(
+            "FH2 Extra Options",
+            if eo_have { eo_ver } else { "not installed".into() },
+            pins::EXTRA_OPTIONS.version.into(),
+            Some(extra::complete(&folder)),
+        ));
+        let (h, hv) = addons::honk_installed(&folder);
+        out.push(l(
+            "HonkHonk",
+            if h { hv } else { "not installed".into() },
+            pins::HONK_HONK.version.into(),
+            Some(addons::honk_complete(&folder)),
+        ));
+        let (a, av) = addons::anna_installed(&folder);
+        out.push(l(
+            "FH2 ANNA",
+            if a { av } else { "not installed".into() },
+            pins::ANNA.version.into(),
+            Some(addons::anna_complete(&folder)),
+        ));
+        let (ac, acv) = addons::achievements_installed(&folder);
+        out.push(l(
+            "Achievements",
+            if ac { acv } else { "not installed".into() },
+            pins::ACHIEVEMENTS.version.into(),
+            ac.then_some(true),
+        ));
+        let session = shim::bin_dir(&folder).join(shim::SESSION_FILE).exists();
+        out.push(l(
+            "Session for the game",
+            if session {
+                "present (written by Play)".into()
+            } else {
+                "none yet: Play makes it".into()
+            },
+            "Play writes it".into(),
+            None,
+        ));
+        out.push(l(
+            "Car database",
+            if self.fh2.keep_car_packs {
+                "your own car packs kept: custom cars stay out of online events".into()
+            } else {
+                "the server's, put in place at Play".into()
+            },
+            "-".into(),
+            None,
+        ));
+        out.push(l(
+            "Connection",
+            if self.settings.tcp_fallback {
+                "TCP always"
+            } else if self.settings.tcp_auto {
+                "UDP, TCP when the probe fails"
+            } else {
+                "UDP only"
+            }
+            .into(),
+            "-".into(),
+            None,
+        ));
+        out.push(l(
+            "Mode",
+            if self.settings.offline_mode { "offline" } else { "online" }.into(),
+            "-".into(),
+            None,
+        ));
+        out
+    }
+}
+
+/// {sha256: path relative to the Azimuth folder} of the DLLs in fh2-mods and the loaders next to azimuth.exe (the hotfix document names
+/// mods by these).
+pub fn mod_hashes(folder: &Path) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let mut add = |p: PathBuf| {
+        if let Ok(h) = encore_core::download::sha256_file(&p) {
+            out.insert(h, p.strip_prefix(folder).unwrap_or(&p).to_string_lossy().replace('\\', "/"));
+        }
+    };
+    if let Ok(rd) = std::fs::read_dir(folder.join(shim::MODS_DIR)) {
+        for e in rd.flatten() {
+            if e.path().is_file() && e.file_name().to_string_lossy().to_lowercase().ends_with(".dll") {
+                add(e.path());
+            }
+        }
+    }
+    for n in ["winmm.dll", "dwrite.dll", "d3dcompiler_47.dll"] {
+        for p in shim::ci_paths(folder, n) {
+            add(p);
+        }
+    }
+    out
+}
+
+fn disk_free(p: &Path) -> Option<u64> {
+    if !p.is_dir() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        let s = p.to_string_lossy();
+        let root: Vec<u16> = format!("{}\\", s.get(..2)?).encode_utf16().chain(std::iter::once(0)).collect();
+        let mut free = 0u64;
+        // SAFETY: NUL-terminated root, one output.
+        (unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(root.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut())
+        } != 0)
+            .then_some(free)
+    }
+    #[cfg(not(windows))]
+    {
+        let out = std::process::Command::new("df").arg("-Pk").arg(p).output().ok()?;
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .nth(1)?
+            .split_whitespace()
+            .nth(3)?
+            .parse::<u64>()
+            .ok()
+            .map(|k| k * 1024)
+    }
+}
+
+/// The FH2 known causes a crash report names, in the order the FH2MP launcher checked them (Azimuth-level ones included).
+pub const CRASH_CAUSES: [encore_core::crashreport::Cause; 7] = [
+    encore_core::crashreport::RTSS,
+    encore_core::crashreport::MIXED_AZIMUTH,
+    (
+        "crash",
+        &[r"fh2wheels\.dll"],
+        "The wheel mod that installs fh2wheels.dll crashed the game. Remove that mod or update it, then play again.",
+    ),
+    (
+        "stack",
+        &[r"^game\+0x12E0[A-F][0-9A-F]{2}$", r"^game\+0x2D0[1-6][0-9A-F]{2}$"],
+        "A car in your garage has no engine data, so the game crashes while it loads your save. This happens when a car pack is removed after you bought one of its cars. Put that car pack back, then play again.",
+    ),
+    encore_core::crashreport::BINDING_TIER,
+    encore_core::crashreport::DEVICE_REMOVED,
+    encore_core::crashreport::DISK_FULL,
+];
+
+/// Logs what installing a pinned add-on did (`mods.installed`, nothing when it was already in place) or why it failed.
+fn logged(pin: &pins::Upstream, r: Result<Vec<String>, String>) -> Result<Vec<String>, String> {
+    match &r {
+        Ok(did) if !did.is_empty() => tracing::info!(target: "play", name = pin.name, version = pin.version, did = %did.join("; "), "mods.installed"),
+        Ok(_) => {}
+        Err(e) => tracing::warn!(target: "play", name = pin.name, version = pin.version, error = %e, "mods.install_failed"),
+    }
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_game_servers_port_and_traffic_switch() {
+        assert_eq!(
+            game_port_env(&json!({"port": 5100, "traffic": 1}))
+                .get("FH2MP_SERVER_PORT")
+                .map(String::as_str),
+            Some("5100")
+        );
+        assert_eq!(
+            game_port_env(&json!({"port": 5100, "traffic": 1}))
+                .get("FH2MP_NET_TRAFFIC")
+                .map(String::as_str),
+            Some("1")
+        );
+        assert!(game_port_env(&json!({"port": 51000, "traffic": true})).is_empty());
+    }
+
+    #[test]
+    fn fh2_settings_from_the_imported_fh2mp_settings() {
+        let s: Fh2Settings = serde_json::from_value(json!({"keep_car_packs": true, "nitro_system": true, "unknown": 1})).unwrap();
+        assert!(s.keep_car_packs && s.nitro_system && s.extra_options && s.achievements && !s.underglow);
+    }
+
+    #[test]
+    fn minimums_from_the_server_and_the_manifest() {
+        let mut f = Fh2::new(Settings::default(), false, PathBuf::from("."), PathBuf::from("."));
+        f.server = json!({"minLauncher": "1.4.1", "minShim": "1.4.0"});
+        assert!(!f.launcher_outdated(), "2.0.0 passes 1.4.1");
+        f.manifest = Some(json!({"tag": "v1.4.1", "minLauncher": "9.0.0", "shim": {"version": "1.4.1"}}));
+        assert!(f.launcher_outdated() || encore_core::version().ends_with("-debug"));
+        assert!(f.shim_current("1.4.1") && !f.shim_current("1.4.0"));
+        f.manifest = None;
+        assert!(
+            f.shim_current("1.4.0") && !f.shim_current("1.3.9"),
+            "without a manifest only the server's minimum counts"
+        );
+        assert!(f.check_azimuth().is_err());
+    }
+}
