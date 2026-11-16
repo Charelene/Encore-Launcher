@@ -1,7 +1,4 @@
-> **en-core** *(n)*<br>
-> /ˈɑːnkɔːr/
->
-> 1. an extra short performance given at the end of a concert or other performance; a request for this made by an audience calling out
+![en-core (n), /ˈɑːnkɔːr/: an extra short performance given at the end of a concert or other performance; a request for this made by an audience calling out](assets/encore.webp)
 
 # Encore Launcher
 
@@ -23,8 +20,6 @@ Forza Horizon 2 is the only game it starts today; Forza Horizon, Forza Horizon 3
 - `guide/`: the in-game Guide (C++, Dear ImGui), carried from FH2MP's `guide/` with its history; `guide/build.sh` builds it. Branch
   `guide-xbox-one` holds FH2MP develop's Xbox One layout line of the Guide.
 - `release/ci.sh`: the checks, by lane (`rust`, `guide`, `interop`).
-- `reference/fh2mp-launcher/launcher/`: the FH2MP launcher (Python, PySide6) as on FH2MP's `main` at `7070ceb` (launcher 1.4.1), the
-  source being ported. It is not built or run from here.
 - `assets-xb1/`, `scratch/` (not in git): files unpacked from console software (never committed) and working files.
 
 ## Building

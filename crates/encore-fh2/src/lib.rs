@@ -1,4 +1,4 @@
-//! Forza Horizon 2 for Encore Launcher: everything that names FH2. Ported from the FH2MP launcher (reference/fh2mp-launcher:
+//! Forza Horizon 2 for Encore Launcher: everything that names FH2. Ported from the FH2MP launcher (FH2MP launcher/fh2mp_launcher:
 //! constants.py, shim.py, gamedb.py and the FH2 half of core.py) in P1.
 
 /// The game's name as the launcher shows it.

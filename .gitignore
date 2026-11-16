@@ -9,9 +9,6 @@
 *.xvd
 *.xvc
 
-# FH2MP keeps its docs out of git; so does the carried copy
-/reference/fh2mp-launcher/docs/
-
 __pycache__/
 
 # The Guide's build output
