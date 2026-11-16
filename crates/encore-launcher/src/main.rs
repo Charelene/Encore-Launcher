@@ -5,6 +5,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod art;
+mod chrome;
 mod cli;
 mod dash;
 mod details;
@@ -12,8 +13,10 @@ mod form;
 #[allow(dead_code)] // wired into the dash with the merge of Game Details
 mod games;
 mod hub;
+mod livetile;
 #[allow(dead_code)] // the Guide's pad helpers (window placement) come with the launcher Guide
 mod pad;
+mod screen;
 mod screens;
 mod sound;
 mod theme;

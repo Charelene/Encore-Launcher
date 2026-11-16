@@ -232,7 +232,8 @@ pub fn has_progress(profile: &Path) -> std::io::Result<bool> {
         .is_some_and(|r| std::fs::metadata(r.join("data").join("BinarySaveState")).is_ok_and(|m| m.len() >= PROGRESS_MIN_BYTES)))
 }
 
-fn saved_at(profile: &Path) -> std::time::SystemTime {
+/// When the profile last saved: its newest revision's save state, else the folder.
+pub fn saved_at(profile: &Path) -> std::time::SystemTime {
     let p = newest_revision(profile)
         .ok()
         .flatten()
