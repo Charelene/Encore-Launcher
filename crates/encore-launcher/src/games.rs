@@ -7,7 +7,7 @@
 
 use crate::art::{Al, Face, R, Rgba, Surface, r, rgb};
 use crate::details::Game;
-use crate::hub::Theme;
+use crate::theme::Theme;
 use crate::timeline::{Player, live_tile as lt};
 
 const TITLE: R = r(684.0, 87.0, 500.0, 40.0);

@@ -74,8 +74,6 @@ game-not-available = Not available
 
 current-setting = Current Setting
 row-theme = Theme
-theme-fh2mp = FH2MP
-theme-xbox360 = Xbox 360
 row-language = Language
 # The language Windows (or the system) uses
 language-system = System language

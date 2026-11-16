@@ -45,7 +45,8 @@ pub struct Settings {
     pub language: String,
     /// The game picked on Home (the canvas's disc in the tray): what Play Game starts.
     pub selected_game: String,
-    /// The dash's and the Guide's colours: `fh2mp` (the FH2MP launcher's) or `xbox360` (the 360's green and grey).
+    /// The dash's and the Guide's colours, a Guide theme key: `xbox` (the default), `fh2mp`, `red`, `orange`, `yellow`, `green`, `blue`,
+    /// `pink`, or one of the six colours with `-plastic`. The dash's old `xbox360` reads as `xbox`.
     pub theme: String,
     /// Which of the 360's stock gamer pictures the player wears (0-12; 0 is the Xbox logo).
     pub gamerpic: u32,
@@ -99,7 +100,7 @@ impl Default for Settings {
             setup_revision: 0,
             language: String::new(),
             selected_game: String::new(),
-            theme: "fh2mp".into(),
+            theme: "xbox".into(),
             gamerpic: 0,
             sounds: true,
             azimuth_dir: String::new(),
@@ -169,7 +170,15 @@ impl Settings {
         if let Ok(api) = std::env::var("FH2MP_API") {
             s.api_base = api;
         }
+        s.migrate();
         s
+    }
+
+    /// Values older Encore builds wrote: the dash's own theme key `xbox360` is the Guide's `xbox`.
+    fn migrate(&mut self) {
+        if self.theme == "xbox360" {
+            self.theme = "xbox".into();
+        }
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
@@ -279,6 +288,16 @@ mod tests {
         s.save(&d).unwrap();
         std::fs::write(legacy.join("settings.json"), r#"{"gamertag": "Other"}"#).unwrap();
         assert_eq!(Settings::load(&d, Some(&legacy), false).gamertag, "DebugFox");
+    }
+
+    #[test]
+    fn the_old_xbox360_theme_reads_as_xbox() {
+        let d = dir("theme");
+        std::fs::write(d.join("settings.json"), r#"{"theme": "xbox360"}"#).unwrap();
+        assert_eq!(Settings::load(&d, None, false).theme, "xbox");
+        std::fs::write(d.join("settings.json"), r#"{"theme": "pink-plastic"}"#).unwrap();
+        assert_eq!(Settings::load(&d, None, false).theme, "pink-plastic");
+        assert_eq!(Settings::default().theme, "xbox");
     }
 
     #[test]

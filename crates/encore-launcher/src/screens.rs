@@ -49,8 +49,15 @@ fn on_off(c: &Ctx, on: bool) -> String {
     c.tr(if on { "value-on" } else { "value-off" })
 }
 
-fn theme_name(c: &Ctx, id: &str) -> String {
-    c.tr(if id == "xbox360" { "theme-xbox360" } else { "theme-fh2mp" })
+/// Every theme in the Guide's order under the Guide's name for it (theme.rs).
+fn theme_choices() -> Vec<(String, String)> {
+    crate::theme::keys()
+        .into_iter()
+        .map(|k| {
+            let name = crate::theme::name(&k);
+            (k, name)
+        })
+        .collect()
 }
 
 fn server_name(c: &Ctx, ch: &str) -> String {
@@ -73,7 +80,7 @@ pub fn for_tile(c: &Ctx, tile: &str) -> Option<Form> {
         "preferences" => vec![
             Row::new("theme", c.tr("row-theme"))
                 .icon("ico_32x_changeTheme.png")
-                .value(theme_name(c, &s.theme)),
+                .value(crate::theme::name(&s.theme)),
             Row::new("language", c.tr("row-language"))
                 .icon("ico_32x_systemSet.png")
                 .value(language_name(c, &s.language)),
@@ -137,6 +144,18 @@ fn choices(c: &Ctx, key: &str, title: &str, options: Vec<(String, String)>, curr
     Form::new(format!("choice:{key}"), title, rows, c.tr("current-setting"), focus)
 }
 
+/// Preferences > Theme: every Guide theme, the one in use checked.
+pub fn theme_list(c: &Ctx) -> Form {
+    choices(
+        c,
+        "theme",
+        &c.tr("row-theme"),
+        theme_choices(),
+        &crate::theme::canonical(&c.settings().theme),
+        false,
+    )
+}
+
 /// A row of `form` was pressed.
 pub fn act(c: &Ctx, form: &Form, row: usize) -> Outcome {
     let Some(r) = form.rows.get(row) else { return Outcome::Nothing };
@@ -164,14 +183,7 @@ pub fn act(c: &Ctx, form: &Form, row: usize) -> Outcome {
     let label = r.label.clone();
     let opts = |pairs: &[(&str, &str)]| pairs.iter().map(|(v, id)| (v.to_string(), c.tr(id))).collect::<Vec<_>>();
     match r.key.as_str() {
-        "theme" => open(choices(
-            c,
-            "theme",
-            &label,
-            opts(&[("fh2mp", "theme-fh2mp"), ("xbox360", "theme-xbox360")]),
-            &s.theme,
-            false,
-        )),
+        "theme" => open(theme_list(c)),
         "language" => {
             let mut o = vec![(String::new(), c.tr("language-system"))];
             o.extend(encore_core::i18n::available().into_iter().map(|l| (l.to_string(), l.to_string())));
@@ -305,5 +317,38 @@ mod tests {
         assert_eq!(labels, ["Up one level", "A", "b"]);
         assert!(f.tag.starts_with("folder:azimuth:"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_theme_list_is_the_guides_with_the_current_one_checked() {
+        let strings = Strings::new("en-US");
+        let c = Ctx {
+            dev: true,
+            strings: &strings,
+        };
+        let f = choices(&c, "theme", "Theme", theme_choices(), &crate::theme::canonical("red-plastic"), false);
+        let labels: Vec<&str> = f.rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Xbox",
+                "FH2MP",
+                "Red",
+                "Orange",
+                "Yellow",
+                "Green",
+                "Blue",
+                "Pink",
+                "Red Plastic",
+                "Orange Plastic",
+                "Yellow Plastic",
+                "Green Plastic",
+                "Blue Plastic",
+                "Pink Plastic"
+            ]
+        );
+        assert_eq!(f.focus, 8);
+        let checked: Vec<&str> = f.rows.iter().filter(|r| r.icon.is_some()).map(|r| r.key.as_str()).collect();
+        assert_eq!(checked, ["red-plastic"]);
     }
 }
