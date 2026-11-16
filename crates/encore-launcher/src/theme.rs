@@ -2,7 +2,8 @@
 //! Guide. Eight presets in the Guide's order, each an accent, a bright and a dark of it and the ink for text on the accent; the six colours
 //! also come as "<key>-plastic", every neutral tinted by the accent's hue (theme.cpp plastic_of). Xbox is the default.
 //!
-//! Key "xbox" is the 360's own look, from the 360's skin files (green glass tiles, skin.xur's light settings panels); every other key maps
+//! Key "xbox" is the 360's own look as XB360_DASH measured it off the console (hub_build.py: the backdrop, the tiles' fills, the panel) and
+//! as the 360's skin files have it (skin.xur's light settings panels); every other key maps
 //! the Guide's colours onto the dash's surfaces the way the Guide paints its own (see `Theme::guide`).
 
 use std::sync::LazyLock;
@@ -220,16 +221,21 @@ pub fn neutrals(key: &str) -> Neutrals {
     }
 }
 
-/// Colours of a theme. `glass`: the 360's look (fill times postcard_placeholder_Glass.png, the corner highlight, the flash).
+/// Colours of a theme. `x360`: the 360's look (its tiles' flash, its list rows' shadow, a flat backdrop).
 pub struct Theme {
     pub backdrop: Vec<(f32, Rgba)>,
-    pub glass: bool,
-    pub tile: Rgba,
+    pub x360: bool,
+    /// A tile at rest (top to bottom), focused (from its top-left corner, faded in over the resting fill), and focused while disabled
+    /// (empty: the focused fill at the disabled tile's weaker highlight).
+    pub tile_rest: &'static [(f32, Rgba)],
     pub tile_focus: &'static [(f32, Rgba)],
+    pub tile_focus_disabled: &'static [(f32, Rgba)],
     pub ink: Rgba,
     pub ink_focus: Rgba,
     pub text: Rgba,
     pub panel: Rgba,
+    /// The panel's focus: a wash from its top-left corner laid over it.
+    pub panel_focus: &'static [(f32, Rgba)],
     pub legend: Rgba,
     /// A settings screen: the list panel, the darker description panel, the row ink at rest, dimmed and focused, the focus bar, the
     /// rules between rows, the description panel's text.
@@ -244,12 +250,8 @@ pub struct Theme {
     pub form_meta: Rgba,
 }
 
-/// Video levels (16..235, how every capture XB360_DASH measured is stored) back to full range.
-pub(crate) fn full_range(v: u8) -> u8 {
-    ((v as f32 - 16.0) * 255.0 / 219.0).round().clamp(0.0, 255.0) as u8
-}
-
-/// xur_cook.py BACKDROP_STOPS: the dash's backdrop as captured (AuraScene's background, floor and vignettes, composited).
+/// xur_cook.py BACKDROP_STOPS: the dash's backdrop as captured (AuraScene's background, floor and vignettes, composited), drawn as
+/// XB360_DASH draws it: the captured levels as they are (black 16, white 235), like every fill measured beside it.
 const BACKDROP_CAPTURED: [(f32, [u8; 3]); 8] = [
     (0.0, [73, 73, 75]),
     (0.0833, [81, 81, 83]),
@@ -261,12 +263,20 @@ const BACKDROP_CAPTURED: [(f32, [u8; 3]); 8] = [
     (1.0, [142, 141, 143]),
 ];
 
+/// hub_build.py TILE_NORMAL_STOPS, TILE_FOCUS_STOPS, TILE_DISABLED_FOCUS_STOPS: the tiles sampled off console captures.
+const X360_TILE: &[(f32, Rgba)] = &[(0.0, rgb(25, 120, 25)), (1.0, rgb(29, 128, 29))];
+const X360_TILE_FOCUS: &[(f32, Rgba)] = &[(0.0, rgb(80, 160, 80)), (0.85, rgb(16, 134, 16)), (1.0, rgb(16, 134, 16))];
+const X360_TILE_FOCUS_DISABLED: &[(f32, Rgba)] = &[(0.0, rgb(52, 140, 52)), (0.35, rgb(25, 120, 25)), (1.0, rgb(29, 128, 29))];
+/// hub_build.py PANEL_FOCUS_STOPS: white over the panel, the focus lift (a judgment of XB360_DASH's: no capture has it focused).
+const PANEL_WASH: &[(f32, Rgba)] = &[(0.0, [255, 255, 255, 42]), (0.55, [255, 255, 255, 10]), (1.0, [255, 255, 255, 5])];
+
 const X360_PANEL: &[(f32, Rgba)] = &[(0.0, rgb(232, 235, 235)), (1.0, rgb(201, 207, 209))];
 const X360_SHADER: &[(f32, Rgba)] = &[(0.0, rgb(151, 157, 161)), (1.0, rgb(105, 110, 115))];
 
 /// The gradients of a Guide theme, made once per key so a Theme can lend them out for the life of the program.
 struct Fills {
     key: String,
+    rest: [(f32, Rgba); 2],
     focus: Vec<(f32, Rgba)>,
     panel: [(f32, Rgba); 2],
     shader: [(f32, Rgba); 2],
@@ -290,6 +300,7 @@ static FILLS: LazyLock<Vec<Fills>> = LazyLock::new(|| {
                 } else {
                     vec![(0.0, t.bright), (1.0, t.accent)]
                 },
+                rest: flat(n.tab),
                 panel: flat(n.raised),
                 shader: flat(n.pane),
                 key,
@@ -305,23 +316,21 @@ impl Theme {
         if key == "xbox" { Theme::xbox360() } else { Theme::guide(&key) }
     }
 
-    /// Xbox: the 360's own look, from its skin files.
+    /// Xbox: the 360's own look, as XB360_DASH measured it and as its skin files have it.
     pub fn xbox360() -> Theme {
         Theme {
-            backdrop: BACKDROP_CAPTURED
-                .iter()
-                .map(|&(p, c)| (p, rgb(full_range(c[0]), full_range(c[1]), full_range(c[2]))))
-                .collect(),
-            glass: true,
-            // btn_LiveTile Background FillColor
-            tile: rgb(0, 138, 0),
-            tile_focus: &[],
-            // slotDescription TextColor
+            backdrop: BACKDROP_CAPTURED.iter().map(|&(p, c)| (p, rgb(c[0], c[1], c[2]))).collect(),
+            x360: true,
+            tile_rest: X360_TILE,
+            tile_focus: X360_TILE_FOCUS,
+            tile_focus_disabled: X360_TILE_FOCUS_DISABLED,
+            // hub_build.py TILE_LABEL_COLOR, TILE_ICON_TINT
             ink: rgb(235, 235, 235),
             ink_focus: rgb(235, 235, 235),
             text: rgb(235, 235, 235),
-            // SlotBackground FillColor
-            panel: rgb(15, 15, 15),
+            // hub_build.py PANEL_COLOR: the promo panel's background (15) as captured
+            panel: rgb(29, 29, 29),
+            panel_focus: PANEL_WASH,
             legend: rgb(255, 255, 255),
             // skin.xur BackgroundPanel, RightPanelShader, btn_1line_icon_1text
             form_panel: X360_PANEL,
@@ -354,13 +363,15 @@ impl Theme {
         let list_ink = if fh2mp { hex(0xD5D9F5) } else { WHITE };
         Theme {
             backdrop: vec![(0.0, n.pane), (0.35, n.panel), (1.0, n.panel)],
-            glass: false,
-            tile: n.tab,
+            x360: false,
+            tile_rest: &f.rest,
             tile_focus: &f.focus,
+            tile_focus_disabled: &[],
             ink: n.tab_text,
             ink_focus: t.ink,
             text: page_text,
             panel: n.pane,
+            panel_focus: PANEL_WASH,
             legend: WHITE,
             form_panel: &f.panel,
             form_shader: &f.shader,
@@ -464,17 +475,18 @@ mod tests {
     #[test]
     fn xbox_is_the_360s_look_and_fh2mp_takes_the_guides_colours() {
         let x = Theme::named("xbox");
-        assert!(x.glass);
-        assert_eq!((x.tile, x.form_bar), (rgb(0, 138, 0), rgb(0, 138, 0)));
-        assert!(Theme::named("xbox360").glass);
+        assert!(x.x360);
+        assert_eq!((x.tile_rest[0].1, x.form_bar), (rgb(25, 120, 25), rgb(0, 138, 0)));
+        assert_eq!(x.backdrop[0].1, rgb(73, 73, 75));
+        assert!(Theme::named("xbox360").x360);
         let f = Theme::named("fh2mp");
-        assert!(!f.glass);
+        assert!(!f.x360);
         assert_eq!(
-            (f.tile, f.ink, f.ink_focus, f.panel),
+            (f.tile_rest[0].1, f.ink, f.ink_focus, f.panel),
             (FH2MP.tab, FH2MP.tab_text, hex(0x1A1630), FH2MP.pane)
         );
         assert_eq!((f.form_bar, f.form_rule, f.tile_focus[0].1), (hex(0xC9A0F7), FH2MP.line, hex(0xFF9F6E)));
         let p = Theme::named("green-plastic");
-        assert_eq!((p.tile, p.form_bar), (plastic_of(hex(0x00875A)).tab, hex(0x00875A)));
+        assert_eq!((p.tile_rest[0].1, p.form_bar), (plastic_of(hex(0x00875A)).tab, hex(0x00875A)));
     }
 }

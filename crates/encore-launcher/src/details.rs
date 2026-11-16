@@ -908,9 +908,23 @@ impl Details {
     fn draw_overview(&self, s: &Surface, th: &Theme, alpha: f32) {
         let mut order: Vec<usize> = (0..self.tiles.len()).collect();
         order.sort_by_key(|i| *i == self.tile_f);
+        // a focused tile's shadow falls on the tiles of its column (livetile::shadow)
+        let block = [livetile::bounds(&(0..self.tiles.len()).map(tile_rect).collect::<Vec<_>>())];
         for i in order {
             let t = &self.tiles[i];
-            livetile::draw(s, th, tile_rect(i), t.icon, TILE_ICON, &t.label, self.values(Target::Tile(i)), alpha);
+            let t_ = Target::Tile(i);
+            livetile::draw(
+                s,
+                th,
+                tile_rect(i),
+                t.icon,
+                TILE_ICON,
+                &t.label,
+                self.values(t_),
+                self.enabled(t_),
+                &block,
+                alpha,
+            );
         }
         let (x, y0, w, h, pitch) = FACT;
         for (i, (icon, k, v)) in self.facts.iter().enumerate() {
@@ -1038,6 +1052,7 @@ impl Details {
         }
         let mut order: Vec<usize> = (0..self.save_tiles.len()).collect();
         order.sort_by_key(|i| Some(*i) == self.save_side);
+        let block = [livetile::bounds(&(0..self.save_tiles.len()).map(save_tile_rect).collect::<Vec<_>>())];
         for i in order {
             let t = &self.save_tiles[i];
             livetile::draw(
@@ -1048,6 +1063,8 @@ impl Details {
                 SAVE_TILE_ICON,
                 &t.label,
                 self.values(Target::SaveTile(i)),
+                self.enabled(Target::SaveTile(i)),
+                &block,
                 alpha,
             );
         }
@@ -1123,6 +1140,8 @@ impl Details {
             REPAIR_ICON,
             &self.repair_label,
             self.values(Target::Repair),
+            self.enabled(Target::Repair),
+            &[],
             alpha,
         );
     }

@@ -3,7 +3,7 @@
 //! or the FH2MP mirror on a thread; until it is there the dash draws without pictures and is silent.
 //!
 //! Keys: arrows move, Enter or Space is A, Escape is B, Page Up / Page Down are LB / RB, X and Y are X and Y. The mouse focuses what it
-//! is over and clicks A.
+//! is over and clicks A; the window has no frame of its own (window.rs).
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
@@ -21,6 +21,7 @@ use crate::screen::Screen;
 use crate::screens;
 use crate::sound::Sounds;
 use crate::theme::Theme;
+use crate::window;
 use encore_core::i18n::FluentValue;
 
 /// xur_cook.py: the legend row (LegendScene.xur: origin x 96, the button picture 6 units left of the item, its caption 30 right, 14 pt,
@@ -64,6 +65,8 @@ struct Dash {
     loading: usize,
     started: std::time::Instant,
     shot: bool,
+    /// The window's own frame: a drag on its top band.
+    window: window::State,
 }
 
 use crate::details::Game;
@@ -148,6 +151,8 @@ pub struct Options {
     /// `--screen <tile>`: a settings screen open from the start; `theme` (Preferences > Theme's list), `mygames`, `details`,
     /// `details:<page>` (options, saves, setup).
     pub screen: Option<String>,
+    /// `--size <w>x<h>`: the window's size in points (1280 x 720 otherwise).
+    pub size: Option<[f32; 2]>,
 }
 
 /// The pack: `ENCORE_X360_DIR`, else the cache if it is complete; else None and `locate` fetches it on a thread.
@@ -167,7 +172,9 @@ pub fn run(o: Options) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
-            .with_inner_size([W, H])
+            // no frame: the dash draws its own minimize, maximize and close, and is moved and resized from its own area
+            .with_decorations(false)
+            .with_inner_size(o.size.unwrap_or([W, H]))
             .with_min_inner_size([640.0, 360.0]),
         ..Default::default()
     };
@@ -181,6 +188,11 @@ pub fn run(o: Options) -> eframe::Result {
         options,
         Box::new(move |cc| {
             let segoe = add_fonts(&cc.egui_ctx);
+            // text as XB360_DASH rasterizes it (FontAtlas.cpp, stb_truetype): unhinted, its coverage as the alpha
+            cc.egui_ctx.all_styles_mut(|st| {
+                st.visuals.text_options.font_hinting = false;
+                st.visuals.text_options.color_transfer_function = egui::epaint::FontColorTransferFunction::Off;
+            });
             let pack = pack_now(dev);
             let pending = if pack.is_none() {
                 let (tx, rx) = channel();
@@ -287,6 +299,7 @@ pub fn run(o: Options) -> eframe::Result {
                 loading,
                 started: std::time::Instant::now(),
                 shot: false,
+                window: window::State::default(),
             };
             if o.screen.as_deref() == Some("mygames") {
                 let g = dash.my_games();
@@ -777,7 +790,7 @@ fn open_link(url: &str) {
 
 impl eframe::App for Dash {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        let c = if self.theme.glass {
+        let c = if self.theme.x360 {
             Color32::BLACK
         } else {
             Color32::from_rgb(0x15, 0x16, 0x1f)
@@ -883,32 +896,39 @@ impl eframe::App for Dash {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // the 1280 x 720 design keeps its proportions in the middle of the window, as XB360_DASH letterboxes its canvas
+        // (QuadRenderer::SetLetterboxViewport); what lies beyond it is not bars: the backdrop runs to the window's edges and the hub's
+        // neighbouring pages show into the extra width
         let full = ui.max_rect();
         let sc = (full.width() / W).min(full.height() / H);
         let origin = full.center() - egui::Vec2::new(W, H) * sc / 2.0;
-        let surface = egui::Rect::from_min_size(origin, egui::Vec2::new(W, H) * sc);
         let ctx = ui.ctx().clone();
         let (pointer, clicked) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.primary_clicked()));
-        let hit = {
+        let (hit, on_window) = {
             let s = Surface {
-                p: ui.painter().with_clip_rect(surface),
+                p: ui.painter().with_clip_rect(full),
                 origin,
                 s: sc,
                 art: &self.art,
                 ctx: ctx.clone(),
             };
-            s.gradient(R { x: 0.0, y: 0.0, w: W, h: H }, &self.theme.backdrop, -90.0, 1.0);
-            // the canvas's vignette over the backdrop: clear to half way, black at 38 % at the far corners, about (640, 396)
-            s.radial(
-                R {
-                    x: 640.0 - 905.0,
-                    y: 396.0 - 560.0,
-                    w: 1810.0,
-                    h: 1120.0,
-                },
-                &[(0.0, [0, 0, 0, 0]), (0.5, [0, 0, 0, 0]), (1.0, [0, 0, 0, 97])],
-                1.0,
-            );
+            let view = s.visible();
+            // the backdrop's ramp from the window's top to its bottom (it is flat across, xur_cook.py BACKDROP_STOPS)
+            s.gradient(view, &self.theme.backdrop, -90.0, 1.0);
+            if !self.theme.x360 {
+                // the canvas's vignette over the backdrop: clear to half way, black at 38 % at the far corners, about (640, 396) of the
+                // canvas; the window's own corners here. Not on Xbox: the console's backdrop is flat across (xur_cook.py).
+                s.radial(
+                    R {
+                        x: view.x + view.w * (0.5 - 905.0 / W),
+                        y: view.y + view.h * (396.0 - 560.0) / H,
+                        w: view.w * 1810.0 / W,
+                        h: view.h * 1120.0 / H,
+                    },
+                    &[(0.0, [0, 0, 0, 0]), (0.5, [0, 0, 0, 0]), (1.0, [0, 0, 0, 97])],
+                    1.0,
+                );
+            }
             let tr = |id: &str| self.strings.tr(id);
             let caption = |p: usize| self.panel_caption(p);
             let current = self.stack.last().map(Layer::Screen).unwrap_or(Layer::Hub);
@@ -940,15 +960,20 @@ impl eframe::App for Dash {
                 None => draw(current, 1.0, 1.0),
             }
             self.legend(&s);
-            match pointer.map(|p| s.design(p)) {
+            let on_window = window::draw(&s, &self.theme, &ctx, full, pointer.filter(|_| self.screenshot.is_none()));
+            let hit = match pointer.filter(|_| on_window == window::Spot::Dash).map(|p| s.design(p)) {
                 Some((x, y)) => match self.stack.last() {
                     Some(sc) => sc.hit(x, y).map(Hit::Row).unwrap_or(Hit::None),
                     None => self.hub.hit(&s, &tr, x, y).map(Hit::Hub).unwrap_or(Hit::None),
                 },
                 None => Hit::None,
-            }
+            };
+            (hit, on_window)
         };
-        self.input(&ctx, pointer, hit, clicked);
+        if self.screenshot.is_none() {
+            window::act(&ctx, on_window, &mut self.window);
+        }
+        self.input(&ctx, pointer, hit, clicked && on_window == window::Spot::Dash);
     }
 }
 

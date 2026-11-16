@@ -219,7 +219,7 @@ impl Form {
                 at(&[(0.0, th.form_bar), (1.0, th.form_bar_press)], (g - 138.0) / 44.0)
             }
         };
-        let glass = th.form_ink == [51, 58, 64, 255];
+        let glass = th.x360;
         for i in self.top..(self.top + VISIBLE).min(self.rows.len()) {
             let row = &self.rows[i];
             let a = self.row_rect(i);

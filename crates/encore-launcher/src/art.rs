@@ -203,18 +203,38 @@ impl<'a> Surface<'a> {
         self.p.rect_filled(self.rect(a), 0.0, colour(c, alpha));
     }
 
-    /// A linear gradient at XUI's angle convention (-90: top to bottom, -45: top-left to bottom-right; 0: left to right).
+    /// The same surface drawing only inside `a` (and inside what it was already cut to).
+    pub fn clipped(&self, a: R) -> Surface<'a> {
+        Surface {
+            p: self.p.with_clip_rect(self.p.clip_rect().intersect(self.rect(a))),
+            origin: self.origin,
+            s: self.s,
+            art: self.art,
+            ctx: self.ctx.clone(),
+        }
+    }
+
+    /// The part of the design plane the painter shows (the whole window, which may be wider or taller than 1280 x 720).
+    pub fn visible(&self) -> R {
+        let c = self.p.clip_rect();
+        let (x0, y0) = self.design(c.min);
+        let (x1, y1) = self.design(c.max);
+        r(x0, y0, x1 - x0, y1 - y0)
+    }
+
+    /// A linear gradient at XUI's angle convention (-90: top to bottom, -45: from the top-left corner; 0: left to right), as XB360_DASH's
+    /// pixel shader takes it (Shaders.h PSGradient): t = dot(uv - 0.5, axis) + 0.5 in the box's own 0..1 coordinates, clamped, so a
+    /// slanted ramp holds its first stop in the corner it starts from and its last in the opposite one.
     pub fn gradient(&self, a: R, stops: &[(f32, Rgba)], angle: f32, alpha: f32) {
         if alpha <= 0.0 {
             return;
         }
         let rad = angle.to_radians();
         let d = Vec2::new(rad.cos(), -rad.sin());
-        let corners = [(0.0, 0.0), (a.w, 0.0), (0.0, a.h), (a.w, a.h)];
-        let proj = |x: f32, y: f32| x * d.x + y * d.y;
-        let lo = corners.iter().map(|&(x, y)| proj(x, y)).fold(f32::MAX, f32::min);
-        let hi = corners.iter().map(|&(x, y)| proj(x, y)).fold(f32::MIN, f32::max);
-        let t_of = |x: f32, y: f32| if hi > lo { (proj(x, y) - lo) / (hi - lo) } else { 0.0 };
+        let t_of = |x: f32, y: f32| {
+            let (u, v) = (if a.w > 0.0 { x / a.w } else { 0.0 }, if a.h > 0.0 { y / a.h } else { 0.0 });
+            ((u - 0.5) * d.x + (v - 0.5) * d.y + 0.5).clamp(0.0, 1.0)
+        };
         let mut m = Mesh::default();
         let vertical = d.x.abs() < 1e-4;
         let horizontal = d.y.abs() < 1e-4;
@@ -231,7 +251,7 @@ impl<'a> Surface<'a> {
                 (along(a.w, d.x < 0.0), vec![0.0, a.h])
             }
         } else {
-            let n = 16;
+            let n = 24;
             (
                 (0..=n).map(|i| a.w * i as f32 / n as f32).collect(),
                 (0..=n).map(|i| a.h * i as f32 / n as f32).collect(),
@@ -290,6 +310,47 @@ impl<'a> Surface<'a> {
         self.p.add(m);
     }
 
+    /// `a` filled with `c` and blurred by a gaussian of `sigma` units: what XB360_DASH bakes with Pillow's GaussianBlur for a tile's
+    /// shadow (hub_build.py bake_shadow). A box blurred by a gaussian is the product of two erf ramps, one across and one down, so it is
+    /// drawn as a mesh whose vertices sit close together over the ramps. `k` gives each vertex's coverage (0..1) a final alpha.
+    pub fn blurred(&self, a: R, sigma: f32, c: Rgba, k: &dyn Fn(f32) -> f32) {
+        let sigma = sigma.max(0.01);
+        let ramp = |lo: f32, hi: f32| {
+            let mut v: Vec<f32> = Vec::new();
+            for e in [lo, hi] {
+                for i in -12..=12 {
+                    v.push(e + i as f32 * sigma / 4.0);
+                }
+            }
+            v.sort_by(f32::total_cmp);
+            v.dedup_by(|x, y| (*x - *y).abs() < 0.01);
+            v
+        };
+        let cover = |p: f32, lo: f32, hi: f32| {
+            let q = std::f32::consts::SQRT_2 * sigma;
+            0.5 * (erf((p - lo) / q) - erf((p - hi) / q))
+        };
+        let xs = ramp(a.x, a.x + a.w);
+        let ys = ramp(a.y, a.y + a.h);
+        let fx: Vec<f32> = xs.iter().map(|&x| cover(x, a.x, a.x + a.w)).collect();
+        let fy: Vec<f32> = ys.iter().map(|&y| cover(y, a.y, a.y + a.h)).collect();
+        let mut m = Mesh::default();
+        let cols = xs.len() as u32;
+        for (j, &y) in ys.iter().enumerate() {
+            for (i, &x) in xs.iter().enumerate() {
+                m.colored_vertex(self.pos(x, y), colour(c, k(fx[i] * fy[j])));
+            }
+        }
+        for j in 0..ys.len() as u32 - 1 {
+            for i in 0..cols - 1 {
+                let q = j * cols + i;
+                m.add_triangle(q, q + 1, q + cols);
+                m.add_triangle(q + 1, q + cols + 1, q + cols);
+            }
+        }
+        self.p.add(m);
+    }
+
     /// A picture stretched over `a`, multiplied by `tint` (XUI's ColorFactor) and `alpha`.
     pub fn image(&self, name: &str, a: R, tint: Rgba, alpha: f32) {
         if alpha <= 0.0 {
@@ -302,22 +363,6 @@ impl<'a> Surface<'a> {
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                 colour(tint, alpha),
             );
-        }
-    }
-
-    /// A picture scaled to cover `a` with its shape kept, from `a`'s top-left corner, and cut off at `a`'s edges. This is my reading of an
-    /// XuiImage with SizeMode 4 and ClipChildren (the files do not say what 4 means; drawn at its own size, the 235-wide highlight would
-    /// end in a hard edge on the 639-wide panel).
-    pub fn image_cover(&self, name: &str, a: R, tint: Rgba, alpha: f32) {
-        if alpha <= 0.0 {
-            return;
-        }
-        if let Some(t) = self.art.tex(&self.ctx, name) {
-            let [tw, th] = t.size().map(|v| v as f32);
-            let k = (a.w / tw).max(a.h / th);
-            let (u, v) = (a.w / (tw * k), a.h / (th * k));
-            self.p
-                .image(t.id(), self.rect(a), Rect::from_min_max(Pos2::ZERO, Pos2::new(u, v)), colour(tint, alpha));
         }
     }
 
@@ -409,6 +454,13 @@ impl<'a> Surface<'a> {
     }
 }
 
+/// The error function (Abramowitz and Stegun 7.1.26, within 1.5e-7).
+fn erf(x: f32) -> f32 {
+    let t = 1.0 / (1.0 + 0.3275911 * x.abs());
+    let y = 1.0 - (((((1.061_405_4 * t - 1.453_152_1) * t) + 1.421_413_8) * t - 0.284_496_74) * t + 0.254_829_6) * t * (-x * x).exp();
+    y.copysign(x)
+}
+
 /// XUI timelines run at 60 frames a second.
 pub const FPS: f32 = 60.0;
 
@@ -423,5 +475,13 @@ mod tests {
         assert_eq!(at(&s, 0.25), rgb(50, 50, 50));
         assert_eq!(at(&s, 0.75), rgb(150, 150, 150));
         assert_eq!(at(&s, 2.0), rgb(200, 200, 200));
+    }
+
+    #[test]
+    fn a_blurred_edge_is_half_covered_and_erf_is_odd() {
+        assert!(erf(0.0).abs() < 1e-6);
+        assert!((erf(1.0) - 0.842_700_8).abs() < 1e-5);
+        assert!((erf(-2.0) + 0.995_322_3).abs() < 1e-5);
+        assert!((erf(5.0) - 1.0).abs() < 1e-6);
     }
 }

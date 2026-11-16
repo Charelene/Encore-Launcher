@@ -1,6 +1,6 @@
 //! Encore Launcher. Without arguments it opens the dash (dash.rs). `--cli <command>` works without a window (cli.rs). `--dev` is the dev
-//! launcher: its own settings, the test server and the dev account key. `--screenshot <file.png>` draws the dash once, saves it and quits; `--theme <key>` (theme.rs) and
-//! `--page <n>` choose what it shows.
+//! launcher: its own settings, the test server and the dev account key. `--screenshot <file.png>` draws the dash once, saves it and quits; `--theme <key>` (theme.rs),
+//! `--page <n>` and `--screen <tile>` choose what it shows, `--size <w>x<h>` the window's size.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -20,6 +20,7 @@ mod screens;
 mod sound;
 mod theme;
 mod timeline;
+mod window;
 
 use std::process::ExitCode;
 
@@ -38,6 +39,10 @@ fn main() -> ExitCode {
         theme: value("--theme"),
         page: value("--page").and_then(|p| p.parse().ok()),
         screen: value("--screen"),
+        size: value("--size").and_then(|v| {
+            let (w, h) = v.split_once('x')?;
+            Some([w.parse().ok()?, h.parse().ok()?])
+        }),
     };
     match dash::run(options) {
         Ok(()) => ExitCode::SUCCESS,
