@@ -46,6 +46,7 @@ fn wav(bytes: &[u8]) -> Option<Wav> {
 
 /// A cue's line in cues.tsv: its pitch in cents and, for a varying event, the lowest and highest pitch it may pick.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)] // `vary` is read from the bank for the record; it is not played
 struct CueInfo {
     pitch: f32,
     vary: Option<(f32, f32)>,
@@ -88,7 +89,6 @@ pub struct Sounds {
     loaded: HashMap<String, Arc<Wav>>,
     cues: HashMap<String, CueInfo>,
     pack: Option<Pack>,
-    seed: u64,
     pub on: bool,
 }
 
@@ -110,11 +110,6 @@ impl Sounds {
             .and_then(|p| p.bytes("sounds/cue/cues.tsv"))
             .map(|b| cue_table(&String::from_utf8_lossy(&b)))
             .unwrap_or_default();
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(1)
-            | 1;
         Sounds {
             _stream: stream,
             voices,
@@ -122,16 +117,8 @@ impl Sounds {
             loaded: HashMap::new(),
             cues,
             pack,
-            seed,
             on,
         }
-    }
-
-    fn rand(&mut self) -> f32 {
-        self.seed ^= self.seed << 13;
-        self.seed ^= self.seed >> 7;
-        self.seed ^= self.seed << 17;
-        (self.seed >> 40) as f32 / (1u64 << 24) as f32
     }
 
     /// Starts `name` (`cue/slot_roll_on`, `xam/btn_Focus`, ...) over whatever is playing.
@@ -169,10 +156,8 @@ impl Sounds {
         }
         let mut cents = 0.0;
         if let Some(cue) = name.strip_prefix("cue/").and_then(|c| self.cues.get(c).copied()) {
+            // the cue's own pitch only: the bank's variation is not played (the user heard it as wrong)
             cents = cue.pitch;
-            if let Some((lo, hi)) = cue.vary {
-                cents += lo + (hi - lo) * self.rand();
-            }
         }
         let step = (w.rate / self.out_rate) as f64 * 2f64.powf(cents as f64 / 1200.0);
         let mut v = self.voices.lock().unwrap_or_else(|e| e.into_inner());
