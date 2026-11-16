@@ -26,6 +26,7 @@ pub mod paths;
 pub mod realm;
 pub mod relay;
 pub mod saves;
+pub mod selfupdate;
 pub mod settings;
 pub mod tunnel;
 pub mod version;

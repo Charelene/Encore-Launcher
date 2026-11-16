@@ -93,6 +93,10 @@ value-not-set = Not set
 row-controller = Controller
 pad-connected = Connected
 pad-not-connected = Not connected
+# Settings > Preferences, when a newer Encore is released; its value is the new version
+row-update-encore = Update Encore
+# Under Update Encore: the update waits until the game Encore started has ended
+update-game-running = A game is running
 # In a folder list: the folder that contains this one
 folder-up = Up one level
 # Legend: picks the folder whose contents are shown

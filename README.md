@@ -21,6 +21,7 @@ Forza Motorsport 4, 5 and 6 are listed as not available.
   with their history. The chat itself (session, friends, presence, club chat) is `encore-core::chat`; the dash draws it.
 - `proto/fh2mp.tl`, `testdata/`: copies of FH2MP's chat schema and cross-language vectors at the commit in `proto/FH2MP_COMMIT`. FH2MP's
   copies are the masters (the server owns the schema); `release/ci.sh interop` checks that the copies match.
+  `testdata/fh3mp-encore-update/` is a manifest made by FH3MP's release tool (`fh3mp-release manifest -encore`, a test key).
 - `guide/`: the in-game Guide (C++, Dear ImGui), carried from FH2MP's `guide/` with its history; `guide/build.sh` builds it. Branch
   `guide-xbox-one` holds FH2MP develop's Xbox One layout line of the Guide.
 - `release/ci.sh`: the checks, by lane (`rust`, `guide`, `interop`).
@@ -49,8 +50,12 @@ encore-launcher --cli key            where this PC's account key is, and its pub
 encore-launcher --cli chat           signs in to the chat server and lists the friends and the club
 encore-launcher --cli setup          the Forza Horizon 2 setup, as a support request starts with it
 encore-launcher --cli session        every Play step up to starting the game (`--folder`, `--key-file` for a rig)
+encore-launcher --cli self-update    a newer Encore from the FH3MP releases: its installer downloaded, checked and started (`--check`)
 encore-launcher --screenshot a.png   draws the dash once and saves it
 ```
+
+One dash runs per channel (the dev launcher is a channel of its own): starting it again brings the running one to the front.
+Encore updates itself from the `encore` entry of the signed FH3MP release manifest (Settings > Preferences > Update Encore).
 
 Encore keeps its settings in `%APPDATA%\Encore` (`~/.config/encore`); `ENCORE_HOME` puts everything in one folder. The account key stays
 where the FH2MP launcher keeps it (the system keyring, service `fh2mp-launcher`), so both launchers use the same account.
