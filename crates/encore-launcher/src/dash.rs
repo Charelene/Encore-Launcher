@@ -61,6 +61,9 @@ struct Dash {
     details_rx: Receiver<details::Msg>,
     /// The server's news headlines for the social page: (title, link).
     news_rx: Receiver<Vec<(String, String)>>,
+    /// Home's carousel: the installed games; the games page's: (name, art id) of every title with a splash.
+    home_games: Vec<Game>,
+    all_titles: Vec<(&'static str, &'static str)>,
     /// Setup reads still running (a screenshot waits for them, up to 10 s).
     loading: usize,
     started: std::time::Instant,
@@ -365,6 +368,8 @@ pub fn run(o: Options) -> eframe::Result {
                 details_tx: dtx,
                 details_rx: drx,
                 news_rx: nrx,
+                home_games: Vec::new(),
+                all_titles: Vec::new(),
                 loading,
                 started: std::time::Instant::now(),
                 shot: false,
@@ -373,8 +378,9 @@ pub fn run(o: Options) -> eframe::Result {
                 window: window::State::default(),
                 hover: o.hover,
             };
+            dash.fill_carousels();
             if o.screen.as_deref() == Some("mygames") {
-                let g = dash.my_games();
+                let g = dash.my_games(None);
                 dash.hub.skip_intro();
                 dash.stack.push(Screen::MyGames(Box::new(g)));
             }
@@ -430,15 +436,6 @@ impl Dash {
         )
     }
 
-    /// Y on Home: the other game, remembered in the settings. Not while a game is starting or running.
-    fn switch_game(&mut self) {
-        if self.busy() {
-            return;
-        }
-        self.sounds.play("cue/snd_buttonselect"); // legend_Y
-        self.select(if self.selected == Game::Fh2 { Game::Fh3 } else { Game::Fh2 });
-    }
-
     /// `g` becomes the selected game (what Play Game starts), remembered in the settings.
     fn select(&mut self, g: Game) {
         if g == self.selected || self.busy() {
@@ -454,9 +451,57 @@ impl Dash {
         }
     }
 
-    /// The caption of page `p`'s panel: the selected game's name, or what Play Game is doing.
-    fn panel_caption(&self, _p: usize) -> [String; 2] {
-        let name = self.selected.name();
+    /// The installed games (Home's carousel) and every title with a splash (the games page's): Forza Horizon 2 and 3 run from the one
+    /// Azimuth folder, so both are installed when it is there; with none, Forza Horizon 2 stands alone.
+    fn fill_carousels(&mut self) {
+        let c = screens::Ctx {
+            dev: self.dev,
+            strings: &self.strings,
+        };
+        let folder = c.settings().azimuth_dir;
+        let installed = !folder.is_empty() && std::path::Path::new(&folder).join("azimuth.exe").is_file();
+        self.home_games = if installed { vec![Game::Fh2, Game::Fh3] } else { vec![Game::Fh2] };
+        let splash = |id: &str| format!("art:splash-{id}");
+        let has = |id: &str| {
+            self.art
+                .art_dir
+                .as_ref()
+                .is_some_and(|d| ["webp", "png", "jpg"].iter().any(|e| d.join(format!("splash-{id}.{e}")).is_file()))
+        };
+        self.all_titles = crate::games::titles()
+            .into_iter()
+            .filter(|t| has(t.art))
+            .map(|t| (t.name, t.art))
+            .collect();
+        let home = self.home_games.iter().map(|g| splash(g.id())).collect();
+        let all = self.all_titles.iter().map(|(_, a)| splash(a)).collect();
+        self.hub.carousels.entry(0).or_default().set_items(home);
+        self.hub.carousels.entry(2).or_default().set_items(all);
+    }
+
+    /// Play Game (or A on Home's panel): the game the carousel shows, which becomes the selected one.
+    fn play_shown(&mut self, ctx: &egui::Context) {
+        if self.busy() {
+            return;
+        }
+        let g = self.home_game();
+        self.select(g);
+        start_play(g, false, false, self.dev, self.play.clone(), ctx.clone());
+    }
+
+    /// The game Home's carousel shows: what Play Game starts and X details.
+    fn home_game(&self) -> Game {
+        let i = self.hub.carousels.get(&0).map_or(0, |c| c.shown());
+        self.home_games.get(i).copied().unwrap_or(self.selected)
+    }
+
+    /// The caption of page `p`'s panel: the shown game's name (and on Home what Play Game is doing).
+    fn panel_caption(&self, p: usize) -> [String; 2] {
+        if p == 2 {
+            let i = self.hub.carousels.get(&2).map_or(0, |c| c.shown());
+            return [self.all_titles.get(i).map(|t| t.0).unwrap_or_default().to_string(), String::new()];
+        }
+        let name = self.home_game().name();
         let game = [("game", encore_core::i18n::FluentValue::from(name))];
         let line = match &*self.play.lock().unwrap_or_else(|e| e.into_inner()) {
             PlayState::Idle => name.to_string(),
@@ -469,14 +514,17 @@ impl Dash {
 
     fn act(&mut self, it: Item, ctx: &egui::Context) {
         match self.hub.tile_id(it) {
-            Some("play") if it.page() == 0 => {
-                if !self.busy() {
-                    start_play(self.selected, false, false, self.dev, self.play.clone(), ctx.clone());
-                }
+            Some("play") if it.page() == 0 => self.play_shown(ctx),
+            None if it == Item::Panel(0) => self.play_shown(ctx),
+            None if it == Item::Panel(2) => {
+                let shown = self.hub.carousels.get(&2).map_or(0, |c| c.shown());
+                let art = self.all_titles.get(shown).map(|t| t.1);
+                let g = self.my_games(art);
+                self.open(Screen::MyGames(Box::new(g)));
             }
             Some("exit") => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Some("mygames") => {
-                let g = self.my_games();
+                let g = self.my_games(None);
                 self.open(Screen::MyGames(Box::new(g)));
             }
             Some(id) if it.page() == 3 => {
@@ -497,7 +545,7 @@ impl Dash {
     }
 
     /// My Games, its focus on the selected game; a title Encore runs is Ready when its Azimuth folder is there.
-    fn my_games(&self) -> Games {
+    fn my_games(&self, at: Option<&str>) -> Games {
         let c = screens::Ctx {
             dev: self.dev,
             strings: &self.strings,
@@ -522,7 +570,11 @@ impl Dash {
                     .tr_args("games-position", &[("n", FluentValue::from(n)), ("total", FluentValue::from(total))])
             })
             .collect();
-        let focus = titles.iter().position(|t| t.game == Some(self.selected)).unwrap_or(0);
+        let focus = match at {
+            Some(a) => titles.iter().position(|t| t.art == a),
+            None => titles.iter().position(|t| t.game == Some(self.selected)),
+        }
+        .unwrap_or(0);
         Games::new(states, focus, self.strings.tr("my-games-title"), positions)
     }
 
@@ -597,6 +649,8 @@ impl Dash {
         if encore_core::i18n::pick(&s.language) != self.strings.locale {
             self.strings = encore_core::i18n::Strings::new(&s.language);
         }
+        // a new Azimuth folder can change which games are installed
+        self.fill_carousels();
     }
 
     /// Reads a game's setup on a thread; Game Details takes it from `details_messages`.
@@ -772,10 +826,10 @@ impl Dash {
                 PadEvent::Lb => self.hub.shoulder(false),
                 PadEvent::Rb => self.hub.shoulder(true),
                 PadEvent::A => self.hub.press(),
-                PadEvent::Y if self.hub.focus.page() == 0 && !self.hub.arriving() => self.switch_game(),
                 PadEvent::X if self.hub.focus.page() == 0 && !self.hub.arriving() => {
                     self.sounds.play("cue/snd_buttonselect"); // legend_X
-                    self.open_details(self.selected, ctx);
+                    let g = self.home_game();
+                    self.open_details(g, ctx);
                 }
                 _ => {}
             }
@@ -932,6 +986,9 @@ impl eframe::App for Dash {
         }
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
         let mut moving = self.hub.tick(dt);
+        if let Some(w) = self.hub.carousels.values().filter_map(|c| c.wait()).reduce(f32::min) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f32(w));
+        }
         for name in std::mem::take(&mut self.hub.sounds) {
             self.sounds.play(&name);
         }
@@ -1021,7 +1078,6 @@ impl eframe::App for Dash {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.hub.panel_art = Some(format!("art:keyart-{}", self.selected.id()));
         // the 1280 x 720 design keeps its proportions in the middle of the window, as XB360_DASH letterboxes its canvas
         // (QuadRenderer::SetLetterboxViewport); what lies beyond it is not bars: the backdrop runs to the window's edges and the hub's
         // neighbouring pages show into the extra width

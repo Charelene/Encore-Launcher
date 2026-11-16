@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod art;
+mod carousel;
 mod chrome;
 mod cli;
 mod dash;

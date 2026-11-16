@@ -11,7 +11,10 @@
 //!   the pages beside the current one, and the camera's slide (XB360_DASH's tuning against a console recording, k = 14/s);
 //! - Encore's canvas "360 Style Launcher": which tiles each page has and their icons (all of them the 360's own pictures).
 
+use std::collections::HashMap;
+
 use crate::art::{Al, Face, R, Rgba, Surface, r, rgb};
+use crate::carousel::{Carousel, MARKERS};
 use crate::livetile;
 use crate::theme::Theme;
 use crate::timeline::{CAMERA_K, FOCUS_K, Focus, Intro, chase, live_tile as lt, pulse, side_button};
@@ -248,8 +251,8 @@ pub struct Hub {
     pub sounds: Vec<String>,
     /// An item whose press finished: the dash acts on it.
     pub activated: Option<Item>,
-    /// Home's panel picture (art:keyart-<game>), set by the dash for the selected game.
-    pub panel_art: Option<String>,
+    /// The panels' carousels by page (Home: the installed games; games: every title), filled by the dash.
+    pub carousels: HashMap<usize, Carousel>,
     /// The News headlines on the social page: (title, link).
     pub news: Vec<(String, String)>,
 }
@@ -275,7 +278,7 @@ impl Hub {
             sounds,
             activated: None,
             news: Vec::new(),
-            panel_art: None,
+            carousels: HashMap::new(),
         }
     }
 
@@ -587,6 +590,9 @@ impl Hub {
             self.activated = Some(it);
         }
         moving |= self.intro.tick(dt);
+        for c in self.carousels.values_mut() {
+            moving |= c.tick(dt);
+        }
         // the glow breathes for as long as the selector has the focus
         if matches!(self.focus, Item::Twist(_)) || self.glow() > 0.0 {
             self.clock += dt;
@@ -604,7 +610,6 @@ impl Hub {
         let mut v = vec![("Legend_A.png", "button-select")];
         if self.focus.page() == 0 {
             v.push(("Legend_X.png", "button-game-details"));
-            v.push(("Legend_Y.png", "button-switch-game"));
         }
         v
     }
@@ -800,16 +805,7 @@ impl Hub {
                     }
                     Item::Panel(_) => {
                         let lines = panel(p);
-                        self.panel(
-                            s,
-                            th,
-                            PANEL.moved(dx, 0.0),
-                            &lines,
-                            v,
-                            &beside,
-                            if p == 0 { self.panel_art.as_deref() } else { None },
-                            pa,
-                        );
+                        self.panel(s, th, PANEL.moved(dx, 0.0), &lines, v, &beside, self.carousels.get(&p), pa);
                     }
                     Item::Twist(_) | Item::Side(..) => {}
                 }
@@ -893,18 +889,32 @@ impl Hub {
     /// movement a tile's focus gives a tile, its shadow falling on the column beside it.
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
-    fn panel(&self, s: &Surface, th: &Theme, rest: R, lines: &[String; 2], v: [f32; 7], receivers: &[R], art: Option<&str>, alpha: f32) {
+    fn panel(&self, s: &Surface, th: &Theme, rest: R, lines: &[String; 2], v: [f32; 7], receivers: &[R], car: Option<&Carousel>, alpha: f32) {
         let k = 1.0 + (v[lt::I_SCALE] - 1.0) * PANEL_POP;
         let box_ = rest.scaled(k, k);
         livetile::shadow(s, box_, receivers, v[lt::I_SHADOW], alpha);
         s.fill(box_, th.panel, alpha);
-        // the selected game's key art, filling the panel as the canvas places it
-        if let Some(a) = art {
-            s.photo(a, box_, alpha);
+        // the carousel's pictures, filling the panel and sliding inside it (carousel.rs)
+        if let Some(c) = car.filter(|c| !c.items.is_empty()) {
+            let clip = Surface {
+                p: s.p.with_clip_rect(s.rect(box_).intersect(s.p.clip_rect())),
+                origin: s.origin,
+                s: s.s,
+                art: s.art,
+                ctx: s.ctx.clone(),
+            };
+            let (leaving, moved) = c.at();
+            clip.photo(&c.items[leaving], box_.moved(-moved * box_.w, 0.0), alpha);
+            if c.sliding() {
+                clip.photo(&c.items[c.next()], box_.moved((1.0 - moved) * box_.w, 0.0), alpha);
+            }
         }
         // the canvas darkens the panel's lower part under its caption: black from 0 at 62 % to 62 % at the bottom
         s.gradient(box_, &[(0.0, [0, 0, 0, 0]), (0.62, [0, 0, 0, 0]), (1.0, [0, 0, 0, 158])], -90.0, alpha);
         s.gradient(box_, th.panel_focus, -45.0, alpha * livetile::lit(v, true));
+        if let Some(c) = car.filter(|c| c.items.len() > 1) {
+            markers(s, box_, c.items.len().min(MARKERS), c.shown(), alpha);
+        }
         let (inset, rise, pitch) = PANEL_CAPTION;
         for (i, line) in lines.iter().enumerate() {
             s.text(
@@ -952,6 +962,26 @@ impl Hub {
             [0; 4],
             Al::Start,
             Al::Start,
+            alpha,
+        );
+    }
+}
+
+/// The carousel's markers (CarouselSlotScene `Markers` at (-4, 305) of its 300-high slot: 5 under the slot, from 4 left of it; 16-unit
+/// ctl_CarouselMarker discs 12 apart, white fading out from 40 % of their radius). The current one full, the others at the 80 of 255 the
+/// skin's Normal frame gives (which of them is lit is my reading; the files leave it to the code).
+fn markers(s: &Surface, slot: R, n: usize, cur: usize, alpha: f32) {
+    for i in 0..n {
+        let a = if i == cur { 255 } else { 80 };
+        let d = r(slot.x - 4.0 + i as f32 * 12.0, slot.y + slot.h + 5.0, 16.0, 16.0);
+        s.radial(
+            d,
+            &[
+                (0.0, [235, 235, 235, a]),
+                (0.4, [235, 235, 235, a]),
+                (0.6, [235, 235, 235, 0]),
+                (1.0, [235, 235, 235, 0]),
+            ],
             alpha,
         );
     }
