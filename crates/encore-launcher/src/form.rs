@@ -2,11 +2,12 @@
 //! panel (BackgroundPanel), the darker description panel on its right half (RightPanelShader), the list at (0, 1) 440 wide in rows of 47
 //! (List_1line_icon_1text, which wraps), the header at (96, 56) in 22 pt (Label_Head), and the right panel's "Current Setting" with the
 //! focused row's value (settings_pages.py: head at (470, 20) 22 pt, value at (480, 60) 18 pt). Every row is skin.xur's
-//! `btn_1line_icon_1text`, played from its own frames (timeline::list_row) with the files it plays.
+//! `btn_1line_icon_1text` in its resting and focused frames (timeline::list_row) with the files it plays, moving as XB360_DASH moves a
+//! list: the focused row is drawn focused from the next frame, A acts at once, the list scrolls only as far as keeps the focus in view.
 
 use crate::art::{Al, Face, R, Rgba, Surface, at, r};
 use crate::theme::Theme;
-use crate::timeline::{Player, list_row as lr};
+use crate::timeline::{CAMERA_K, Focus, LIST_FOCUS_K, chase, list_row as lr};
 
 const ORIGIN: (f32, f32) = (200.0, 114.0);
 const PANEL: (f32, f32) = (880.0, 480.0);
@@ -72,9 +73,12 @@ pub struct Form {
     pub title: String,
     pub rows: Vec<Row>,
     pub focus: usize,
-    top: usize,
-    players: Vec<Player<7>>,
-    pressing: Option<usize>,
+    /// How far the list is scrolled, in units, and where it is going (XB360_DASH Navigator ListTarget: only as far as keeps the focused
+    /// row in the window, eased at the camera's rate).
+    scroll: f32,
+    target: f32,
+    /// The rows' focus weights (timeline::Focus): a row is drawn focused when it has the highest (the rows are on the fixed layer).
+    weights: Focus<usize>,
     pub sounds: Vec<String>,
     pub activated: Option<usize>,
     /// Legend: (picture, message id).
@@ -86,56 +90,51 @@ pub struct Form {
 impl Form {
     pub fn new(tag: impl Into<String>, title: impl Into<String>, rows: Vec<Row>, current: impl Into<String>, focus: usize) -> Form {
         let focus = focus.min(rows.len().saturating_sub(1));
-        let players = rows
-            .iter()
-            .enumerate()
-            .map(|(i, row)| {
-                let mut p = Player::at_rest(if row.enabled { lr::NORMAL } else { lr::NORMAL_DISABLE });
-                if i == focus {
-                    p.play(if row.enabled { lr::INIT_FOCUS } else { lr::FOCUS_DISABLE }, &lr::TRACKS);
-                }
-                p
-            })
-            .collect();
         let mut f = Form {
             tag: tag.into(),
             title: title.into(),
             rows,
             focus,
-            top: 0,
-            players,
-            pressing: None,
+            scroll: 0.0,
+            target: 0.0,
+            weights: Focus::new(focus),
             sounds: Vec::new(),
             activated: None,
             legend: vec![("Legend_A.png", "button-select"), ("Legend_B.png", "button-back")],
             current: current.into(),
         };
-        f.scroll();
+        f.snap();
         f
     }
 
-    fn scroll(&mut self) {
-        if self.focus < self.top {
-            self.top = self.focus;
-        } else if self.focus >= self.top + VISIBLE {
-            self.top = self.focus + 1 - VISIBLE;
+    /// Settled where the focus is: a screen arrives already scrolled to its focus, its focus at full weight (XB360_DASH SetScene).
+    pub fn snap(&mut self) {
+        self.follow();
+        self.scroll = self.target;
+        self.weights.snap(self.focus);
+    }
+
+    /// The scroll target keeps the focused row inside the window, moving no further than it must.
+    fn follow(&mut self) {
+        let window = VISIBLE as f32 * ROW_H;
+        let y = self.focus as f32 * ROW_H;
+        if y < self.target {
+            self.target = y;
+        } else if y + ROW_H > self.target + window {
+            self.target = y + ROW_H - window;
         }
     }
 
     pub fn set_focus(&mut self, to: usize) {
-        if to == self.focus || to >= self.rows.len() || self.pressing.is_some() {
+        if to == self.focus || to >= self.rows.len() {
             return;
         }
-        let from = self.focus;
-        let seg = if self.rows[from].enabled { lr::KILL_FOCUS } else { lr::NORMAL_DISABLE };
-        self.players[from].play(seg, &lr::TRACKS);
         let seg = if self.rows[to].enabled { lr::FOCUS } else { lr::FOCUS_DISABLE };
-        self.players[to].play(seg, &lr::TRACKS);
         if let Some(s) = lr::sound(seg) {
             self.sounds.push(s.into());
         }
         self.focus = to;
-        self.scroll();
+        self.follow();
     }
 
     /// Up and down; the list wraps (List_1line_icon_1text Wrap).
@@ -146,43 +145,52 @@ impl Form {
         }
     }
 
+    /// A on the focused row: its sound, and an enabled row acts at once (XB360_DASH's lists declare no PRESS, so nothing plays first).
     pub fn press(&mut self) {
-        if self.pressing.is_some() || self.rows.is_empty() {
+        if self.rows.is_empty() {
             return;
         }
         let i = self.focus;
         let seg = if self.rows[i].enabled { lr::PRESS } else { lr::PRESS_DISABLE };
-        self.players[i].play(seg, &lr::TRACKS);
         if let Some(s) = lr::sound(seg) {
             self.sounds.push(s.into());
         }
         if self.rows[i].enabled {
-            self.pressing = Some(i);
+            self.activated = Some(i);
         }
     }
 
     pub fn tick(&mut self, dt: f32) -> bool {
-        let mut moving = false;
-        for p in &mut self.players {
-            moving |= p.tick(dt);
-        }
-        if let Some(i) = self.pressing
-            && self.players[i].done()
-        {
-            self.pressing = None;
-            // the press ends focused again
-            self.players[i].play(lr::FOCUS, &lr::TRACKS);
-            self.activated = Some(i);
-        }
-        moving
+        let moving = self.weights.tick(self.focus, dt, |_| LIST_FOCUS_K).0;
+        chase(&mut self.scroll, self.target, CAMERA_K, dt) || moving
+    }
+
+    /// Row `i` as it is drawn now (timeline::list_row::look).
+    fn look(&self, i: usize) -> [f32; 7] {
+        lr::look(self.weights.top() == Some(i), self.rows[i].enabled)
+    }
+
+    /// The rows the list's window shows now, part-shown ones included.
+    fn shown(&self) -> std::ops::Range<usize> {
+        let first = (self.scroll / ROW_H).floor().max(0.0) as usize;
+        let last = ((self.scroll + VISIBLE as f32 * ROW_H) / ROW_H).ceil() as usize;
+        first..last.min(self.rows.len())
+    }
+
+    /// The list's window: rows are cut off at its edges while it scrolls (the rules sit a unit above a row).
+    fn window(&self) -> R {
+        r(ORIGIN.0 + LIST.x, ORIGIN.1 + LIST.y - 1.0, LIST.w, VISIBLE as f32 * ROW_H + 1.0)
     }
 
     fn row_rect(&self, i: usize) -> R {
-        r(ORIGIN.0 + LIST.x, ORIGIN.1 + LIST.y + (i - self.top) as f32 * ROW_H, LIST.w, ROW_H)
+        r(ORIGIN.0 + LIST.x, ORIGIN.1 + LIST.y + i as f32 * ROW_H - self.scroll, LIST.w, ROW_H)
     }
 
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
-        (self.top..(self.top + VISIBLE).min(self.rows.len())).find(|&i| self.row_rect(i).contains(x, y))
+        if !self.window().contains(x, y) {
+            return None;
+        }
+        self.shown().find(|&i| self.row_rect(i).contains(x, y))
     }
 
     pub fn draw(&self, s: &Surface, th: &Theme, alpha: f32) {
@@ -220,11 +228,18 @@ impl Form {
             }
         };
         let glass = th.form_ink == [51, 58, 64, 255];
-        for i in self.top..(self.top + VISIBLE).min(self.rows.len()) {
+        let list = Surface {
+            p: s.p.with_clip_rect(s.rect(self.window()).intersect(s.p.clip_rect())),
+            origin: s.origin,
+            s: s.s,
+            art: s.art,
+            ctx: s.ctx.clone(),
+        };
+        for i in self.shown() {
+            let s = &list;
             let row = &self.rows[i];
             let a = self.row_rect(i);
-            let p = &self.players[i];
-            let v = p.values(&lr::TRACKS);
+            let v = self.look(i);
             if v[6] > 0.5 {
                 s.fill(r(a.x, a.y - 1.0, a.w, 1.0), th.form_rule, alpha);
                 s.fill(r(a.x, a.y + ROW_H - 1.0, a.w, 1.0), th.form_rule, alpha);
@@ -312,20 +327,41 @@ mod tests {
         let mut f = form(12);
         f.step(false);
         assert_eq!(f.focus, 11);
-        assert_eq!(f.top, 3);
+        assert_eq!(f.target, 3.0 * ROW_H, "only as far as keeps the last row in the window");
+        f.tick(1.0 / 60.0);
+        assert!(f.scroll > 0.0 && f.scroll < f.target, "the list eases there");
+        for _ in 0..60 {
+            f.tick(1.0 / 60.0);
+        }
+        assert_eq!(f.scroll, 3.0 * ROW_H);
         f.step(true);
-        assert_eq!((f.focus, f.top), (0, 0));
+        assert_eq!((f.focus, f.target), (0, 0.0));
         assert_eq!(f.sounds.last().map(String::as_str), Some("xam/btn_Focus"));
+        // going back down from the top, the focus runs to the window's last row before the list moves
+        for _ in 0..8 {
+            f.step(true);
+        }
+        assert_eq!((f.focus, f.target), (8, 0.0));
+        f.step(true);
+        assert_eq!(f.target, ROW_H);
     }
 
     #[test]
-    fn a_press_activates_its_row_after_it_plays() {
+    fn a_row_takes_the_focus_look_on_the_next_frame_and_acts_at_once() {
         let mut f = form(3);
         f.set_focus(2);
+        assert_eq!(f.look(0)[lr::I_BAR], 1.0, "until the frame is drawn");
+        f.tick(1.0 / 60.0);
+        assert_eq!((f.look(0)[lr::I_BAR], f.look(2)[lr::I_BAR]), (0.0, 1.0));
         f.press();
-        for _ in 0..12 {
-            f.tick(1.0 / 60.0);
-        }
         assert_eq!(f.activated, Some(2));
+        assert_eq!(f.sounds.last().map(String::as_str), Some("xam/btn_Select"));
+    }
+
+    #[test]
+    fn a_screen_arrives_scrolled_to_its_focus() {
+        let f = Form::new("t", "T", (0..20).map(|i| Row::new(format!("{i}"), "x")).collect(), "", 15);
+        assert_eq!(f.scroll, 7.0 * ROW_H);
+        assert_eq!(f.weights.weight(15), 1.0);
     }
 }

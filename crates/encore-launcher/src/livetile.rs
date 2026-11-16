@@ -1,5 +1,5 @@
 //! skin.xur `btn_LiveTile` at any size, its icon where a board puts it: the same fill, glass, shadow, flash and corner highlight as the
-//! hub's tiles (hub.rs `Hub::tile`, which places its icon by the hub's own rules), played from `timeline::live_tile`.
+//! hub's tiles (hub.rs `Hub::tile`, which places its icon by the hub's own rules), in the state `timeline::live_tile::look` gives.
 
 use crate::art::{Al, Face, R, Surface, r, rgb};
 use crate::theme::Theme;

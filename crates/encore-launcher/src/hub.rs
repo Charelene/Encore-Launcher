@@ -1,22 +1,22 @@
 //! The hub: Encore's pages on one sliding surface, as the 360 dashboard lays out its own (ControlPackHorizonControl). Where the numbers
 //! come from:
-//! - the 360's files (17559, read with `xurdump`): the tiles' look and motion (skin.xur `btn_LiveTile`: the glass fill, the nine-grid
-//!   shadow, the corner highlight, the flash, every focus/press/disabled frame and the sound each one plays), the page selector's glow
-//!   (`HubScene_TwistSelButton`), its unselected entries at half opacity in Segoe Light, the hub's arrival (hubscene.xur `HostScene`), the
-//!   pictures (icons, legend buttons, gamer pictures, the avatar silhouette);
+//! - the 360's files (17559, read with `xurdump`): the tiles' looks (skin.xur `btn_LiveTile`: the glass fill, the nine-grid shadow, the
+//!   corner highlight, the flash, the resting, focused and disabled frames and the sound each one plays), the page selector's glow
+//!   (`HubScene_TwistSelButton`), its unselected entries at half opacity in Segoe Light, the pictures (icons, legend buttons, gamer
+//!   pictures, the avatar silhouette);
+//! - XB360_DASH's motion (Navigator.cpp, Scene.cpp; timeline.rs): focus weights easing at 18/s, the press, the hub's arrival, the glow's
+//!   breathing;
 //! - XB360_DASH's measurements of the console (hub_build.py, xur_cook.py), because the hub's layout lives in Lua and not in a scene: the tile
 //!   block and its division, page origins, the selector's flow, the gamertag and gamer picture, the panel, the legend row, the backdrop
 //!   ramp (measured in video levels and expanded back to full range here, as the files' own colours are), the 52 % fade of the pages
 //!   beside the current one, and the camera's slide (XB360_DASH's tuning against a console recording, k = 14/s);
 //! - Encore's canvas "360 Style Launcher": which tiles each page has and their icons (all of them the 360's own pictures).
 
-use std::collections::HashMap;
-
 use crate::art::{Al, Face, R, Rgba, Surface, r, rgb};
 use crate::theme::Theme;
 #[cfg(test)]
 use crate::theme::full_range;
-use crate::timeline::{Player, host_scene, live_tile as lt, side_button, twist_sel};
+use crate::timeline::{CAMERA_K, FOCUS_K, Focus, Intro, chase, live_tile as lt, pulse, side_button};
 
 // --- measured layout (hub_build.py) ---------------------------------------------------------------------------------------------------
 
@@ -61,7 +61,6 @@ const PANEL_POP: f32 = 0.025 / 0.08;
 const PAGE_GAPS: [f32; 3] = [975.6, 952.4, 952.5];
 const PAGE_FADE: f32 = 0.52;
 const PAGE_FADE_SPAN: f32 = 950.0;
-const CAMERA_K: f32 = 14.0;
 // the social page's profile block (HubChannelLayout.xur / MeAvatarSlotScene.xur, placed as hub_build.py measured it)
 const ME_NUDGE: (f32, f32) = (1.0, 0.6);
 const ME_GAMERTAG: R = r(40.0 + 48.0 + 128.0, 142.0 - 138.0 + 29.0, 331.0, 46.0);
@@ -244,19 +243,20 @@ pub struct Hub {
     pub focus: Item,
     /// Where focus was when it went up onto the selector: coming back down returns there.
     ret: Option<Item>,
+    /// The camera: where along the surface the screen looks (XB360_DASH Navigator m_scrollX).
     cam: f32,
-    tiles: HashMap<Item, Player<7>>,
-    twist: Player<1>,
-    pub host: Player<2>,
-    /// The item whose press is playing; it is activated when the press has played out.
-    pressing: Option<Item>,
+    /// Every item's focus weight, the press in flight with it (timeline::Focus).
+    weights: Focus<Item>,
+    /// The hub's arrival (timeline::Intro).
+    intro: Intro,
+    /// Seconds the hub has been drawn while moving: the clock the selector's glow breathes by.
+    clock: f32,
     /// Sounds to play, by pack name.
     pub sounds: Vec<String>,
     /// An item whose press finished: the dash acts on it.
     pub activated: Option<Item>,
     /// The News headlines on the social page: (title, link).
     pub news: Vec<(String, String)>,
-    sides: HashMap<usize, Player<3>>,
 }
 
 impl Hub {
@@ -265,22 +265,8 @@ impl Hub {
         for g in PAGE_GAPS.iter().take(pages.len().saturating_sub(1)) {
             origins.push(origins.last().unwrap() + g);
         }
-        let mut tiles = HashMap::new();
-        for (p, page) in pages.iter().enumerate() {
-            for (i, d) in page.tiles.iter().enumerate() {
-                tiles.insert(Item::Tile(p, i), Player::at_rest(if d.enabled { lt::NORMAL } else { lt::NORMAL_DISABLE }));
-            }
-            if page.panel {
-                tiles.insert(Item::Panel(p), Player::at_rest(lt::NORMAL));
-            }
-        }
         let focus = Item::Tile(0, 0);
-        if let Some(pl) = tiles.get_mut(&focus) {
-            pl.play(lt::INIT_FOCUS, &lt::TRACKS);
-        }
-        let mut host = Player::at_rest(host_scene::TRANS_TO);
-        host.play(host_scene::TRANS_TO, &host_scene::TRACKS);
-        // hubhomepage.xur: the hub's SoundXACT plays control_kinect on TransTo's first frame
+        // hubhomepage.xur: the hub's SoundXACT plays control_kinect on TransTo's first frame (XB360_DASH main.cpp: as its intro begins)
         let sounds = vec!["cue/control_kinect".to_string()];
         Hub {
             pages,
@@ -288,26 +274,102 @@ impl Hub {
             focus,
             ret: None,
             cam: 0.0,
-            tiles,
-            twist: Player::at_rest(twist_sel::NORMAL),
-            host,
-            pressing: None,
+            weights: Focus::new(focus),
+            intro: Intro { t: 0.0 },
+            clock: 0.0,
             sounds,
             activated: None,
             news: Vec::new(),
-            sides: HashMap::new(),
         }
+    }
+
+    /// Starts on `it`, settled, as if it had always had the focus (`--page`).
+    pub fn start_at(&mut self, it: Item) {
+        self.focus = it;
+        self.weights.snap(it);
+        self.snap_camera();
+    }
+
+    /// The hub is already there (a screen is open over it from the start: XB360_DASH plays an intro only for the scene it starts on).
+    pub fn skip_intro(&mut self) {
+        self.intro = Intro::done();
+    }
+
+    /// True while the hub is arriving: it takes no input until it has (XB360_DASH Navigator Move / Activate).
+    pub fn arriving(&self) -> bool {
+        self.intro.playing()
+    }
+
+    /// (opacity, how far below their place the pages are) while the hub arrives; (1, 0) after.
+    pub fn intro_now(&self) -> (f32, f32) {
+        self.intro.now()
+    }
+
+    /// Every picture the hub draws, to load while its arrival holds black: a picture is decoded the first time it is drawn, and doing
+    /// that as a page slides into view holds the frame up (40 ms and more).
+    pub fn pictures(&self, gamerpic: u32) -> Vec<String> {
+        let mut v: Vec<String> = [
+            "hubslotshadow.png",
+            "postcard_placeholder_Glass.png",
+            "focus_state_white.png",
+            "twist_glow.png",
+            "ico_64x_NewReleases.png",
+            "AvatarSilhouette.png",
+            "Legend_A.png",
+            "Legend_B.png",
+            "Legend_X.png",
+            "Legend_Y.png",
+        ]
+        .map(String::from)
+        .to_vec();
+        v.push(format!("64_fffe07d10002{n:04x}0001{n:04x}.png", n = gamerpic.min(12)));
+        v.extend(self.pages.iter().flat_map(|p| p.tiles.iter().map(|t| t.icon.to_string())));
+        v.sort();
+        v.dedup();
+        v
     }
 
     /// The headlines arrived (at most three are shown).
     pub fn set_news(&mut self, news: Vec<(String, String)>) {
         self.news = news.into_iter().take(NEWS_ROWS).collect();
-        self.sides = (0..self.news.len()).map(|i| (i, Player::at_rest(lt::NORMAL))).collect();
         if let Item::Side(_, i) = self.focus
             && i >= self.news.len()
         {
             self.focus = Item::Tile(1, 0);
+            self.weights.snap(self.focus);
         }
+    }
+
+    /// `it` as btn_LiveTile draws it now (timeline::live_tile::look), for a tile or a panel.
+    pub fn look(&self, it: Item) -> [f32; 7] {
+        lt::look(self.weights.weight(it), self.enabled(it))
+    }
+
+    /// News button `i` as btn_Offline draws it now: [plate, scale x, scale y].
+    pub fn side_look(&self, i: usize) -> [f32; 3] {
+        side_button::look(self.weights.weight(Item::Side(1, i)))
+    }
+
+    /// The selector's glow: breathing while the selector is the item drawn focused (it is on the fixed layer), else 0.
+    pub fn glow(&self) -> f32 {
+        if let Some(Item::Twist(_)) = self.weights.top() {
+            pulse(self.clock)
+        } else {
+            0.0
+        }
+    }
+
+    /// The page the selector and the legend show: the page of the item drawn focused (both are the fixed layer's: XB360_DASH Scene.cpp
+    /// draws them from the top weight only).
+    pub fn shown_page(&self) -> usize {
+        self.weights.top().unwrap_or(self.focus).page()
+    }
+
+    /// The draw order of a page's items: at rest first, then those with any weight from the lowest (Scene.cpp Draw).
+    pub fn order(&self, items: Vec<Item>) -> Vec<Item> {
+        let mut v = items;
+        v.sort_by(|a, b| self.weights.weight(*a).total_cmp(&self.weights.weight(*b)));
+        v
     }
 
     pub fn news_link(&self, it: Item) -> Option<&str> {
@@ -418,46 +480,33 @@ impl Hub {
         }
     }
 
+    /// Focus moves to `to`: the weights ease there in `tick` (nothing snaps). Not while the hub is arriving or a press is playing
+    /// (XB360_DASH Navigator Move: a screen change waiting on its press takes no input).
     pub fn set_focus(&mut self, to: Item) {
-        if to == self.focus || self.pressing.is_some() {
+        if to == self.focus || self.weights.pressing().is_some() || self.arriving() {
             return;
         }
         let from = self.focus;
         if let Item::Twist(_) = to {
             if !matches!(from, Item::Twist(_)) {
                 self.ret = Some(from);
-                self.twist.play(twist_sel::FOCUS, &twist_sel::TRACKS);
                 self.sounds.push(crate::sfx::tiles(crate::sfx::Cue::TwistFocus).into()); // HubScene_Twist Focus
             } else {
                 // along the selector: the page sound alone (XB360_DASH Navigator.cpp:816-821)
                 let right = (to.page() + self.pages.len() - from.page()) % self.pages.len() == 1;
                 self.sounds.push(crate::sfx::page(right).into());
             }
-        } else if let Item::Twist(_) = from {
-            self.twist.play(twist_sel::KILL_FOCUS, &twist_sel::TRACKS);
         }
-        let from_enabled = self.enabled(from);
-        if let Some(pl) = self.tiles.get_mut(&from) {
-            pl.play(if from_enabled { lt::KILL_FOCUS } else { lt::KILL_FOCUS_DISABLE }, &lt::TRACKS);
-        }
-        let to_enabled = self.enabled(to);
-        if let Some(pl) = self.tiles.get_mut(&to) {
-            let seg = if to_enabled { lt::FOCUS } else { lt::FOCUS_DISABLE };
-            pl.play(seg, &lt::TRACKS);
+        if matches!(to, Item::Tile(..) | Item::Panel(_)) {
+            let seg = if self.enabled(to) { lt::FOCUS } else { lt::FOCUS_DISABLE };
             if let Some(c) = lt::cue(seg) {
                 self.sounds.push(format!("cue/{c}"));
             }
         }
         // btn_Offline: btn_LiveTile's segments and cues
-        if let Item::Side(_, i) = from
-            && let Some(pl) = self.sides.get_mut(&i)
-        {
-            pl.play(lt::KILL_FOCUS, &side_button::TRACKS);
-        }
         if let Item::Side(_, i) = to
-            && let Some(pl) = self.sides.get_mut(&i)
+            && i < self.news.len()
         {
-            pl.play(lt::FOCUS, &side_button::TRACKS);
             self.sounds.push("cue/slot_roll_on".into());
         }
         // off a page's edge the surface slides: the page sound on top of the focus sound (XB360_DASH Navigator.cpp:831-851)
@@ -496,9 +545,11 @@ impl Hub {
         }
     }
 
-    /// A on the focused item: its press plays (and its sound); an enabled tile or panel is activated when the press ends.
+    /// A on the focused item and its sound. An enabled tile, panel or news button presses (its weight sinks to rest and springs back,
+    /// PRESS_IN + PRESS_OUT) and is activated when the press has played (XB360_DASH Navigator Activate: the screen change waits for it);
+    /// a disabled tile only answers with its sound (Activate returns before any press).
     pub fn press(&mut self) {
-        if self.pressing.is_some() {
+        if self.weights.pressing().is_some() || self.arriving() {
             return;
         }
         let it = self.focus;
@@ -513,52 +564,36 @@ impl Hub {
             return;
         }
         if let Item::Side(_, i) = it
-            && let Some(pl) = self.sides.get_mut(&i)
+            && i < self.news.len()
         {
-            pl.play(lt::PRESS, &side_button::TRACKS);
             self.sounds.push("cue/snd_buttonselect".into());
-            self.pressing = Some(it);
+            self.weights.press(it);
             return;
         }
         let enabled = self.enabled(it);
-        if let Some(pl) = self.tiles.get_mut(&it) {
-            let seg = if enabled { lt::PRESS } else { lt::PRESS_DISABLE };
-            pl.play(seg, &lt::TRACKS);
-            if let Some(c) = lt::cue(seg) {
-                self.sounds.push(format!("cue/{c}"));
-            }
-            if enabled {
-                self.pressing = Some(it);
-            }
+        let seg = if enabled { lt::PRESS } else { lt::PRESS_DISABLE };
+        if let Some(c) = lt::cue(seg) {
+            self.sounds.push(format!("cue/{c}"));
+        }
+        if enabled {
+            self.weights.press(it);
         }
     }
 
-    /// Advances `dt` seconds; true while anything is still moving.
+    /// Advances `dt` seconds (XB360_DASH Navigator Update): the camera toward the focused page, every weight toward where it belongs, the
+    /// arrival, the press and what it activates. True while anything is still moving.
     pub fn tick(&mut self, dt: f32) -> bool {
-        let mut moving = false;
-        for pl in self.tiles.values_mut() {
-            moving |= pl.tick(dt);
-        }
-        for pl in self.sides.values_mut() {
-            moving |= pl.tick(dt);
-        }
-        moving |= self.twist.tick(dt);
-        moving |= self.host.tick(dt);
-        let pressed_done = |it: Item| match it {
-            Item::Side(_, i) => self.sides.get(&i).is_none_or(|pl| pl.done()),
-            _ => self.tiles.get(&it).is_none_or(|pl| pl.done()),
-        };
-        if let Some(it) = self.pressing
-            && pressed_done(it)
-        {
-            self.pressing = None;
+        let target = self.origins[self.focus.page()];
+        let mut moving = chase(&mut self.cam, target, CAMERA_K, dt);
+        let (eased, done) = self.weights.tick(self.focus, dt, |_| FOCUS_K);
+        moving |= eased;
+        if let Some(it) = done {
             self.activated = Some(it);
         }
-        let target = self.origins[self.focus.page()];
-        if (target - self.cam).abs() < 0.05 {
-            self.cam = target;
-        } else {
-            self.cam += (target - self.cam) * (1.0 - (-CAMERA_K * dt).exp());
+        moving |= self.intro.tick(dt);
+        // the glow breathes for as long as the selector has the focus
+        if matches!(self.focus, Item::Twist(_)) || self.glow() > 0.0 {
+            self.clock += dt;
             moving = true;
         }
         moving
@@ -643,10 +678,9 @@ impl Hub {
             Al::Center,
             alpha,
         );
-        let mut order: Vec<usize> = (0..self.news.len()).collect();
-        order.sort_by_key(|i| self.focus == Item::Side(1, *i));
-        for i in order {
-            let v = self.sides.get(&i).map(|pl| pl.values(&side_button::TRACKS)).unwrap_or([0.0, 1.0, 1.0]);
+        let order = self.order((0..self.news.len()).map(|i| Item::Side(1, i)).collect());
+        for i in order.into_iter().filter_map(|it| if let Item::Side(_, i) = it { Some(i) } else { None }) {
+            let v = self.side_look(i);
             let rest = NEWS_ROW.moved(dx, i as f32 * NEWS_PITCH);
             let b = rest.scaled(v[1], v[2]);
             s.fill(rest, NEWS_REST, alpha);
@@ -696,10 +730,11 @@ impl Hub {
         panel: &dyn Fn(usize) -> [String; 2],
         layer: (f32, f32),
     ) {
-        let host = self.host.values(&host_scene::TRACKS);
-        let alpha = host[0] * layer.1;
-        // HostScene scales the hub about the screen's centre (Pivot 640,360)
-        let k = host[1] * layer.0;
+        // the hub arriving (XB360_DASH: everything fades up, the pages rise into place; timeline::Intro)
+        let (arrive, rise) = self.intro.now();
+        let alpha = arrive * layer.1;
+        // the screen change scales the hub about the screen's centre
+        let k = layer.0;
         let hs = Surface {
             p: s.p.clone(),
             origin: s.pos(640.0, 360.0) - eframe::egui::Vec2::new(640.0, 360.0) * s.s * k,
@@ -729,8 +764,17 @@ impl Hub {
         let pic = format!("64_fffe07d10002{n:04x}0001{n:04x}.png", n = gamerpic.min(12));
         s.image(&pic, GAMERPIC, rgb(255, 255, 255), alpha);
 
-        // pages in view; on each, everything resting first and the focused item last, so it grows over its neighbours
+        // pages in view; on each, everything resting first and then by focus weight, so the one gaining focus grows over its neighbours.
+        // While the hub arrives the pages rise into place; the gamertag and the selector only fade (XB360_DASH BuildLayers).
+        let ps = Surface {
+            p: s.p.clone(),
+            origin: s.origin + eframe::egui::Vec2::new(0.0, rise * s.s),
+            s: s.s,
+            art: s.art,
+            ctx: s.ctx.clone(),
+        };
         for (p, pg) in self.pages.iter().enumerate() {
+            let s = &ps;
             let dx = self.origins[p] - self.cam;
             if dx.abs() > 1400.0 {
                 continue;
@@ -745,14 +789,10 @@ impl Hub {
                 order.push(Item::Panel(p));
             }
             order.extend((0..pg.tiles.len()).map(|i| Item::Tile(p, i)));
-            order.sort_by_key(|it| *it == self.focus);
+            let order = self.order(order);
             let rects = pg.rects();
             for it in order {
-                let v = self
-                    .tiles
-                    .get(&it)
-                    .map(|pl| pl.values(&lt::TRACKS))
-                    .unwrap_or([1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0]);
+                let v = self.look(it);
                 match it {
                     Item::Tile(_, i) => {
                         let d = &pg.tiles[i];
@@ -768,8 +808,8 @@ impl Hub {
         }
 
         // the page selector: fixed; the focused item's page picked out
-        let sel = self.focus.page();
-        let glow = self.twist.values(&twist_sel::TRACKS)[0];
+        let sel = self.shown_page();
+        let glow = self.glow();
         for (p, x, name) in self.twist_slots(s, tr) {
             let bx = r(x, TWIST_Y, 600.0, TWIST_H);
             if p == sel {
@@ -996,7 +1036,63 @@ mod tests {
     use super::*;
 
     fn hub() -> Hub {
-        Hub::new(pages())
+        let mut h = Hub::new(pages());
+        h.skip_intro();
+        h
+    }
+
+    fn settle(h: &mut Hub) {
+        for _ in 0..120 {
+            h.tick(1.0 / 60.0);
+        }
+    }
+
+    #[test]
+    fn the_hub_takes_no_input_while_it_arrives() {
+        let mut h = Hub::new(pages());
+        assert_eq!(h.intro_now(), (0.0, 90.0));
+        h.go(Dir::Down);
+        h.press();
+        assert_eq!(h.focus, Item::Tile(0, 0));
+        for _ in 0..70 {
+            h.tick(1.0 / 60.0);
+        }
+        assert!(!h.arriving(), "0.40 s black and 0.76 s arriving");
+        assert_eq!(h.intro_now(), (1.0, 0.0));
+        h.go(Dir::Down);
+        assert_eq!(h.focus, Item::Tile(0, 1));
+    }
+
+    #[test]
+    fn a_disabled_tile_is_dim_before_during_and_after_its_focus() {
+        let mut h = hub();
+        let party = Item::Tile(1, 1);
+        let dim = |h: &Hub| h.look(party)[lt::I_CONTENT];
+        assert!((dim(&h) - 0.3).abs() < 1e-6);
+        h.set_focus(party);
+        settle(&mut h);
+        assert!((dim(&h) - 0.3).abs() < 1e-6);
+        assert_eq!(h.look(party)[lt::I_SCALE], 1.0, "a disabled tile does not grow");
+        h.go(Dir::Up);
+        settle(&mut h);
+        assert!((dim(&h) - 0.3).abs() < 1e-6, "it stays dim after the focus has gone");
+    }
+
+    #[test]
+    fn focus_morphs_both_tiles_at_once_and_the_camera_slides() {
+        let mut h = hub();
+        h.go(Dir::Down);
+        h.tick(1.0 / 60.0);
+        let (a, b) = (h.look(Item::Tile(0, 0))[lt::I_SCALE], h.look(Item::Tile(0, 1))[lt::I_SCALE]);
+        assert!(a < 1.08 && a > 1.0 && b > 1.0 && b < 1.08, "{a} {b}");
+        settle(&mut h);
+        assert_eq!(h.look(Item::Tile(0, 1))[lt::I_SCALE], 1.08);
+        h.shoulder(true);
+        h.tick(1.0 / 60.0);
+        let cam = h.cam;
+        assert!((cam - 975.6 * (1.0 - (-14.0f32 / 60.0).exp())).abs() < 1e-2, "{cam}");
+        settle(&mut h);
+        assert_eq!(h.cam, 975.6);
     }
 
     #[test]
@@ -1051,7 +1147,7 @@ mod tests {
         assert_eq!(h.activated, Some(Item::Tile(0, 0)));
         h.activated = None;
         h.set_focus(Item::Tile(1, 1));
-        assert!(h.sounds.ends_with(&["cue/btn_InactiveFocus".into(), "dash/snd_panelright".into()]));
+        assert!(h.sounds.ends_with(&["cue/btn_InactiveFocus".into(), "cue/snd_channelup".into()]));
         h.press();
         for _ in 0..30 {
             h.tick(1.0 / 60.0);

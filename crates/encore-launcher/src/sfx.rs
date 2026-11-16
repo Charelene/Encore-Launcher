@@ -7,8 +7,8 @@
 //! - `Kind::List`: btn_1line_icon_1text, the settings lists' template, plays sharedres files: the settings lists, Game Details' rows.
 //!
 //! XB360_DASH's own sounds.txt (the file that binds events to wavs) is not in its repository; the bindings below are the ones its
-//! AudioEngine.h and Navigator.cpp comments name, with the page sound read from the dash's Variables.xur (17559 dump, xzp5:
-//! SoundPanelLeft = snd_panelleft.xma, SoundPanelRight = snd_panelright.xma, both XuiSoundXAudio, i.e. loose files).
+//! AudioEngine.h and Navigator.cpp comments name. The page swipe is the dash bank's snd_channelup (right) and snd_channeldown (left)
+//! (Variables.xur SoundChannelUp / SoundChannelDown), picked by the user against a 360 recording.
 
 /// XB360_DASH's SoundCue events that Encore's screens can raise (src/AudioEngine.h:41-52). `Legend` is the legend's X / Y.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,9 +61,10 @@ pub fn file(kind: Kind, cue: Cue) -> Option<&'static str> {
         // HubScene_Twist, HubScene_TwistButton -> roll_on (AudioEngine.h:21-22, Navigator.cpp:822-826)
         (Kind::Tiles, TwistFocus) => "cue/roll_on",
         (Kind::List, TwistFocus) => return None,
-        // VariablesScene's SoundPanelLeft / SoundPanelRight (Navigator.cpp:816-821, 831-851, 972-975)
-        (_, TwistLeft) => "dash/snd_panelleft",
-        (_, TwistRight) => "dash/snd_panelright",
+        // the page swipe: the user matched it to a 360 recording (channel up right, channel down left; Variables.xur SoundChannelUp /
+        // SoundChannelDown), where XB360_DASH plays its page sound (Navigator.cpp:816-821, 831-851, 972-975)
+        (_, TwistLeft) => "cue/snd_channeldown",
+        (_, TwistRight) => "cue/snd_channelup",
         // hub tiles: select -> snd_buttonselect, disabled select -> btn_InactiveSelect (AudioEngine.h:16-20)
         (Kind::Tiles, Select) => "cue/snd_buttonselect",
         (Kind::Tiles, SelectInactive) => "cue/btn_InactiveSelect",
@@ -137,8 +138,8 @@ mod tests {
         assert_eq!(t(Focus), Some("cue/slot_roll_on"));
         assert_eq!(t(FocusInactive), Some("cue/btn_InactiveFocus"));
         assert_eq!(t(TwistFocus), Some("cue/roll_on"));
-        assert_eq!(t(TwistLeft), Some("dash/snd_panelleft"));
-        assert_eq!(t(TwistRight), Some("dash/snd_panelright"));
+        assert_eq!(t(TwistLeft), Some("cue/snd_channeldown"));
+        assert_eq!(t(TwistRight), Some("cue/snd_channelup"));
         assert_eq!(t(Select), Some("cue/snd_buttonselect"));
         assert_eq!(t(SelectInactive), Some("cue/btn_InactiveSelect"));
         assert_eq!(t(Back), Some("cue/snd_buttonback"));
@@ -147,8 +148,8 @@ mod tests {
         assert_eq!(l(Focus), Some("xam/btn_Focus"));
         assert_eq!(l(FocusInactive), Some("xam/btn_InactiveFocus"));
         assert_eq!(l(TwistFocus), None);
-        assert_eq!(l(TwistLeft), Some("dash/snd_panelleft"));
-        assert_eq!(l(TwistRight), Some("dash/snd_panelright"));
+        assert_eq!(l(TwistLeft), Some("cue/snd_channeldown"));
+        assert_eq!(l(TwistRight), Some("cue/snd_channelup"));
         assert_eq!(l(Select), Some("xam/btn_Select"));
         assert_eq!(l(SelectInactive), Some("xam/btn_InactiveSelect"));
         assert_eq!(l(Back), Some("cue/snd_buttonback"));
@@ -175,7 +176,7 @@ mod tests {
     fn all_lists_each_file_once() {
         let a = all();
         assert_eq!(a.len(), 15);
-        assert!(a.contains(&"dash/snd_panelleft") && a.contains(&"xam/btn_InactiveSelect"));
+        assert!(a.contains(&"cue/snd_channeldown") && a.contains(&"xam/btn_InactiveSelect"));
     }
 }
 
@@ -197,17 +198,17 @@ mod hub_tests {
         assert_eq!(after(&mut h, |h| h.go(Dir::Down)), vec!["cue/slot_roll_on"]);
         // off the page's edge: the focus sound and the page sound
         h.set_focus(Item::Panel(0));
-        assert_eq!(after(&mut h, |h| h.go(Dir::Right)), vec!["cue/slot_roll_on", "dash/snd_panelright"]);
+        assert_eq!(after(&mut h, |h| h.go(Dir::Right)), vec!["cue/slot_roll_on", "cue/snd_channelup"]);
         assert_eq!(h.focus.page(), 1);
         // LB / RB: the page sound alone
-        assert_eq!(after(&mut h, |h| h.shoulder(true)), vec!["dash/snd_panelright"]);
-        assert_eq!(after(&mut h, |h| h.shoulder(false)), vec!["dash/snd_panelleft"]);
+        assert_eq!(after(&mut h, |h| h.shoulder(true)), vec!["cue/snd_channelup"]);
+        assert_eq!(after(&mut h, |h| h.shoulder(false)), vec!["cue/snd_channeldown"]);
         // onto the selector, along it, and A on it
         h.set_focus(Item::Tile(1, 0));
         assert_eq!(after(&mut h, |h| h.go(Dir::Up)), vec!["cue/roll_on"]);
-        assert_eq!(after(&mut h, |h| h.go(Dir::Right)), vec!["dash/snd_panelright"]);
-        assert_eq!(after(&mut h, |h| h.go(Dir::Left)), vec!["dash/snd_panelleft"]);
-        assert_eq!(after(&mut h, |h| h.shoulder(false)), vec!["dash/snd_panelleft"]);
+        assert_eq!(after(&mut h, |h| h.go(Dir::Right)), vec!["cue/snd_channelup"]);
+        assert_eq!(after(&mut h, |h| h.go(Dir::Left)), vec!["cue/snd_channeldown"]);
+        assert_eq!(after(&mut h, |h| h.shoulder(false)), vec!["cue/snd_channeldown"]);
         assert_eq!(after(&mut h, |h| h.press()), vec!["cue/snd_buttonselect"]);
         // at the first page LB goes nowhere and is silent
         h.set_focus(Item::Tile(0, 0));

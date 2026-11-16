@@ -1,6 +1,16 @@
-//! XUI timelines: named frames (60 a second) and keyframed tracks, played the way a XuiVisual plays them. Every key in this file is
-//! copied from the 360's own scenes (17559), printed by `xurdump xur`; the source of each table is named beside it. A key the file marks
-//! `none` holds its value until the next key; every other key blends linearly into the next.
+//! Motion, as XB360_DASH (DashX360Native, github Trinculo54/XB360_DASH) moves the dashboard, and the looks it moves between.
+//!
+//! XB360_DASH does not play the skin's frame segments. Every item has a focus WEIGHT, 1 focused and 0 not, which eases toward where it
+//! belongs every frame (src/Navigator.cpp Update: `w += (goal - w) * (1 - exp(-k dt))`, settled within 0.01); an item is drawn between its
+//! resting look and its focused look at that weight (src/Scene.cpp BlendCommandLists: sizes and colours interpolated, what only one look
+//! has faded in or out). A press drives the same weight 1 -> 0 -> 1 on its own clock (Navigator.cpp PressWeight), and the screen change
+//! it asked for waits until the press has played. An item drawn on the fixed layer (a list's rows, My Games' cards, the selector's glow)
+//! does not blend: the item with the highest weight is drawn focused, every other at rest (Scene.cpp Draw, "Page chrome").
+//!
+//! The two looks are the skin's own keys (skin.xur, dash xzp17, printed by `xurdump xur`): an item's resting look is its `Normal` frame
+//! and its focused look the end of its `Focus` segment; a disabled item's are `NormalDisable` and the end of `FocusDisable`, except where
+//! XB360_DASH's measurements of the console say otherwise (named where it happens). A key the file marks `none` holds its value until
+//! the next key; every other key blends linearly into the next.
 
 use crate::art::FPS;
 
@@ -32,87 +42,226 @@ pub fn sample(t: Track, frame: f32) -> f32 {
     t[t.len() - 1].1
 }
 
-/// A segment between two named frames; `loop_from`: where it starts over once it reaches its end (FocusLoop), if it loops.
+/// Every track of a control at one frame.
+pub fn at_frame<const N: usize>(tracks: &[Track; N], frame: f32) -> [f32; N] {
+    std::array::from_fn(|i| sample(tracks[i], frame))
+}
+
+/// `a` to `b` at `w` (Scene.cpp LerpF, per value).
+pub fn mix<const N: usize>(a: [f32; N], b: [f32; N], w: f32) -> [f32; N] {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * w)
+}
+
+/// A segment between two named frames: here only to name the frames a look is read at and the cue a segment plays.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Seg {
     pub from: f32,
     pub to: f32,
-    pub loop_from: Option<f32>,
 }
 
 pub const fn seg(from: f32, to: f32) -> Seg {
-    Seg { from, to, loop_from: None }
+    Seg { from, to }
 }
 
-/// Plays one segment at a time over `N` tracks. Switching segments part-way does not snap: the values the old one had reached fade into
-/// the new segment's own over its length.
-#[derive(Clone, Debug)]
-pub struct Player<const N: usize> {
-    pub seg: Seg,
-    pub frame: f32,
-    carry: [f32; N],
+// --- XB360_DASH's timing ----------------------------------------------------------------------------------------------------------------
+
+/// Navigator.h kFocusBlendSmoothing: how fast a weight eases on a screen that does not name its own (the hub, My Games), per second.
+pub const FOCUS_K: f32 = 18.0;
+/// settings_build.py FOCUS_BLEND_SECONDS: a list row settles in 0.05 s (btn_1line_icon_1text's Normal 5 -> Focus 7, two frames);
+/// Navigator.cpp turns seconds into a rate as k = 4 / T.
+pub const LIST_FOCUS_SECONDS: f32 = 0.05;
+pub const LIST_FOCUS_K: f32 = 4.0 / LIST_FOCUS_SECONDS;
+/// Navigator.h kCameraSmoothing: the hub's pages sliding, a list scrolling (Navigator.cpp Update uses the camera's rate for both).
+pub const CAMERA_K: f32 = 14.0;
+/// hub_build.py PRESS_IN_SECONDS / PRESS_OUT_SECONDS: btn_LiveTile's Press keys (36..55), 8 frames down and 12 back, linear.
+pub const PRESS_IN: f32 = 8.0 / FPS;
+pub const PRESS_OUT: f32 = 12.0 / FPS;
+/// hub_build.py INTRO_*: the hub's arrival, timed against a recording of a console: black for 0.40 s, then 0.76 s in which everything
+/// fades up linearly and the pages rise 90 units into place, eased out (SceneManifest.cpp ApplyEase Out).
+pub const INTRO_HOLD: f32 = 0.40;
+pub const INTRO_SECONDS: f32 = 0.76;
+pub const INTRO_RISE: f32 = 90.0;
+/// hub_build.py TWIST_GLOW_SECONDS / TWIST_GLOW_FLOOR: the selector's glow breathes between 35 % and full once every 1.6 s.
+pub const TWIST_GLOW_SECONDS: f32 = 1.6;
+pub const TWIST_GLOW_FLOOR: f32 = 0.35;
+
+/// How far an exponential ease at rate `k` gets in `dt` seconds (Navigator.cpp: the 1 - exp form, so a long frame never overshoots).
+pub fn ease(k: f32, dt: f32) -> f32 {
+    1.0 - (-k * dt).exp()
 }
 
-impl<const N: usize> Player<N> {
-    /// Parked at the end of `seg`.
-    pub fn at_rest(seg: Seg) -> Player<N> {
-        Player {
-            seg,
-            frame: seg.to,
-            carry: [0.0; N],
-        }
+/// Eases `v` toward `target` at rate `k` and settles it within 0.05 (Navigator.cpp Update, the camera and the list); true while moving.
+pub fn chase(v: &mut f32, target: f32, k: f32, dt: f32) -> bool {
+    if (target - *v).abs() < 0.05 {
+        *v = target;
+        return false;
+    }
+    *v += (target - *v) * ease(k, dt);
+    if (target - *v).abs() < 0.05 {
+        *v = target;
+    }
+    true
+}
+
+/// The selector's glow at `seconds` on the app's clock (Scene.cpp PulseFactor: a raised cosine from the floor up to 1).
+pub fn pulse(seconds: f32) -> f32 {
+    let wave = 0.5 - 0.5 * (std::f32::consts::TAU * seconds / TWIST_GLOW_SECONDS).cos();
+    TWIST_GLOW_FLOOR + (1.0 - TWIST_GLOW_FLOOR) * wave
+}
+
+/// The hub's arrival (Navigator.cpp IntroProgress and BuildLayers): `t` seconds since it began.
+#[derive(Clone, Copy, Debug)]
+pub struct Intro {
+    pub t: f32,
+}
+
+impl Intro {
+    pub fn playing(&self) -> bool {
+        self.t < INTRO_HOLD + INTRO_SECONDS
     }
 
-    /// Starts `seg` from wherever the values are now.
-    pub fn play(&mut self, seg: Seg, tracks: &[Track; N]) {
-        let now = self.values(tracks);
-        self.carry = std::array::from_fn(|i| now[i] - sample(tracks[i], seg.from));
-        self.seg = seg;
-        self.frame = seg.from;
+    /// 0 through the black hold, then up to 1 as it arrives.
+    pub fn progress(&self) -> f32 {
+        ((self.t - INTRO_HOLD) / INTRO_SECONDS).clamp(0.0, 1.0)
     }
 
-    pub fn done(&self) -> bool {
-        self.seg.loop_from.is_none() && self.frame >= self.seg.to
+    /// (opacity of everything, how far below its place the pages are).
+    pub fn now(&self) -> (f32, f32) {
+        let p = self.progress();
+        let moved = 1.0 - (1.0 - p) * (1.0 - p);
+        (p, INTRO_RISE * (1.0 - moved))
     }
 
-    /// Advances `dt` seconds; true while it is still moving.
     pub fn tick(&mut self, dt: f32) -> bool {
-        if self.done() {
-            return false;
+        let was = self.playing();
+        self.t += dt;
+        was
+    }
+
+    pub fn done() -> Intro {
+        Intro {
+            t: INTRO_HOLD + INTRO_SECONDS,
         }
-        self.frame += dt * FPS;
-        if self.frame >= self.seg.to {
-            match self.seg.loop_from {
-                Some(l) if self.seg.to > l => {
-                    self.frame = l + (self.frame - l) % (self.seg.to - l);
-                    self.carry = [0.0; N];
-                }
-                _ => self.frame = self.seg.to,
+    }
+}
+
+/// A press in flight: `t` seconds since A.
+#[derive(Clone, Copy, Debug)]
+struct Press<K> {
+    item: K,
+    t: f32,
+}
+
+/// The weight a press gives its item at `t` (Navigator.cpp PressWeight): 1 -> 0 over PRESS_IN, back to 1 over PRESS_OUT, linear.
+pub fn press_weight(t: f32) -> f32 {
+    let depth = if t < PRESS_IN {
+        t / PRESS_IN
+    } else {
+        (1.0 - (t - PRESS_IN) / PRESS_OUT).max(0.0)
+    };
+    1.0 - depth
+}
+
+/// The focus weights of one screen's items (Navigator.cpp m_focusWeights): only items in play are kept, the focused one and those still
+/// easing back to rest, so this is one or two entries.
+#[derive(Clone, Debug)]
+pub struct Focus<K: Copy + PartialEq> {
+    weights: Vec<(K, f32)>,
+    press: Option<Press<K>>,
+}
+
+impl<K: Copy + PartialEq> Focus<K> {
+    /// `focused` fully focused and nothing else (Navigator.cpp SnapFocusWeights: a screen arrives settled).
+    pub fn new(focused: K) -> Focus<K> {
+        Focus {
+            weights: vec![(focused, 1.0)],
+            press: None,
+        }
+    }
+
+    pub fn snap(&mut self, focused: K) {
+        self.weights = vec![(focused, 1.0)];
+        self.press = None;
+    }
+
+    pub fn weight(&self, item: K) -> f32 {
+        self.weights.iter().find(|(k, _)| *k == item).map_or(0.0, |(_, w)| *w)
+    }
+
+    /// The item drawn focused on the fixed layer: the highest weight (the later one on a tie, as Scene.cpp's stable sort leaves it).
+    pub fn top(&self) -> Option<K> {
+        self.weights
+            .iter()
+            .fold(None::<(K, f32)>, |best, &(k, w)| match best {
+                Some((_, bw)) if bw > w => best,
+                _ => Some((k, w)),
+            })
+            .map(|(k, _)| k)
+    }
+
+    /// How many items have any weight (the focused one and those still easing back).
+    #[cfg(test)]
+    fn in_play(&self) -> usize {
+        self.weights.len()
+    }
+
+    /// A press of `item` starts (an enabled item on a screen that animates presses).
+    pub fn press(&mut self, item: K) {
+        self.press = Some(Press { item, t: 0.0 });
+    }
+
+    pub fn pressing(&self) -> Option<K> {
+        self.press.map(|p| p.item)
+    }
+
+    /// Advances `dt` seconds with `focused` holding the focus, easing each weight at `k(item)` per second. -> (still moving, the item whose
+    /// press played out in this step).
+    pub fn tick(&mut self, focused: K, dt: f32, k: impl Fn(K) -> f32) -> (bool, Option<K>) {
+        if !self.weights.iter().any(|(i, _)| *i == focused) {
+            self.weights.push((focused, 0.0));
+        }
+        let mut moving = false;
+        for (item, w) in &mut self.weights {
+            let goal = if *item == focused { 1.0 } else { 0.0 };
+            *w += (goal - *w) * ease(k(*item), dt);
+            if (goal - *w).abs() < 0.01 {
+                *w = goal;
+            } else {
+                moving = true;
             }
         }
-        true
-    }
-
-    pub fn values(&self, tracks: &[Track; N]) -> [f32; N] {
-        let span = (self.seg.to - self.seg.from).max(1.0);
-        let left = (1.0 - (self.frame - self.seg.from) / span).clamp(0.0, 1.0);
-        std::array::from_fn(|i| sample(tracks[i], self.frame) + self.carry[i] * left)
+        self.weights.retain(|(item, w)| *item == focused || *w > 0.0);
+        // the press runs on its own clock and overwrites its item's weight (Navigator.cpp Update); moving focus abandons it
+        let mut done = None;
+        if let Some(p) = &mut self.press {
+            p.t += dt;
+            if p.item != focused {
+                self.press = None;
+            } else if p.t >= PRESS_IN + PRESS_OUT {
+                done = Some(p.item);
+                self.press = None;
+            } else {
+                let (item, w) = (p.item, press_weight(p.t));
+                if let Some(e) = self.weights.iter_mut().find(|(i, _)| *i == item) {
+                    e.1 = w;
+                }
+                moving = true;
+            }
+        }
+        (moving || done.is_some(), done)
     }
 }
 
 /// skin.xur (dash, xzp17) `btn_LiveTile`: every hub tile.
 pub mod live_tile {
-    use super::{Seg, Track, l, n, seg};
+    use super::{Seg, Track, at_frame, l, mix, n, seg};
 
     pub const NORMAL: Seg = seg(0.0, 1.0);
-    pub const INIT_FOCUS: Seg = seg(2.0, 18.0);
     pub const FOCUS: Seg = seg(19.0, 35.0);
     pub const PRESS: Seg = seg(36.0, 55.0);
-    pub const KILL_FOCUS: Seg = seg(56.0, 70.0);
     pub const NORMAL_DISABLE: Seg = seg(71.0, 72.0);
     pub const FOCUS_DISABLE: Seg = seg(73.0, 89.0);
     pub const PRESS_DISABLE: Seg = seg(90.0, 105.0);
-    pub const KILL_FOCUS_DISABLE: Seg = seg(106.0, 120.0);
 
     /// `_slotGroup` (icon and caption) Scale; `Background` keys the same scales
     pub const SCALE: Track = &[
@@ -223,6 +372,29 @@ pub mod live_tile {
     pub const I_HIGHLIGHT_SCALE: usize = 5;
     pub const I_FLASH_SCALE: usize = 6;
 
+    /// The resting look: `Normal`, or `NormalDisable` (the slot's contents at 0.3, hub_build.py TILE_LABEL_DISABLED_ALPHA 77).
+    pub fn rest(enabled: bool) -> [f32; 7] {
+        at_frame(&TRACKS, if enabled { NORMAL.from } else { NORMAL_DISABLE.to })
+    }
+
+    /// The focused look: the end of `Focus` (1.08, the shadow at 0.4, the corner highlight at 0.44), or of `FocusDisable` without its
+    /// shadow: XB360_DASH (hub_build.py, the focus block) draws a focused disabled tile where it rests, its contents still dimmed, marked
+    /// only by a weaker shine, and with no shadow ("nothing has lifted off the page").
+    pub fn focused(enabled: bool) -> [f32; 7] {
+        if enabled {
+            at_frame(&TRACKS, FOCUS.to)
+        } else {
+            let mut v = at_frame(&TRACKS, FOCUS_DISABLE.to);
+            v[I_SHADOW] = 0.0;
+            v
+        }
+    }
+
+    /// A tile at focus weight `w`: what the draw code reads (indices I_*).
+    pub fn look(w: f32, enabled: bool) -> [f32; 7] {
+        mix(rest(enabled), focused(enabled), w.clamp(0.0, 1.0))
+    }
+
     /// The cue `SoundXACT` plays as each segment starts.
     pub fn cue(s: Seg) -> Option<&'static str> {
         match s {
@@ -235,46 +407,18 @@ pub mod live_tile {
     }
 }
 
-/// skin.xur (dash, xzp17) `HubScene_TwistSelButton`: the selected page's name; its `glow` (twist_glow.png nine-grid) while the selector
-/// has the focus.
-pub mod twist_sel {
-    use super::{Seg, Track, l, n, seg};
-
-    pub const NORMAL: Seg = seg(1.0, 26.0);
-    pub const FOCUS: Seg = Seg {
-        from: 27.0,
-        to: 288.0,
-        loop_from: Some(109.0),
-    };
-    pub const KILL_FOCUS: Seg = seg(289.0, 298.0);
-    pub const GLOW: Track = &[
-        n(0.0, 0.0),
-        l(26.0, 0.0),
-        l(39.0, 0.9),
-        n(90.0, 0.0),
-        l(109.0, 0.0),
-        l(198.0, 0.7),
-        l(288.0, 0.0),
-        l(289.0, 0.4),
-        l(298.0, 0.0),
-    ];
-    pub const TRACKS: [Track; 1] = [GLOW];
-}
-
 /// skin.xur (dash, xzp17) `btn_1line_icon_1text`: a row of a settings list. Colours are carried by their green channel, which tells the
 /// file's colours apart: text 109 = (101,109,114), 58 = (51,58,64), 235 = (235,235,235); the bar 138 = (0,138,0), 50 = (50,50,50),
 /// 182 = (28,182,28); the icon 58 and 235 as the text.
 pub mod list_row {
-    use super::{Seg, Track, l, n, seg};
+    use super::{Seg, Track, at_frame, l, n, seg};
 
-    pub const KILL_FOCUS: Seg = seg(0.0, 4.0);
     pub const NORMAL: Seg = seg(5.0, 6.0);
     pub const FOCUS: Seg = seg(7.0, 8.0);
     pub const NORMAL_DISABLE: Seg = seg(369.0, 370.0);
     pub const FOCUS_DISABLE: Seg = seg(371.0, 386.0);
     pub const PRESS: Seg = seg(387.0, 397.0);
     pub const PRESS_DISABLE: Seg = seg(398.0, 408.0);
-    pub const INIT_FOCUS: Seg = seg(409.0, 419.0);
 
     /// txt_line3 TextColor
     pub const TEXT_G: Track = &[
@@ -365,6 +509,27 @@ pub mod list_row {
         n(430.0, 1.0),
     ];
     pub const TRACKS: [Track; 7] = [TEXT_G, TEXT_OPACITY, BAR, BAR_G, ICON_G, ICON_OPACITY, RULES];
+    pub const I_TEXT_OPACITY: usize = 1;
+    pub const I_BAR: usize = 2;
+    pub const I_ICON_OPACITY: usize = 5;
+
+    /// A row as XB360_DASH draws it: on the fixed layer, so it does not blend; `focused` is whether it is the screen's top weight.
+    /// Resting: `Normal`, or `NormalDisable` (the resting row at half opacity, settings_build.py ROW_DISABLED_ALPHA 128). Focused: the
+    /// end of `Focus`; a disabled row as settings_build.py draws it: the focused row (the green bar, the light text and icon, no rules)
+    /// with its text and icon still at half opacity.
+    pub fn look(focused: bool, enabled: bool) -> [f32; 7] {
+        match (focused, enabled) {
+            (false, true) => at_frame(&TRACKS, NORMAL.to),
+            (false, false) => at_frame(&TRACKS, NORMAL_DISABLE.to),
+            (true, true) => at_frame(&TRACKS, FOCUS.to),
+            (true, false) => {
+                let mut v = at_frame(&TRACKS, FOCUS.to);
+                v[I_TEXT_OPACITY] = 0.5;
+                v[I_ICON_OPACITY] = 0.5;
+                v
+            }
+        }
+    }
 
     /// The file Xaudio_Sound01 plays as each segment starts.
     pub fn sound(s: Seg) -> Option<&'static str> {
@@ -379,9 +544,10 @@ pub mod list_row {
 }
 
 /// skin.xur (dash, xzp17) `btn_Offline`: the button on the social page beside the tiles (its segments are btn_LiveTile's). Its
-/// `_Background` (fill (0,138,0) times the glass) fades in behind it and it grows by 1.05 x 1.1 with its contents.
+/// `_Background` (fill (0,138,0) times the glass) fades in behind it and it grows by 1.05 x 1.1 with its contents (hub_build.py
+/// ME_BUTTON_FOCUS_SCALE).
 pub mod side_button {
-    use super::{Track, l, n};
+    use super::{Track, at_frame, l, live_tile, mix, n};
 
     /// `_Background` Opacity
     pub const PLATE: Track = &[
@@ -417,100 +583,167 @@ pub mod side_button {
         n(70.0, 1.0),
     ];
     pub const TRACKS: [Track; 3] = [PLATE, SCALE_X, SCALE_Y];
-}
 
-/// hubscene.xur (dash, xzp31) `HostScene`, timeline `Hub`: the hub arriving and leaving, about the screen's centre.
-pub mod host_scene {
-    use super::{Seg, Track, l, n, seg};
-
-    pub const TRANS_TO: Seg = seg(1.0, 46.0);
-    // TransFrom (47-75), TransBackTo (76-126) and TransBackFrom (127-156) are keyed below too; going between screens plays
-    // XB360_DASH's transition instead (dash.rs Fade), as its C++ does.
-    pub const OPACITY: Track = &[
-        l(0.0, 0.0),
-        n(1.0, 0.0),
-        l(5.0, 0.0),
-        l(46.0, 1.0),
-        n(75.0, 0.0),
-        l(84.0, 0.0),
-        l(126.0, 1.0),
-        l(156.0, 0.0),
-    ];
-    pub const SCALE: Track = &[
-        l(0.0, 1.0),
-        n(1.0, 0.8),
-        l(5.0, 0.8),
-        l(46.0, 1.0),
-        n(75.0, 1.5),
-        l(84.0, 1.5),
-        l(126.0, 1.0),
-        l(156.0, 0.7),
-    ];
-    pub const TRACKS: [Track; 2] = [OPACITY, SCALE];
+    /// The button at focus weight `w`: [plate, scale x, scale y].
+    pub fn look(w: f32) -> [f32; 3] {
+        mix(
+            at_frame(&TRACKS, live_tile::NORMAL.from),
+            at_frame(&TRACKS, live_tile::FOCUS.to),
+            w.clamp(0.0, 1.0),
+        )
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const DT: f32 = 1.0 / 60.0;
+
     #[test]
     fn keys_blend_or_hold_as_the_file_marks_them() {
         const T: Track = &[l(10.0, 0.0), n(20.0, 1.0), l(30.0, 0.0)];
-        let t = T;
-        assert_eq!(sample(t, 0.0), 0.0);
-        assert_eq!(sample(t, 15.0), 0.5);
-        assert_eq!(sample(t, 25.0), 1.0, "held until the next key");
-        assert_eq!(sample(t, 30.0), 0.0);
+        assert_eq!(sample(T, 0.0), 0.0);
+        assert_eq!(sample(T, 15.0), 0.5);
+        assert_eq!(sample(T, 25.0), 1.0, "held until the next key");
+        assert_eq!(sample(T, 30.0), 0.0);
     }
 
     #[test]
-    fn focus_grows_a_tile_in_sixteen_frames() {
-        let mut p = Player::<7>::at_rest(live_tile::NORMAL);
-        p.play(live_tile::FOCUS, &live_tile::TRACKS);
-        assert_eq!(p.values(&live_tile::TRACKS)[live_tile::I_SCALE], 1.0);
-        for _ in 0..16 {
-            p.tick(1.0 / 60.0);
-        }
-        let v = p.values(&live_tile::TRACKS);
-        assert!((v[live_tile::I_SCALE] - 1.08).abs() < 1e-3 && (v[live_tile::I_SHADOW] - 0.4).abs() < 1e-3);
-        assert!(p.done());
+    fn the_timing_is_xb360_dashs() {
+        assert_eq!(FOCUS_K, 18.0);
+        assert_eq!(CAMERA_K, 14.0);
+        assert_eq!(LIST_FOCUS_K, 80.0);
+        assert_eq!((PRESS_IN, PRESS_OUT), (8.0 / 60.0, 12.0 / 60.0));
+        assert_eq!((INTRO_HOLD, INTRO_SECONDS, INTRO_RISE), (0.40, 0.76, 90.0));
+        assert_eq!((TWIST_GLOW_SECONDS, TWIST_GLOW_FLOOR), (1.6, 0.35));
     }
 
     #[test]
-    fn leaving_half_way_does_not_snap() {
-        let mut p = Player::<7>::at_rest(live_tile::NORMAL);
-        p.play(live_tile::FOCUS, &live_tile::TRACKS);
-        for _ in 0..8 {
-            p.tick(1.0 / 60.0);
+    fn a_weight_eases_at_eighteen_a_second_and_settles() {
+        let mut f = Focus::new(0);
+        f.tick(1, DT, |_| FOCUS_K);
+        let w = f.weight(1);
+        assert!((w - (1.0 - (-18.0f32 / 60.0).exp())).abs() < 1e-5);
+        assert!((f.weight(0) - (1.0 - w)).abs() < 1e-5, "the tile leaving shrinks as the other grows");
+        // within 2 % at k t = 4, settled at 1 % after that (Navigator.cpp)
+        let mut frames = 1;
+        while f.weight(1) < 1.0 {
+            f.tick(1, DT, |_| FOCUS_K);
+            frames += 1;
         }
-        let mid = p.values(&live_tile::TRACKS)[live_tile::I_SCALE];
-        p.play(live_tile::KILL_FOCUS, &live_tile::TRACKS);
-        assert!((p.values(&live_tile::TRACKS)[live_tile::I_SCALE] - mid).abs() < 1e-4);
-        for _ in 0..14 {
-            p.tick(1.0 / 60.0);
-        }
-        assert!((p.values(&live_tile::TRACKS)[live_tile::I_SCALE] - 1.0).abs() < 1e-4);
+        assert!((14..=17).contains(&frames), "{frames} frames");
+        assert_eq!(f.weight(0), 0.0);
+        assert_eq!(f.in_play(), 1, "an item back at rest is dropped");
     }
 
     #[test]
-    fn a_resting_row_has_no_bar_and_a_focused_one_has() {
-        let p = Player::<7>::at_rest(list_row::NORMAL);
-        let v = p.values(&list_row::TRACKS);
-        assert_eq!((v[0], v[2], v[6]), (58.0, 0.0, 1.0));
-        let mut p = Player::<7>::at_rest(list_row::NORMAL);
-        p.play(list_row::FOCUS, &list_row::TRACKS);
-        p.tick(1.0);
-        let v = p.values(&list_row::TRACKS);
-        assert_eq!((v[0], v[2], v[6]), (235.0, 1.0, 0.0));
+    fn moving_again_mid_morph_never_snaps() {
+        let mut f = Focus::new(0);
+        for _ in 0..3 {
+            f.tick(1, DT, |_| FOCUS_K);
+        }
+        let (a, b) = (f.weight(0), f.weight(1));
+        f.tick(2, DT, |_| FOCUS_K);
+        assert!(f.weight(0) < a && f.weight(1) < b && f.weight(2) > 0.0);
+        assert_eq!(f.in_play(), 3, "any number in flight at once");
     }
 
     #[test]
-    fn the_twist_glow_loops() {
-        let mut p = Player::<1>::at_rest(twist_sel::NORMAL);
-        p.play(twist_sel::FOCUS, &twist_sel::TRACKS);
-        for _ in 0..1000 {
-            p.tick(1.0 / 60.0);
+    fn the_fixed_layer_follows_the_top_weight() {
+        let mut f = Focus::new(0);
+        f.tick(1, DT, |_| LIST_FOCUS_K);
+        assert_eq!(f.top(), Some(1), "a list row is the focused one on the first frame");
+        let mut f = Focus::new(0);
+        f.tick(1, DT, |_| FOCUS_K);
+        assert_eq!(f.top(), Some(0), "at k 18 the old one stays on top for a few frames");
+        f.tick(1, DT, |_| FOCUS_K);
+        f.tick(1, DT, |_| FOCUS_K);
+        assert_eq!(f.top(), Some(1));
+    }
+
+    #[test]
+    fn a_press_sinks_in_eight_frames_springs_in_twelve_and_then_acts() {
+        assert_eq!(press_weight(0.0), 1.0);
+        assert!(press_weight(PRESS_IN) < 1e-5);
+        assert!((press_weight(PRESS_IN + PRESS_OUT / 2.0) - 0.5).abs() < 1e-5);
+        let mut f = Focus::new(7);
+        f.press(7);
+        let mut acted = None;
+        let mut frames = 0;
+        while acted.is_none() && frames < 100 {
+            acted = f.tick(7, DT, |_| FOCUS_K).1;
+            frames += 1;
         }
-        assert!(p.frame >= 109.0 && p.frame < 288.0 && !p.done());
+        assert_eq!(acted, Some(7));
+        assert!((20..=21).contains(&frames), "{frames}");
+        assert!(f.weight(7) > 0.9, "it ends focused again");
+        // moving focus abandons a press
+        f.press(7);
+        assert_eq!(f.tick(8, DT, |_| FOCUS_K).1, None);
+        assert_eq!(f.pressing(), None);
+    }
+
+    #[test]
+    fn a_focused_tile_grows_to_its_focus_look_and_a_disabled_one_stays_dim() {
+        let v = live_tile::look(1.0, true);
+        assert_eq!(
+            (v[live_tile::I_SCALE], v[live_tile::I_SHADOW], v[live_tile::I_HIGHLIGHT]),
+            (1.08, 0.4, 0.44)
+        );
+        assert_eq!(live_tile::look(0.0, true), [1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0]);
+        for w in [0.0, 0.5, 1.0] {
+            let v = live_tile::look(w, false);
+            assert!((v[live_tile::I_CONTENT] - 0.3).abs() < 1e-6, "dimmed at rest and focused alike");
+            assert_eq!((v[live_tile::I_SCALE], v[live_tile::I_SHADOW]), (1.0, 0.0), "it does not lift");
+        }
+        assert!((live_tile::look(1.0, false)[live_tile::I_HIGHLIGHT] - 0.17).abs() < 1e-6);
+        let half = live_tile::look(0.5, true);
+        assert!((half[live_tile::I_SCALE] - 1.04).abs() < 1e-6 && (half[live_tile::I_SHADOW] - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rows_rest_with_rules_and_focus_with_the_bar_and_disabled_rows_stay_at_half() {
+        assert_eq!(list_row::look(false, true), [58.0, 1.0, 0.0, 138.0, 58.0, 1.0, 1.0]);
+        assert_eq!(list_row::look(true, true), [235.0, 1.0, 1.0, 138.0, 235.0, 1.0, 0.0]);
+        assert_eq!(list_row::look(false, false), [58.0, 0.5, 0.0, 50.0, 58.0, 0.5, 1.0]);
+        assert_eq!(list_row::look(true, false), [235.0, 0.5, 1.0, 138.0, 235.0, 0.5, 0.0]);
+    }
+
+    #[test]
+    fn the_side_button_grows_by_one_oh_five_by_one_one() {
+        assert_eq!(side_button::look(0.0), [0.0, 1.0, 1.0]);
+        assert_eq!(side_button::look(1.0), [1.0, 1.05, 1.1]);
+    }
+
+    #[test]
+    fn the_intro_holds_black_then_fades_up_and_rises_eased_out() {
+        let mut i = Intro { t: 0.0 };
+        assert_eq!(i.now(), (0.0, 90.0));
+        i.t = INTRO_HOLD + INTRO_SECONDS / 2.0;
+        let (a, rise) = i.now();
+        assert!((a - 0.5).abs() < 1e-5 && (rise - 22.5).abs() < 1e-3, "{a} {rise}");
+        assert!(i.playing());
+        i.tick(1.0);
+        assert_eq!(i.now(), (1.0, 0.0));
+        assert!(!i.playing());
+    }
+
+    #[test]
+    fn the_glow_breathes_between_its_floor_and_full() {
+        assert!((pulse(0.0) - 0.35).abs() < 1e-6);
+        assert!((pulse(0.8) - 1.0).abs() < 1e-6);
+        assert!((pulse(1.6) - 0.35).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_camera_settles_exactly() {
+        let mut c = 0.0;
+        let mut frames = 0;
+        while chase(&mut c, 975.6, CAMERA_K, DT) {
+            frames += 1;
+        }
+        assert_eq!(c, 975.6);
+        assert!(frames < 60, "{frames}");
     }
 }

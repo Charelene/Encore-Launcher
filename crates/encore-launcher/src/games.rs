@@ -1,14 +1,15 @@
 //! My Games, as the canvas's MyGames board draws it: the title "my games" right-aligned at (684, 87) 500 wide in 24 pt Segoe Light, the
 //! position under it in 14 pt, and a row of cases 219 x 300 from x 96, 231 apart, at y 178 (dark #181c22 with a #464e5a edge; a title the
 //! launcher cannot run yet at 40 %), the name in bold and the state under each case. The focused case grows and casts its shadow as a hub
-//! tile does (skin.xur btn_LiveTile's frames and cues), and the row slides when the focused case would leave the screen (the board shows
+//! tile does (skin.xur btn_LiveTile's frames and cues; it takes the focus look as XB360_DASH's library cards do, when its focus weight
+//! is the highest, and A launches at once), and the row slides when the focused case would leave the screen (the board shows
 //! six cases running off its right edge; the slide is mine). Cover art is not in this repository: the case stays empty until art is
 //! there.
 
 use crate::art::{Al, Face, R, Rgba, Surface, r, rgb};
 use crate::details::Game;
 use crate::theme::Theme;
-use crate::timeline::{Player, live_tile as lt};
+use crate::timeline::{CAMERA_K, FOCUS_K, Focus, chase, live_tile as lt};
 
 const TITLE: R = r(684.0, 87.0, 500.0, 40.0);
 const TITLE_PT: f32 = 24.0;
@@ -67,9 +68,10 @@ pub struct Games {
     /// Each title's state, as shown under its case.
     pub states: Vec<String>,
     pub focus: usize,
-    players: Vec<Player<7>>,
+    /// The cases' focus weights (timeline::Focus). The cases are drawn as XB360_DASH draws a library's (library_build.py, on the
+    /// fixed layer): the one with the highest weight focused, the others at rest.
+    weights: Focus<usize>,
     shift: f32,
-    pressing: Option<usize>,
     pub sounds: Vec<String>,
     /// A title whose press finished (A: launch it).
     pub activated: Option<usize>,
@@ -84,24 +86,12 @@ impl Games {
     pub fn new(states: Vec<String>, focus: usize, title: String, positions: Vec<String>) -> Games {
         let titles = titles();
         let focus = focus.min(titles.len() - 1);
-        let players = titles
-            .iter()
-            .enumerate()
-            .map(|(i, t)| {
-                let mut p = Player::at_rest(if t.game.is_some() { lt::NORMAL } else { lt::NORMAL_DISABLE });
-                if i == focus {
-                    p.play(if t.game.is_some() { lt::INIT_FOCUS } else { lt::FOCUS_DISABLE }, &lt::TRACKS);
-                }
-                p
-            })
-            .collect();
         let mut g = Games {
             titles,
             states,
             focus,
-            players,
+            weights: Focus::new(focus),
             shift: 0.0,
-            pressing: None,
             sounds: Vec::new(),
             activated: None,
             details: None,
@@ -118,18 +108,10 @@ impl Games {
     }
 
     pub fn set_focus(&mut self, to: usize) {
-        if to == self.focus || to >= self.titles.len() || self.pressing.is_some() {
+        if to == self.focus || to >= self.titles.len() {
             return;
         }
-        let from = self.focus;
-        let off = if self.titles[from].game.is_some() {
-            lt::KILL_FOCUS
-        } else {
-            lt::KILL_FOCUS_DISABLE
-        };
-        self.players[from].play(off, &lt::TRACKS);
         let on = if self.titles[to].game.is_some() { lt::FOCUS } else { lt::FOCUS_DISABLE };
-        self.players[to].play(on, &lt::TRACKS);
         if let Some(c) = lt::cue(on) {
             self.sounds.push(format!("cue/{c}"));
         }
@@ -145,42 +127,30 @@ impl Games {
         }
     }
 
+    /// A: its sound, and a title Encore runs launches at once (XB360_DASH's libraries declare no PRESS).
     pub fn press(&mut self) {
-        if self.pressing.is_some() {
-            return;
-        }
         let i = self.focus;
         let available = self.titles[i].game.is_some();
         let seg = if available { lt::PRESS } else { lt::PRESS_DISABLE };
-        self.players[i].play(seg, &lt::TRACKS);
         if let Some(c) = lt::cue(seg) {
             self.sounds.push(format!("cue/{c}"));
         }
         if available {
-            self.pressing = Some(i);
+            self.activated = Some(i);
         }
     }
 
     pub fn tick(&mut self, dt: f32) -> bool {
-        let mut moving = false;
-        for p in &mut self.players {
-            moving |= p.tick(dt);
-        }
-        if let Some(i) = self.pressing
-            && self.players[i].done()
-        {
-            self.pressing = None;
-            self.activated = Some(i);
-        }
-        // the same slide the hub's pages use (k = 14/s)
+        let moving = self.weights.tick(self.focus, dt, |_| FOCUS_K).0;
+        // the same slide the hub's pages use (kCameraSmoothing)
         let target = self.target_shift();
-        if (target - self.shift).abs() < 0.05 {
-            self.shift = target;
-        } else {
-            self.shift += (target - self.shift) * (1.0 - (-14.0 * dt).exp());
-            moving = true;
-        }
-        moving
+        chase(&mut self.shift, target, CAMERA_K, dt) || moving
+    }
+
+    /// Case `i` as it is drawn now (timeline::live_tile::look).
+    fn look(&self, i: usize) -> [f32; 7] {
+        let w = if self.weights.top() == Some(i) { 1.0 } else { 0.0 };
+        lt::look(w, self.titles[i].game.is_some())
     }
 
     fn case(&self, i: usize) -> R {
@@ -237,9 +207,9 @@ impl Games {
         s.text(title, TITLE, TITLE_PT, Face::Light, th.text, [0; 4], Al::End, Al::Center, alpha);
         s.text(count, COUNT, COUNT_PT, Face::Regular, th.text, [0; 4], Al::End, Al::Center, alpha);
         let mut order: Vec<usize> = (0..self.titles.len()).collect();
-        order.sort_by_key(|i| *i == self.focus);
+        order.sort_by_key(|i| self.weights.top() == Some(*i));
         for i in order {
-            let v = self.players[i].values(&lt::TRACKS);
+            let v = self.look(i);
             let k = v[lt::I_SCALE];
             let rest = self.case(i);
             let b = rest.scaled(k, k);
@@ -310,5 +280,23 @@ mod tests {
         }
         assert_eq!(g.activated, None);
         assert_eq!(g.sounds.last().map(String::as_str), Some("cue/btn_InactiveSelect"));
+    }
+
+    #[test]
+    fn a_case_takes_the_focus_when_its_weight_is_the_highest_and_launches_at_once() {
+        let mut g = Games::new(vec![String::new(); 6], 0, String::new(), vec![String::new(); 6]);
+        assert_eq!(g.look(0)[lt::I_SCALE], 1.08);
+        g.step(true);
+        g.tick(1.0 / 60.0);
+        assert_eq!(
+            (g.look(0)[lt::I_SCALE], g.look(1)[lt::I_SCALE]),
+            (1.08, 1.0),
+            "not yet: 0.26 against 0.74"
+        );
+        g.tick(1.0 / 60.0);
+        g.tick(1.0 / 60.0);
+        assert_eq!((g.look(0)[lt::I_SCALE], g.look(1)[lt::I_SCALE]), (1.0, 1.08));
+        g.press();
+        assert_eq!(g.activated, Some(1));
     }
 }

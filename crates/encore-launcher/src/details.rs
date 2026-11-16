@@ -2,12 +2,12 @@
 //! left, and four pages switched with LB / RB: overview (Play Game, Play Offline, Azimuth Settings, Mods as live tiles; the server, the
 //! versions, when it was last played), options (the optional mods and the car packs, ticked on and off), saves (the profiles in the Azimuth
 //! folder), setup (each part with what is installed and what is needed, and Repair). Positions, sizes and colours are the board's; the
-//! tiles are skin.xur's btn_LiveTile and the rows play btn_1line_icon_1text's frames and sounds (timeline.rs) in the board's colours.
+//! tiles are skin.xur's btn_LiveTile and the rows btn_1line_icon_1text's frames and sounds (timeline.rs) in the board's colours; tiles
+//! move as the hub's, rows as a settings list's.
 //!
 //! What takes the network or the disk runs on a thread and reports back through `Msg`.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
@@ -19,7 +19,7 @@ use crate::chrome::{self, INK, SHADOW, WASH, WASH_FOCUS, WHITE};
 use crate::livetile;
 use crate::pad::PadEvent;
 use crate::theme::Theme;
-use crate::timeline::{Player, list_row as lr, live_tile as lt};
+use crate::timeline::{FOCUS_K, Focus, LIST_FOCUS_K, list_row as lr, live_tile as lt};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Game {
@@ -363,7 +363,9 @@ pub struct Details {
     no_saves: String,
     repair_label: String,
     heads: [String; 3],
-    players: HashMap<Target, Player<7>>,
+    /// The items' focus weights and the press in flight (timeline::Focus): tiles morph and press as the hub's do, rows are drawn as a
+    /// list's (the highest weight focused).
+    weights: Focus<Target>,
     report: Option<Report>,
     /// (icon, name, value)
     facts: Vec<(&'static str, String, String)>,
@@ -374,7 +376,6 @@ pub struct Details {
     /// What Repair is doing or did, over the state.
     pub install: Option<String>,
     pub repairing: bool,
-    pressing: Option<Target>,
     pub activated: Option<Act>,
     pub sounds: Vec<String>,
     tabs: RefCell<Vec<R>>,
@@ -469,14 +470,13 @@ impl Details {
                 strings.tr("column-installed"),
                 strings.tr("column-needed"),
             ],
-            players: HashMap::new(),
+            weights: Focus::new(Target::Tile(0)),
             report: None,
             facts: vec![],
             state: None,
             busy: None,
             install: None,
             repairing: false,
-            pressing: None,
             activated: None,
             sounds: vec![],
             tabs: RefCell::new(vec![]),
@@ -485,32 +485,8 @@ impl Details {
             d.save_side = Some(0);
         }
         d.set_facts(strings, last);
-        let targets: Vec<Target> = (0..d.tiles.len())
-            .map(Target::Tile)
-            .chain((0..d.opts.len()).map(Target::Opt))
-            .chain((0..d.saves.len()).map(Target::Save))
-            .chain((0..d.save_tiles.len()).map(Target::SaveTile))
-            .chain([Target::Repair])
-            .collect();
-        for t in targets {
-            let rest = if !t.is_tile() {
-                lr::NORMAL
-            } else if d.enabled(t) {
-                lt::NORMAL
-            } else {
-                lt::NORMAL_DISABLE
-            };
-            d.players.insert(t, Player::at_rest(rest));
-        }
-        let cur = d.current();
-        let seg = match (cur.is_tile(), d.enabled(cur)) {
-            (true, true) => lt::INIT_FOCUS,
-            (true, false) => lt::FOCUS_DISABLE,
-            (false, _) => lr::INIT_FOCUS,
-        };
-        if let Some(p) = d.players.get_mut(&cur) {
-            p.play(seg, if cur.is_tile() { &lt::TRACKS } else { &lr::TRACKS });
-        }
+        // a screen arrives settled on its focus (XB360_DASH SetScene)
+        d.weights.snap(d.current());
         d
     }
 
@@ -548,22 +524,10 @@ impl Details {
         self.set_facts(strings, last);
     }
 
-    /// Repair runs (`on`) or ended: the tile is unavailable meanwhile.
+    /// Repair runs (`on`) or ended: the tile is unavailable meanwhile (it is drawn dimmed from the next frame: XB360_DASH has no motion
+    /// for an item becoming disabled).
     pub fn set_repairing(&mut self, on: bool) {
-        if self.repairing == on {
-            return;
-        }
         self.repairing = on;
-        let focused = self.current() == Target::Repair;
-        if let Some(p) = self.players.get_mut(&Target::Repair) {
-            let seg = match (on, focused) {
-                (true, true) => lt::FOCUS_DISABLE,
-                (true, false) => lt::NORMAL_DISABLE,
-                (false, true) => lt::FOCUS,
-                (false, false) => lt::NORMAL,
-            };
-            p.play(seg, &lt::TRACKS);
-        }
     }
 
     pub fn legend(&self) -> Vec<(&'static str, &'static str)> {
@@ -617,36 +581,22 @@ impl Details {
         )
     }
 
-    /// Plays `t`'s focus (or its loss) and its sound.
-    fn focus_play(&mut self, t: Target, on: bool) {
-        let enabled = self.enabled(t);
-        let Some(p) = self.players.get_mut(&t) else { return };
-        if t.is_tile() {
-            let seg = match (on, enabled) {
-                (true, true) => lt::FOCUS,
-                (true, false) => lt::FOCUS_DISABLE,
-                (false, true) => lt::KILL_FOCUS,
-                (false, false) => lt::KILL_FOCUS_DISABLE,
-            };
-            p.play(seg, &lt::TRACKS);
-            if on && let Some(c) = lt::cue(seg) {
-                self.sounds.push(format!("cue/{c}"));
-            }
+    /// The sound of `t` taking the focus.
+    fn focus_sound(&mut self, t: Target) {
+        let s = if t.is_tile() {
+            lt::cue(if self.enabled(t) { lt::FOCUS } else { lt::FOCUS_DISABLE }).map(|c| format!("cue/{c}"))
         } else {
-            let seg = if on { lr::FOCUS } else { lr::KILL_FOCUS };
-            p.play(seg, &lr::TRACKS);
-            if let Some(s) = lr::sound(if on && !enabled { lr::FOCUS_DISABLE } else { seg }) {
-                self.sounds.push(s.into());
-            }
-        }
+            lr::sound(if self.enabled(t) { lr::FOCUS } else { lr::FOCUS_DISABLE }).map(String::from)
+        };
+        self.sounds.extend(s);
     }
 
+    /// Focus moves to `t`: the weights ease there in `tick`. Not while a press is playing.
     fn move_to(&mut self, t: Target) {
         let cur = self.current();
-        if t == cur || self.pressing.is_some() || !self.exists(t) || !self.on_page(t) {
+        if t == cur || self.weights.pressing().is_some() || !self.exists(t) || !self.on_page(t) {
             return;
         }
-        self.focus_play(cur, false);
         match t {
             Target::Tile(i) => self.tile_f = i,
             Target::Opt(i) => self.opt_f = i,
@@ -657,33 +607,19 @@ impl Details {
             Target::SaveTile(i) => self.save_side = Some(i),
             Target::Repair => {}
         }
-        self.focus_play(t, true);
+        self.focus_sound(t);
     }
 
-    /// LB / RB: the page before or after (no wrap), with the page sound.
+    /// LB / RB: the page before or after (no wrap), with the page sound. The new page arrives settled, as a screen does
+    /// (XB360_DASH SetScene snaps the focus weights: a tile of the old page has nothing to shrink back into on the new one).
     fn switch_page(&mut self, to: usize) {
-        if to == self.page || to >= self.pages.len() || self.pressing.is_some() {
+        if to == self.page || to >= self.pages.len() || self.weights.pressing().is_some() {
             return;
         }
-        let cur = self.current();
-        let rest = match (cur.is_tile(), self.enabled(cur)) {
-            (true, true) => lt::NORMAL,
-            (true, false) => lt::NORMAL_DISABLE,
-            (false, _) => lr::NORMAL,
-        };
-        self.players.insert(cur, Player::at_rest(rest));
         // the page sound alone, as XB360_DASH's LB / RB (Navigator.cpp:972-975)
         self.sounds.push(crate::sfx::page(to > self.page).into());
         self.page = to;
-        let t = self.current();
-        let enabled = self.enabled(t);
-        if let Some(p) = self.players.get_mut(&t) {
-            if t.is_tile() {
-                p.play(if enabled { lt::FOCUS } else { lt::FOCUS_DISABLE }, &lt::TRACKS);
-            } else {
-                p.play(lr::FOCUS, &lr::TRACKS);
-            }
-        }
+        self.weights.snap(self.current());
     }
 
     pub fn pad(&mut self, e: PadEvent) {
@@ -731,51 +667,47 @@ impl Details {
         }
     }
 
+    /// A: its sound; an enabled tile presses as the hub's do and acts when the press has played, a row acts at once (XB360_DASH's
+    /// lists declare no PRESS), a disabled tile only answers with its sound.
     pub fn press(&mut self) {
-        if self.pressing.is_some() {
+        if self.weights.pressing().is_some() {
             return;
         }
         let t = self.current();
+        if !self.exists(t) {
+            return;
+        }
         let enabled = self.enabled(t);
-        let Some(p) = self.players.get_mut(&t) else { return };
         if t.is_tile() {
             let seg = if enabled { lt::PRESS } else { lt::PRESS_DISABLE };
-            p.play(seg, &lt::TRACKS);
             if let Some(c) = lt::cue(seg) {
                 self.sounds.push(format!("cue/{c}"));
             }
+            if enabled {
+                self.weights.press(t);
+            }
         } else {
-            p.play(lr::PRESS, &lr::TRACKS);
             if let Some(s) = lr::sound(lr::PRESS) {
                 self.sounds.push(s.into());
             }
+            self.act(t);
         }
-        if enabled {
-            self.pressing = Some(t);
+    }
+
+    fn act(&mut self, t: Target) {
+        match t {
+            Target::Tile(i) => self.activated = self.tiles[i].act,
+            Target::Opt(i) => self.toggle(i),
+            Target::Repair => self.activated = Some(Act::Repair),
+            Target::Save(_) | Target::SaveTile(_) => {}
         }
     }
 
     pub fn tick(&mut self, dt: f32) -> bool {
-        let mut moving = false;
-        for p in self.players.values_mut() {
-            moving |= p.tick(dt);
-        }
-        if let Some(t) = self.pressing
-            && self.players.get(&t).is_none_or(|p| p.done())
-        {
-            self.pressing = None;
-            if !t.is_tile()
-                && let Some(p) = self.players.get_mut(&t)
-            {
-                // the press ends focused again
-                p.play(lr::FOCUS, &lr::TRACKS);
-            }
-            match t {
-                Target::Tile(i) => self.activated = self.tiles[i].act,
-                Target::Opt(i) => self.toggle(i),
-                Target::Repair => self.activated = Some(Act::Repair),
-                Target::Save(_) | Target::SaveTile(_) => {}
-            }
+        let k = |t: Target| if t.is_tile() { FOCUS_K } else { LIST_FOCUS_K };
+        let (moving, done) = self.weights.tick(self.current(), dt, k);
+        if let Some(t) = done {
+            self.act(t);
         }
         moving
     }
@@ -843,17 +775,19 @@ impl Details {
         }
     }
 
+    /// `t` as it is drawn now: a tile at its focus weight (timeline::live_tile::look), a row focused when it has the highest weight
+    /// (timeline::list_row::look).
     fn values(&self, t: Target) -> [f32; 7] {
-        match self.players.get(&t) {
-            Some(p) if t.is_tile() => p.values(&lt::TRACKS),
-            Some(p) => p.values(&lr::TRACKS),
-            None => [0.0; 7],
+        if t.is_tile() {
+            lt::look(self.weights.weight(t), self.enabled(t))
+        } else {
+            lr::look(self.weights.top() == Some(t), self.enabled(t))
         }
     }
 
     /// A row's wash: the board's 12 % white at rest and 26 % focused, following btn_1line_icon_1text's focus bar.
     fn wash(&self, t: Target) -> f32 {
-        WASH + (WASH_FOCUS - WASH) * self.values(t)[2].clamp(0.0, 1.0)
+        WASH + (WASH_FOCUS - WASH) * self.values(t)[lr::I_BAR].clamp(0.0, 1.0)
     }
 
     pub fn draw(&self, s: &Surface, th: &Theme, alpha: f32) {
@@ -1259,7 +1193,7 @@ mod tests {
         assert_eq!(d.page, 0);
         d.pad(PadEvent::Rb);
         assert_eq!((d.pages[d.page], d.current()), (Page::Options, Target::Opt(0)));
-        assert_eq!(d.sounds.last().map(String::as_str), Some("dash/snd_panelright"));
+        assert_eq!(d.sounds.last().map(String::as_str), Some("cue/snd_channelup"));
         d.pad(PadEvent::Up);
         assert_eq!(d.current(), Target::Opt(4), "the list wraps");
         assert_eq!(d.sounds.last().map(String::as_str), Some("xam/btn_Focus"));
@@ -1268,7 +1202,7 @@ mod tests {
         }
         assert_eq!((d.pages[d.page], d.current()), (Page::Setup, Target::Repair));
         d.pad(PadEvent::Lb);
-        assert_eq!(d.sounds.last().map(String::as_str), Some("dash/snd_panelleft"));
+        assert_eq!(d.sounds.last().map(String::as_str), Some("cue/snd_channeldown"));
     }
 
     #[test]

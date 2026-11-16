@@ -64,6 +64,68 @@ struct Dash {
     loading: usize,
     started: std::time::Instant,
     shot: bool,
+    /// `ENCORE_FRAME_STATS`: frame times to the log (FrameStats).
+    stats: Option<FrameStats>,
+    /// The hub's pictures are still to be loaded (Hub::pictures).
+    preload: bool,
+}
+
+/// `ENCORE_FRAME_STATS=1`: one `dash.frame_stats` line a second in launcher.log, with the frames drawn in it, the time between them and
+/// the time the dash spent on them (eframe's cpu_usage: the frame without the wait for the display). `=walk`: the hub's focus also steps
+/// right every 0.4 s and back when it can go no further, so the numbers cover tiles changing focus and the pages sliding.
+struct FrameStats {
+    walk: bool,
+    last: std::time::Instant,
+    since: std::time::Instant,
+    frames: u32,
+    gaps: Vec<f32>,
+    cpu: Vec<f32>,
+    step: f32,
+    right: bool,
+}
+
+impl FrameStats {
+    fn from_env() -> Option<FrameStats> {
+        let v = std::env::var("ENCORE_FRAME_STATS").ok()?;
+        let now = std::time::Instant::now();
+        Some(FrameStats {
+            walk: v == "walk",
+            last: now,
+            since: now,
+            frames: 0,
+            gaps: Vec::new(),
+            cpu: Vec::new(),
+            step: 0.0,
+            right: true,
+        })
+    }
+
+    fn frame(&mut self, cpu: Option<f32>) {
+        let now = std::time::Instant::now();
+        self.gaps.push((now - self.last).as_secs_f32() * 1000.0);
+        self.cpu.extend(cpu.map(|c| c * 1000.0));
+        self.last = now;
+        self.frames += 1;
+        if (now - self.since).as_secs_f32() < 1.0 {
+            return;
+        }
+        let stat = |v: &mut Vec<f32>| -> (f32, f32, f32) {
+            if v.is_empty() {
+                return (0.0, 0.0, 0.0);
+            }
+            v.sort_by(f32::total_cmp);
+            let mean = v.iter().sum::<f32>() / v.len() as f32;
+            (mean, v[(v.len() * 95 / 100).min(v.len() - 1)], v[v.len() - 1])
+        };
+        let (gap_mean, gap_p95, gap_max) = stat(&mut self.gaps);
+        let (cpu_mean, cpu_p95, cpu_max) = stat(&mut self.cpu);
+        tracing::info!(target: "dash", frames = self.frames, gap_mean_ms = gap_mean, gap_p95_ms = gap_p95, gap_max_ms = gap_max,
+            cpu_mean_ms = cpu_mean, cpu_p95_ms = cpu_p95, cpu_max_ms = cpu_max, walk = self.walk, "dash.frame_stats");
+        self.since = now;
+        self.frames = 0;
+        self.gaps.clear();
+        self.cpu.clear();
+    }
 }
 
 use crate::details::Game;
@@ -226,9 +288,7 @@ pub fn run(o: Options) -> eframe::Result {
             crate::pad::start(ptx, move || wake.request_repaint(), move || crate::pad::in_front(title));
             let mut hub = Hub::new(crate::hub::pages());
             if let Some(p) = o.page.filter(|p| *p < hub.pages.len()) {
-                hub.set_focus(Item::Tile(p, 0));
-                hub.sounds.clear();
-                hub.snap_camera();
+                hub.start_at(Item::Tile(p, 0));
             }
             let mut stack = Vec::new();
             let mut loading = 0;
@@ -261,6 +321,9 @@ pub fn run(o: Options) -> eframe::Result {
                     stack.push(sc);
                 }
             }
+            if !stack.is_empty() {
+                hub.skip_intro();
+            }
             let mut dash = Dash {
                 art: Art::new(pack.clone(), segoe),
                 sounds: Sounds::new(pack, settings.sounds && o.screenshot.is_none()),
@@ -287,9 +350,12 @@ pub fn run(o: Options) -> eframe::Result {
                 loading,
                 started: std::time::Instant::now(),
                 shot: false,
+                stats: FrameStats::from_env(),
+                preload: true,
             };
             if o.screen.as_deref() == Some("mygames") {
                 let g = dash.my_games();
+                dash.hub.skip_intro();
                 dash.stack.push(Screen::MyGames(Box::new(g)));
             }
             Ok(Box::new(dash))
@@ -469,6 +535,7 @@ impl Dash {
             if let Some(mut f) = screens::for_tile(&c, &tag) {
                 f.set_focus(focus);
                 f.sounds.clear();
+                f.snap();
                 if let Some(last) = self.stack.last_mut() {
                     *last = Screen::Form(Box::new(f));
                 }
@@ -666,8 +733,8 @@ impl Dash {
                 PadEvent::Lb => self.hub.shoulder(false),
                 PadEvent::Rb => self.hub.shoulder(true),
                 PadEvent::A => self.hub.press(),
-                PadEvent::Y if self.hub.focus.page() == 0 => self.switch_game(),
-                PadEvent::X if self.hub.focus.page() == 0 => {
+                PadEvent::Y if self.hub.focus.page() == 0 && !self.hub.arriving() => self.switch_game(),
+                PadEvent::X if self.hub.focus.page() == 0 && !self.hub.arriving() => {
                     self.sounds.play("cue/snd_buttonselect"); // legend_X
                     self.open_details(self.selected, ctx);
                 }
@@ -705,9 +772,14 @@ impl Dash {
             Some(sc) => sc.legend(),
             None => self.hub.legend(),
         };
+        // the legend is the fixed layer's: it fades up with the hub as it arrives
+        let alpha = match self.stack.last() {
+            Some(_) => 1.0,
+            None => self.hub.intro_now().0,
+        };
         let mut x = LEGEND_X;
         for (pic, id) in items {
-            s.image(pic, r(x - 6.0, LEGEND_Y, LEGEND_GLYPH, LEGEND_GLYPH), rgb(255, 255, 255), 1.0);
+            s.image(pic, r(x - 6.0, LEGEND_Y, LEGEND_GLYPH, LEGEND_GLYPH), rgb(255, 255, 255), alpha);
             // a picture without a caption shares the next one's (LB RB Switch): the next picture 8 after it, as the board spaces them
             if id.is_empty() {
                 x += LEGEND_GLYPH + 8.0;
@@ -723,7 +795,7 @@ impl Dash {
                 [15, 15, 15, 127],
                 Al::Start,
                 Al::Center,
-                1.0,
+                alpha,
             );
             x += 30.0 + w + 22.0;
         }
@@ -785,15 +857,38 @@ impl eframe::App for Dash {
         c.to_normalized_gamma_f32()
     }
 
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if let Some(st) = &mut self.stats {
+            st.frame(frame.info().cpu_usage);
+            st.step += ctx.input(|i| i.stable_dt).min(0.1);
+            if st.walk && st.step >= 0.4 && self.stack.is_empty() {
+                st.step = 0.0;
+                let before = self.hub.focus;
+                self.hub.go(if st.right { Dir::Right } else { Dir::Left });
+                if self.hub.focus == before {
+                    st.right = !st.right;
+                }
+            }
+            if st.walk {
+                ctx.request_repaint();
+            }
+        }
         if let Some(rx) = &self.pack
             && let Ok(r) = rx.try_recv()
         {
             self.pack = None;
             if let Ok(p) = r {
                 self.art = Art::new(Some(p.clone()), self.art.segoe);
+                self.preload = true;
                 let on = self.sounds.on;
                 self.sounds = Sounds::new(Some(p), on);
+            }
+        }
+        // the hub's pictures, decoded before they are first drawn (Hub::pictures)
+        if self.preload {
+            self.preload = false;
+            for name in self.hub.pictures(self.gamerpic) {
+                self.art.tex(ctx, &name);
             }
         }
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
@@ -870,9 +965,9 @@ impl eframe::App for Dash {
         }
         if let Some(path) = self.screenshot.clone() {
             self.frames += 1;
-            // the hub's arrival (46 frames) has played out, and the setup reads have come back (10 s at most)
+            // the hub's arrival (1.16 s) has played out, and the setup reads have come back (10 s at most)
             let waiting = self.loading > 0 && self.started.elapsed() < std::time::Duration::from_secs(10);
-            if self.frames >= 90 && !waiting && !self.shot {
+            if self.frames >= 90 && !waiting && !self.hub.arriving() && !self.shot {
                 self.shot = true;
                 let c = ctx.clone();
                 ctx.request_screenshot(move |image| {
@@ -901,7 +996,9 @@ impl eframe::App for Dash {
                 art: &self.art,
                 ctx: ctx.clone(),
             };
-            s.gradient(R { x: 0.0, y: 0.0, w: W, h: H }, &self.theme.backdrop, -90.0, 1.0);
+            // the backdrop is the fixed layer's: black while the hub's arrival holds, then up with it (XB360_DASH BuildLayers)
+            let arrive = if self.stack.is_empty() { self.hub.intro_now().0 } else { 1.0 };
+            s.gradient(R { x: 0.0, y: 0.0, w: W, h: H }, &self.theme.backdrop, -90.0, arrive);
             // the canvas's vignette over the backdrop: clear to half way, black at 38 % at the far corners, about (640, 396)
             s.radial(
                 R {
@@ -911,7 +1008,7 @@ impl eframe::App for Dash {
                     h: 1120.0,
                 },
                 &[(0.0, [0, 0, 0, 0]), (0.5, [0, 0, 0, 0]), (1.0, [0, 0, 0, 97])],
-                1.0,
+                arrive,
             );
             let tr = |id: &str| self.strings.tr(id);
             let caption = |p: usize| self.panel_caption(p);

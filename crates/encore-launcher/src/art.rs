@@ -368,9 +368,23 @@ impl<'a> Surface<'a> {
         FontId::new(pt * PT * self.s, fam)
     }
 
+    /// `text` laid out at `pt` rounded to whole pixels, and the scale that takes it to `pt` exactly. egui rasterizes every glyph again
+    /// for every size it meets, so text that grows with a tile, or with a screen moving toward the viewer, would fill the glyph atlas
+    /// with a new size each frame (and have it cleared and filled again); this way it meets a few whole-pixel sizes and the last fraction
+    /// is a scale of the laid-out text.
+    fn galley(&self, text: &str, pt: f32, face: Face) -> (std::sync::Arc<egui::Galley>, f32) {
+        let mut font = self.font(pt, face);
+        let ppp = self.ctx.pixels_per_point();
+        let want = font.size;
+        font.size = ((want * ppp).round().max(1.0)) / ppp;
+        let k = want / font.size;
+        (self.p.layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER), k)
+    }
+
     /// Width of `text` in design units.
     pub fn measure(&self, text: &str, pt: f32, face: Face) -> f32 {
-        self.p.layout_no_wrap(text.to_string(), self.font(pt, face), Color32::WHITE).size().x / self.s
+        let (g, k) = self.galley(text, pt, face);
+        g.size().x * k / self.s
     }
 
     /// Text aligned in a box, with XUI's drop shadow (one 720p pixel right and down) when `shadow` has alpha. Returns its width in units.
@@ -401,11 +415,20 @@ impl<'a> Surface<'a> {
                 Al::End => egui::Align::Max,
             },
         ]);
-        let font = self.font(pt, face);
+        let (galley, k) = self.galley(text, pt, face);
+        let rect = align.anchor_size(self.pos(x, y), galley.size() * k);
+        let place = |at: Pos2, c: Color32| {
+            let mut shape = egui::epaint::TextShape::new(at, galley.clone(), c);
+            if k != 1.0 {
+                shape.transform(egui::emath::TSTransform::new(at.to_vec2() * (1.0 - k), k));
+            }
+            self.p.add(shape);
+        };
         if shadow[3] > 0 {
-            self.p.text(self.pos(x + 1.0, y + 1.0), align, text, font.clone(), colour(shadow, alpha));
+            place(rect.min + Vec2::splat(self.s), colour(shadow, alpha));
         }
-        self.p.text(self.pos(x, y), align, text, font, colour(c, alpha)).width() / self.s
+        place(rect.min, colour(c, alpha));
+        rect.width() / self.s
     }
 }
 
