@@ -17,6 +17,7 @@ pub mod paths;
 pub mod realm;
 pub mod saves;
 pub mod settings;
+pub mod tunnel;
 pub mod version;
 
 /// This launcher's version, as the server compares it with minLauncher.
