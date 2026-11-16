@@ -1,0 +1,50 @@
+//! The real pinned files end to end: Azimuth 1.0.4 from its ZIP, then every pinned mod from the zips `encore-launcher --cli pins` put in a
+//! cache, installed into a fresh folder, each read back as complete. Runs when ENCORE_AZIMUTH_ZIP and ENCORE_PIN_CACHE are set.
+
+use std::path::{Path, PathBuf};
+
+use encore_fh2::{addons, extra, pins, shim, upstream};
+
+#[test]
+fn every_pinned_mod_installs_and_reads_back_complete() {
+    let (Some(zip), Some(cache)) = (std::env::var_os("ENCORE_AZIMUTH_ZIP"), std::env::var_os("ENCORE_PIN_CACHE")) else {
+        return;
+    };
+    let cache = PathBuf::from(cache);
+    let az = std::env::temp_dir().join(format!("encore-real-mods-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&az);
+    encore_core::azimuth_install::install(Path::new(&zip), &az, &|| false).unwrap();
+    let files = |p: &pins::Upstream| upstream::read_zip(p, &cache.join(p.zip_name())).unwrap();
+
+    assert!(!shim::platform_ok(&az));
+    shim::install_platform(&az, &files(&pins::PLATFORM)).unwrap();
+    assert!(shim::platform_ok(&az));
+    assert_eq!(shim::platform_installed(&az).as_deref(), Some(pins::PLATFORM.version));
+
+    let did = extra::install(&az, &files(&pins::EXTRA_OPTIONS)).unwrap();
+    assert!(did.last().unwrap().starts_with("installed FH2 Extra Options 0.6.1"), "{did:?}");
+    assert!(extra::complete(&az));
+    assert_eq!(extra::installed(&az), (true, "0.6.1".to_string(), "1.0.4".to_string()));
+    // the settings file came with the toggles already off the right stick
+    let ini = std::fs::read(az.join(extra::EXTRA_INI)).unwrap();
+    assert_eq!(extra::swap_stick_bindings_bytes(&ini).1, 0);
+    assert!(
+        extra::install(&az, &files(&pins::EXTRA_OPTIONS))
+            .unwrap()
+            .iter()
+            .all(|d| !d.starts_with("installed mods"))
+    );
+
+    addons::install_honk(&az, &files(&pins::HONK_HONK)).unwrap();
+    assert!(addons::honk_complete(&az));
+    addons::install_anna(&az, &files(&pins::ANNA)).unwrap();
+    assert!(addons::anna_complete(&az));
+    addons::install_achievements(&az, &files(&pins::ACHIEVEMENTS)).unwrap();
+    assert_eq!(addons::achievements_installed(&az), (true, "1.0.2".to_string()));
+    addons::install_nitro(&az, &files(&pins::NITRO_SYSTEM)).unwrap();
+    assert_eq!(addons::nitro_installed(&az).0, addons::Nitro::Switch, "2.0.0 has the off switch");
+    addons::install_underglow(&az, &files(&pins::UNDERGLOW)).unwrap();
+    assert!(addons::underglow_installed(&az).0);
+    assert_eq!(addons::nitro_online(&az, "").unwrap().0, "1");
+    std::fs::remove_dir_all(&az).ok();
+}
