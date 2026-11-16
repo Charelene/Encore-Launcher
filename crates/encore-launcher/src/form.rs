@@ -114,17 +114,6 @@ impl Form {
         f
     }
 
-    /// After rows were added or removed: new rows rest, the focus stays where it was when it still can.
-    pub fn resync(&mut self) {
-        self.players.truncate(self.rows.len());
-        while self.players.len() < self.rows.len() {
-            let enabled = self.rows[self.players.len()].enabled;
-            self.players.push(Player::at_rest(if enabled { lr::NORMAL } else { lr::NORMAL_DISABLE }));
-        }
-        self.focus = self.focus.min(self.rows.len().saturating_sub(1));
-        self.scroll();
-    }
-
     fn scroll(&mut self) {
         if self.focus < self.top {
             self.top = self.focus;

@@ -14,9 +14,9 @@ use encore_core::x360::Pack;
 
 use crate::art::{Al, Art, Face, H, R, Surface, W, r, rgb};
 use crate::details;
-use crate::form::Form;
 use crate::hub::{Dir, Hub, Item, Theme};
 use crate::pad::PadEvent;
+use crate::screen::Screen;
 use crate::screens;
 use crate::sound::Sounds;
 use crate::timeline::host_scene;
@@ -47,13 +47,17 @@ struct Dash {
     pack: Option<Receiver<Result<Pack, String>>>,
     last_pointer: Option<egui::Pos2>,
     /// The screens open over the hub, the top one in front.
-    stack: Vec<Form>,
+    stack: Vec<Screen>,
     fade: Option<Fade>,
     /// `--theme`: that theme whatever the settings say.
     theme_override: Option<String>,
     /// Game Details' threads report here.
     details_tx: std::sync::mpsc::Sender<details::Msg>,
     details_rx: Receiver<details::Msg>,
+    /// Setup reads still running (a screenshot waits for them, up to 10 s).
+    loading: usize,
+    started: std::time::Instant,
+    shot: bool,
 }
 
 use crate::details::Game;
@@ -70,15 +74,15 @@ enum PlayState {
 
 /// Every Play step, then the game; the thread stays while the game runs (FH3's UDP relay lives in it) and cleans up after it.
 macro_rules! play_through {
-    ($f:expr, $set:expr, $offline:expr) => {{
+    ($f:expr, $set:expr, $offline:expr, $window:expr) => {{
         let mut f = $f;
         if $offline {
-            f.play_offline(false).map_err(|b| b.message)?;
+            f.play_offline($window).map_err(|b| b.message)?;
         } else {
             if f.identity.is_none() {
                 return Err("No account key on this PC.".to_string());
             }
-            for n in f.play(false).map_err(|b| b.message)? {
+            for n in f.play($window).map_err(|b| b.message)? {
                 tracing::info!(target: "play", note = %n, "note");
             }
         }
@@ -91,8 +95,8 @@ macro_rules! play_through {
     }};
 }
 
-/// Play (online, or offline for Forza Horizon 2) on a thread of its own.
-fn start_play(game: Game, offline: bool, dev: bool, state: Arc<Mutex<PlayState>>, ctx: egui::Context) {
+/// Play (online, or offline for Forza Horizon 2; `window`: Azimuth's own window first) on a thread of its own.
+fn start_play(game: Game, offline: bool, window: bool, dev: bool, state: Arc<Mutex<PlayState>>, ctx: egui::Context) {
     let set = move |s: PlayState| {
         *state.lock().unwrap_or_else(|e| e.into_inner()) = s;
         ctx.request_repaint();
@@ -106,7 +110,7 @@ fn start_play(game: Game, offline: bool, dev: bool, state: Arc<Mutex<PlayState>>
                     if f.identity.is_none() {
                         return Err("No account key on this PC.".to_string());
                     }
-                    for n in f.play(false).map_err(|b| b.message)? {
+                    for n in f.play(window).map_err(|b| b.message)? {
                         tracing::info!(target: "play", note = %n, "note");
                     }
                     set(PlayState::Running);
@@ -116,13 +120,13 @@ fn start_play(game: Game, offline: bool, dev: bool, state: Arc<Mutex<PlayState>>
                     f.after_game();
                     Ok(())
                 }
-                Game::Fh2 => play_through!(crate::cli::fh2(dev, &[])?, set, offline),
+                Game::Fh2 => play_through!(crate::cli::fh2(dev, &[])?, set, offline, window),
             }
         })();
         set(match r {
             Ok(()) => PlayState::Idle,
             Err(e) => {
-                tracing::warn!(target: "play", game = game.id(), offline, error = %e, "play.blocked");
+                tracing::warn!(target: "play", game = game.id(), offline, window, error = %e, "play.blocked");
                 PlayState::Failed(e)
             }
         });
@@ -135,7 +139,7 @@ pub struct Options {
     pub screenshot: Option<PathBuf>,
     pub theme: Option<String>,
     pub page: Option<usize>,
-    /// `--screen <tile>`: a settings screen open from the start.
+    /// `--screen <tile>`: a settings screen open from the start; `details`, `details:<page>` (options, saves, setup).
     pub screen: Option<String>,
 }
 
@@ -198,18 +202,32 @@ pub fn run(o: Options) -> eframe::Result {
                 hub.snap_camera();
             }
             let mut stack = Vec::new();
+            let mut loading = 0;
             if let Some(id) = o.screen.as_deref() {
                 let c = screens::Ctx { dev, strings: &strings };
-                let f = if id == "details" {
-                    let g = Game::from_id(&settings.selected_game);
+                let g = Game::from_id(&settings.selected_game);
+                let load = |g: Game| {
                     let wake = cc.egui_ctx.clone();
                     details::load(g, dev, dtx.clone(), move || wake.request_repaint());
-                    Some(details::form(g, &strings))
-                } else {
-                    screens::for_tile(&c, id)
                 };
-                if let Some(f) = f {
-                    stack.push(f);
+                // `details` or `details:<page>`, or a settings tile
+                let sc = if let Some(page) = id.strip_prefix("details") {
+                    load(g);
+                    loading += 1;
+                    let page = details::Page::named(page.trim_start_matches(':'));
+                    Some(Screen::Details(Box::new(details::Details::new(
+                        g,
+                        &strings,
+                        dev,
+                        &settings.gamertag,
+                        settings.gamerpic,
+                        page,
+                    ))))
+                } else {
+                    screens::for_tile(&c, id).map(|f| Screen::Form(Box::new(f)))
+                };
+                if let Some(sc) = sc {
+                    stack.push(sc);
                     hub.host = crate::timeline::Player::at_rest(host_scene::TRANS_FROM);
                 }
             }
@@ -234,6 +252,9 @@ pub fn run(o: Options) -> eframe::Result {
                 theme_override: o.theme.clone(),
                 details_tx: dtx,
                 details_rx: drx,
+                loading,
+                started: std::time::Instant::now(),
+                shot: false,
             }))
         }),
     )
@@ -272,9 +293,17 @@ impl Dash {
         if self.busy() {
             return;
         }
-        self.selected = if self.selected == Game::Fh2 { Game::Fh3 } else { Game::Fh2 };
-        *self.play.lock().unwrap_or_else(|e| e.into_inner()) = PlayState::Idle;
         self.sounds.play("cue/snd_buttonselect"); // legend_Y
+        self.select(if self.selected == Game::Fh2 { Game::Fh3 } else { Game::Fh2 });
+    }
+
+    /// `g` becomes the selected game (what Play Game starts), remembered in the settings.
+    fn select(&mut self, g: Game) {
+        if g == self.selected || self.busy() {
+            return;
+        }
+        self.selected = g;
+        *self.play.lock().unwrap_or_else(|e| e.into_inner()) = PlayState::Idle;
         let config = encore_core::paths::config_dir(self.dev);
         let mut s = encore_core::settings::Settings::load(&config, Some(&encore_core::keystore::config_dir(self.dev)), self.dev);
         s.selected_game = self.selected.id().into();
@@ -300,7 +329,7 @@ impl Dash {
         match self.hub.tile_id(it) {
             Some("play") if it.page() == 0 => {
                 if !self.busy() {
-                    start_play(self.selected, false, self.dev, self.play.clone(), ctx.clone());
+                    start_play(self.selected, false, false, self.dev, self.play.clone(), ctx.clone());
                 }
             }
             Some("exit") => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -310,7 +339,7 @@ impl Dash {
                     strings: &self.strings,
                 };
                 if let Some(f) = screens::for_tile(&c, id) {
-                    self.open(f);
+                    self.open(Screen::Form(Box::new(f)));
                 }
             }
             other => tracing::info!(target: "dash", item = ?it, tile = other.unwrap_or("panel"), "dash.no_screen_yet"),
@@ -319,7 +348,7 @@ impl Dash {
 
     /// A screen opens over the hub (HostScene TransFrom) or over another screen; it fades in over the same 28 frames (DashScene names a
     /// fade and no frames: the length is mine).
-    fn open(&mut self, f: Form) {
+    fn open(&mut self, f: Screen) {
         if self.stack.is_empty() {
             self.hub.host.play(host_scene::TRANS_FROM, &host_scene::TRACKS);
         }
@@ -340,11 +369,10 @@ impl Dash {
     /// After a choice: back to the screen that offered it, rebuilt so it shows the new value, and the dash takes up the new settings.
     fn chosen(&mut self) {
         let mut leaving = None;
-        while self
-            .stack
-            .last()
-            .is_some_and(|f| f.tag.starts_with("folder:") || f.tag.starts_with("choice:"))
-        {
+        while self.stack.last().is_some_and(|f| {
+            let tag = f.tag();
+            tag.starts_with("folder:") || tag.starts_with("choice:")
+        }) {
             let f = self.stack.pop();
             if leaving.is_none() {
                 leaving = f;
@@ -352,7 +380,7 @@ impl Dash {
         }
         self.fade = Some(Fade { t: 0.0, leaving });
         self.apply_settings();
-        if let Some(top) = self.stack.last() {
+        if let Some(top) = self.stack.last().and_then(Screen::form) {
             let (tag, focus) = (top.tag.clone(), top.focus);
             let c = screens::Ctx {
                 dev: self.dev,
@@ -362,7 +390,7 @@ impl Dash {
                 f.set_focus(focus);
                 f.sounds.clear();
                 if let Some(last) = self.stack.last_mut() {
-                    *last = f;
+                    *last = Screen::Form(Box::new(f));
                 }
             }
         }
@@ -385,85 +413,97 @@ impl Dash {
         }
     }
 
-    /// X on Home: the game's details; its setup is read on a thread.
-    fn open_details(&mut self, g: Game, ctx: &egui::Context) {
-        self.sounds.play("cue/snd_buttonselect"); // legend_X
-        self.open(details::form(g, &self.strings));
+    /// Reads a game's setup on a thread; Game Details takes it from `details_messages`.
+    fn load(&mut self, g: Game, ctx: &egui::Context) {
         let wake = ctx.clone();
         details::load(g, self.dev, self.details_tx.clone(), move || wake.request_repaint());
+        self.loading += 1;
     }
 
-    fn details_row(&mut self, g: Game, row: usize, ctx: &egui::Context) {
-        let Some(key) = self.stack.last().and_then(|f| f.rows.get(row)).map(|r| r.key.clone()) else {
-            return;
-        };
-        match key.as_str() {
-            "play" | "offline" => {
+    /// X on Home: the game's details.
+    fn open_details(&mut self, g: Game, ctx: &egui::Context) {
+        let d = details::Details::new(g, &self.strings, self.dev, &self.gamertag, self.gamerpic, details::Page::Overview);
+        self.open(Screen::Details(Box::new(d)));
+        self.load(g, ctx);
+    }
+
+    /// What a Game Details tile asked for.
+    fn details_act(&mut self, g: Game, a: details::Act, ctx: &egui::Context) {
+        match a {
+            details::Act::Play | details::Act::Offline | details::Act::AzimuthWindow => {
                 if !self.busy() {
-                    self.selected = g;
-                    start_play(g, key == "offline", self.dev, self.play.clone(), ctx.clone());
+                    self.select(g);
+                    let (offline, window) = (a == details::Act::Offline, a == details::Act::AzimuthWindow);
+                    start_play(g, offline, window, self.dev, self.play.clone(), ctx.clone());
                 }
             }
-            "install" => {
-                if let Some(r) = self.stack.last_mut().and_then(|f| f.rows.get_mut(row)) {
-                    r.value = Some(
-                        self.strings
-                            .tr_args("install-progress", &[("percent", encore_core::i18n::FluentValue::from(0))]),
-                    );
-                    r.enabled = false;
-                }
-                if let Some(f) = self.stack.last_mut() {
-                    f.resync();
+            details::Act::Repair => {
+                let text = self
+                    .strings
+                    .tr_args("install-progress", &[("percent", encore_core::i18n::FluentValue::from(0))]);
+                if let Some(Screen::Details(d)) = self.stack.last_mut() {
+                    d.set_repairing(true);
+                    d.install = Some(text);
                 }
                 let wake = ctx.clone();
                 details::install(g, self.dev, self.details_tx.clone(), move || wake.request_repaint());
             }
-            _ => {}
+            details::Act::Mods => tracing::info!(target: "dash", game = g.id(), tile = "mods", "dash.no_screen_yet"),
         }
     }
 
-    /// What Game Details' threads found, into its screen if it is open; what Play is doing, into its Play row.
+    /// What the setup threads found, into Game Details if it is open; what Play is doing, into Game Details.
     fn details_messages(&mut self) {
         let msgs: Vec<details::Msg> = self.details_rx.try_iter().collect();
         for m in msgs {
-            let g = match &m {
-                details::Msg::Status(g, _) | details::Msg::Progress(g, ..) | details::Msg::Installed(g, _) => *g,
-            };
-            let tag = details::tag(g);
-            let Some(f) = self.stack.iter_mut().find(|f| f.tag == tag) else {
-                continue;
-            };
             match m {
-                details::Msg::Status(_, lines) => details::set_status(f, &lines, &self.strings),
-                details::Msg::Progress(_, done, total) => {
-                    let pct = (done * 100).checked_div(total).unwrap_or(0) as i64;
-                    if let Some(r) = f.rows.iter_mut().find(|r| r.key == "install") {
-                        r.value = Some(
-                            self.strings
-                                .tr_args("install-progress", &[("percent", encore_core::i18n::FluentValue::from(pct))]),
-                        );
+                details::Msg::Status(g, report) => {
+                    self.loading = self.loading.saturating_sub(1);
+                    for sc in self.stack.iter_mut() {
+                        if let Screen::Details(d) = sc
+                            && d.game == g
+                        {
+                            d.set_report(report.clone(), &self.strings);
+                        }
                     }
                 }
-                details::Msg::Installed(_, r) => {
-                    if let Some(row) = f.rows.iter_mut().find(|r| r.key == "install") {
-                        row.enabled = true;
-                        row.value = Some(match r {
-                            Ok(notes) if notes.is_empty() => self.strings.tr("install-done"),
-                            Ok(notes) => notes.join(" "),
-                            Err(e) => e,
-                        });
+                details::Msg::Progress(g, done, total) => {
+                    let pct = (done * 100).checked_div(total).unwrap_or(0) as i64;
+                    let text = self
+                        .strings
+                        .tr_args("install-progress", &[("percent", encore_core::i18n::FluentValue::from(pct))]);
+                    for sc in self.stack.iter_mut() {
+                        if let Screen::Details(d) = sc
+                            && d.game == g
+                        {
+                            d.install = Some(text.clone());
+                        }
                     }
-                    f.resync();
+                }
+                details::Msg::Installed(g, r) => {
+                    let text = match r {
+                        Ok(notes) if notes.is_empty() => None,
+                        Ok(notes) => Some(notes.join(" ")),
+                        Err(e) => Some(e),
+                    };
+                    for sc in self.stack.iter_mut() {
+                        if let Screen::Details(d) = sc
+                            && d.game == g
+                        {
+                            d.set_repairing(false);
+                            d.install = text.clone();
+                        }
+                    }
                 }
             }
         }
         let caption = self.panel_caption(0)[0].clone();
         let idle = matches!(*self.play.lock().unwrap_or_else(|e| e.into_inner()), PlayState::Idle);
-        if let Some(f) = self.stack.last_mut()
-            && f.tag.starts_with("details:")
-            && let Some(r) = f.rows.iter_mut().find(|r| r.key == "play")
-        {
-            r.value = (!idle).then_some(caption);
+        let selected = self.selected;
+        for sc in self.stack.iter_mut() {
+            if let Screen::Details(d) = sc {
+                d.busy = (!idle && d.game == selected).then(|| caption.clone());
+            }
         }
     }
 
@@ -490,23 +530,22 @@ impl Dash {
             }
         });
         for e in events {
-            if let Some(f) = self.stack.last_mut() {
+            if let Some(sc) = self.stack.last_mut() {
                 match e {
-                    PadEvent::Up => f.step(false),
-                    PadEvent::Down => f.step(true),
-                    PadEvent::A => f.press(),
                     PadEvent::B => self.back(),
-                    PadEvent::X if f.tag.starts_with("folder:") => {
+                    PadEvent::X if sc.tag().starts_with("folder:") => {
                         let c = screens::Ctx {
                             dev: self.dev,
                             strings: &self.strings,
                         };
-                        if let screens::Outcome::Back = screens::choose_folder(&c, f) {
+                        if let Some(f) = sc.form_mut()
+                            && let screens::Outcome::Back = screens::choose_folder(&c, f)
+                        {
                             self.sounds.play("cue/snd_buttonselect"); // legend_X
                             self.chosen();
                         }
                     }
-                    _ => {}
+                    e => sc.pad(e),
                 }
                 continue;
             }
@@ -519,7 +558,10 @@ impl Dash {
                 PadEvent::Rb => self.hub.shoulder(true),
                 PadEvent::A => self.hub.press(),
                 PadEvent::Y if self.hub.focus.page() == 0 => self.switch_game(),
-                PadEvent::X if self.hub.focus.page() == 0 => self.open_details(self.selected, ctx),
+                PadEvent::X if self.hub.focus.page() == 0 => {
+                    self.sounds.play("cue/snd_buttonselect"); // legend_X
+                    self.open_details(self.selected, ctx);
+                }
                 _ => {}
             }
         }
@@ -528,12 +570,12 @@ impl Dash {
             let moved = self.last_pointer.is_some_and(|l| l != pos);
             self.last_pointer = Some(pos);
             match (hit, self.stack.last_mut()) {
-                (Hit::Row(i), Some(f)) => {
+                (Hit::Row(i), Some(sc)) => {
                     if moved {
-                        f.set_focus(i);
+                        sc.hover(i);
                     }
-                    if clicked && f.focus == i {
-                        f.press();
+                    if clicked {
+                        sc.click(i);
                     }
                 }
                 (Hit::Hub(h), None) => {
@@ -551,13 +593,18 @@ impl Dash {
 
     fn legend(&self, s: &Surface) {
         let items = match self.stack.last() {
-            Some(f) => f.legend.clone(),
+            Some(sc) => sc.legend(),
             None => self.hub.legend(),
         };
         let mut x = LEGEND_X;
         for (pic, id) in items {
-            let label = self.strings.tr(id);
             s.image(pic, r(x - 6.0, LEGEND_Y, LEGEND_GLYPH, LEGEND_GLYPH), rgb(255, 255, 255), 1.0);
+            // a picture without a caption shares the next one's (LB RB Switch): the next picture 8 after it, as the board spaces them
+            if id.is_empty() {
+                x += LEGEND_GLYPH + 8.0;
+                continue;
+            }
+            let label = self.strings.tr(id);
             let w = s.text(
                 &label,
                 r(x + 30.0, LEGEND_Y, 512.0, LEGEND_GLYPH),
@@ -574,7 +621,7 @@ impl Dash {
     }
 }
 
-/// What the pointer is over.
+/// What the pointer is over: a hub item, or an item of the top screen (a row, or a board's item).
 #[derive(Clone, Copy)]
 enum Hit {
     None,
@@ -585,7 +632,7 @@ enum Hit {
 /// A screen change in flight: `t` 0 -> 1 over 28 frames; `leaving`: the screen going away when going back.
 struct Fade {
     t: f32,
-    leaving: Option<Form>,
+    leaving: Option<Screen>,
 }
 
 const FADE_FRAMES: f32 = 28.0;
@@ -619,31 +666,36 @@ impl eframe::App for Dash {
         if let Some(it) = self.hub.activated.take() {
             self.act(it, ctx);
         }
-        if let Some(f) = self.stack.last_mut() {
-            moving |= f.tick(dt);
-            let sounds = std::mem::take(&mut f.sounds);
-            let done = f.activated.take();
-            for name in sounds {
+        // what the top screen finished: a row or a Game Details tile
+        let mut row = None;
+        let mut tile = None;
+        if let Some(sc) = self.stack.last_mut() {
+            moving |= sc.tick(dt);
+            for name in sc.take_sounds() {
                 self.sounds.play(&name);
             }
-            let details = self.stack.last().and_then(|f| f.tag.strip_prefix("details:").map(Game::from_id));
-            if let (Some(row), Some(g)) = (done, details) {
-                self.details_row(g, row, ctx);
-            } else if let Some(row) = done {
-                let c = screens::Ctx {
-                    dev: self.dev,
-                    strings: &self.strings,
-                };
-                let outcome = match self.stack.last() {
-                    Some(f) => screens::act(&c, f, row),
-                    None => screens::Outcome::Nothing,
-                };
-                match outcome {
-                    screens::Outcome::Open(next) => self.open(*next),
-                    screens::Outcome::Back => self.chosen(),
-                    screens::Outcome::Nothing => {}
-                }
+            match sc {
+                Screen::Form(f) => row = f.activated.take(),
+                Screen::Details(d) => tile = d.activated.take().map(|a| (d.game, a)),
             }
+        }
+        if let Some(row) = row {
+            let c = screens::Ctx {
+                dev: self.dev,
+                strings: &self.strings,
+            };
+            let outcome = match self.stack.last().and_then(Screen::form) {
+                Some(f) => screens::act(&c, f, row),
+                None => screens::Outcome::Nothing,
+            };
+            match outcome {
+                screens::Outcome::Open(next) => self.open(Screen::Form(next)),
+                screens::Outcome::Back => self.chosen(),
+                screens::Outcome::Nothing => {}
+            }
+        }
+        if let Some((g, a)) = tile {
+            self.details_act(g, a, ctx);
         }
         self.details_messages();
         if let Some(fd) = &mut self.fade {
@@ -658,15 +710,17 @@ impl eframe::App for Dash {
         }
         if let Some(path) = self.screenshot.clone() {
             self.frames += 1;
-            // the hub's arrival (46 frames) has played out
-            if self.frames == 90 {
+            // the hub's arrival (46 frames) has played out, and the setup reads have come back (10 s at most)
+            let waiting = self.loading > 0 && self.started.elapsed() < std::time::Duration::from_secs(10);
+            if self.frames >= 90 && !waiting && !self.shot {
+                self.shot = true;
                 let c = ctx.clone();
                 ctx.request_screenshot(move |image| {
                     save_png(&path, &image);
                     c.send_viewport_cmd(egui::ViewportCommand::Close);
                     c.request_repaint();
                 });
-            } else if self.frames < 90 {
+            } else if !self.shot {
                 ctx.request_repaint();
             }
         }
@@ -703,7 +757,7 @@ impl eframe::App for Dash {
             self.legend(&s);
             match pointer.map(|p| s.design(p)) {
                 Some((x, y)) => match self.stack.last() {
-                    Some(f) => f.hit(x, y).map(Hit::Row).unwrap_or(Hit::None),
+                    Some(sc) => sc.hit(x, y).map(Hit::Row).unwrap_or(Hit::None),
                     None => self.hub.hit(&s, &tr, x, y).map(Hit::Hub).unwrap_or(Hit::None),
                 },
                 None => Hit::None,

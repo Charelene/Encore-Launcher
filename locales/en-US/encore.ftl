@@ -100,16 +100,41 @@ folder-up = Up one level
 # Legend: picks the folder whose contents are shown
 button-choose-folder = Choose This Folder
 
-## Game Details: what can be done with the selected game, then each part of its setup (installed, and what is needed)
+## Game Details: a game's pages, switched with LB and RB. Page names are lower case on purpose, as on the 360 dashboard.
 
-row-play-online = Play Online
-row-play-offline = Play Offline
-# Installs or updates the FH2MP (or FH3MP) files in the Azimuth folder
-row-install = Install or Update
-# Heading over what is installed of the focused part
-installed-head = Installed
-# $version: the version the launcher needs
-needs-version = Needs { $version }
+details-overview = overview
+details-options = options
+details-saves = saves
+details-setup = setup
+# Legend: LB and RB move between the pages
+button-switch = Switch
+tile-play-offline = Play Offline
+# Opens Azimuth's own window (its settings) before the game
+tile-azimuth-settings = Azimuth Settings
+tile-mods = Mods
+# Under the game's cover when a part of its setup is missing or out of date
+state-needs-repair = Needs repair
+fact-server = Server
+# $count (number): players online now
+server-online = Online · { $count } players
+server-online-plain = Online
+server-unreachable = Unreachable
+fact-last-played = Last played
+never-played = Never
+# Plays online with the player's own car database
+option-keep-car-packs = Keep my car packs
+# $date: the day the profile last saved
+saved-on = Saved { $date }
+saved-on-mine = Saved { $date } · this account
+saves-none = No saves
+tile-import-save = Import Save
+tile-export-save = Export Save
+tile-backups = Backups
+# Setup page: the table's columns (a part, its version here, the version needed)
+column-component = Component
+column-installed = Installed
+column-needed = Needed
+# Installs again what is missing or out of date
+tile-repair = Repair
 # $percent (number): how much is downloaded
 install-progress = { $percent } %
-install-done = Up to date
