@@ -1,12 +1,17 @@
 //! Encore Launcher. Without arguments it opens the dash (dash.rs). `--cli <command>` works without a window (cli.rs). `--dev` is the dev
-//! launcher: its own settings, the test server and the dev account key. `--screenshot <file.png>` draws the dash once, saves it and quits.
+//! launcher: its own settings, the test server and the dev account key. `--screenshot <file.png>` draws the dash once, saves it and quits; `--theme fh2mp|xbox360` and
+//! `--page <n>` choose what it shows.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod art;
 mod cli;
 mod dash;
-#[allow(dead_code)] // the dash's pad focus comes with the screens (P2)
+mod hub;
+#[allow(dead_code)] // the Guide's pad helpers (window placement) come with the launcher Guide
 mod pad;
+mod sound;
+mod timeline;
 
 use std::process::ExitCode;
 
@@ -18,12 +23,14 @@ fn main() -> ExitCode {
     if let Some(i) = args.iter().position(|a| a == "--cli") {
         return cli::run(dev, &args[i + 1..]);
     }
-    let screenshot = args
-        .iter()
-        .position(|a| a == "--screenshot")
-        .and_then(|i| args.get(i + 1))
-        .map(std::path::PathBuf::from);
-    match dash::run(dev, screenshot) {
+    let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
+    let options = dash::Options {
+        dev,
+        screenshot: value("--screenshot").map(std::path::PathBuf::from),
+        theme: value("--theme"),
+        page: value("--page").and_then(|p| p.parse().ok()),
+    };
+    match dash::run(options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("the window could not open: {e}");

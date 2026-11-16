@@ -11,9 +11,9 @@ use serde_json::Value;
 use crate::download::{self, Entry, sha256_bytes, sha256_file};
 
 /// SHA-256 of the pack's manifest.json (dashboard 2.0.17559.0, built by `xurdump pack`).
-pub const MANIFEST_SHA256: &str = "1b7b249aa519fdc3b91052ab096ed0d0fe557f862dd24ac62dbec82dc53326ae";
+pub const MANIFEST_SHA256: &str = "640429f60bb33147969d35cea3b918b33b886b5e7b33dfbfbc9a0ed583d6c4a8";
 /// Its size in bytes.
-pub const MANIFEST_SIZE: u64 = 77054;
+pub const MANIFEST_SIZE: u64 = 77727;
 
 pub fn mirror_url() -> String {
     format!("{}encore-360/{MANIFEST_SHA256}/", crate::azimuth_install::MIRROR_BASE)

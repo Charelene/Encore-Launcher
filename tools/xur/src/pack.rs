@@ -32,7 +32,9 @@ fn wanted_picture(name: &str) -> bool {
             ]
             .contains(&n.as_str())
             || ["lb.png", "lt.png", "rb.png", "rt.png", "caps.png", "done.png"].contains(&n.as_str())
-            || ["avatarsilhouette.png", "emptyicon.png", "livelogo.png"].contains(&n.as_str()))
+            || ["avatarsilhouette.png", "emptyicon.png", "livelogo.png"].contains(&n.as_str())
+            // the hub tile's skin (skin.xur btn_LiveTile) and the page selector's glow
+            || ["postcard_placeholder_glass.png", "hubslotshadow.png", "focus_state_white.png", "twist_glow.png"].contains(&n.as_str()))
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {

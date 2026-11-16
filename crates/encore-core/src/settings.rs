@@ -45,6 +45,12 @@ pub struct Settings {
     pub language: String,
     /// The game picked on Home (the canvas's disc in the tray): what Play Game starts.
     pub selected_game: String,
+    /// The dash's and the Guide's colours: `fh2mp` (the FH2MP launcher's) or `xbox360` (the 360's green and grey).
+    pub theme: String,
+    /// Which of the 360's stock gamer pictures the player wears (0-12; 0 is the Xbox logo).
+    pub gamerpic: u32,
+    /// The dash's navigation sounds.
+    pub sounds: bool,
     pub azimuth_dir: String,
     /// `stable` or `dev`.
     pub channel: String,
@@ -93,6 +99,9 @@ impl Default for Settings {
             setup_revision: 0,
             language: String::new(),
             selected_game: String::new(),
+            theme: "fh2mp".into(),
+            gamerpic: 0,
+            sounds: true,
             azimuth_dir: String::new(),
             channel: "stable".into(),
             api_base: String::new(),

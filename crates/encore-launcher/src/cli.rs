@@ -212,7 +212,7 @@ fn home(dev: bool) -> Result<(), String> {
 }
 
 /// Forza Horizon 2's state as Play sees it: Encore's settings (the FH2MP launcher's imported once), the account key, `--folder`.
-fn fh2(dev: bool, args: &[String]) -> Result<encore_fh2::play::Fh2, String> {
+pub(crate) fn fh2(dev: bool, args: &[String]) -> Result<encore_fh2::play::Fh2, String> {
     let config = paths::config_dir(dev);
     let mut settings = encore_core::settings::Settings::load(&config, Some(&keystore::config_dir(dev)), dev);
     if let Some(i) = args.iter().position(|a| a == "--folder") {

@@ -1,0 +1,408 @@
+//! Drawing on the dash's design surface: 1280 x 720 units (the 360's 720p canvas), scaled uniformly into the window. Pictures come from the
+//! 360 asset pack (encore_core::x360) as textures, drawn stretched, tinted (multiplied, as XUI's ColorFactor) or as nine-grids; text is
+//! set in point sizes the way XUI sets them (a point is 4/3 of a unit on the 720p canvas).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use eframe::egui::{self, Align2, Color32, ColorImage, FontFamily, FontId, Mesh, Painter, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
+use encore_core::x360::Pack;
+
+pub const W: f32 = 1280.0;
+pub const H: f32 = 720.0;
+/// XUI point size -> 720p units.
+pub const PT: f32 = 4.0 / 3.0;
+
+/// A rectangle in design units.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct R {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+pub const fn r(x: f32, y: f32, w: f32, h: f32) -> R {
+    R { x, y, w, h }
+}
+
+impl R {
+    /// Scaled about its own centre (XUI's CenterPivot).
+    pub fn scaled(self, sx: f32, sy: f32) -> R {
+        let (w, h) = (self.w * sx, self.h * sy);
+        R {
+            x: self.x - (w - self.w) / 2.0,
+            y: self.y - (h - self.h) / 2.0,
+            w,
+            h,
+        }
+    }
+    pub fn moved(self, dx: f32, dy: f32) -> R {
+        R {
+            x: self.x + dx,
+            y: self.y + dy,
+            ..self
+        }
+    }
+    pub fn grown(self, by: f32) -> R {
+        r(self.x - by, self.y - by, self.w + 2.0 * by, self.h + 2.0 * by)
+    }
+    pub fn contains(self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+}
+
+/// Unmultiplied RGBA.
+pub type Rgba = [u8; 4];
+
+pub const fn rgb(r: u8, g: u8, b: u8) -> Rgba {
+    [r, g, b, 255]
+}
+
+pub fn colour(c: Rgba, alpha: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], (c[3] as f32 * alpha.clamp(0.0, 1.0)).round() as u8)
+}
+
+fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let f = |i: usize| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8;
+    [f(0), f(1), f(2), f(3)]
+}
+
+/// The colour at `t` along gradient stops (position 0..1, colour), as XUI and CSS read them: flat before the first and after the last.
+pub fn at(stops: &[(f32, Rgba)], t: f32) -> Rgba {
+    let Some(first) = stops.first() else { return [0; 4] };
+    if t <= first.0 {
+        return first.1;
+    }
+    for w in stops.windows(2) {
+        let ((p0, c0), (p1, c1)) = (w[0], w[1]);
+        if t <= p1 {
+            return if p1 > p0 { mix(c0, c1, (t - p0) / (p1 - p0)) } else { c1 };
+        }
+    }
+    stops[stops.len() - 1].1
+}
+
+/// Typefaces. The 360 sets the dash in Xbox TC (Regular here) and the page selector's unselected entries in Segoe Xbox Light; neither is
+/// in the asset pack, so Segoe UI and Segoe UI Light from Windows stand in for them (egui's own font elsewhere).
+#[derive(Clone, Copy, PartialEq)]
+pub enum Face {
+    Regular,
+    Light,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Al {
+    Start,
+    Center,
+    End,
+}
+
+/// The pack's pictures as textures, loaded on first use.
+pub struct Art {
+    pack: Option<Pack>,
+    /// lower-case file name -> pack path, dash's first, then xam's, the Guide's and the keyboard's
+    names: HashMap<String, String>,
+    tex: RefCell<HashMap<String, Option<TextureHandle>>>,
+    pub segoe: bool,
+}
+
+impl Art {
+    pub fn new(pack: Option<Pack>, segoe: bool) -> Art {
+        let mut names = HashMap::new();
+        if let Some(p) = &pack {
+            for module in ["dash", "xam", "hud", "huduiskin", "vk"] {
+                let prefix = format!("pictures/{module}/");
+                for n in p.files.keys().filter(|n| n.starts_with(&prefix)) {
+                    names.entry(n[prefix.len()..].to_ascii_lowercase()).or_insert_with(|| n.clone());
+                }
+            }
+        }
+        Art {
+            pack,
+            names,
+            tex: RefCell::new(HashMap::new()),
+            segoe,
+        }
+    }
+
+    /// A picture by file name (any module; case does not matter), or `module/name` for one module's.
+    pub fn tex(&self, ctx: &egui::Context, name: &str) -> Option<TextureHandle> {
+        if let Some(t) = self.tex.borrow().get(name) {
+            return t.clone();
+        }
+        let path = if name.contains('/') {
+            Some(format!("pictures/{name}"))
+        } else {
+            self.names.get(&name.to_ascii_lowercase()).cloned()
+        };
+        let t = path.and_then(|p| {
+            let bytes = self.pack.as_ref()?.bytes(&p)?;
+            let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).ok()?.to_rgba8();
+            let size = [img.width() as usize, img.height() as usize];
+            let ci = ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+            Some(ctx.load_texture(name, ci, TextureOptions::LINEAR_MIPMAP))
+        });
+        if t.is_none() {
+            tracing::warn!(target: "dash", picture = name, pack = self.pack.is_some(), "art.missing");
+        }
+        self.tex.borrow_mut().insert(name.to_string(), t.clone());
+        t
+    }
+}
+
+/// One frame's drawing surface: design units -> window points.
+pub struct Surface<'a> {
+    pub p: Painter,
+    pub origin: Pos2,
+    pub s: f32,
+    pub art: &'a Art,
+    pub ctx: egui::Context,
+}
+
+trait LinearMipmap {
+    const LINEAR_MIPMAP: TextureOptions;
+}
+
+impl LinearMipmap for TextureOptions {
+    const LINEAR_MIPMAP: TextureOptions = TextureOptions {
+        magnification: egui::TextureFilter::Linear,
+        minification: egui::TextureFilter::Linear,
+        wrap_mode: egui::TextureWrapMode::ClampToEdge,
+        mipmap_mode: Some(egui::TextureFilter::Linear),
+    };
+}
+
+impl<'a> Surface<'a> {
+    pub fn pos(&self, x: f32, y: f32) -> Pos2 {
+        self.origin + Vec2::new(x, y) * self.s
+    }
+
+    pub fn rect(&self, a: R) -> Rect {
+        Rect::from_min_size(self.pos(a.x, a.y), Vec2::new(a.w, a.h) * self.s)
+    }
+
+    /// Window point -> design units.
+    pub fn design(&self, p: Pos2) -> (f32, f32) {
+        let v = (p - self.origin) / self.s;
+        (v.x, v.y)
+    }
+
+    pub fn fill(&self, a: R, c: Rgba, alpha: f32) {
+        self.p.rect_filled(self.rect(a), 0.0, colour(c, alpha));
+    }
+
+    /// A linear gradient at XUI's angle convention (-90: top to bottom, -45: top-left to bottom-right; 0: left to right).
+    pub fn gradient(&self, a: R, stops: &[(f32, Rgba)], angle: f32, alpha: f32) {
+        if alpha <= 0.0 {
+            return;
+        }
+        let rad = angle.to_radians();
+        let d = Vec2::new(rad.cos(), -rad.sin());
+        let corners = [(0.0, 0.0), (a.w, 0.0), (0.0, a.h), (a.w, a.h)];
+        let proj = |x: f32, y: f32| x * d.x + y * d.y;
+        let lo = corners.iter().map(|&(x, y)| proj(x, y)).fold(f32::MAX, f32::min);
+        let hi = corners.iter().map(|&(x, y)| proj(x, y)).fold(f32::MIN, f32::max);
+        let t_of = |x: f32, y: f32| if hi > lo { (proj(x, y) - lo) / (hi - lo) } else { 0.0 };
+        let mut m = Mesh::default();
+        let vertical = d.x.abs() < 1e-4;
+        let horizontal = d.y.abs() < 1e-4;
+        // straight gradients split exactly at their stops; a slanted one is a grid fine enough to follow them
+        let (xs, ys): (Vec<f32>, Vec<f32>) = if vertical || horizontal {
+            let mut cuts: Vec<f32> = vec![0.0, 1.0];
+            cuts.extend(stops.iter().map(|s| s.0).filter(|p| *p > 0.0 && *p < 1.0));
+            cuts.sort_by(f32::total_cmp);
+            cuts.dedup();
+            let along = |len: f32, rev: bool| cuts.iter().map(|c| if rev { (1.0 - c) * len } else { c * len }).collect::<Vec<_>>();
+            if vertical {
+                (vec![0.0, a.w], along(a.h, d.y < 0.0))
+            } else {
+                (along(a.w, d.x < 0.0), vec![0.0, a.h])
+            }
+        } else {
+            let n = 16;
+            (
+                (0..=n).map(|i| a.w * i as f32 / n as f32).collect(),
+                (0..=n).map(|i| a.h * i as f32 / n as f32).collect(),
+            )
+        };
+        let mut xs = xs;
+        let mut ys = ys;
+        xs.sort_by(f32::total_cmp);
+        ys.sort_by(f32::total_cmp);
+        let cols = xs.len() as u32;
+        for &y in &ys {
+            for &x in &xs {
+                m.colored_vertex(self.pos(a.x + x, a.y + y), colour(at(stops, t_of(x, y)), alpha));
+            }
+        }
+        for j in 0..ys.len() as u32 - 1 {
+            for i in 0..cols - 1 {
+                let k = j * cols + i;
+                m.add_triangle(k, k + 1, k + cols);
+                m.add_triangle(k + 1, k + cols + 1, k + cols);
+            }
+        }
+        self.p.add(m);
+    }
+
+    /// An elliptical radial gradient filling `a` (stop 0 at the centre, 1 at the edge).
+    pub fn radial(&self, a: R, stops: &[(f32, Rgba)], alpha: f32) {
+        let (cx, cy) = (a.x + a.w / 2.0, a.y + a.h / 2.0);
+        let seg = 48;
+        let mut ring: Vec<f32> = stops.iter().map(|s| s.0).collect();
+        if ring.first() != Some(&0.0) {
+            ring.insert(0, 0.0);
+        }
+        let mut m = Mesh::default();
+        m.colored_vertex(self.pos(cx, cy), colour(at(stops, 0.0), alpha));
+        for (ri, &t) in ring.iter().enumerate().skip(1) {
+            for k in 0..seg {
+                let th = k as f32 / seg as f32 * std::f32::consts::TAU;
+                m.colored_vertex(
+                    self.pos(cx + th.cos() * a.w / 2.0 * t, cy + th.sin() * a.h / 2.0 * t),
+                    colour(at(stops, t), alpha),
+                );
+            }
+            let base = 1 + (ri as u32 - 1) * seg;
+            for k in 0..seg {
+                let (a0, a1) = (base + k, base + (k + 1) % seg);
+                if ri == 1 {
+                    m.add_triangle(0, a0, a1);
+                } else {
+                    let (b0, b1) = (a0 - seg, a1 - seg);
+                    m.add_triangle(b0, a0, a1);
+                    m.add_triangle(b0, a1, b1);
+                }
+            }
+        }
+        self.p.add(m);
+    }
+
+    /// A picture stretched over `a`, multiplied by `tint` (XUI's ColorFactor) and `alpha`.
+    pub fn image(&self, name: &str, a: R, tint: Rgba, alpha: f32) {
+        if alpha <= 0.0 {
+            return;
+        }
+        if let Some(t) = self.art.tex(&self.ctx, name) {
+            self.p.image(
+                t.id(),
+                self.rect(a),
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                colour(tint, alpha),
+            );
+        }
+    }
+
+    /// A picture scaled to cover `a` with its shape kept, from `a`'s top-left corner, and cut off at `a`'s edges. This is my reading of an
+    /// XuiImage with SizeMode 4 and ClipChildren (the files do not say what 4 means; drawn at its own size, the 235-wide highlight would
+    /// end in a hard edge on the 639-wide panel).
+    pub fn image_cover(&self, name: &str, a: R, tint: Rgba, alpha: f32) {
+        if alpha <= 0.0 {
+            return;
+        }
+        if let Some(t) = self.art.tex(&self.ctx, name) {
+            let [tw, th] = t.size().map(|v| v as f32);
+            let k = (a.w / tw).max(a.h / th);
+            let (u, v) = (a.w / (tw * k), a.h / (th * k));
+            self.p
+                .image(t.id(), self.rect(a), Rect::from_min_max(Pos2::ZERO, Pos2::new(u, v)), colour(tint, alpha));
+        }
+    }
+
+    /// A nine-grid: the picture's corners keep their size (`l t r b` in its pixels, drawn as units), its edges and centre stretch.
+    #[allow(clippy::too_many_arguments)]
+    pub fn nine(&self, name: &str, a: R, l: f32, t: f32, rr: f32, b: f32, centre: bool, tint: Rgba, alpha: f32) {
+        if alpha <= 0.0 {
+            return;
+        }
+        let Some(tex) = self.art.tex(&self.ctx, name) else { return };
+        let [tw, th] = tex.size().map(|v| v as f32);
+        let xs = [a.x, a.x + l, a.x + a.w - rr, a.x + a.w];
+        let ys = [a.y, a.y + t, a.y + a.h - b, a.y + a.h];
+        let us = [0.0, l / tw, 1.0 - rr / tw, 1.0];
+        let vs = [0.0, t / th, 1.0 - b / th, 1.0];
+        let c = colour(tint, alpha);
+        let mut m = Mesh::with_texture(tex.id());
+        for j in 0..3 {
+            for i in 0..3 {
+                if i == 1 && j == 1 && !centre {
+                    continue;
+                }
+                let q = Rect::from_min_max(self.pos(xs[i], ys[j]), self.pos(xs[i + 1], ys[j + 1]));
+                let uv = Rect::from_min_max(Pos2::new(us[i], vs[j]), Pos2::new(us[i + 1], vs[j + 1]));
+                m.add_rect_with_uv(q, uv, c);
+            }
+        }
+        self.p.add(m);
+    }
+
+    pub fn font(&self, pt: f32, face: Face) -> FontId {
+        let fam = if self.art.segoe {
+            FontFamily::Name(match face {
+                Face::Regular => "regular".into(),
+                Face::Light => "light".into(),
+            })
+        } else {
+            FontFamily::Proportional
+        };
+        FontId::new(pt * PT * self.s, fam)
+    }
+
+    /// Width of `text` in design units.
+    pub fn measure(&self, text: &str, pt: f32, face: Face) -> f32 {
+        self.p.layout_no_wrap(text.to_string(), self.font(pt, face), Color32::WHITE).size().x / self.s
+    }
+
+    /// Text aligned in a box, with XUI's drop shadow (one 720p pixel right and down) when `shadow` has alpha. Returns its width in units.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text(&self, text: &str, a: R, pt: f32, face: Face, c: Rgba, shadow: Rgba, h: Al, v: Al, alpha: f32) -> f32 {
+        if alpha <= 0.0 || text.is_empty() {
+            return 0.0;
+        }
+        let x = match h {
+            Al::Start => a.x,
+            Al::Center => a.x + a.w / 2.0,
+            Al::End => a.x + a.w,
+        };
+        let y = match v {
+            Al::Start => a.y,
+            Al::Center => a.y + a.h / 2.0,
+            Al::End => a.y + a.h,
+        };
+        let align = Align2([
+            match h {
+                Al::Start => egui::Align::Min,
+                Al::Center => egui::Align::Center,
+                Al::End => egui::Align::Max,
+            },
+            match v {
+                Al::Start => egui::Align::Min,
+                Al::Center => egui::Align::Center,
+                Al::End => egui::Align::Max,
+            },
+        ]);
+        let font = self.font(pt, face);
+        if shadow[3] > 0 {
+            self.p.text(self.pos(x + 1.0, y + 1.0), align, text, font.clone(), colour(shadow, alpha));
+        }
+        self.p.text(self.pos(x, y), align, text, font, colour(c, alpha)).width() / self.s
+    }
+}
+
+/// XUI timelines run at 60 frames a second.
+pub const FPS: f32 = 60.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gradient_stops_hold_their_ends() {
+        let s = [(0.0, rgb(0, 0, 0)), (0.5, rgb(100, 100, 100)), (1.0, rgb(200, 200, 200))];
+        assert_eq!(at(&s, -1.0), rgb(0, 0, 0));
+        assert_eq!(at(&s, 0.25), rgb(50, 50, 50));
+        assert_eq!(at(&s, 0.75), rgb(150, 150, 150));
+        assert_eq!(at(&s, 2.0), rgb(200, 200, 200));
+    }
+}
