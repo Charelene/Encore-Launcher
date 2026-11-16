@@ -41,6 +41,8 @@ pub const SHARED_LEGACY_KEYS: &[&str] = &[
 pub struct Settings {
     /// Set on the first-run wizard's last page; independent of the account.
     pub setup_revision: u32,
+    /// The launcher's language (a locale such as de-DE); "" = the system's.
+    pub language: String,
     /// The game picked on Home (the canvas's disc in the tray): what Play Game starts.
     pub selected_game: String,
     pub azimuth_dir: String,
@@ -89,6 +91,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             setup_revision: 0,
+            language: String::new(),
             selected_game: String::new(),
             azimuth_dir: String::new(),
             channel: "stable".into(),

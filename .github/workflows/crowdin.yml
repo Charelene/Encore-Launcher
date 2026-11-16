@@ -1,0 +1,38 @@
+name: crowdin
+
+# English strings changed on main -> uploaded to Crowdin. Every day (and by hand) -> finished translations come back as a pull request
+# (branch l10n/crowdin), which goes through CI like any other change. Secrets: CROWDIN_PROJECT_ID, CROWDIN_PERSONAL_TOKEN.
+on:
+  push:
+    branches: [main]
+    paths: ["locales/en-US/**"]
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: crowdin/github-action@959dc74ac104447731cba99a016f85d0ae719788 # v3.5.0
+        with:
+          upload_sources: ${{ github.event_name == 'push' }}
+          upload_translations: false
+          download_translations: ${{ github.event_name != 'push' }}
+          skip_untranslated_strings: true
+          localization_branch_name: l10n/crowdin
+          create_pull_request: true
+          pull_request_title: "Translations from Crowdin"
+          pull_request_body: "Finished translations from Crowdin (locales/)."
+          pull_request_base_branch_name: main
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CROWDIN_PROJECT_ID: ${{ secrets.CROWDIN_PROJECT_ID }}
+          CROWDIN_PERSONAL_TOKEN: ${{ secrets.CROWDIN_PERSONAL_TOKEN }}

@@ -6,6 +6,7 @@ pub mod azimuth;
 pub mod azimuth_install;
 pub mod download;
 pub mod hotfix;
+pub mod i18n;
 pub mod identity;
 pub mod images;
 pub mod keystore;

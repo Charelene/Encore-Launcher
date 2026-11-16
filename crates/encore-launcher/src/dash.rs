@@ -75,71 +75,75 @@ struct Page {
 fn pages(game: &'static str) -> Vec<Page> {
     vec![
         Page {
-            name: "home",
+            name: "page-home",
             ox: 0.0,
             col: 230.6,
             layout: Layout::Panel,
             panel: Some(("[Key art: Forza Horizon 2, 640 x 398]", game)),
-            tiles: vec![tile("Play Game", '\u{e039}'), tile("Lobbies", '\u{e153}'), tile("News", '\u{eb81}')],
+            tiles: vec![
+                tile("tile-play-game", '\u{e039}'),
+                tile("tile-lobbies", '\u{e153}'),
+                tile("tile-news", '\u{eb81}'),
+            ],
         },
         Page {
-            name: "social",
+            name: "page-social",
             ox: 975.6,
             col: 207.0,
             layout: Layout::Me,
             panel: None,
             tiles: vec![
                 Tile {
-                    count: "[n] online",
-                    ..tile("Friends", '\u{e7ef}')
+                    count: "",
+                    ..tile("tile-friends", '\u{e7ef}')
                 },
                 Tile {
-                    count: "[n]",
-                    ..tile("Party", '\u{e311}')
+                    count: "",
+                    ..tile("tile-party", '\u{e311}')
                 },
                 Tile {
-                    count: "[n] new",
-                    ..tile("Messages", '\u{e158}')
+                    count: "",
+                    ..tile("tile-messages", '\u{e158}')
                 },
                 Tile {
-                    count: "[n] open",
-                    ..tile("Lobbies", '\u{e153}')
+                    count: "",
+                    ..tile("tile-lobbies", '\u{e153}')
                 },
             ],
         },
         Page {
-            name: "games",
+            name: "page-games",
             ox: 1928.0,
             col: 229.7,
             layout: Layout::Panel,
             panel: Some(("[Promo art, 640 x 398]", "[Promo text]")),
             tiles: vec![
-                tile("My Games", '\u{ea28}'),
+                tile("tile-my-games", '\u{ea28}'),
                 Tile {
                     dim: true,
-                    ..tile("Browse Games", '\u{ea12}')
+                    ..tile("tile-browse-games", '\u{ea12}')
                 },
                 Tile {
                     dim: true,
-                    ..tile("Search Games", '\u{e8b6}')
+                    ..tile("tile-search-games", '\u{e8b6}')
                 },
             ],
         },
         Page {
-            name: "settings",
+            name: "page-settings",
             ox: 2880.5,
             col: 230.6,
             layout: Layout::Grid,
             panel: None,
             tiles: vec![
-                tile("Profile", '\u{e7fd}'),
-                tile("Preferences", '\u{e429}'),
-                tile("Account", '\u{f02e}'),
-                tile("Servers", '\u{e875}'),
-                tile("Game folders", '\u{e2c8}'),
-                tile("Controller", '\u{e30f}'),
-                tile("Sounds", '\u{e050}'),
-                tile("Exit", '\u{e8ac}'),
+                tile("tile-profile", '\u{e7fd}'),
+                tile("tile-preferences", '\u{e429}'),
+                tile("tile-account", '\u{f02e}'),
+                tile("tile-servers", '\u{e875}'),
+                tile("tile-game-folders", '\u{e2c8}'),
+                tile("tile-controller", '\u{e30f}'),
+                tile("tile-sounds", '\u{e050}'),
+                tile("tile-exit", '\u{e8ac}'),
             ],
         },
     ]
@@ -183,6 +187,8 @@ struct Dash {
     fonts: bool,
     screenshot: Option<PathBuf>,
     frames: u32,
+    /// The words (labels in `pages` are message ids, locales/en-US/encore.ftl).
+    strings: encore_core::i18n::Strings,
 }
 
 /// Opens the dash. `screenshot`: draw it once, save the picture there and close.
@@ -198,6 +204,8 @@ pub fn run(dev: bool, screenshot: Option<PathBuf>) -> eframe::Result {
     let config = encore_core::paths::config_dir(dev);
     let settings = encore_core::settings::Settings::load(&config, Some(&encore_core::keystore::config_dir(dev)), dev);
     let gamertag = settings.gamertag.clone();
+    let strings = encore_core::i18n::Strings::new(&settings.language);
+    tracing::info!(target: "i18n", locale = strings.locale, setting = %settings.language, "i18n.locale");
     eframe::run_native(
         title,
         options,
@@ -213,6 +221,7 @@ pub fn run(dev: bool, screenshot: Option<PathBuf>) -> eframe::Result {
                 fonts,
                 screenshot,
                 frames: 0,
+                strings,
             }))
         }),
     )
@@ -339,7 +348,7 @@ impl eframe::App for Dash {
         let mut x = 155.0;
         for (pi, page) in self.pages.iter().enumerate() {
             let op = if pi == self.cur { 1.0 } else { 0.5 };
-            let g = p.layout_no_wrap(page.name.to_string(), self.font("light", 32.0, s), TEXT.gamma_multiply(op));
+            let g = p.layout_no_wrap(self.strings.tr(page.name), self.font("light", 32.0, s), TEXT.gamma_multiply(op));
             let w = g.size().x / s;
             let pos = at(x, 97.0 + (56.0 - 32.0 * 1.33) / 2.0);
             let r = Rect::from_min_size(pos, g.size());
@@ -375,15 +384,16 @@ impl eframe::App for Dash {
         // the button legend
         let legend: &[(&str, &str, Color32)] = if self.cur == 0 {
             &[
-                ("A", "Select", Color32::from_rgb(0x4e, 0x9a, 0x1e)),
-                ("X", "Game Details", Color32::from_rgb(0x2f, 0x6f, 0xdc)),
-                ("Y", "Switch Game", Color32::from_rgb(0xd4, 0x9a, 0x0c)),
+                ("A", "button-select", Color32::from_rgb(0x4e, 0x9a, 0x1e)),
+                ("X", "button-game-details", Color32::from_rgb(0x2f, 0x6f, 0xdc)),
+                ("Y", "button-switch-game", Color32::from_rgb(0xd4, 0x9a, 0x0c)),
             ]
         } else {
-            &[("A", "Select", Color32::from_rgb(0x4e, 0x9a, 0x1e))]
+            &[("A", "button-select", Color32::from_rgb(0x4e, 0x9a, 0x1e))]
         };
         let mut x = 90.0;
-        for (k, t, c) in legend {
+        for (k, id, c) in legend {
+            let t = &self.strings.tr(id);
             let centre = at(x + 16.0, 655.0);
             p.circle_filled(centre + Vec2::new(0.0, 1.0) * s, 16.0 * s, Color32::from_black_alpha(128));
             p.circle_filled(centre, 16.0 * s, *c);
@@ -448,7 +458,7 @@ impl Dash {
         p.text(
             at(10.0, h - 4.0 - 14.0),
             Align2::LEFT_CENTER,
-            t.label,
+            self.strings.tr(t.label),
             self.font("regular", 18.67, s),
             TEXT.gamma_multiply(lop),
         );
@@ -646,5 +656,23 @@ fn save_png(path: &std::path::Path, image: &Arc<egui::ColorImage>) {
         Some(Ok(())) => eprintln!("saved {}", path.display()),
         Some(Err(e)) => eprintln!("could not save {}: {e}", path.display()),
         None => eprintln!("could not save {}: the picture has the wrong size", path.display()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_word_on_the_dash_is_in_the_english_strings() {
+        let english = encore_core::i18n::ids(encore_core::i18n::SOURCE);
+        let mut used: Vec<&str> = vec!["button-select", "button-game-details", "button-switch-game"];
+        for p in pages("x") {
+            used.push(p.name);
+            used.extend(p.tiles.iter().map(|t| t.label));
+        }
+        for id in used {
+            assert!(english.contains_key(id), "{id} is not in locales/en-US");
+        }
     }
 }

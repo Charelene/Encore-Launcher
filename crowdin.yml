@@ -1,0 +1,9 @@
+# Crowdin: the launcher's English strings (Fluent) go up, translations come back into locales/<locale>/. The project id and token are read
+# from the environment (the GitHub workflow's secrets CROWDIN_PROJECT_ID and CROWDIN_PERSONAL_TOKEN), never from this file.
+project_id_env: CROWDIN_PROJECT_ID
+api_token_env: CROWDIN_PERSONAL_TOKEN
+base_path: "."
+preserve_hierarchy: true
+files:
+  - source: /locales/en-US/*.ftl
+    translation: /locales/%locale%/%original_file_name%

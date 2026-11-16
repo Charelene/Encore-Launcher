@@ -52,3 +52,11 @@ where the FH2MP launcher keeps it (the system keyring, service `fh2mp-launcher`)
 ## Licence
 
 GPL-3.0 (`LICENSE`). The Guide's third-party code keeps its own licences (`guide/third_party/*/LICENSE*`).
+
+## Translations
+
+The launcher's words are Fluent files: `locales/en-US/encore.ftl` is the English source, with a comment for translators above each
+group. They are translated on Crowdin (`crowdin.yml`); `.github/workflows/crowdin.yml` uploads the English strings when they change on
+`main` and brings finished translations back daily as a pull request into `locales/<locale>/`. A new locale folder is compiled in by the
+next build, and the language follows the system unless the player picks one. The workflow needs the secrets `CROWDIN_PROJECT_ID` and
+`CROWDIN_PERSONAL_TOKEN`.
