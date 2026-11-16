@@ -113,3 +113,10 @@ needs-version = Needs { $version }
 # $percent (number): how much is downloaded
 install-progress = { $percent } %
 install-done = Up to date
+
+## My Games
+
+# The screen's title, lower case as on the 360
+my-games-title = my games
+# $n: the focused title's place, $total: how many titles
+games-position = { $n } of { $total }
