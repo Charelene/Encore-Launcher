@@ -8,42 +8,95 @@
 #   build.sh voicetest guide/build/voice-test.exe: the voice engine in a loopback without a game (tests/voice_test.cpp)
 #   build.sh memtest   guide/build/memnotice-test.exe: the memory notice's rule (tests/memnotice_test.cpp)
 #   build.sh chaintest guide/build/swapchain-test.exe: finding the game's swap chain parts against this PC's DXGI (tests/swapchain_test.cpp)
+#   build.sh all       all of the above
+# Every source is compiled once into build/obj/ and again only when it, or a header it includes (the compiler's own -MMD list), changed;
+# the sources compile in parallel (JOBS, default: the number of cores). `rm -rf build` starts from scratch.
 set -euo pipefail
 cd "$(dirname "$0")"
 CXX=${CXX:-g++}
 OBJCOPY=${OBJCOPY:-objcopy}
-mkdir -p build
+JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
+mkdir -p build/obj
 root=.                  # third_party/ and include/ live inside guide/ (Encore Launcher); FH2MP's copy had them at the repository root
 PLATFORM=$(tr -d '[:space:]' < "$root/third_party/fh2-mod-platform/VERSION")
 imgui=$root/third_party/imgui
-# the icon font as an object file: symbols _binary_MaterialIcons_Regular_ttf_start/_end
-(cd "$root/third_party/material-icons" && "$OBJCOPY" -I binary -O pe-x86-64 -B i386:x86-64 MaterialIcons-Regular.ttf "$OLDPWD/build/icons.o")
-flags=(-O2 -std=c++17 -static -static-libgcc -static-libstdc++ -DWIDL_EXPLICIT_AGGREGATE_RETURNS -DNOMINMAX
+flags=(-O2 -std=c++17 -DWIDL_EXPLICIT_AGGREGATE_RETURNS -DNOMINMAX
        -Wall -Wno-unused-function -Wno-missing-field-initializers
        -I src -I include -I "$imgui" -I "$root/third_party/fh2-mod-platform" -I "$root/third_party/stb")
-common=(src/guide.cpp src/theme.cpp src/theme_page.cpp src/voice_page.cpp src/notify_page.cpp src/community.cpp src/messages.cpp src/achievements.cpp src/assets.cpp src/gfx.cpp src/net.cpp src/probe.cpp src/join.cpp src/sysui.cpp src/d3dcompile.cpp
-        "$imgui/imgui.cpp" "$imgui/imgui_draw.cpp" "$imgui/imgui_tables.cpp" "$imgui/imgui_widgets.cpp" "$imgui/backends/imgui_impl_dx12.cpp"
-        build/icons.o)
+link=(-static -static-libgcc -static-libstdc++)
+common=(src/guide.cpp src/theme.cpp src/theme_page.cpp src/voice_page.cpp src/notify_page.cpp src/community.cpp src/messages.cpp src/achievements.cpp
+        src/assets.cpp src/gfx.cpp src/net.cpp src/probe.cpp src/join.cpp src/sysui.cpp src/d3dcompile.cpp
+        "$imgui/imgui.cpp" "$imgui/imgui_draw.cpp" "$imgui/imgui_tables.cpp" "$imgui/imgui_widgets.cpp" "$imgui/backends/imgui_impl_dx12.cpp")
 libs=(-ld3d12 -ldxgi -ldxguid -luuid -lole32 -luser32 -lgdi32 -lwinhttp)
-if [ "${1:-}" = memtest ]; then
-    "$CXX" "${flags[@]}" -o build/memnotice-test.exe tests/memnotice_test.cpp
-    echo "built: guide/build/memnotice-test.exe"
-    exit 0
-fi
-if [ "${1:-}" = chaintest ]; then
-    "$CXX" "${flags[@]}" -o build/swapchain-test.exe tests/swapchain_test.cpp -ld3d12 -ldxgi -ldxguid -luuid -luser32
-    echo "built: guide/build/swapchain-test.exe"
-    exit 0
-fi
-if [ "${1:-}" = voicetest ]; then
-    "$CXX" "${flags[@]}" -o build/voice-test.exe tests/voice_test.cpp -l:libopus.a -luuid
-    echo "built: guide/build/voice-test.exe"
-    exit 0
-fi
-if [ "${1:-}" = preview ]; then
-    "$CXX" "${flags[@]}" -o build/guide-preview.exe tests/preview.cpp "${common[@]}" "${libs[@]}" -lwindowscodecs
-    echo "built: guide/build/guide-preview.exe"
-    exit 0
-fi
-"$CXX" "${flags[@]}" -s -shared -DFH2MOD_PLATFORM_VERSION="\"$PLATFORM\"" -o build/FH2MPGuide.dll src/overlay.cpp src/voice.cpp "${common[@]}" "${libs[@]}" -l:libopus.a
-echo "built: guide/build/FH2MPGuide.dll"
+
+# the object for a source (and a tag, for sources compiled with different defines)
+obj_of() { local n=${1//\//_}; echo "build/obj/${n%.cpp}${2:-}.o"; }
+
+# whether an object is missing or older than its source or any file its dependency list (.d) names
+stale() {
+    local o=$1 d=${1%.o}.d f
+    [ -f "$o" ] && [ -f "$d" ] || return 0
+    for f in $(sed -e 's/^[^:]*://' -e 's/\\$//' "$d"); do
+        [ "$f" -nt "$o" ] && return 0
+    done
+    return 1
+}
+
+# compiles the given "source[:tag[:extra flag]]" entries that are stale, up to JOBS at a time; stops on the first failure
+compile() {
+    local entry src tag extra o pids=() failed=0
+    for entry in "$@"; do
+        IFS=: read -r src tag extra <<< "$entry"
+        o=$(obj_of "$src" "$tag")
+        stale "$o" || continue
+        echo "  cc $src"
+        "$CXX" "${flags[@]}" ${extra:+"$extra"} -MMD -MP -c "$src" -o "$o" &
+        pids+=($!)
+        if [ ${#pids[@]} -ge "$JOBS" ]; then
+            wait "${pids[0]}" || failed=1
+            pids=("${pids[@]:1}")
+        fi
+    done
+    for p in "${pids[@]}"; do wait "$p" || failed=1; done
+    return $failed
+}
+
+# the icon font as an object file: symbols _binary_MaterialIcons_Regular_ttf_start/_end
+icons() {
+    local ttf=$root/third_party/material-icons/MaterialIcons-Regular.ttf
+    [ build/icons.o -nt "$ttf" ] && return 0
+    (cd "$root/third_party/material-icons" && "$OBJCOPY" -I binary -O pe-x86-64 -B i386:x86-64 MaterialIcons-Regular.ttf "$OLDPWD/build/icons.o")
+}
+
+common_objs() { local s; for s in "${common[@]}"; do obj_of "$s"; done; echo build/icons.o; }
+
+# a test program from one source: compiled and linked only when stale
+single() {
+    local src=$1 out=$2; shift 2
+    compile "$src"
+    local o; o=$(obj_of "$src")
+    [ "$out" -nt "$o" ] || "$CXX" "${link[@]}" -o "$out" "$o" "$@"
+    echo "built: guide/$out"
+}
+
+target=${1:-dll}
+case "$target" in
+    memtest) single tests/memnotice_test.cpp build/memnotice-test.exe ;;
+    chaintest) single tests/swapchain_test.cpp build/swapchain-test.exe -ld3d12 -ldxgi -ldxguid -luuid -luser32 ;;
+    voicetest) single tests/voice_test.cpp build/voice-test.exe -l:libopus.a -luuid ;;
+    preview)
+        icons
+        compile "${common[@]}" tests/preview.cpp
+        "$CXX" "${link[@]}" -o build/guide-preview.exe "$(obj_of tests/preview.cpp)" $(common_objs) "${libs[@]}" -lwindowscodecs
+        echo "built: guide/build/guide-preview.exe" ;;
+    dll)
+        icons
+        # the platform version is a define of overlay.cpp's, not a file it includes
+        [ "$(obj_of src/overlay.cpp -mod)" -nt "$root/third_party/fh2-mod-platform/VERSION" ] || rm -f "$(obj_of src/overlay.cpp -mod)"
+        compile "${common[@]}" "src/overlay.cpp:-mod:-DFH2MOD_PLATFORM_VERSION=\"$PLATFORM\"" src/voice.cpp
+        "$CXX" "${link[@]}" -s -shared -o build/FH2MPGuide.dll "$(obj_of src/overlay.cpp -mod)" "$(obj_of src/voice.cpp)" $(common_objs) \
+            "${libs[@]}" -l:libopus.a
+        echo "built: guide/build/FH2MPGuide.dll" ;;
+    all) for t in dll preview voicetest memtest chaintest; do bash ./build.sh "$t"; done ;;
+    *) echo "usage: build.sh [dll|preview|voicetest|memtest|chaintest|all]" >&2; exit 2 ;;
+esac
