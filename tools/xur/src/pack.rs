@@ -1,9 +1,10 @@
 //! `xurdump pack <dump> <out> --ffmpeg <ffmpeg.exe>`: Encore's 360 asset pack, built from a 17559 dump on this PC. `<dump>` is the folder
 //! the other commands filled (`xzp/` from `xurdump xzp|xex`, `snd/` with the dashboard's loose .xma files and `xurdump xact`'s
 //! `dashbank/`). The pack holds the pictures Encore draws (icons, legend buttons, blades, tabs, key edges, stock gamer pictures, the
-//! keyboard's pictures), crisp larger copies of its flat icons for windows above 720p (hd.rs), every UI sound decoded to 16-bit WAV, the
-//! dash's cue table, `manifest.json` (name, size, SHA-256) and `pack.zip` (every file in one download). It is never committed: players
-//! get it from the FH2MP mirror. `xurdump hd <pack> <out>` adds the icon copies to a pack already built.
+//! keyboard's pictures), crisp larger copies of its flat icons for windows above 720p (hd.rs), pictures made for Encore from other
+//! modules' (MADE: `xzp/<folder>` of the dump), every UI sound decoded to 16-bit WAV, the dash's cue table, `manifest.json` (name,
+//! size, SHA-256) and `pack.zip` (every file in one download). It is never committed: players get it from the FH2MP mirror.
+//! `xurdump hd <pack> <out> --dump <dump>` makes the icon copies and MADE again for a pack already built.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -158,18 +159,18 @@ pub fn build(dump: &Path, out: &Path, ffmpeg: &Path) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&tmp);
     let cues = std::fs::read(dump.join("snd/dashbank/cues.tsv")).map_err(|e| format!("cues.tsv (run `xurdump xact` first): {e}"))?;
     put(out, &mut manifest, "sounds/cue/cues.tsv".into(), &cues)?;
-    finish(out, manifest)
+    finish(out, manifest, dump)
 }
 
-/// `xurdump hd <pack> <out>`: a built pack (its manifest.json and files, as the mirror has it) copied to `<out>` with the crisp icon
-/// copies added (or made again), its manifest and zip written anew.
-pub fn hd(pack: &Path, out: &Path) -> Result<(), String> {
+/// `xurdump hd <pack> <out> --dump <dump>`: a built pack (its manifest.json and files, as the mirror has it) copied to `<out>` with the
+/// crisp icon copies and the pictures made for Encore (MADE, from `<dump>`) added or made again, its manifest and zip written anew.
+pub fn hd(pack: &Path, out: &Path, dump: &Path) -> Result<(), String> {
     let text = std::fs::read(pack.join("manifest.json")).map_err(|e| format!("{}: {e}", pack.join("manifest.json").display()))?;
     let doc: serde_json::Value = serde_json::from_slice(&text).map_err(|e| e.to_string())?;
     let mut manifest: Manifest = BTreeMap::new();
     for f in doc["files"].as_array().ok_or("the manifest lists no files")? {
         let rel = f["name"].as_str().ok_or("a file without a name")?;
-        if rel.starts_with(HD) {
+        if rel.starts_with(HD) || rel.starts_with(ENCORE) {
             continue;
         }
         let bytes = std::fs::read(pack.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
@@ -180,15 +181,53 @@ pub fn hd(pack: &Path, out: &Path) -> Result<(), String> {
         std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
         put(out, &mut manifest, rel.to_string(), &bytes)?;
     }
-    finish(out, manifest)
+    finish(out, manifest, dump)
 }
 
 /// Where the crisp icon copies go: `pictures/hd/<module>/<file>`, beside the modules' own folders.
 const HD: &str = "pictures/hd/";
+/// Where the pictures made for Encore go: `pictures/encore/<name>`.
+const ENCORE: &str = "pictures/encore/";
 
-/// The crisp copies of the pack's flat icons (hd.rs) added, then `manifest.json` and `pack.zip` (every listed file, fixed timestamps)
-/// written, with the hashes and sizes the launcher pins (encore_core::x360::DASH).
-fn finish(out: &Path, mut manifest: Manifest) -> Result<(), String> {
+/// A picture made for Encore from one of another module's (hd.rs SIZE px, drawn by the dash as `encore/<name>`).
+struct Made {
+    /// The dump folder its module is unpacked into: `xurdump xex <module.xex> <dump>/xzp/<folder>`.
+    folder: &'static str,
+    file: &'static str,
+    name: &'static str,
+    make: fn(&image::RgbaImage) -> Result<image::RgbaImage, String>,
+}
+
+const MADE: &[Made] = &[
+    // the News tile: Zune's Xbox Music news megaphone (Title.Zune.xex), taken out of the ring Zune draws it in (picked 2026-11-17)
+    Made {
+        folder: "zune",
+        file: "ico_64x_xbox_music_news.png",
+        name: "news.png",
+        make: crate::hd::without_ring,
+    },
+];
+
+/// The crisp copies of the pack's flat icons (hd.rs) and the pictures made for Encore (MADE, from `dump`) added, then `manifest.json`
+/// and `pack.zip` (every listed file, fixed timestamps) written, with the hashes and sizes the launcher pins (encore_core::x360::DASH).
+fn finish(out: &Path, mut manifest: Manifest, dump: &Path) -> Result<(), String> {
+    for m in MADE {
+        let mut found = Vec::new();
+        walk(&dump.join("xzp").join(m.folder), &mut found);
+        let src = found
+            .iter()
+            .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(m.file)))
+            .ok_or(format!(
+                "{} is not in {} (unpack its module there first)",
+                m.file,
+                dump.join("xzp").join(m.folder).display()
+            ))?;
+        let img = image::open(src).map_err(|e| format!("{}: {e}", src.display()))?.to_rgba8();
+        let made = (m.make)(&img).map_err(|e| format!("{}: {e}", m.file))?;
+        let to = format!("{ENCORE}{}", m.name);
+        std::fs::create_dir_all(out.join(ENCORE)).map_err(|e| e.to_string())?;
+        put(out, &mut manifest, to, &crate::hd::png(&made))?;
+    }
     let icons: Vec<String> = manifest
         .keys()
         .filter(|n| {

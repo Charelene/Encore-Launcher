@@ -137,14 +137,12 @@ pub fn player_picture(n: u32) -> String {
 /// icon is shown bigger than its file's pixels (a window above 720p), so the 360's pixels are not stretched. The pack's 32x, 64x and
 /// 96x files of one name are drawn apart and are not always the same picture (ico_32x_network is a node graph, ico_64x_network a plug;
 /// the arrow of ico_64x_Back sits smaller in its square), so only the pairs compared by eye and by alpha against the small file
-/// (2026-11-17). ico_32x_lobby is the party glyph, whose 64 px drawing is ico_64x_StartParty. Past the larger drawing's own size, its
-/// crisp copy is drawn (Art::hd). Lower case.
+/// (2026-11-17). Past the larger drawing's own size, its crisp copy is drawn (Art::hd). Lower case.
 const LARGER: &[(&str, &str)] = &[
     ("ico_32x_changetheme.png", "ico_96x_changeTheme.png"),
     ("ico_32x_folder.png", "ico_96x_folder.png"),
     ("ico_32x_friend.png", "ico_64x_friend.png"),
     ("ico_32x_gamerpics.png", "ico_64x_gamerpics.png"),
-    ("ico_32x_lobby.png", "ico_64x_StartParty.png"),
     ("ico_32x_mu.png", "ico_64x_MU.png"),
     ("ico_32x_pc.png", "ico_96x_PC.png"),
     ("ico_64x_apps.png", "ico_96x_Apps.png"),
@@ -666,7 +664,7 @@ mod tests {
     #[test]
     fn an_icon_finds_its_larger_drawing_by_file_name() {
         assert_eq!(larger("ico_64x_controller.png"), Some("ico_96x_controller.png"));
-        assert_eq!(larger("ico_32x_Lobby.png"), Some("ico_64x_StartParty.png"));
+        assert_eq!(larger("ico_32x_Folder.png"), Some("ico_96x_folder.png"));
         assert_eq!(larger("dash/ico_32x_PC.png"), Some("ico_96x_PC.png"));
         // a different picture at 64 px: kept as it is
         assert_eq!(larger("ico_32x_network.png"), None);

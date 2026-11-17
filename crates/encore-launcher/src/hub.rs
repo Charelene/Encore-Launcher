@@ -138,8 +138,10 @@ pub fn pages(dev: bool) -> Vec<PageDef> {
             panel: true,
             tiles: vec![
                 t("play", "tile-play-game", "ico_64x_controller.png"),
-                off(t("lobbies", "tile-lobbies", "ico_32x_lobby.png")),
-                off(t("news", "tile-news", "ico_64x_ActivityFeed.png")),
+                // Lobbies: xam's Xbox Live globe; News: Zune's Xbox Music news megaphone, made without its ring for the pack (xurdump
+                // pack.rs MADE). Both picked over the canvas's ico_32x_lobby and ico_64x_ActivityFeed (2026-11-17).
+                off(t("lobbies", "tile-lobbies", "ico_64x_xboxlive.png")),
+                off(t("news", "tile-news", "encore/news.png")),
             ],
         },
         PageDef {
@@ -151,7 +153,7 @@ pub fn pages(dev: bool) -> Vec<PageDef> {
                 off(t("friends", "tile-friends", "ico_64x_friend.png")),
                 off(t("party", "tile-party", "ico_64x_StartParty.png")),
                 off(t("messages", "tile-messages", "ico_64x_Messages.png")),
-                off(t("lobbies", "tile-lobbies", "ico_32x_lobby.png")),
+                off(t("lobbies", "tile-lobbies", "ico_64x_xboxlive.png")),
             ],
         },
         PageDef {
