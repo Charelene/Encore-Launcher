@@ -50,6 +50,8 @@ pub enum Outcome {
     Reveal(PathBuf),
     /// This link in the browser.
     Link(String),
+    /// Azimuth with its own window for this game (its settings), then the game.
+    AzimuthWindow(crate::details::Game),
 }
 
 /// The games whose folder Azimuth is told: (row key, title).
@@ -245,7 +247,11 @@ pub fn for_tile(c: &Ctx, tile: &str) -> Option<Form> {
 
 /// The screen of `tile` for the settings `s`.
 pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
-    let title = c.tr(&format!("tile-{tile}"));
+    let title = match tile {
+        t if t.starts_with("game-azimuth:") => "Azimuth".to_string(),
+        "game-online" => c.tr("row-online"),
+        t => c.tr(&format!("tile-{t}")),
+    };
     // a row that opens a sub-list of this map
     let sub = |name: &str, icon: &str| Row::new(format!("open:{name}"), c.tr(&format!("tile-{name}"))).icon(icon);
     let rows = match tile {
@@ -343,6 +349,34 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
             }));
             rows
         }
+        // a game's Azimuth settings (Game Details > options): Azimuth's own [launcher] keys in its azimuth.ini, as Azimuth's window
+        // writes them (azimuth::SETTING_CHOICES); and Azimuth's window itself
+        t if t.starts_with("game-azimuth:") => {
+            let g = crate::details::Game::from_id(&t["game-azimuth:".len()..]);
+            let ini = Ini::read(&crate::details::folder(g, s, c.dev)).ok();
+            let mut rows: Vec<Row> = encore_core::azimuth::SETTING_CHOICES
+                .iter()
+                .map(|(key, label, opts)| {
+                    let cur = ini.as_ref().and_then(|i| i.get("launcher", key)).unwrap_or_default();
+                    let shown = opts
+                        .iter()
+                        .find(|(_, v)| *v == cur)
+                        .map_or_else(|| c.tr("value-not-set"), |(n, _)| n.to_string());
+                    Row::new(format!("az:{}:{key}", g.id()), *label)
+                        .icon("ico_32x_systemSet.png")
+                        .value(shown)
+                        .enabled(ini.is_some())
+                })
+                .collect();
+            rows.push(Row::new(format!("az-window:{}", g.id()), c.tr("row-azimuth-window")).icon("ico_32x_app.png"));
+            rows
+        }
+        // a game's online settings (FH2MP's Settings dialog)
+        "game-online" => vec![
+            toggle_row(c, s, "offline", toggle_label(c, "offline"), "ico_32x_OfflineCapability.png"),
+            toggle_row(c, s, "tcp", toggle_label(c, "tcp"), "ico_32x_network.png"),
+            toggle_row(c, s, "crash-reports", toggle_label(c, "crash-reports"), "ico_32x_info.png"),
+        ],
         "storage" => vec![
             Row::new("data-folder", c.tr("row-data-folder"))
                 .icon("ico_32x_Folder.png")
@@ -469,6 +503,19 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
             "language" => s.language = r.key.clone(),
             "channel" => s.channel = r.key.clone(),
             "gamerpic" => s.gamerpic = r.key.parse().unwrap_or(0),
+            // an Azimuth setting: written into that game's azimuth.ini, as Azimuth's own window would
+            k if k.starts_with("azimuth:") => {
+                let mut parts = k["azimuth:".len()..].splitn(2, ':');
+                let (g, setting) = (crate::details::Game::from_id(parts.next().unwrap_or("")), parts.next().unwrap_or(""));
+                let folder = crate::details::folder(g, &s, c.dev);
+                return match encore_core::azimuth::set_launcher_settings(&folder, &[(setting, r.key.as_str())]) {
+                    Ok(()) => {
+                        tracing::info!(target: "settings", setting = %format!("azimuth.{setting}"), value = %r.key, game = g.id(), "settings.changed");
+                        (Outcome::Back, None)
+                    }
+                    Err(e) => (Outcome::Note(e.to_string()), None),
+                };
+            }
             _ => return (Outcome::Nothing, None),
         }
         tracing::info!(target: "settings", setting = key, value = %r.key, "settings.changed");
@@ -502,6 +549,23 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
         "theme" => open(theme_form(c, &s.theme, None)),
         k if k.starts_with("open:") => build(c, &s, &k["open:".len()..]).map_or(Outcome::Nothing, open),
         "logs-folder" => Outcome::Reveal(encore_core::paths::cache_dir(c.dev)),
+        k if k.starts_with("az:") => {
+            let mut parts = k["az:".len()..].splitn(2, ':');
+            let (g, setting) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+            match encore_core::azimuth::SETTING_CHOICES.iter().find(|(key, _, _)| *key == setting) {
+                Some((key, label, opts)) => {
+                    let game = crate::details::Game::from_id(g);
+                    let cur = Ini::read(&crate::details::folder(game, &s, c.dev))
+                        .ok()
+                        .and_then(|i| i.get("launcher", key))
+                        .unwrap_or_default();
+                    let o = opts.iter().map(|(n, v)| (v.to_string(), n.to_string())).collect();
+                    open(choices(c, &format!("azimuth:{g}:{key}"), label, o, &cur))
+                }
+                None => Outcome::Nothing,
+            }
+        }
+        k if k.starts_with("az-window:") => Outcome::AzimuthWindow(crate::details::Game::from_id(&k["az-window:".len()..])),
         "language" => {
             let mut o = vec![(String::new(), c.tr("language-system"))];
             o.extend(encore_core::i18n::available().into_iter().map(|l| (l.to_string(), l.to_string())));
@@ -536,10 +600,7 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
         "recovery" => Outcome::Account(AccountFlow::AskCode),
         "xuid" => Outcome::Copy(r.value.clone().unwrap_or_default()),
         "update" if form.tag == "system" => Outcome::SelfUpdate,
-        k if k.starts_with("link:") => {
-            crate::notices::open_link(&k["link:".len()..]);
-            Outcome::Nothing
-        }
+        k if k.starts_with("link:") => Outcome::Link(k["link:".len()..].to_string()),
         _ => Outcome::Nothing,
     };
     (o, None)

@@ -140,6 +140,10 @@ row-change-gamer-picture = Change Gamer Picture
 row-offline-mode = Offline Mode
 # Carries the game's network traffic over TCP always, for networks that block UDP
 row-tcp = Connect over TCP
+# The game's online settings: offline mode, TCP, crash reports
+row-online = Online
+# Starts Azimuth with its own window (its settings) before the game
+row-azimuth-window = Open Azimuth's Window
 # Offers to send a report to FH2MP after the game crashed
 row-crash-reports = Offer Crash Reports
 # Opens Forza Horizon 2's Game Details on its setup page
@@ -174,6 +178,10 @@ details-overview = overview
 details-options = options
 details-saves = saves
 details-setup = setup
+# The game's add-ons (mods)
+details-mods = mods
+# An add-on FH2MP installs and needs
+mod-required = Required
 # Legend: LB and RB move between the pages
 button-switch = Switch
 tile-play-offline = Play Offline

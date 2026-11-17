@@ -995,7 +995,8 @@ impl Dash {
                 let wake = ctx.clone();
                 details::install(g, self.dev, self.details_tx.clone(), move || wake.request_repaint());
             }
-            details::Act::Mods => tracing::info!(target: "dash", game = g.id(), tile = "mods", "dash.no_screen_yet"),
+            // a link tile is opened by Game Details itself
+            details::Act::Link(_) => {}
         }
     }
 
@@ -1427,6 +1428,8 @@ impl eframe::App for Dash {
         // what the top screen finished: a row or a Game Details tile
         let mut row = None;
         let mut tile = None;
+        let mut details_form: Option<String> = None;
+        let mut link: Option<String> = None;
         let (mut launch, mut details_of) = (None, None);
         if let Some(sc) = self.stack.last_mut() {
             moving |= sc.tick(dt);
@@ -1435,13 +1438,34 @@ impl eframe::App for Dash {
             }
             match sc {
                 Screen::Form(f) => row = f.activated.take(),
-                Screen::Details(d) => tile = d.activated.take().map(|a| (d.game, a)),
+                Screen::Details(d) => {
+                    tile = d.activated.take().map(|a| (d.game, a));
+                    if let Some((_, details::Act::Link(i))) = tile {
+                        link = d.link(i).map(str::to_string);
+                    }
+                    details_form = d.open_form.take();
+                }
                 Screen::MyGames(g) => {
                     launch = g.activated.take().and_then(|i| g.titles[i].game);
                     details_of = g.details.take().and_then(|i| g.titles[i].game);
                 }
                 Screen::Flow(_) => {}
                 Screen::Progress(_) => {}
+            }
+        }
+        if let Some(url) = link {
+            open_link(&url);
+        }
+        // an options row of Game Details: its list over the screen (screens.rs builds it)
+        if let Some(name) = details_form {
+            let c = screens::Ctx {
+                dev: self.dev,
+                strings: &self.strings,
+                update: self.update_row.clone(),
+            };
+            if let Some(f) = screens::for_tile(&c, &name) {
+                self.sounds.play("cue/snd_buttonselect");
+                self.open(Screen::Form(Box::new(f)));
             }
         }
         self.flow_requests(ctx);
@@ -1498,6 +1522,7 @@ impl eframe::App for Dash {
                     self.rebuild_below();
                 }
                 screens::Outcome::Reveal(dir) => reveal(&dir),
+                screens::Outcome::AzimuthWindow(g) => self.details_act(g, details::Act::AzimuthWindow, ctx),
                 screens::Outcome::Link(url) => open_link(&url),
                 screens::Outcome::Nothing => {}
             }

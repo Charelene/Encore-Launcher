@@ -14,7 +14,7 @@ use std::sync::mpsc::Sender;
 use encore_core::i18n::{FluentValue, Strings};
 use encore_core::settings::Settings;
 
-use crate::art::{Al, Face, R, Rgba, Surface, r, rgb};
+use crate::art::{Al, Face, R, Rgba, Surface, colour, r, rgb};
 use crate::chrome::{self, INK, SHADOW, WASH, WASH_FOCUS, WHITE};
 use crate::livetile;
 use crate::pad::PadEvent;
@@ -198,6 +198,9 @@ pub fn install(g: Game, dev: bool, tx: Sender<Msg>, wake: impl Fn() + Send + Syn
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Overview,
+    /// The game's add-ons: the ones FH2MP needs, and the ones a player switches on.
+    Mods,
+    /// The game's own settings, in groups that open as lists (Azimuth, Online).
     Options,
     Saves,
     Setup,
@@ -207,6 +210,7 @@ impl Page {
     fn word(self) -> &'static str {
         match self {
             Page::Overview => "details-overview",
+            Page::Mods => "details-mods",
             Page::Options => "details-options",
             Page::Saves => "details-saves",
             Page::Setup => "details-setup",
@@ -215,6 +219,7 @@ impl Page {
     /// `--screen details:<page>`.
     pub fn named(s: &str) -> Page {
         match s {
+            "mods" => Page::Mods,
             "options" => Page::Options,
             "saves" => Page::Saves,
             "setup" => Page::Setup,
@@ -230,14 +235,16 @@ pub enum Act {
     Offline,
     /// Play with Azimuth's own window first (its settings).
     AzimuthWindow,
-    Mods,
     Repair,
+    /// One of the server's links (Website, Patreon), by its place in `Details::links`.
+    Link(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 enum Target {
     Tile(usize),
     Opt(usize),
+    Mod(usize),
     Save(usize),
     SaveTile(usize),
     Repair,
@@ -255,6 +262,7 @@ impl Target {
             Target::Save(i) => 200 + i,
             Target::SaveTile(i) => 300 + i,
             Target::Repair => 400,
+            Target::Mod(i) => 500 + i,
         }
     }
     fn from_id(id: usize) -> Option<Target> {
@@ -264,6 +272,7 @@ impl Target {
             200..300 => Target::Save(id - 200),
             300..400 => Target::SaveTile(id - 300),
             400 => Target::Repair,
+            500..600 => Target::Mod(id - 500),
             _ => return None,
         })
     }
@@ -278,25 +287,21 @@ struct Tile {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum OptKey {
-    ExtraOptions,
+    /// An add-on FH2MP installs and needs (the Mod Platform, Extra Options, HonkHonk, ANNA): shown, not switched.
+    Required,
     Achievements,
     NitroSystem,
     Underglow,
-    /// settings `tcp_fallback`: the game's UDP over TCP (experimental, for networks that block UDP)
-    Tcp,
-    /// settings `crash_report_ask`: offer to send a report when the game crashes
-    CrashReports,
-    /// a link the server names (Website, Patreon): A opens it in the browser, no box
-    Link,
+    /// A group of the game's settings that opens as a list (screens.rs `game-azimuth:<game>`, `game-online`).
+    Group(&'static str),
 }
 
 struct Opt {
     key: OptKey,
     label: String,
+    /// At the row's right: an add-on's version, author and licence.
     by: String,
     on: bool,
-    /// For `OptKey::Link`: where it goes.
-    link: Option<String>,
 }
 
 struct Save {
@@ -373,6 +378,14 @@ pub struct Details {
     tile_f: usize,
     opts: Vec<Opt>,
     opt_f: usize,
+    mods: Vec<Opt>,
+    mod_f: usize,
+    /// The server's links the overview's tiles open (Website, and Patreon when it names one).
+    links: Vec<String>,
+    /// "Required", for the add-ons FH2MP needs.
+    required: String,
+    /// A settings list an options row asked for (screens.rs builds it; the dash opens it over this screen).
+    pub open_form: Option<String>,
     saves: Vec<Save>,
     save_f: usize,
     save_tiles: Vec<Tile>,
@@ -403,9 +416,9 @@ impl Details {
         let settings = load_settings(dev);
         let mut pages = vec![Page::Overview];
         if game == Game::Fh2 {
-            pages.push(Page::Options);
+            pages.push(Page::Mods);
         }
-        pages.extend([Page::Saves, Page::Setup]);
+        pages.extend([Page::Options, Page::Saves, Page::Setup]);
         let names = pages.iter().map(|p| strings.tr(p.word())).collect();
         let page = pages.iter().position(|p| *p == start).unwrap_or(0);
         let tile = |act: Act, label: &str, icon: &'static str| Tile {
@@ -420,59 +433,42 @@ impl Details {
         if game == Game::Fh2 {
             tiles.push(tile(Act::Offline, "tile-play-offline", "ico_64x_SkipSignIn.png"));
         }
-        tiles.push(tile(Act::AzimuthWindow, "tile-azimuth-settings", "ico_64x_SettingsPreferences.png"));
-        // Mods has no screen yet: the skin's disabled tile
-        tiles.push(Tile {
-            enabled: false,
-            ..tile(Act::Mods, "tile-mods", "ico_64x_gameAddOn.png")
-        });
-        let opts = if game == Game::Fh2 {
+        // the server's links (the FH2MP launcher's header: Website, and Patreon when the server names one)
+        let links: Vec<(String, String)> = crate::notices::links();
+        for (i, (name, _)) in links.iter().enumerate() {
+            let icon = if name == "Patreon" { "ico_64x_Gift.png" } else { "ico_64x_internet.png" };
+            tiles.push(Tile {
+                act: Some(Act::Link(i)),
+                label: name.clone(),
+                icon,
+                enabled: true,
+            });
+        }
+        let links = links.into_iter().map(|(_, url)| url).collect();
+        let opt = |key: OptKey, label: String, by: String, on: bool| Opt { key, label, by, on };
+        // the add-ons: the ones FH2MP installs and needs, then the ones a player switches on (the old launcher's Settings dialog)
+        let mods = if game == Game::Fh2 {
             use encore_fh2::pins;
             let fh2: encore_fh2::play::Fh2Settings = serde_json::from_value(settings.game("fh2")).unwrap_or_default();
-            let pin = |key: OptKey, p: &pins::Upstream, on: bool| Opt {
-                key,
-                label: p.name.to_string(),
-                by: format!("{} · {}", p.author, p.license),
-                on,
-                link: None,
-            };
-            let mut v = vec![
-                pin(OptKey::ExtraOptions, &pins::EXTRA_OPTIONS, fh2.extra_options),
+            let pin =
+                |key: OptKey, p: &pins::Upstream, on: bool| opt(key, p.name.to_string(), format!("{} · {} · {}", p.version, p.author, p.license), on);
+            vec![
+                pin(OptKey::Required, &pins::PLATFORM, true),
+                pin(OptKey::Required, &pins::EXTRA_OPTIONS, true),
+                pin(OptKey::Required, &pins::HONK_HONK, true),
+                pin(OptKey::Required, &pins::ANNA, true),
                 pin(OptKey::Achievements, &pins::ACHIEVEMENTS, fh2.achievements),
                 pin(OptKey::NitroSystem, &pins::NITRO_SYSTEM, fh2.nitro_system),
                 pin(OptKey::Underglow, &pins::UNDERGLOW, fh2.underglow),
-            ];
-            // the rest of the FH2MP launcher's Settings dialog (dialogs.py), and its header's Website / Patreon links
-            let opt = |key: OptKey, label: String, by: String, on: bool| Opt {
-                key,
-                label,
-                by,
-                on,
-                link: None,
-            };
-            v.push(opt(
-                OptKey::Tcp,
-                strings.tr("row-tcp"),
-                strings.tr("note-experimental"),
-                settings.tcp_fallback,
-            ));
-            v.push(opt(
-                OptKey::CrashReports,
-                strings.tr("row-crash-reports"),
-                String::new(),
-                settings.crash_report_ask,
-            ));
-            v.extend(crate::notices::links().into_iter().map(|(name, url)| Opt {
-                key: OptKey::Link,
-                label: name,
-                by: url.trim_start_matches("https://").to_string(),
-                on: false,
-                link: Some(url),
-            }));
-            v
+            ]
         } else {
             vec![]
         };
+        // the game's settings, in groups that open as lists
+        let mut opts = vec![opt(OptKey::Group("azimuth"), "Azimuth".into(), String::new(), false)];
+        if game == Game::Fh2 {
+            opts.push(opt(OptKey::Group("online"), strings.tr("row-online"), String::new(), false));
+        }
         let saves = read_saves(&folder(game, &settings, dev), game.title_dir(), settings.xuid, gamertag, strings);
         // the board's file_download = ico_32x_Download, file_upload = ico_64x_share, history = ico_64x_clock; none of them works yet
         let off = |label: &str, icon: &'static str| Tile {
@@ -501,6 +497,11 @@ impl Details {
             tile_f: 0,
             opts,
             opt_f: 0,
+            mods,
+            mod_f: 0,
+            links,
+            open_form: None,
+            required: strings.tr("mod-required"),
             saves,
             save_f: 0,
             save_tiles,
@@ -530,6 +531,11 @@ impl Details {
         // a screen arrives settled on its focus (XB360_DASH SetScene)
         d.weights.snap(d.current());
         d
+    }
+
+    /// The server's link a link tile opens (`Act::Link`).
+    pub fn link(&self, i: usize) -> Option<&str> {
+        self.links.get(i).map(String::as_str)
     }
 
     pub fn tag(&self) -> String {
@@ -593,6 +599,7 @@ impl Details {
     fn current(&self) -> Target {
         match self.pages[self.page] {
             Page::Overview => Target::Tile(self.tile_f),
+            Page::Mods => Target::Mod(self.mod_f),
             Page::Options => Target::Opt(self.opt_f),
             Page::Saves => match self.save_side {
                 Some(i) => Target::SaveTile(i),
@@ -606,6 +613,7 @@ impl Details {
         match t {
             Target::Tile(i) => i < self.tiles.len(),
             Target::Opt(i) => i < self.opts.len(),
+            Target::Mod(i) => i < self.mods.len(),
             Target::Save(i) => i < self.saves.len(),
             Target::SaveTile(i) => i < self.save_tiles.len(),
             Target::Repair => true,
@@ -618,6 +626,7 @@ impl Details {
             (p, t),
             (Page::Overview, Target::Tile(_))
                 | (Page::Options, Target::Opt(_))
+                | (Page::Mods, Target::Mod(_))
                 | (Page::Saves, Target::Save(_) | Target::SaveTile(_))
                 | (Page::Setup, Target::Repair)
         )
@@ -642,6 +651,7 @@ impl Details {
         match t {
             Target::Tile(i) => self.tile_f = i,
             Target::Opt(i) => self.opt_f = i,
+            Target::Mod(i) => self.mod_f = i,
             Target::Save(i) => {
                 self.save_f = i;
                 self.save_side = None;
@@ -687,6 +697,7 @@ impl Details {
                     Target::Tile(i) => Target::Tile(step(i, self.tiles.len(), down, false)),
                     // lists wrap (List_1line_icon_1text Wrap); tile columns do not
                     Target::Opt(i) => Target::Opt(step(i, self.opts.len(), down, true)),
+                    Target::Mod(i) => Target::Mod(step(i, self.mods.len(), down, true)),
                     Target::Save(i) => Target::Save(step(i, self.saves.len(), down, true)),
                     Target::SaveTile(i) => Target::SaveTile(step(i, self.save_tiles.len(), down, false)),
                     Target::Repair => Target::Repair,
@@ -739,7 +750,15 @@ impl Details {
     fn act(&mut self, t: Target) {
         match t {
             Target::Tile(i) => self.activated = self.tiles[i].act,
-            Target::Opt(i) => self.toggle(i),
+            Target::Opt(i) => {
+                if let Some(OptKey::Group(g)) = self.opts.get(i).map(|o| o.key) {
+                    self.open_form = Some(match g {
+                        "azimuth" => format!("game-azimuth:{}", self.game.id()),
+                        other => format!("game-{other}"),
+                    });
+                }
+            }
+            Target::Mod(i) => self.toggle(i),
             Target::Repair => self.activated = Some(Act::Repair),
             Target::Save(_) | Target::SaveTile(_) => {}
         }
@@ -754,11 +773,12 @@ impl Details {
         moving
     }
 
-    /// Ticks an option and writes it to the game's settings (Play reads them).
+    /// Switches an optional add-on and writes it to the game's settings (Play installs or leaves it). A required one only plays the
+    /// inactive sound: FH2MP installs it, a player does not switch it.
     fn toggle(&mut self, i: usize) {
-        let Some(o) = self.opts.get_mut(i) else { return };
-        if let Some(url) = &o.link {
-            crate::notices::open_link(url);
+        let Some(o) = self.mods.get_mut(i) else { return };
+        if matches!(o.key, OptKey::Required | OptKey::Group(_)) {
+            self.sounds.push("xam/btn_InactiveSelect".into());
             return;
         }
         o.on = !o.on;
@@ -767,13 +787,10 @@ impl Details {
         let mut s = load_settings(self.dev);
         let mut fh2: encore_fh2::play::Fh2Settings = serde_json::from_value(s.game("fh2")).unwrap_or_default();
         match key {
-            OptKey::ExtraOptions => fh2.extra_options = on,
             OptKey::Achievements => fh2.achievements = on,
             OptKey::NitroSystem => fh2.nitro_system = on,
             OptKey::Underglow => fh2.underglow = on,
-            OptKey::Tcp => s.tcp_fallback = on,
-            OptKey::CrashReports => s.crash_report_ask = on,
-            OptKey::Link => {}
+            OptKey::Required | OptKey::Group(_) => {}
         }
         match serde_json::to_value(&fh2) {
             Ok(v) => s.set_game("fh2", v),
@@ -796,6 +813,7 @@ impl Details {
         let found = match self.pages[self.page] {
             Page::Overview => (0..self.tiles.len()).find(|&i| tile_rect(i).contains(x, y)).map(Target::Tile),
             Page::Options => (0..self.opts.len()).find(|&i| opt_rect(i).contains(x, y)).map(Target::Opt),
+            Page::Mods => (0..self.mods.len()).find(|&i| opt_rect(i).contains(x, y)).map(Target::Mod),
             Page::Saves => (0..self.saves.len())
                 .find(|&i| save_rect(i).contains(x, y))
                 .map(Target::Save)
@@ -847,7 +865,8 @@ impl Details {
         self.draw_cover(s, alpha);
         match self.pages[self.page] {
             Page::Overview => self.draw_overview(s, th, alpha),
-            Page::Options => self.draw_options(s, alpha),
+            Page::Mods => self.draw_opts(s, &self.mods, Target::Mod, alpha),
+            Page::Options => self.draw_opts(s, &self.opts, Target::Opt, alpha),
             Page::Saves => self.draw_saves(s, th, alpha),
             Page::Setup => self.draw_setup(s, th, alpha),
         }
@@ -921,10 +940,11 @@ impl Details {
         }
     }
 
-    fn draw_options(&self, s: &Surface, alpha: f32) {
-        for (i, o) in self.opts.iter().enumerate() {
+    /// A page's rows: a group opens a list (a chevron at its right), a required add-on says so, an optional one has its box.
+    fn draw_opts(&self, s: &Surface, opts: &[Opt], target: fn(usize) -> Target, alpha: f32) {
+        for (i, o) in opts.iter().enumerate() {
             let a = opt_rect(i);
-            s.fill(a, WHITE, self.wash(Target::Opt(i)) * alpha);
+            s.fill(a, WHITE, self.wash(target(i)) * alpha);
             s.text(
                 &o.label,
                 r(a.x + 14.0, a.y, a.w, a.h),
@@ -938,10 +958,9 @@ impl Details {
             );
             let bx = a.x + a.w - 14.0 - 26.0;
             let by = a.y + (a.h - 26.0) / 2.0;
-            if o.link.is_some() {
-                // a link has no box: where it goes, at the row's right
+            let right = |text: &str| {
                 s.text(
-                    &o.by,
+                    text,
                     r(a.x, a.y, a.w - 14.0, a.h),
                     11.25,
                     Face::Regular,
@@ -951,7 +970,17 @@ impl Details {
                     Al::Center,
                     alpha,
                 );
-                continue;
+            };
+            match o.key {
+                OptKey::Group(_) => {
+                    crate::guideui::icon_mid(s, 26.0 * s.s, a.x + a.w - 14.0 - 13.0, a.y + a.h / 2.0, colour(INK, alpha), 0xe5cc);
+                    continue;
+                }
+                OptKey::Required => {
+                    right(&format!("{} · {}", o.by, self.required));
+                    continue;
+                }
+                _ => {}
             }
             s.text(
                 &o.by,
@@ -1282,26 +1311,6 @@ mod tests {
     }
 
     #[test]
-    fn the_shoulders_switch_pages_without_wrapping_and_play_the_pivot_sounds() {
-        let strings = Strings::new("en-US");
-        let mut d = Details::new(Game::Fh2, &strings, true, "", 0, Page::Overview);
-        d.pad(PadEvent::Lb);
-        assert_eq!(d.page, 0);
-        d.pad(PadEvent::Rb);
-        assert_eq!((d.pages[d.page], d.current()), (Page::Options, Target::Opt(0)));
-        assert_eq!(d.sounds.last().map(String::as_str), Some("cue/snd_channelup"));
-        d.pad(PadEvent::Up);
-        assert_eq!(d.current(), Target::Opt(d.opts.len() - 1), "the list wraps");
-        assert_eq!(d.sounds.last().map(String::as_str), Some("xam/btn_Focus"));
-        for _ in 0..3 {
-            d.pad(PadEvent::Rb);
-        }
-        assert_eq!((d.pages[d.page], d.current()), (Page::Setup, Target::Repair));
-        d.pad(PadEvent::Lb);
-        assert_eq!(d.sounds.last().map(String::as_str), Some("cue/snd_channeldown"));
-    }
-
-    #[test]
     fn a_tile_acts_when_its_press_has_played() {
         let strings = Strings::new("en-US");
         let mut d = Details::new(Game::Fh3, &strings, true, "", 0, Page::Overview);
@@ -1312,40 +1321,100 @@ mod tests {
         for _ in 0..30 {
             d.tick(1.0 / 60.0);
         }
-        assert_eq!(d.activated, Some(Act::AzimuthWindow), "Forza Horizon 3 has no Play Offline");
+        assert!(
+            matches!(d.activated, Some(Act::Link(0))),
+            "Forza Horizon 3 has no Play Offline: Website follows Play"
+        );
     }
 
     #[test]
-    fn mods_is_a_disabled_tile_that_answers_with_the_inactive_sounds_and_options_have_no_car_packs() {
+    fn the_shoulders_switch_pages_without_wrapping_and_play_the_pivot_sounds() {
         let strings = Strings::new("en-US");
         let mut d = Details::new(Game::Fh2, &strings, true, "", 0, Page::Overview);
-        for _ in 0..3 {
-            d.pad(PadEvent::Down);
+        d.pad(PadEvent::Lb);
+        assert_eq!(d.page, 0);
+        d.pad(PadEvent::Rb);
+        assert_eq!((d.pages[d.page], d.current()), (Page::Mods, Target::Mod(0)));
+        assert_eq!(d.sounds.last().map(String::as_str), Some("cue/snd_channelup"));
+        d.pad(PadEvent::Up);
+        assert_eq!(d.current(), Target::Mod(d.mods.len() - 1), "the list wraps");
+        assert_eq!(d.sounds.last().map(String::as_str), Some("xam/btn_Focus"));
+        for _ in 0..4 {
+            d.pad(PadEvent::Rb);
         }
-        assert_eq!(d.sounds.last().map(String::as_str), Some("cue/btn_InactiveFocus"));
-        d.pad(PadEvent::A);
-        assert_eq!(d.sounds.last().map(String::as_str), Some("cue/btn_InactiveSelect"));
-        for _ in 0..30 {
-            d.tick(1.0 / 60.0);
-        }
-        assert_eq!(d.activated, None);
-        // the FH2MP launcher's Settings dialog: the four add-ons, TCP and the crash report offer, then its header's links
-        let opts: Vec<OptKey> = d.opts.iter().map(|o| o.key).collect();
+        assert_eq!((d.pages[d.page], d.current()), (Page::Setup, Target::Repair));
+        d.pad(PadEvent::Lb);
+        assert_eq!(d.sounds.last().map(String::as_str), Some("cue/snd_channeldown"));
+    }
+
+    /// The user's map (2026-11-16): a game's pages are overview, mods, options, saves, setup; Forza Horizon 3 has no add-ons yet.
+    #[test]
+    fn a_games_pages_are_overview_mods_options_saves_and_setup() {
+        let strings = Strings::new("en-US");
+        let fh2 = Details::new(Game::Fh2, &strings, true, "", 0, Page::Overview);
+        assert_eq!(fh2.pages, [Page::Overview, Page::Mods, Page::Options, Page::Saves, Page::Setup]);
+        let fh3 = Details::new(Game::Fh3, &strings, true, "", 0, Page::Overview);
+        assert_eq!(fh3.pages, [Page::Overview, Page::Options, Page::Saves, Page::Setup]);
+    }
+
+    /// Mods: the four add-ons FH2MP needs, shown and not switched, then the three a player switches (the old launcher's Settings dialog).
+    #[test]
+    fn mods_show_the_required_add_ons_and_switch_the_optional_ones() {
+        let strings = Strings::new("en-US");
+        let mut d = Details::new(Game::Fh2, &strings, true, "", 0, Page::Mods);
+        let names: Vec<&str> = d.mods.iter().map(|o| o.label.as_str()).collect();
         assert_eq!(
-            opts[..6],
+            names,
             [
-                OptKey::ExtraOptions,
-                OptKey::Achievements,
-                OptKey::NitroSystem,
-                OptKey::Underglow,
-                OptKey::Tcp,
-                OptKey::CrashReports
+                "FH2 Mod Platform",
+                "FH2 Extra Options",
+                "HonkHonk",
+                "FH2 ANNA",
+                "Achievements",
+                "NitroSystem",
+                "Underglow"
             ]
         );
+        assert!(d.mods[..4].iter().all(|o| o.key == OptKey::Required));
         assert!(
-            opts.len() > 6 && opts[6..].iter().all(|k| *k == OptKey::Link),
-            "Website, and Patreon when named: {opts:?}"
+            d.mods[0].by.starts_with(encore_fh2::pins::PLATFORM.version),
+            "a required add-on shows its pinned version"
         );
-        assert!(d.opts[6].link.as_deref().is_some_and(|u| u.starts_with("https://")));
+        d.pad(PadEvent::A);
+        assert_eq!(
+            d.sounds.last().map(String::as_str),
+            Some("xam/btn_InactiveSelect"),
+            "a required add-on is not switched"
+        );
+        assert!(d.mods[0].on);
+    }
+
+    /// Options: the game's settings in groups that open as lists (Azimuth's own settings; FH2MP's online ones).
+    #[test]
+    fn an_options_group_asks_the_dash_for_its_list() {
+        let strings = Strings::new("en-US");
+        let mut d = Details::new(Game::Fh2, &strings, true, "", 0, Page::Options);
+        let groups: Vec<OptKey> = d.opts.iter().map(|o| o.key).collect();
+        assert_eq!(groups, [OptKey::Group("azimuth"), OptKey::Group("online")]);
+        d.pad(PadEvent::A);
+        assert_eq!(d.open_form.as_deref(), Some("game-azimuth:fh2"));
+        d.open_form = None;
+        d.pad(PadEvent::Down);
+        d.pad(PadEvent::A);
+        assert_eq!(d.open_form.as_deref(), Some("game-online"));
+    }
+
+    #[test]
+    fn the_overview_is_play_play_offline_and_the_servers_links() {
+        let strings = Strings::new("en-US");
+        let d = Details::new(Game::Fh2, &strings, true, "", 0, Page::Overview);
+        let acts: Vec<Option<Act>> = d.tiles.iter().map(|t| t.act).collect();
+        assert_eq!(acts[..2], [Some(Act::Play), Some(Act::Offline)]);
+        assert!(
+            acts.len() > 2 && acts[2..].iter().enumerate().all(|(i, a)| *a == Some(Act::Link(i))),
+            "{acts:?}"
+        );
+        assert_eq!(d.tiles[2].label, "Website");
+        assert!(d.links[0].starts_with("https://"));
     }
 }
