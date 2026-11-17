@@ -10,11 +10,6 @@ use encore_core::settings::Settings;
 use encore_core::{keystore, paths};
 use serde_json::Value;
 
-/// The longest gamertag the server takes.
-pub const GAMERTAG_MAX: usize = 15;
-/// A recovery code with its dashes is about 60 characters; anything longer is not one.
-pub const CODE_MAX: usize = 80;
-
 #[derive(Clone, Debug)]
 pub enum Job {
     Register {

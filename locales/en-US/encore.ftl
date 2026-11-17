@@ -188,12 +188,13 @@ button-no = No
 # $game: the game's name
 folder-not-game = This folder doesn't hold { $game }.
 
-## The on-screen keyboard's keys
+## The on-screen keyboard's keys (the FH2MP Guide's words)
 
-vk-cursor = Cursor
-vk-alphabet = Alphabet
-vk-symbols = Symbols
-vk-caps = Caps
-vk-done = Done
-vk-space = Space
-vk-backspace = Backspace
+kb-left = Left
+kb-right = Right
+kb-symbols = Symbols
+kb-accents = Accents
+kb-caps = Caps
+kb-backspace = Backspace
+kb-space = Space
+kb-done = Done

@@ -8,9 +8,11 @@
 //!   rows 272 x 46: "Create Profile" (signin strings.xus 9) and the recovery row. The 360's own row pictures (CreateProfileIcon.png,
 //!   DownloadProfileIcon.png in signin.xex) are not in the asset pack; the dash's ico_64x_AddFriends.png and the HUD's ico_64x_friend.png
 //!   (RecoveryIntro.xur's own picture for Download Profile) stand in for them.
-//! - Keys: the on-screen keyboard (keyboard.rs), Full blade. The 360's createprofile opens it straight away for the profile name
-//!   (CreateGamerProfile.xur, `GamerTagScene`); the server's answer about the name as it is typed goes where the keyboard shows its
-//!   description (`XuiText1`), and so does a refusal: my mapping.
+//! - Keys: the FH2MP Guide's keyboard page (keyboard.rs, ported from guide-xbox-one messages.cpp), drawn in the Guide's own frame
+//!   instead of the HUD's blade. As the 360's createprofile does, it opens straight away for the name; the server's answer about
+//!   the name as it is typed goes where the Guide shows its prompt, and so does a refusal: my mapping.
+//! - Behind every scene, what is under the flow is dimmed as the Guide dims it (guide.cpp `Guide::draw`: black at 178 of 255, in over
+//!   0.26 s with the Guide's curve, out as the flow closes).
 //! - Working: `createprofile.xex\AddXboxLive.xur` (OpenType 1): the status text (`statusText` 356 x 70 at (247,266),
 //!   XuiLabelCenterJustify: 12 pt (16,18,20) at 0.6, centred). Its spinner (`Loading_Small`, sharedres://loadingRing.png) is not in the
 //!   asset pack and is not drawn.
@@ -30,7 +32,7 @@ use encore_core::i18n::{FluentValue, Strings};
 use crate::account::{self, Done as AccountDone, Job, NameCheck};
 use crate::art::{Al, Face, R, Surface, r, rgb};
 use crate::hud::{self, Blade, Hud, RowVisual};
-use crate::keyboard::{Keyboard, Names};
+use crate::keyboard::{Keyboard, Names, Purpose, ease_guide};
 use crate::pad::PadEvent;
 use crate::theme::Theme;
 
@@ -94,7 +96,16 @@ pub struct Flow {
     pub changed: bool,
     /// A settings tile to open once the flow has closed (Customize Profile).
     pub next: Option<String>,
+    /// Seconds since the flow opened, and since it began to close (None while open): the Guide's dim and open zoom follow them.
+    opened_t: f32,
+    closing_t: Option<f32>,
 }
+
+/// guide.cpp Guide::draw: what is behind the Guide is dimmed with black at 178 of 255 as it opens (0.26 s, eased), and it zooms from
+/// 0.92 to 1 over the same time.
+const DIM: u8 = 178;
+const OPEN_SECONDS: f32 = 0.26;
+const OPEN_ZOOM: f32 = 0.92;
 
 /// The flow's words, read once from the strings.
 struct Words {
@@ -152,7 +163,7 @@ impl Words {
 
 /// The ids the flow reads, for the strings test.
 #[cfg(test)]
-pub const IDS: [&str; 26] = [
+pub const IDS: [&str; 27] = [
     "signin-title",
     "row-create-profile",
     "row-recover-profile",
@@ -174,11 +185,12 @@ pub const IDS: [&str; 26] = [
     "name-available",
     "saved-to",
     "copied",
-    "vk-cursor",
-    "vk-alphabet",
-    "vk-symbols",
-    "vk-caps",
-    "vk-done",
+    "kb-left",
+    "kb-right",
+    "kb-accents",
+    "kb-symbols",
+    "kb-caps",
+    "kb-done",
 ];
 
 impl Flow {
@@ -213,6 +225,8 @@ impl Flow {
             copy: None,
             changed: false,
             next: None,
+            opened_t: 0.0,
+            closing_t: None,
         };
         f.rows = f.rows_for();
         f
@@ -260,7 +274,7 @@ impl Flow {
             "keyboard" => f.goto(Scene::Keys(Box::new(f.keyboard(Field::Gamertag)), Field::Gamertag)),
             "keyboard-typed" => {
                 let mut k = f.keyboard(Field::Gamertag).with_text("Major Nelson");
-                k.focus = crate::keyboard::Key::Char(2, 3);
+                k.focus = 25; // d
                 k.prompt = Some(
                     f.words
                         .strings
@@ -271,7 +285,7 @@ impl Flow {
             "keyboard-error" => {
                 let typed = f.code.clone();
                 let mut k = f.keyboard(Field::Recovery).with_text(&typed);
-                k.focus = crate::keyboard::Key::Ok;
+                k.focus = k.keys().len() - 1; // Done
                 k.refused("No account for that code.");
                 f.goto(Scene::Keys(Box::new(k), Field::Recovery));
             }
@@ -285,17 +299,23 @@ impl Flow {
             _ => {}
         }
         f.hud = Hud::settled(f.hud.target());
+        f.opened_t = OPEN_SECONDS;
+        if let Scene::Keys(k, _) = &mut f.scene {
+            k.settle();
+        }
         f.sounds.clear();
         f
     }
 
     fn keyboard(&self, field: Field) -> Keyboard {
-        let (title, max, upper) = match field {
-            Field::Gamertag | Field::Rename => (&self.words.gamertag, account::GAMERTAG_MAX, false),
-            Field::Recovery => (&self.words.recovery_code, account::CODE_MAX, true),
-            Field::Invite => (&self.words.invite_code, 64, false),
+        let (title, purpose, upper) = match field {
+            Field::Gamertag | Field::Rename => (&self.words.gamertag, Purpose::Gamertag, false),
+            Field::Recovery => (&self.words.recovery_code, Purpose::Text, true),
+            Field::Invite => (&self.words.invite_code, Purpose::Text, false),
         };
-        Keyboard::new(title.clone(), max, upper, self.names.clone())
+        let mut k = Keyboard::new(title.clone(), purpose, upper, self.names.clone());
+        k.gamerpic = self.gamerpic;
+        k
     }
 
     fn rows_for(&self) -> Vec<hud::Row> {
@@ -328,7 +348,12 @@ impl Flow {
     }
 
     fn goto(&mut self, s: Scene) {
-        self.hud.go(Flow::blade_of(&s));
+        if matches!(s, Scene::Keys(..)) {
+            // the keyboard is the Guide's page: its own blade slides in (keyboard.rs); the HUD's waits behind it, at Full, unheard
+            self.hud = Hud::settled(Blade::Full);
+        } else {
+            self.hud.go(Flow::blade_of(&s));
+        }
         self.scene = s;
         self.rows = self.rows_for();
         self.focus = 0;
@@ -339,6 +364,7 @@ impl Flow {
     /// The HUD closes; the dash drops the flow once it has.
     fn close(&mut self) {
         self.hud.go(Blade::Closed);
+        self.closing_t.get_or_insert(0.0);
     }
 
     pub fn closed(&self) -> bool {
@@ -518,6 +544,7 @@ impl Flow {
             AccountDone::Failed(why) => {
                 let mut kb = kb;
                 kb.refused(why);
+                kb.returned();
                 self.goto(Scene::Keys(kb, field));
                 self.sounds.push(hud::INACTIVE_SELECT.into());
             }
@@ -526,7 +553,11 @@ impl Flow {
     }
 
     pub fn tick(&mut self, dt: f32) -> bool {
-        let mut moving = self.hud.tick(dt);
+        let mut moving = self.hud.tick(dt) || self.opened_t < OPEN_SECONDS;
+        self.opened_t = (self.opened_t + dt).min(OPEN_SECONDS);
+        if let Some(t) = &mut self.closing_t {
+            *t += dt;
+        }
         self.sounds.append(&mut self.hud.sounds);
         if let Some(p) = &mut self.press {
             *p += dt * crate::art::FPS;
@@ -602,7 +633,7 @@ impl Flow {
     pub fn legend(&self) -> Vec<(char, String)> {
         let (sel, back) = (('A', self.words.select.clone()), ('B', self.words.back.clone()));
         match &self.scene {
-            Scene::Keys(k, _) => k.legend(),
+            Scene::Keys(..) => Vec::new(),
             Scene::Working(..) => Vec::new(),
             Scene::Code if self.mode == Mode::FirstRun => vec![sel],
             _ => vec![sel, back],
@@ -645,6 +676,17 @@ impl Flow {
     }
 
     pub fn draw(&self, s: &Surface, th: &Theme, alpha: f32) {
+        // the Guide's dim over everything behind it (guide.cpp Guide::draw), out again as the flow closes
+        let open = ease_guide(self.opened_t / OPEN_SECONDS);
+        let shut = self.closing_t.map_or(0.0, |t| ease_guide(t / OPEN_SECONDS));
+        let dim = open * (1.0 - shut) * alpha;
+        s.fill(s.visible(), [0, 0, 0, DIM], dim);
+        if let Scene::Keys(k, _) = &self.scene {
+            // the Guide's keyboard page, opening with the Guide's zoom
+            let zoom = OPEN_ZOOM + (1.0 - OPEN_ZOOM) * open;
+            k.draw(s, th, open * (1.0 - shut) * alpha, zoom);
+            return;
+        }
         let s = hud::surface(s);
         self.hud.draw(&s, th, alpha);
         let a = self.hud.content() * alpha;
@@ -654,7 +696,7 @@ impl Flow {
                     hud::head(&s, &self.words.sign_in, 243.0, 110.0, 153.0, a);
                     self.draw_rows(&s, th, RowVisual::SignIn, a);
                 }
-                Scene::Keys(k, _) => k.draw(&s, th, a),
+                Scene::Keys(..) => {}
                 Scene::Working(text, _, _) => {
                     hud::paragraph(
                         &s,
@@ -773,7 +815,7 @@ mod tests {
     #[test]
     fn every_word_the_flow_reads_is_in_the_english_strings() {
         let english = encore_core::i18n::ids(encore_core::i18n::SOURCE);
-        for id in IDS.iter().chain(["vk-space", "vk-backspace", "button-select", "button-back"].iter()) {
+        for id in IDS.iter().chain(["kb-space", "kb-backspace", "button-select", "button-back"].iter()) {
             assert!(english.contains_key(*id), "{id} is not in locales/en-US");
         }
     }
@@ -796,9 +838,13 @@ mod tests {
         f.pad(PadEvent::A);
         assert!(f.typing());
         assert_eq!(f.hud.target(), Blade::Full);
-        assert_eq!(f.sounds, [hud::SELECT], "HUD_open comes 20 frames into HalfToFull");
+        assert_eq!(f.sounds, [hud::SELECT], "the Guide's push: the row's select, no HUD sound");
         settle(&mut f);
-        assert!(f.sounds.contains(&hud::OPEN.to_string()));
+        assert_eq!(
+            f.sounds,
+            [hud::SELECT],
+            "the keyboard is the Guide's page: the HUD's blade does not play under it"
+        );
         f.back();
         assert!(!f.typing());
         assert_eq!(f.hud.target(), Blade::Half);

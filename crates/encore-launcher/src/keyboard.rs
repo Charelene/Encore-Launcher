@@ -1,213 +1,292 @@
-//! The 360's on-screen keyboard (vk.xex): every line Encore asks a player to type (a gamertag, a recovery code, an invite code) is typed
-//! here, with the pad, the mouse, or straight from a physical keyboard into the same field.
+//! The on-screen keyboard: the FH2MP Guide's (Trinculo54's, PRs #471/#473/#484), ported from branch `guide-xbox-one` in its Xbox 360 theme.
+//! Every line Encore asks a player to type (a gamertag, a recovery code, an invite code) is typed here, with the pad, the mouse, or a
+//! physical keyboard.
 //!
-//! From the files (`xurdump xur` of `vk\vk.xex.vk\KeyboardMain.xur` and `KeyboardBase.xur`, visuals from the HUD skin):
-//! - KeyboardMain: an 852 x 480 HUDScene (OpenType 2: the Full blade), the title (`Text_Header`, Label_Head) at (156,36), the keyboard
-//!   (`KeyboardPlaceholder`) at (138,61) 574 x 350; legend A Select, B Back, X Backspace, Y Space.
-//! - KeyboardBase: the grey band `ShaderFigure` 574 x 148 ((151,157,161) down to (105,110,115)), the prompt `XuiText1` 533 x 90 at (21,14)
-//!   (Label_Body_small_white: 11 pt (235,235,235), wrapping), the line `XuiEdit1` 473 x 28 at (21,110) (scr_Edit), and `KeysGroup` at
-//!   (18,68): a 10 x 5 grid of 32 x 25 keys at (100 + 34 c, 92 + 27 r), the side keys 92 x 52 (Left (3,92) LB, Prev (3,146) LT, Caps
-//!   (3,200), Right (443,92) RB, Next (443,146) RT, OK (443,200) Done.png) and Backspace / Space 134 x 25 at (100,227) / (236,227).
-//!   Default focus Key.0_0; every key's NavLeft / NavRight / NavUp / NavDown is in `nav` below, as the file links them. Where a link
-//!   names the Japanese-only keys JComma / JPeriod (hidden in English), the focus goes on through them in the same direction to the key
-//!   they link to: my reading of how XUI passes over a hidden control.
-//! - Keys (HUD skin): `btn_KbrdChar` (edge.png nine-grid tinted (150,155,160); GreenHighlight 30 x 23 at (1,1); text 10 pt (51,58,64)
-//!   with a (235,235,235) shadow, (235,235,235) focused; disabled at 0.4), `btn_topImageJ` (its picture 38 wide at (26,3) tinted
-//!   (51,58,64), white focused; its label 10 pt at y 23), `btn_LeftImageJ` / `btn_RightImageJ` (sharedres://X-Button.png /
-//!   Y-Button.png 18 x 18 at (4.4,3.9) with its letter, the label at (27,1)). Their Focus keys are all `none`: the focused look is there at
-//!   once. Press 16 -> 21: the bar blends (0,138,0) -> (28,182,28) and the text loses its shadow; that the key then shows its focused look
-//!   again is my reading. Sounds: Focus vk_Focus.xma, Press vk_Select.xma, FocusDisable btn_InactiveFocus.xma, PressDisable
-//!   btn_InactiveSelect.xma.
-//! - `scr_Edit`: a solid (235,235,235) box (no FillType: XUI's solid default), text 11.5 pt (15,15,15) at 235 at (6,4), 425 wide;
-//!   `XuiCaret`: a 3 x 24 bar of (0,138,0) at 0.65, shown 30 frames and hidden 30. Where the caret sits (after the character before it)
-//!   and that the line scrolls to keep it in view are my reconstruction of XuiEdit's code.
+//! Where each part comes from (all `guide-xbox-one:guide/src/...`):
+//! - messages.cpp: the key tables `KEY_ROWS` (letters, symbols, accents), `KeyGrid` (a 116-unit column, ten letter columns, a 116-unit
+//!   column; rows 54 high and 5 apart), `Guide::keyboard` (the keys, their spans, badges and sizes), `Guide::press_key` (what each does;
+//!   a gamertag takes letters, digits and spaces only), `Guide::handle_keyboard` (the pad: LB / RB the caret, LT symbols, RT accents, L
+//!   Caps, X backspace, Y space, Start done, and the d-pad to the nearest key that way by its scoring), `Guide::draw_keyboard` (artboard
+//!   6: the pane 96 -> 264 with the prompt and the count, the 52-unit field with its 3 x 30 caret, the keys, the A / B legend),
+//!   `Guide::open_keyboard` (15 characters for a gamertag, 120 otherwise; the focus starts on key 1).
+//! - guide.h `Guide::Keys`, `Guide::Key`; guide.cpp `Guide::draw` (the page's blade from the 360's 137 to 712 and 60 to 411),
+//!   `Guide::page_motion` (a page slides 110 units in over 0.26 s and its title fades in over 0.16 s, eased by
+//!   `css_bezier(.1, .9, .2, 1)`), `Guide::draw_header` (the title 16 high at (156, 36), the player's picture 32 square at (410, 24),
+//!   the clock 14.7 high in 217 ending at x 693), `Guide::sounds_for` (from the sounds commit b3e32d1: the focus moving plays vk_Focus,
+//!   A / X / Y / Start that change the text vk_Select, an A that changes nothing btn_InactiveSelect, a shoulder that does something
+//!   btn_selectG, Done btn_selectG).
+//! - ui.h: `ux` / `uy` / `uu` and `View` (the 360's units at 1.5, drawn 4.5 higher around (640, 355.5)), `badge` (a pad key's box or,
+//!   in the Xbox 360 theme, the 360 legend's disc), `hint_bar`, `panel_fill`, `blade_shadow`, `text_mid` / `text_fit`.
+//! - theme.cpp: the Xbox 360 theme's colours (`XBOX360` neutrals, accent 008A00, dark 0A4F0A, ink EBEBEB; the keys stay dark: KEY
+//!   2F3034, KEY_LINE 48494E; the legend's discs 91,169,41 / 183,51,51 / 35,105,160 / 227,148,2).
+//! - overlay.cpp: a physical keyboard on the keyboard screen: Escape is B, Enter Done, Backspace, Left / Right the caret, and the rest
+//!   is typed.
 //!
-//! Reconstruction (not in any scene): the characters. vk.xex.image holds 50-character tables in the grid's order; the alphabet is the
-//! one at 0x2018 (digits, a-z, three blank keys, `-=;',./[]\) and the symbols the one at 0x1b10 (its 0x80 drawn as the euro sign).
-//! That these two are the English ones, that blank cells are disabled keys, that Caps changes letters only, and that LT / RT step
-//! through these two sets (the English accents set is not identified) are my reconstruction. The side keys' English labels: "Cursor",
-//! "Done", "Space", "Backspace" are the scene's own; "Caps", "Symbols" and "Alphabet" are the names of vk.xex's IDS_CAPS, IDS_SYMBOLS and
-//! IDS_ALPHABET, whose English text is not readable in the dump. The shoulder buttons, triggers, stick click and Start acting directly
-//! is read from the keys' button pictures (x360-scenes.md section 1).
+//! Encore's own: the recovery code's letters go in as capitals; refusals and the gamertag check are said where the Guide puts its
+//! prompt (cut with an ellipsis so it never overflows, as the Guide's `text_fit`); the mouse focuses and presses keys. On the other
+//! Encore themes the surfaces take the theme's list colours.
 
-use std::cell::Cell;
-
-use crate::art::{Al, Face, Surface, at, r, rgb};
+use crate::art::{Al, Face, R, Rgba, Surface, r, rgb};
 use crate::hud::{self, VK_FOCUS, VK_SELECT};
 use crate::pad::PadEvent;
 use crate::theme::Theme;
 
-/// The keyboard's place on the HUD canvas (KeyboardPlaceholder) and the keys' group inside it.
-const BASE: (f32, f32) = (138.0, 61.0);
-const GROUP: (f32, f32) = (18.0, 68.0);
-/// XuiCaret: shown for 30 frames, hidden for 30.
-const BLINK: f32 = 30.0 / 60.0;
-/// btn_KbrdChar Press 16 -> EndPress 21.
-const PRESS_FRAMES: f32 = 5.0;
+/// messages.cpp KEY_ROWS: letters, symbols, accents, four rows of ten each.
+const KEY_ROWS: [[&str; 4]; 3] = [
+    ["1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm_@."],
+    ["!?#$%&*()/", "+-=_[]{}<>", "'\":;,.~^|\\", "€£¥©®°•…@`"],
+    ["àáâäãåæçèé", "êëìíîïñòóô", "öõøœùúûüýÿ", "ßðþ¡¿«»çñ."],
+];
 
-/// The character sets, in the grid's order (row by row); '\0' is a blank key. See the module notes: reconstruction from vk.xex.image.
-const ALPHABET: [&str; 5] = ["1234567890", "abcdefghij", "klmnopqrst", "uvwxyz\0\0\0`", "-=;',./[]\\"];
-const SYMBOLS: [&str; 5] = ["1234567890", ",;:'\"!?¡¿%", "[]{}`$£«»#", "<>()€¥¤~^\\", "|=*/+-@_&."];
-const SETS: [[&str; 5]; 2] = [ALPHABET, SYMBOLS];
-
+/// What a key does (messages.cpp KeyAct).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Key {
-    Char(usize, usize),
+pub enum Act {
+    Char(char),
     Left,
     Right,
-    Prev,
-    Next,
+    Symbols,
+    Accents,
     Caps,
-    Ok,
-    Bs,
-    Spc,
+    Backspace,
+    Space,
+    Done,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Dir {
-    Up,
-    Down,
-    Left,
-    Right,
+/// guide.h Guide::Key: a cell of the 12 x 5 grid and its span.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Key {
+    pub label: String,
+    pub badge: &'static str,
+    pub icon: Option<char>,
+    pub col: i32,
+    pub row: i32,
+    pub cols: i32,
+    pub rows: i32,
+    pub act: Act,
+    pub lit: bool,
+    pub side: bool,
+    pub wide: bool,
+    pub badge_w: f32,
+    pub badge_r: f32,
+    pub size: f32,
 }
 
-/// KeyboardBase's Nav links (English layout), JComma / JPeriod passed through.
-pub fn nav(k: Key, d: Dir) -> Key {
-    use Key::*;
-    match (k, d) {
-        (Char(r, 0), Dir::Left) => match r {
-            0 | 1 => Left,
-            2 | 3 => Prev,
-            _ => Caps,
-        },
-        (Char(r, c), Dir::Left) => Char(r, c - 1),
-        (Char(r, 9), Dir::Right) => match r {
-            0 | 1 => Right,
-            2 | 3 => Next,
-            _ => Ok,
-        },
-        (Char(r, c), Dir::Right) => Char(r, c + 1),
-        (Char(0, c), Dir::Up) | (Char(4, c), Dir::Down) => {
-            if c <= 4 {
-                Bs
-            } else {
-                Spc
-            }
+impl Key {
+    fn ch(label: String, act: Act, col: i32, row: i32) -> Key {
+        Key {
+            label,
+            badge: "",
+            icon: None,
+            col,
+            row,
+            cols: 1,
+            rows: 1,
+            act,
+            lit: false,
+            side: false,
+            wide: false,
+            badge_w: 20.0,
+            badge_r: 999.0,
+            size: 22.0,
         }
-        (Char(r, c), Dir::Up) => Char(r - 1, c),
-        (Char(r, c), Dir::Down) => Char(r + 1, c),
-        (Left, Dir::Left) => Right,
-        (Left, Dir::Right) => Char(1, 0),
-        (Left, Dir::Up) => Caps,
-        (Left, Dir::Down) => Prev,
-        (Prev, Dir::Left) => Next,
-        (Prev, Dir::Right) => Char(2, 0),
-        (Prev, Dir::Up) => Left,
-        (Prev, Dir::Down) => Caps,
-        (Caps, Dir::Left) => Ok,
-        (Caps, Dir::Right) => Bs,
-        (Caps, Dir::Up) => Prev,
-        (Caps, Dir::Down) => Left,
-        (Right, Dir::Left) => Char(1, 9),
-        (Right, Dir::Right) => Left,
-        (Right, Dir::Up) => Ok,
-        (Right, Dir::Down) => Next,
-        (Next, Dir::Left) => Char(2, 9),
-        (Next, Dir::Right) => Prev,
-        (Next, Dir::Up) => Right,
-        (Next, Dir::Down) => Ok,
-        // NavLeft = Key.JPeriod -> Key.JComma -> Key.Spc
-        (Ok, Dir::Left) => Spc,
-        (Ok, Dir::Right) => Caps,
-        (Ok, Dir::Up) => Next,
-        (Ok, Dir::Down) => Right,
-        (Bs, Dir::Left) => Caps,
-        (Bs, Dir::Right) => Spc,
-        (Bs, Dir::Up) => Char(4, 0),
-        (Bs, Dir::Down) => Char(0, 0),
-        (Spc, Dir::Left) => Bs,
-        // NavRight = Key.JComma -> Key.JPeriod -> Key.OK
-        (Spc, Dir::Right) => Ok,
-        (Spc, Dir::Up) => Char(4, 5),
-        (Spc, Dir::Down) => Char(0, 5),
     }
 }
 
-/// Every key, in the order `hit` numbers them.
-fn keys() -> Vec<Key> {
-    let mut v: Vec<Key> = (0..5).flat_map(|r| (0..10).map(move |c| Key::Char(r, c))).collect();
-    v.extend([Key::Left, Key::Right, Key::Prev, Key::Next, Key::Caps, Key::Ok, Key::Bs, Key::Spc]);
-    v
+/// The Xbox 360 theme's colours the keyboard uses (theme.cpp), or the Encore theme's own list colours.
+pub struct Colours {
+    accent: Rgba,
+    dark: Rgba,
+    pane: Rgba,
+    line: Rgba,
+    muted: Rgba,
+    muted3: Rgba,
+    key: Rgba,
+    key_line: Rgba,
+    text: Rgba,
+    panel_hi: Rgba,
+    panel_lo: Rgba,
+    ring: [Rgba; 4],
+    discs: bool,
 }
 
-/// A key's box on the HUD canvas.
-fn rect(k: Key) -> crate::art::R {
-    let (bx, by) = (BASE.0 + GROUP.0, BASE.1 + GROUP.1);
-    let (x, y, w, h) = match k {
-        Key::Char(rr, c) => (100.0 + 34.0 * c as f32, 92.0 + 27.0 * rr as f32, 32.0, 25.0),
-        Key::Left => (3.0, 92.0, 92.0, 52.0),
-        Key::Prev => (3.0, 146.0, 92.0, 52.0),
-        Key::Caps => (3.0, 200.0, 92.0, 52.0),
-        Key::Right => (443.0, 92.0, 92.0, 52.0),
-        Key::Next => (443.0, 146.0, 92.0, 52.0),
-        Key::Ok => (443.0, 200.0, 92.0, 52.0),
-        Key::Bs => (100.0, 227.0, 134.0, 25.0),
-        Key::Spc => (236.0, 227.0, 134.0, 25.0),
-    };
-    r(bx + x, by + y, w, h)
+pub fn colours(th: &Theme) -> Colours {
+    if th.x360 {
+        return Colours {
+            accent: rgb(0x00, 0x8a, 0x00),
+            dark: rgb(0x0a, 0x4f, 0x0a),
+            pane: rgb(0xc9, 0xcf, 0xd1),
+            line: rgb(0xc2, 0xc4, 0xc8),
+            muted: rgb(0x65, 0x6d, 0x72),
+            muted3: rgb(0xc9, 0xcc, 0xd2),
+            key: rgb(0x2f, 0x30, 0x34),
+            key_line: rgb(0x48, 0x49, 0x4e),
+            text: rgb(0x33, 0x3a, 0x40),
+            panel_hi: rgb(0xe8, 0xeb, 0xec),
+            panel_lo: rgb(0xc9, 0xcf, 0xd1),
+            ring: [rgb(91, 169, 41), rgb(183, 51, 51), rgb(35, 105, 160), rgb(227, 148, 2)],
+            discs: true,
+        };
+    }
+    // the dark Guide themes keep the keys and their rings (ui.h's defaults), the rest from the Encore theme
+    let panel = th.form_panel.first().map_or(rgb(0x2a, 0x2b, 0x2e), |p| p.1);
+    Colours {
+        accent: th.form_bar,
+        dark: th.form_bar_press,
+        pane: th.form_shader.first().map_or(rgb(0x1e, 0x1f, 0x22), |p| p.1),
+        line: th.form_rule,
+        muted: th.form_ink_dim,
+        muted3: rgb(0xc9, 0xcc, 0xd2),
+        key: rgb(0x2f, 0x30, 0x34),
+        key_line: rgb(0x48, 0x49, 0x4e),
+        text: th.form_ink,
+        panel_hi: panel,
+        panel_lo: panel,
+        ring: [rgb(0x5f, 0xd1, 0x1c), rgb(0xff, 0x4a, 0x4f), rgb(0x3c, 0x8c, 0xff), rgb(0xff, 0xb4, 0x1f)],
+        discs: false,
+    }
+}
+
+/// guide.h Guide::Keys::Purpose, as far as Encore needs it: a gamertag takes letters, digits and spaces, 15 at most; the rest 120.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    Gamertag,
+    Text,
+}
+
+/// The page's motion (guide.cpp page_motion): 0.26 s to slide in, 0.16 s for the title.
+const SLIDE_SECONDS: f32 = 0.26;
+const TITLE_SECONDS: f32 = 0.16;
+const SLIDE: f32 = 110.0;
+
+/// ui.h: the page's left edge and width, its foot, where the legend starts and its centre line.
+const PAGE_L: f32 = 206.0;
+const PAGE_W: f32 = 862.0;
+const PAGE_B: f32 = 621.0;
+const HINT_X: f32 = 231.9;
+const HINT_Y: f32 = 642.0;
+
+/// guide.cpp css_bezier: CSS cubic-bezier(x1, y1, x2, y2) at t.
+pub fn css_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let bx = |u: f32| 3.0 * (1.0 - u) * (1.0 - u) * u * x1 + 3.0 * (1.0 - u) * u * u * x2 + u * u * u;
+    let by = |u: f32| 3.0 * (1.0 - u) * (1.0 - u) * u * y1 + 3.0 * (1.0 - u) * u * u * y2 + u * u * u;
+    let (mut lo, mut hi, mut u) = (0.0f32, 1.0f32, t);
+    for _ in 0..30 {
+        u = (lo + hi) * 0.5;
+        if bx(u) < t {
+            lo = u;
+        } else {
+            hi = u;
+        }
+    }
+    by(u)
+}
+
+/// ui.h ease_guide: the Guide's motion curve.
+pub fn ease_guide(t: f32) -> f32 {
+    css_bezier(0.1, 0.9, 0.2, 1.0, t)
+}
+
+/// ui.h View: canvas units to the dash's (both 1280 x 720; the Guide draws 4.5 higher, zooming around (640, 355.5)).
+#[derive(Clone, Copy)]
+pub struct View {
+    pub zoom: f32,
+}
+
+impl View {
+    pub fn x(&self, x: f32) -> f32 {
+        640.0 + (x - 640.0) * self.zoom
+    }
+    pub fn y(&self, y: f32) -> f32 {
+        355.5 + (y - 360.0) * self.zoom
+    }
+    pub fn sz(&self, v: f32) -> f32 {
+        v * self.zoom
+    }
+    pub fn rect(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> R {
+        r(self.x(x0), self.y(y0), self.sz(x1 - x0), self.sz(y1 - y0))
+    }
+}
+
+/// ui.h ux / uy / uu: the 360's units on the canvas.
+pub fn ux(x: f32) -> f32 {
+    x * 1.5
+}
+pub fn uy(y: f32) -> f32 {
+    360.0 + (y * 1.5 - 355.5)
+}
+pub fn uu(n: f32) -> f32 {
+    n * 1.5
+}
+
+/// A Guide font size (its em in canvas units; assets.cpp sizes fonts so) as a Surface point size (a point is 4/3 of a unit).
+pub fn em(n: f32) -> f32 {
+    n * 0.75
 }
 
 pub struct Keyboard {
-    /// Text_Header: what is being typed.
+    /// The page's title (the header).
     pub title: String,
-    /// XuiText1: what the line's owner has to say about it (a refusal, the name check's answer).
+    /// Where the Guide puts its prompt: what Encore has to say about the line (a refusal, the gamertag check's answer).
     pub prompt: Option<String>,
     text: Vec<char>,
     caret: usize,
     max: usize,
+    purpose: Purpose,
     /// Letters go in as capitals (recovery codes).
     upper: bool,
-    set: usize,
     caps: bool,
-    pub focus: Key,
-    press: Option<(Key, f32)>,
-    blink: f32,
+    /// 0 letters, 1 symbols, 2 accents
+    mode: usize,
+    /// An index into `keys()`; 1 when the keyboard opens (guide.h Keys::focus).
+    pub focus: usize,
     pub sounds: Vec<String>,
     /// Done was pressed with text in the line; it waits for its owner.
     pub submitted: bool,
     /// The text is out being acted on: no typing until it comes back.
     pub busy: bool,
     edited: bool,
-    /// How far the line is scrolled to keep the caret in view (units), worked out as it is drawn.
-    scroll: Cell<f32>,
+    /// Seconds since the page came in, and from which side (1: pushed, -1: come back to).
+    page_t: f32,
+    page_dir: f32,
+    /// The player's picture in the header.
+    pub gamerpic: u32,
     names: Names,
 }
 
-/// The side keys' words (translated by the caller).
+/// The keys' and the legend's words (translated by the caller).
 #[derive(Clone, Debug)]
 pub struct Names {
-    pub cursor: String,
-    pub alphabet: String,
+    pub left: String,
+    pub right: String,
     pub symbols: String,
+    pub accents: String,
     pub caps: String,
-    pub done: String,
-    pub space: String,
     pub backspace: String,
+    pub space: String,
+    pub done: String,
     pub select: String,
     pub back: String,
 }
 
 impl Names {
+    /// The Guide's own words (messages.cpp).
     #[cfg(test)]
     pub fn english() -> Names {
         Names {
-            cursor: "Cursor".into(),
-            alphabet: "Alphabet".into(),
+            left: "Left".into(),
+            right: "Right".into(),
             symbols: "Symbols".into(),
+            accents: "Accents".into(),
             caps: "Caps".into(),
-            done: "Done".into(),
-            space: "Space".into(),
             backspace: "Backspace".into(),
+            space: "Space".into(),
+            done: "Done".into(),
             select: "Select".into(),
             back: "Back".into(),
         }
@@ -215,47 +294,73 @@ impl Names {
 
     pub fn translated(t: &dyn Fn(&str) -> String) -> Names {
         Names {
-            cursor: t("vk-cursor"),
-            alphabet: t("vk-alphabet"),
-            symbols: t("vk-symbols"),
-            caps: t("vk-caps"),
-            done: t("vk-done"),
-            space: t("vk-space"),
-            backspace: t("vk-backspace"),
+            left: t("kb-left"),
+            right: t("kb-right"),
+            symbols: t("kb-symbols"),
+            accents: t("kb-accents"),
+            caps: t("kb-caps"),
+            backspace: t("kb-backspace"),
+            space: t("kb-space"),
+            done: t("kb-done"),
             select: t("button-select"),
             back: t("button-back"),
         }
     }
 }
 
+/// messages.cpp upper(): ß and ÿ have no single capital and stay.
+fn upper(c: char) -> char {
+    if c == 'ß' || c == 'ÿ' {
+        return c;
+    }
+    let mut u = c.to_uppercase();
+    match (u.next(), u.next()) {
+        (Some(x), None) => x,
+        _ => c,
+    }
+}
+
 impl Keyboard {
-    pub fn new(title: impl Into<String>, max: usize, upper: bool, names: Names) -> Keyboard {
+    pub fn new(title: impl Into<String>, purpose: Purpose, upper: bool, names: Names) -> Keyboard {
         Keyboard {
             title: title.into(),
             prompt: None,
             text: Vec::new(),
             caret: 0,
-            max,
+            max: if purpose == Purpose::Gamertag { 15 } else { 120 },
+            purpose,
             upper,
-            set: 0,
             caps: false,
-            focus: Key::Char(0, 0),
-            press: None,
-            blink: 0.0,
+            mode: 0,
+            focus: 1,
             sounds: Vec::new(),
             submitted: false,
             busy: false,
             edited: false,
-            scroll: Cell::new(0.0),
+            page_t: 0.0,
+            page_dir: 1.0,
+            gamerpic: 0,
             names,
         }
     }
 
-    /// The line starts with `t` (XShowKeyboardUI's default text), the caret after it.
+    /// The line starts with `t` (Guide::open_keyboard: the caret after it; a longer text raises the limit to its length).
     pub fn with_text(mut self, t: &str) -> Keyboard {
-        self.text = t.chars().take(self.max).collect();
+        self.text = t.chars().collect();
         self.caret = self.text.len();
+        self.max = self.max.max(self.text.len());
         self
+    }
+
+    /// The page slides in again from the left, as a page come back to does (the text came back refused).
+    pub fn returned(&mut self) {
+        self.page_t = 0.0;
+        self.page_dir = -1.0;
+    }
+
+    /// The page drawn settled (screenshots).
+    pub fn settle(&mut self) {
+        self.page_t = SLIDE_SECONDS;
     }
 
     pub fn text(&self) -> String {
@@ -267,72 +372,96 @@ impl Keyboard {
         std::mem::take(&mut self.edited)
     }
 
-    /// The character key (r, c) types now, or None for a blank key.
-    pub fn char_at(&self, rr: usize, c: usize) -> Option<char> {
-        let ch = SETS[self.set][rr].chars().nth(c)?;
-        if ch == '\0' {
-            return None;
+    /// messages.cpp Guide::keyboard(): the keys of the current page, in the canvas' order.
+    pub fn keys(&self) -> Vec<Key> {
+        let n = &self.names;
+        let mut keys = Vec::new();
+        #[allow(clippy::too_many_arguments)]
+        fn side(keys: &mut Vec<Key>, label: &str, badge: &'static str, bw: f32, br: f32, col: i32, row: i32, act: Act, lit: bool) {
+            let mut k = Key::ch(label.to_string(), act, col, row);
+            k.badge = badge;
+            k.badge_w = bw;
+            k.badge_r = br;
+            k.rows = 2;
+            k.lit = lit;
+            k.side = true;
+            k.size = 20.0;
+            keys.push(k);
         }
-        Some(if self.caps { ch.to_uppercase().next().unwrap_or(ch) } else { ch })
+        side(&mut keys, &n.left, "LB", 34.0, 6.0, 0, 0, Act::Left, false);
+        for (rr, row) in KEY_ROWS[self.mode].iter().enumerate() {
+            let rr = rr as i32;
+            if rr == 2 {
+                side(&mut keys, &n.symbols, "LT", 30.0, 6.0, 0, 2, Act::Symbols, self.mode == 1);
+            }
+            for (c, ch) in row.chars().take(10).enumerate() {
+                let ch = if self.caps && self.mode != 1 { upper(ch) } else { ch };
+                keys.push(Key::ch(ch.to_string(), Act::Char(ch), c as i32 + 1, rr));
+            }
+            if rr == 0 {
+                side(&mut keys, &n.right, "RB", 34.0, 6.0, 11, 0, Act::Right, false);
+            }
+            if rr == 2 {
+                side(&mut keys, &n.accents, "RT", 30.0, 6.0, 11, 2, Act::Accents, self.mode == 2);
+            }
+        }
+        let mut caps = Key::ch(n.caps.clone(), Act::Caps, 0, 4);
+        caps.badge = "L";
+        caps.badge_w = 22.0;
+        caps.lit = self.caps;
+        caps.side = true;
+        caps.size = 18.0;
+        keys.push(caps);
+        let mut back = Key::ch(n.backspace.clone(), Act::Backspace, 1, 4);
+        back.badge = "X";
+        back.cols = 5;
+        back.wide = true;
+        keys.push(back);
+        let mut space = Key::ch(n.space.clone(), Act::Space, 6, 4);
+        space.badge = "Y";
+        space.cols = 5;
+        space.wide = true;
+        keys.push(space);
+        let mut done = Key::ch(n.done.clone(), Act::Done, 11, 4);
+        done.icon = Some('\u{e1c4}'); // ui.h I_PLAY_CIRCLE
+        done.side = true;
+        done.size = 18.0;
+        keys.push(done);
+        keys
     }
 
-    fn enabled(&self, k: Key) -> bool {
-        match k {
-            Key::Char(rr, c) => self.char_at(rr, c).is_some(),
-            _ => true,
-        }
-    }
-
-    /// Typed or pasted text (a key, or a physical keyboard): control characters go, the rest goes in at the caret up to the line's length.
+    /// Typed or pasted text, as press_key's insert (a gamertag takes letters, digits and spaces only), up to the limit.
     pub fn type_text(&mut self, s: &str) {
         if self.busy {
             return;
         }
         for c in s.chars().filter(|c| !c.is_control()) {
-            if self.text.len() >= self.max {
-                break;
-            }
-            for u in if self.upper { c.to_uppercase().collect::<Vec<_>>() } else { vec![c] } {
-                if self.text.len() < self.max {
-                    self.text.insert(self.caret, u);
-                    self.caret += 1;
-                    self.edited = true;
-                }
-            }
+            self.insert(c);
         }
-        self.blink = 0.0;
+    }
+
+    fn insert(&mut self, c: char) {
+        if self.text.len() >= self.max {
+            return;
+        }
+        if self.purpose == Purpose::Gamertag && !(c == ' ' || c.is_ascii_alphanumeric()) {
+            return;
+        }
+        let c = if self.upper { upper(c) } else { c };
+        self.text.insert(self.caret, c);
+        self.caret += 1;
+        self.edited = true;
     }
 
     pub fn backspace(&mut self) {
-        if !self.busy && self.caret > 0 {
-            self.caret -= 1;
-            self.text.remove(self.caret);
-            self.edited = true;
-            self.blink = 0.0;
+        if !self.busy {
+            self.act(Act::Backspace);
         }
     }
 
-    fn move_caret(&mut self, right: bool) {
-        self.caret = if right {
-            (self.caret + 1).min(self.text.len())
-        } else {
-            self.caret.saturating_sub(1)
-        };
-        self.blink = 0.0;
-    }
-
-    fn step_set(&mut self, forward: bool) {
-        let n = SETS.len();
-        self.set = if forward { (self.set + 1) % n } else { (self.set + n - 1) % n };
-    }
-
-    /// Done (the OK key, Start, Enter): the text goes to its owner when there is any; a new attempt clears what was said about the last.
+    /// Done: the text goes to its owner when there is any; a new attempt clears what was said about the last.
     pub fn submit(&mut self) {
-        if self.busy {
-            return;
-        }
-        if self.text.iter().all(|c| c.is_whitespace()) {
-            self.sounds.push(hud::INACTIVE_SELECT.into());
+        if self.busy || self.text.iter().all(|c| c.is_whitespace()) {
             return;
         }
         self.prompt = None;
@@ -346,261 +475,503 @@ impl Keyboard {
         self.prompt = Some(why.into());
     }
 
-    fn set_focus(&mut self, k: Key) {
-        if k != self.focus {
-            self.sounds.push(if self.enabled(k) { VK_FOCUS } else { hud::INACTIVE_FOCUS }.into());
-            self.focus = k;
-            self.press = None;
-        }
-    }
-
-    /// A on the focused key.
-    pub fn press(&mut self) {
-        let k = self.focus;
-        if !self.enabled(k) {
-            self.sounds.push(hud::INACTIVE_SELECT.into());
-            return;
-        }
-        if self.busy {
-            self.sounds.push(hud::INACTIVE_SELECT.into());
-            return;
-        }
-        self.sounds.push(VK_SELECT.into());
-        self.press = Some((k, 0.0));
-        self.act(k);
-    }
-
-    fn act(&mut self, k: Key) {
-        match k {
-            Key::Char(rr, c) => {
-                if let Some(ch) = self.char_at(rr, c) {
-                    self.type_text(&ch.to_string());
+    /// messages.cpp press_key.
+    fn act(&mut self, a: Act) {
+        match a {
+            Act::Char(c) => self.insert(c),
+            Act::Left => self.caret = self.caret.saturating_sub(1),
+            Act::Right => self.caret = (self.caret + 1).min(self.text.len()),
+            Act::Symbols => self.mode = if self.mode == 1 { 0 } else { 1 },
+            Act::Accents => self.mode = if self.mode == 2 { 0 } else { 2 },
+            Act::Caps => self.caps = !self.caps,
+            Act::Backspace => {
+                if self.caret > 0 {
+                    self.caret -= 1;
+                    self.text.remove(self.caret);
+                    self.edited = true;
                 }
             }
-            Key::Left => self.move_caret(false),
-            Key::Right => self.move_caret(true),
-            Key::Prev => self.step_set(false),
-            Key::Next => self.step_set(true),
-            Key::Caps => self.caps = !self.caps,
-            Key::Ok => self.submit(),
-            Key::Bs => self.backspace(),
-            Key::Spc => self.type_text(" "),
+            Act::Space => self.insert(' '),
+            Act::Done => self.submit(),
         }
     }
 
-    /// A button: the d-pad moves between keys, A presses, and the shortcuts act at once (X backspace, Y space, LB / RB the caret, LT / RT
-    /// the character set, the left stick's click Caps, Start Done). B is the caller's.
+    /// What an event can change (guide.cpp snap(): the text, the caret, Caps, the set; Done leaving the page is `submitted`).
+    fn state(&self) -> (Vec<char>, usize, bool, usize, bool) {
+        (self.text.clone(), self.caret, self.caps, self.mode, self.submitted)
+    }
+
+    /// A button, and the sound guide.cpp sounds_for gives what it did. B is the caller's.
     pub fn pad(&mut self, e: PadEvent) {
-        let shortcut = |kb: &mut Keyboard, k: Key| {
-            if kb.busy {
-                kb.sounds.push(hud::INACTIVE_SELECT.into());
-                return;
+        let was = self.state();
+        let focus = self.focus;
+        let keys = self.keys();
+        let shortcut = |kb: &mut Keyboard, a: Act| {
+            if !kb.busy {
+                kb.act(a);
             }
-            kb.sounds.push(VK_SELECT.into());
-            kb.act(k);
         };
         match e {
-            PadEvent::Up => self.set_focus(nav(self.focus, Dir::Up)),
-            PadEvent::Down => self.set_focus(nav(self.focus, Dir::Down)),
-            PadEvent::Left => self.set_focus(nav(self.focus, Dir::Left)),
-            PadEvent::Right => self.set_focus(nav(self.focus, Dir::Right)),
-            PadEvent::A => self.press(),
-            PadEvent::X => shortcut(self, Key::Bs),
-            PadEvent::Y => shortcut(self, Key::Spc),
-            PadEvent::Lb => shortcut(self, Key::Left),
-            PadEvent::Rb => shortcut(self, Key::Right),
-            PadEvent::Lt => shortcut(self, Key::Prev),
-            PadEvent::Rt => shortcut(self, Key::Next),
-            PadEvent::Ls => shortcut(self, Key::Caps),
-            PadEvent::Start => shortcut(self, Key::Ok),
+            PadEvent::A => {
+                if let Some(k) = keys.get(self.focus) {
+                    shortcut(self, k.act);
+                }
+            }
+            PadEvent::X => shortcut(self, Act::Backspace),
+            PadEvent::Y => shortcut(self, Act::Space),
+            PadEvent::Lb => shortcut(self, Act::Left),
+            PadEvent::Rb => shortcut(self, Act::Right),
+            PadEvent::Lt => shortcut(self, Act::Symbols),
+            PadEvent::Rt => shortcut(self, Act::Accents),
+            PadEvent::Ls => shortcut(self, Act::Caps),
+            PadEvent::Start => shortcut(self, Act::Done),
+            PadEvent::Up | PadEvent::Down | PadEvent::Left | PadEvent::Right => self.step(&keys, e),
+            _ => {}
+        }
+        let now = self.state();
+        let changed = now != was;
+        match e {
+            // Done leaves the page: btn_selectG; a key that changed the line: vk_Select; an A that did nothing: btn_InactiveSelect
+            PadEvent::A | PadEvent::X | PadEvent::Y | PadEvent::Start => {
+                if self.submitted && !was.4 {
+                    self.sounds.push(hud::SELECT.into());
+                } else if changed {
+                    self.sounds.push(VK_SELECT.into());
+                } else if e == PadEvent::A {
+                    self.sounds.push(hud::INACTIVE_SELECT.into());
+                }
+            }
+            _ if changed => self.sounds.push(hud::SELECT.into()),
+            _ if self.focus != focus => self.sounds.push(VK_FOCUS.into()),
             _ => {}
         }
     }
 
-    /// Enter on a physical keyboard: Done, with the OK key's sound.
-    pub fn enter(&mut self) {
-        if self.busy {
+    /// messages.cpp handle_keyboard, the d-pad: to the nearest key that way. Of the keys past this one that way, the smallest of
+    /// gap * 10 + across * 40 + how far apart across (`across`: the distance across when the two do not overlap, else 0).
+    fn step(&mut self, keys: &[Key], e: PadEvent) {
+        let Some(c) = keys.get(self.focus) else {
+            self.focus = 1;
             return;
+        };
+        let horiz = matches!(e, PadEvent::Left | PadEvent::Right);
+        let sign = if matches!(e, PadEvent::Right | PadEvent::Down) { 1.0 } else { -1.0 };
+        let mid = |k: &Key| (k.col as f32 + k.cols as f32 * 0.5, k.row as f32 + k.rows as f32 * 0.5);
+        let (cx, cy) = mid(c);
+        let mut best = None;
+        let mut best_score = f32::MAX;
+        for (i, k) in keys.iter().enumerate() {
+            if i == self.focus {
+                continue;
+            }
+            let (kx, ky) = mid(k);
+            let along = if horiz { (kx - cx) * sign } else { (ky - cy) * sign };
+            if along <= 0.01 {
+                continue;
+            }
+            let (c0, c1, k0, k1) = if horiz {
+                (c.col, c.col + c.cols, k.col, k.col + k.cols)
+            } else {
+                (c.row, c.row + c.rows, k.row, k.row + k.rows)
+            };
+            let gap = (if sign > 0.0 { k0 - c1 } else { c0 - k1 }) as f32;
+            if gap < -0.01 {
+                continue;
+            }
+            let (lo, hi) = if horiz {
+                (c.row.max(k.row), (c.row + c.rows).min(k.row + k.rows))
+            } else {
+                (c.col.max(k.col), (c.col + c.cols).min(k.col + k.cols))
+            };
+            let off = if horiz { (ky - cy).abs() } else { (kx - cx).abs() };
+            let across = if hi > lo { 0.0 } else { off };
+            let score = gap * 10.0 + across * 40.0 + off;
+            if score < best_score {
+                best_score = score;
+                best = Some(i);
+            }
         }
-        self.sounds.push(VK_SELECT.into());
+        if let Some(b) = best {
+            self.focus = b;
+        }
+    }
+
+    /// Enter on a physical keyboard (overlay.cpp: '\r', Done), silent as the Guide's typed keys are.
+    pub fn enter(&mut self) {
         self.submit();
     }
 
     pub fn tick(&mut self, dt: f32) -> bool {
-        self.blink = (self.blink + dt) % (2.0 * BLINK);
-        if let Some((k, f)) = self.press {
-            let f = f + dt * crate::art::FPS;
-            self.press = (f < PRESS_FRAMES).then_some((k, f));
-        }
-        true
+        let moving = self.page_t < SLIDE_SECONDS;
+        self.page_t = (self.page_t + dt).min(SLIDE_SECONDS);
+        moving
     }
 
-    /// The key under (x, y) in dash units, as an index.
+    /// A key's cell (messages.cpp KeyGrid and draw_keyboard), in canvas units, the page slid by `slide`: (x, y, w, h).
+    fn key_box(k: &Key, slide: f32) -> (f32, f32, f32, f32) {
+        let x0 = PAGE_L + slide + 26.0;
+        let letter = (PAGE_W - 52.0 - 2.0 * 116.0 - 11.0 * 5.0) / 10.0;
+        let at = |col: i32| -> (f32, f32) {
+            match col {
+                0 => (x0, 116.0),
+                11 => (x0 + 116.0 + 5.0 + 10.0 * (letter + 5.0), 116.0),
+                c => (x0 + 116.0 + 5.0 + (c - 1) as f32 * (letter + 5.0), letter),
+            }
+        };
+        let (a, b) = (at(k.col), at(k.col + k.cols - 1));
+        let ky = 264.0 + 20.0 + k.row as f32 * 59.0;
+        let kh = k.rows as f32 * 54.0 + (k.rows - 1) as f32 * 5.0;
+        (a.0, ky, b.0 + b.1 - a.0, kh)
+    }
+
+    /// The key under (x, y) in dash units.
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
-        let (hx, hy) = hud::to_hud(x, y);
-        keys().iter().position(|k| rect(*k).contains(hx, hy))
+        let v = View { zoom: 1.0 };
+        let slide = self.motion().0;
+        self.keys().iter().position(|k| {
+            let (kx, ky, kw, kh) = Keyboard::key_box(k, slide);
+            v.rect(kx, ky, kx + kw, ky + kh).contains(x, y)
+        })
     }
 
+    /// The pointer moved onto key `i`: it takes the focus, with the focus sound.
     pub fn hover(&mut self, i: usize) {
-        if let Some(k) = keys().get(i) {
-            self.set_focus(*k);
+        if i != self.focus && i < self.keys().len() {
+            self.focus = i;
+            self.sounds.push(VK_FOCUS.into());
         }
     }
 
     pub fn click(&mut self, i: usize) {
-        if keys().get(i) == Some(&self.focus) {
-            self.press();
+        if i == self.focus {
+            self.pad(PadEvent::A);
         }
     }
 
-    pub fn legend(&self) -> Vec<(char, String)> {
-        vec![
-            ('A', self.names.select.clone()),
-            ('B', self.names.back.clone()),
-            ('X', self.names.backspace.clone()),
-            ('Y', self.names.space.clone()),
-        ]
+    /// guide.cpp page_motion: (the page's slide, its opacity factor, the title's).
+    fn motion(&self) -> (f32, f32, f32) {
+        let pe = ease_guide(self.page_t / SLIDE_SECONDS);
+        ((1.0 - pe) * SLIDE * self.page_dir, pe, ease_guide(self.page_t / TITLE_SECONDS))
     }
 
-    /// The keyboard on the HUD surface `s` (hud::surface), at `alpha`.
-    pub fn draw(&self, s: &Surface, th: &Theme, alpha: f32) {
-        if alpha <= 0.0 {
+    /// The page: its blade and header, the pane, the field, the keys and the legend, at opacity `op` and the Guide's open `zoom`.
+    pub fn draw(&self, s: &Surface, th: &Theme, op: f32, zoom: f32) {
+        if op <= 0.0 {
             return;
         }
-        hud::head(s, &self.title, 156.0, 36.0, 270.0, alpha);
-        let (bx, by) = BASE;
-        hud::shader(s, th, r(bx, by, 574.0, 148.0), alpha);
+        let c = colours(th);
+        let v = View { zoom };
+        let (slide, pe, title_op) = self.motion();
+        let pop = op * pe;
+        // guide.cpp draw: the page's blade, the 360's full frame (137 to 712, 60 to 411), its shadow and the panel's gradient
+        let blade = v.rect(ux(137.0) + slide, uy(60.0), ux(712.0) + slide, uy(411.0));
+        blade_shadow(s, blade, v.sz(uu(1.0)), pop);
+        let span = (blade.y, blade.y + blade.h);
+        panel_fill(s, &c, blade, span, pop);
+        draw_header(s, &v, &self.title, self.gamerpic, op, title_op);
+        let (x, w) = (PAGE_L + slide, PAGE_W);
+        // the pane: the prompt and the count, 22 high, 26 in, on the line 132
+        s.fill(v.rect(x, 96.0, x + w, 264.0), c.pane, pop);
+        let count = format!("{} / {}", self.text.len(), self.max);
+        let cw = s.measure(&count, em(v.sz(22.0)), Face::Regular) / v.zoom;
+        line(s, &v, &count, x + w - 26.0, 132.0, 22.0, c.muted, Al::End, f32::MAX, pop);
         if let Some(p) = &self.prompt {
-            hud::paragraph(
-                s,
-                p,
-                r(bx + 21.0, by + 14.0, 533.0, 90.0),
-                11.0,
-                rgb(235, 235, 235),
+            line(s, &v, p, x + 26.0, 132.0, 22.0, c.muted, Al::Start, w - 52.0 - cw - 26.0, pop);
+        }
+        // the field: 52 high at the pane's foot in LINE, the text 16 in, the caret a 3 x 30 accent bar; a long text keeps the caret in view
+        let (fy, fx, fw) = (264.0 - 22.0 - 52.0, x + 26.0, w - 52.0);
+        s.fill(v.rect(fx, fy, fx + fw, fy + 52.0), c.line, pop);
+        let before: String = self.text[..self.caret].iter().collect();
+        let after: String = self.text[self.caret..].iter().collect();
+        let bw = s.measure(&before, em(v.sz(22.0)), Face::Regular) / v.zoom;
+        let room = fw - 32.0 - 3.0;
+        let shift = if bw > room { bw - room } else { 0.0 };
+        let clip = s.clipped(v.rect(fx + 16.0, fy, fx + fw - 16.0, fy + 52.0));
+        let tx = fx + 16.0 - shift;
+        line(&clip, &v, &before, tx, fy + 26.0, 22.0, c.text, Al::Start, f32::MAX, pop);
+        clip.fill(v.rect(tx + bw, fy + 11.0, tx + bw + 3.0, fy + 41.0), c.accent, pop);
+        line(&clip, &v, &after, tx + bw + 3.0, fy + 26.0, 22.0, c.text, Al::Start, f32::MAX, pop);
+        // the keys, on the panel from the pane's foot to the page's
+        panel_fill(s, &c, v.rect(x, 264.0, x + w, PAGE_B), span, pop);
+        for (i, k) in self.keys().iter().enumerate() {
+            draw_key(s, &v, &c, k, i == self.focus, slide, pop);
+        }
+        hint_bar(s, &v, &c, &[('A', self.names.select.as_str()), ('B', self.names.back.as_str())], op);
+    }
+}
+
+/// messages.cpp draw_keyboard, one key: ACCENT focused, DARK lit (Caps on, the set showing), KEY otherwise, a 1-unit edge (ACCENT or
+/// KEY_LINE); a side key's badge or icon over its word, a wide key's badge then its word, a character centred, all in white.
+#[allow(clippy::too_many_arguments)]
+fn draw_key(s: &Surface, v: &View, c: &Colours, k: &Key, on: bool, slide: f32, pop: f32) {
+    let (kx, ky, kw, kh) = Keyboard::key_box(k, slide);
+    let fill = if on {
+        c.accent
+    } else if k.lit {
+        c.dark
+    } else {
+        c.key
+    };
+    let a = v.rect(kx, ky, kx + kw, ky + kh);
+    s.fill(a, fill, pop);
+    let edge = if on || k.lit { c.accent } else { c.key_line };
+    stroke(
+        s,
+        r(a.x + v.sz(0.5), a.y + v.sz(0.5), a.w - v.sz(1.0), a.h - v.sz(1.0)),
+        v.sz(1.0),
+        0.0,
+        edge,
+        pop,
+    );
+    let white = rgb(255, 255, 255);
+    let (cx, cy) = (kx + kw / 2.0, ky + kh / 2.0);
+    if k.side {
+        // a column: the badge or the icon over the word, 6 apart, centred
+        let top_h = if k.icon.is_some() { 28.0 } else { 22.0 };
+        let total = top_h + 6.0 + k.size * 1.2;
+        let ty = cy - total / 2.0;
+        if let Some(ic) = k.icon {
+            let box_ = v.rect(cx - 30.0, ty, cx + 30.0, ty + 28.0);
+            s.text(
+                &ic.to_string(),
+                box_,
+                em(v.sz(28.0)),
+                Face::Icons,
+                white,
                 [0; 4],
-                Al::Start,
-                alpha,
+                Al::Center,
+                Al::Center,
+                pop,
+            );
+        } else {
+            badge(
+                s,
+                v,
+                c,
+                k.badge,
+                c.muted3,
+                cx - k.badge_w / 2.0,
+                ty + 11.0,
+                1.0,
+                pop,
+                k.badge_w,
+                k.badge_r,
             );
         }
-        self.draw_line(s, alpha);
-        for k in keys() {
-            self.draw_key(s, th, k, alpha);
-        }
-    }
-
-    fn draw_line(&self, s: &Surface, alpha: f32) {
-        let (bx, by) = BASE;
-        let edit = r(bx + 21.0, by + 110.0, 473.0, 28.0);
-        s.fill(edit, rgb(235, 235, 235), alpha);
-        let area = r(edit.x + 6.0, edit.y + 2.0, 425.0, 24.0);
-        let before: String = self.text[..self.caret].iter().collect();
-        let all = self.text();
-        let w_before = s.measure(&before, 11.5, Face::Regular);
-        let mut scroll = self.scroll.get();
-        if w_before - scroll > area.w - 4.0 {
-            scroll = w_before - (area.w - 4.0);
-        } else if w_before < scroll {
-            scroll = w_before;
-        }
-        self.scroll.set(scroll.max(0.0));
-        let line = s.clipped(area);
-        line.text(
-            &all,
-            r(area.x - scroll, edit.y + 4.0, 2000.0, 24.6),
-            11.5,
-            Face::Regular,
-            [15, 15, 15, 235],
-            [0; 4],
-            Al::Start,
+        line(
+            s,
+            v,
+            &k.label,
+            cx,
+            ty + top_h + 6.0 + k.size * 0.6,
+            k.size,
+            white,
             Al::Center,
-            alpha,
+            f32::MAX,
+            pop,
         );
-        if !self.busy && self.blink < BLINK {
-            s.fill(r(area.x + w_before - scroll, edit.y + 2.0, 3.0, 24.0), rgb(0, 138, 0), 0.65 * alpha);
-        }
+    } else if k.wide {
+        // Backspace, Space: the badge then the word, from the left, 10 in and 10 apart
+        let ring = if k.badge == "X" { c.ring[2] } else { c.ring[3] };
+        let used = badge(s, v, c, k.badge, ring, kx + 10.0, cy, 1.0, pop, 0.0, -1.0);
+        line(s, v, &k.label, kx + 10.0 + used + 10.0, cy, 22.0, white, Al::Start, f32::MAX, pop);
+    } else {
+        line(s, v, &k.label, cx, cy, 22.0, white, Al::Center, f32::MAX, pop);
     }
+}
 
-    fn draw_key(&self, s: &Surface, th: &Theme, k: Key, alpha: f32) {
-        let a = rect(k);
-        let focused = self.focus == k;
-        let enabled = self.enabled(k);
-        let press = self.press.filter(|p| p.0 == k).map(|p| (p.1 / PRESS_FRAMES).clamp(0.0, 1.0));
-        s.nine("xam/edge.png", a, 1.0, 1.0, 1.0, 1.0, false, rgb(150, 155, 160), alpha);
-        let bar = r(a.x + 1.0, a.y + 1.0, a.w - 2.0, a.h - 2.0);
-        let rest_ink = hud::ink(th, rgb(51, 58, 64));
-        let (ink, shadow, op, pic) = match (focused, enabled) {
-            (true, true) => {
-                let c = match press {
-                    Some(p) => at(&[(0.0, th.form_bar), (1.0, th.form_bar_press)], p),
-                    None => th.form_bar,
-                };
-                s.fill(bar, c, alpha);
-                let sh = if press.is_some() { 0 } else { 22 };
-                (th.form_ink_focus, [235, 235, 235, sh], 1.0, rgb(255, 255, 255))
-            }
-            (true, false) => {
-                s.fill(bar, rgb(50, 50, 50), 0.3 * alpha);
-                (rest_ink, [235, 235, 235, 150], 0.4, rest_ink)
-            }
-            (false, e) => (rest_ink, [235, 235, 235, 255], if e { 1.0 } else { 0.4 }, rest_ink),
-        };
-        let shadow = if th.x360 { shadow } else { [0; 4] };
-        let label = |t: &str, box_: crate::art::R, h: Al| {
-            s.text(t, box_, 10.0, Face::Regular, ink, shadow, h, Al::Center, op * alpha);
-        };
-        let n = &self.names;
-        match k {
-            Key::Char(rr, c) => {
-                if let Some(ch) = self.char_at(rr, c) {
-                    // ButtonText1 100 x 21.5 at (-34,2): centred on the key
-                    label(&ch.to_string(), r(a.x - 34.0, a.y + 2.0, 100.0, 21.54), Al::Center);
-                }
-            }
-            Key::Bs | Key::Spc => {
-                let (pic_name, letter, text) = if k == Key::Bs {
-                    ("xam/X-Button.png", 'X', &n.backspace)
-                } else {
-                    ("xam/Y-Button.png", 'Y', &n.space)
-                };
-                s.image(pic_name, r(a.x + 4.4, a.y + 3.9, 18.0, 18.0), rgb(255, 255, 255), alpha);
-                hud::glyph_letter(s, letter, a.x + 5.4, a.y + 4.9, alpha);
-                label(text, r(a.x + 27.0, a.y + 1.0, 106.0, 23.0), Al::Start);
-            }
-            _ => {
-                let (picture, text) = match k {
-                    Key::Left => ("vk/LB.png", n.cursor.clone()),
-                    Key::Right => ("vk/RB.png", n.cursor.clone()),
-                    // the key names the set it goes to
-                    Key::Prev => ("vk/LT.png", self.set_name(false)),
-                    Key::Next => ("vk/RT.png", self.set_name(true)),
-                    Key::Caps => ("vk/Caps.png", n.caps.clone()),
-                    _ => ("vk/Done.png", n.done.clone()),
-                };
-                // image_presenter 38 wide at (26,3), the picture's shape kept
-                let h = s
-                    .art
-                    .tex(&s.ctx, picture)
-                    .map(|t| {
-                        let [w, h] = t.size();
-                        38.0 * h as f32 / w.max(1) as f32
-                    })
-                    .unwrap_or(20.0);
-                s.image(picture, r(a.x + 26.0, a.y + 3.0, 38.0, h), pic, op * alpha);
-                label(&text, r(a.x - 4.0, a.y + 23.0, 100.0, 28.0), Al::Center);
-            }
-        }
+/// One line of text `size` high (the Guide's em, canvas units) centred on the line `cy`, from `x` (Start), around it (Center) or ending
+/// at it (End), cut with "..." to `max_w` (ui.h text_mid / text_fit).
+#[allow(clippy::too_many_arguments)]
+fn line(s: &Surface, v: &View, text: &str, x: f32, cy: f32, size: f32, c: Rgba, h: Al, max_w: f32, op: f32) {
+    if text.is_empty() || op <= 0.0 {
+        return;
     }
+    let pt = em(v.sz(size));
+    let mut t = text.to_string();
+    let room = v.sz(max_w);
+    if s.measure(&t, pt, Face::Regular) > room {
+        while !t.is_empty() && s.measure(&format!("{t}..."), pt, Face::Regular) > room {
+            t.pop();
+        }
+        t.push_str("...");
+    }
+    let (px, py) = (v.x(x), v.y(cy));
+    let a = match h {
+        Al::Start => r(px, py - 50.0, 4000.0, 100.0),
+        Al::Center => r(px - 2000.0, py - 50.0, 4000.0, 100.0),
+        Al::End => r(px - 4000.0, py - 50.0, 4000.0, 100.0),
+    };
+    s.text(&t, a, pt, Face::Regular, c, [0; 4], h, Al::Center, op);
+}
 
-    /// The set LT (`forward` false) or RT would switch to, by name.
-    fn set_name(&self, forward: bool) -> String {
-        let n = SETS.len();
-        let to = if forward { (self.set + 1) % n } else { (self.set + n - 1) % n };
-        if to == 0 {
-            self.names.alphabet.clone()
+/// A rectangle's outline `w` thick with corners rounded by `round` (dash units).
+fn stroke(s: &Surface, a: R, w: f32, round: f32, c: Rgba, op: f32) {
+    s.p.rect_stroke(
+        s.rect(a),
+        round * s.s,
+        eframe::egui::Stroke::new(w * s.s, crate::art::colour(c, op)),
+        eframe::egui::StrokeKind::Middle,
+    );
+}
+
+/// ui.h badge: a pad key's mark centred on the line `cy` from `x`: a circle 20 across (A, B, X, Y) or a rounded box `w` x 22 (LB, RB,
+/// LT, RT, L) in black with a 2-unit ring inside its edge and its letters in the ring's colour, bold; in the Xbox 360 theme a circle is
+/// the 360 legend's disc (18 units, the disc 16.4 across in the button's colour, the letter 10.7 high in 245 over a faint black copy two
+/// thirds of a unit down and right). `k`: the badge's scale. -> its width.
+#[allow(clippy::too_many_arguments)]
+fn badge(s: &Surface, v: &View, c: &Colours, key: &str, ring: Rgba, x: f32, cy: f32, k: f32, op: f32, w: f32, rr: f32) -> f32 {
+    let wide = key.chars().count() > 1;
+    let kw = (if w > 0.0 {
+        w
+    } else if wide {
+        34.0
+    } else {
+        20.0
+    }) * k;
+    let kh = (if wide || w > 0.0 { 22.0 } else { 20.0 }) * k;
+    let round = (if rr >= 0.0 {
+        rr.min(11.0)
+    } else if wide {
+        6.0
+    } else {
+        10.0
+    }) * k;
+    if !wide && w <= 0.0 && c.discs {
+        let u = kw / 18.0;
+        let size = 10.667 * u;
+        let (dx, dy) = (v.x(x + kw / 2.0), v.y(cy));
+        s.p.circle_filled(s.pos(dx, dy), v.sz(8.2 * u) * s.s, crate::art::colour(ring, op));
+        let box_ = r(dx - 20.0, dy - 20.0, 40.0, 40.0);
+        let off = v.sz(0.667 * u);
+        s.text(
+            key,
+            box_.moved(off, off),
+            em(v.sz(size)),
+            Face::Regular,
+            [0, 0, 0, 30],
+            [0; 4],
+            Al::Center,
+            Al::Center,
+            op,
+        );
+        s.text(
+            key,
+            box_,
+            em(v.sz(size)),
+            Face::Regular,
+            rgb(245, 245, 245),
+            [0; 4],
+            Al::Center,
+            Al::Center,
+            op,
+        );
+        return kw;
+    }
+    let a = v.rect(x, cy - kh / 2.0, x + kw, cy + kh / 2.0);
+    s.p.rect_filled(s.rect(a), v.sz(round) * s.s, crate::art::colour(rgb(0, 0, 0), op));
+    let inner = r(a.x + v.sz(k), a.y + v.sz(k), a.w - v.sz(2.0 * k), a.h - v.sz(2.0 * k));
+    stroke(s, inner, v.sz(2.0 * k), v.sz((round - k).max(0.0)), ring, op);
+    let size = (if wide || w > 0.0 { 11.0 } else { 12.0 }) * k;
+    s.text(key, a, em(v.sz(size)), Face::Bold, ring, [0; 4], Al::Center, Al::Center, op);
+    kw
+}
+
+/// ui.h hint_bar: the legend from (HINT_X, HINT_Y): each disc 18 (360 units) with its word 6.4 after it, 13.3 high in 235, the next 87.6
+/// after (a long word pushes the rest along).
+fn hint_bar(s: &Surface, v: &View, c: &Colours, hints: &[(char, &str)], op: f32) {
+    let size = uu(13.333);
+    let mut x = HINT_X;
+    for (key, label) in hints {
+        let ring = match key {
+            'A' => c.ring[0],
+            'B' => c.ring[1],
+            'X' => c.ring[2],
+            _ => c.ring[3],
+        };
+        let k = key.to_string();
+        let kw = if c.discs {
+            badge(s, v, c, &k, ring, x, HINT_Y, uu(18.0) / 20.0, op, 0.0, -1.0)
         } else {
-            self.names.symbols.clone()
+            badge(s, v, c, &k, ring, x + uu(0.8), HINT_Y, uu(16.4) / 20.0, op, 0.0, -1.0);
+            uu(18.0)
+        };
+        let lw = s.measure(label, em(v.sz(size)), Face::Regular) / v.zoom;
+        line(s, v, label, x + kw + uu(6.4), HINT_Y, size, rgb(235, 235, 235), Al::Start, f32::MAX, op);
+        x += uu(87.6).max(kw + uu(6.4) + lw + uu(12.0));
+    }
+}
+
+/// guide.cpp draw_header: the title 16 high (360 units) from (156, 36), white at 235, up to the picture; the player's picture 32 square
+/// at (410, 24); the clock 14.7 high in 217, ending at x 693 on the line 48.
+fn draw_header(s: &Surface, v: &View, title: &str, gamerpic: u32, op: f32, title_op: f32) {
+    line(
+        s,
+        v,
+        title,
+        ux(156.0),
+        uy(36.0 + 10.5),
+        uu(16.0),
+        [255, 255, 255, 235],
+        Al::Start,
+        uu(410.0 - 8.0 - 156.0),
+        op * title_op,
+    );
+    let pic = v.rect(ux(410.0), uy(24.0), ux(442.0), uy(56.0));
+    s.image(&crate::screens::gamerpic(gamerpic), pic, rgb(255, 255, 255), op);
+    let clock = chrono::Local::now().format("%-I:%M  %p").to_string();
+    line(s, v, &clock, ux(693.0), uy(48.0), uu(14.667), rgb(217, 217, 217), Al::End, f32::MAX, op);
+}
+
+/// ui.h panel_fill: the panel's gradient from PANEL_HI at the blade's top to PANEL_LO at its foot; `a` a part of it.
+fn panel_fill(s: &Surface, c: &Colours, a: R, span: (f32, f32), op: f32) {
+    let at = |y: f32| crate::art::at(&[(0.0, c.panel_hi), (1.0, c.panel_lo)], (y - span.0) / (span.1 - span.0).max(1.0));
+    s.gradient(a, &[(0.0, at(a.y)), (1.0, at(a.y + a.h))], -90.0, op);
+}
+
+/// ui.h blade_shadow: the blade's rectangle in black, 4 units (360 units, `u` each) lower, soft over about 6 units each way: 56 of 255
+/// at its strongest, along a side by SA over the offsets SX and under the foot by FA over FY; only what shows around the blade.
+fn blade_shadow(s: &Surface, b: R, u: f32, op: f32) {
+    const SX: [f32; 7] = [-5.5, -3.5, -1.5, 0.0, 2.5, 4.5, 6.5];
+    const SA: [f32; 7] = [0.0, 0.14, 0.36, 0.525, 0.79, 0.93, 1.0];
+    const FY: [f32; 8] = [0.5, 1.5, 2.5, 3.5, 4.5, 6.5, 8.5, 9.5];
+    const FA: [f32; 8] = [1.0, 0.91, 0.79, 0.64, 0.48, 0.23, 0.07, 0.0];
+    let (x0, y0, x1, y1) = (b.x, b.y, b.x + b.w, b.y + b.h);
+    let (mut xs, mut ax, mut ys, mut ay) = ([0.0f32; 14], [0.0f32; 14], [0.0f32; 16], [0.0f32; 16]);
+    for i in 0..7 {
+        xs[i] = x0 + SX[i] * u;
+        ax[i] = SA[i];
+        xs[13 - i] = x1 - SX[i] * u;
+        ax[13 - i] = SA[i];
+        ys[i] = y0 + (SX[i] + 4.0) * u;
+        ay[i] = SA[i];
+    }
+    ys[7] = y1;
+    ay[7] = 1.0;
+    for i in 0..8 {
+        ys[8 + i] = y1 + FY[i] * u;
+        ay[8 + i] = FA[i];
+    }
+    if ys[6] >= ys[7] || xs[6] >= xs[7] {
+        return;
+    }
+    let col = |i: usize, j: usize| crate::art::colour([0, 0, 0, (56.0 * ax[i] * ay[j] * op + 0.5) as u8], 1.0);
+    let mut m = eframe::egui::Mesh::default();
+    for j in 0..15 {
+        for i in 0..13 {
+            if (3..=9).contains(&i) && j <= 6 {
+                continue; // under the blade
+            }
+            let base = m.vertices.len() as u32;
+            m.colored_vertex(s.pos(xs[i], ys[j]), col(i, j));
+            m.colored_vertex(s.pos(xs[i + 1], ys[j]), col(i + 1, j));
+            m.colored_vertex(s.pos(xs[i + 1], ys[j + 1]), col(i + 1, j + 1));
+            m.colored_vertex(s.pos(xs[i], ys[j + 1]), col(i, j + 1));
+            m.add_triangle(base, base + 1, base + 2);
+            m.add_triangle(base, base + 2, base + 3);
         }
     }
+    s.p.add(m);
 }
 
 #[cfg(test)]
@@ -608,106 +979,133 @@ mod tests {
     use super::*;
 
     fn kb() -> Keyboard {
-        Keyboard::new("Gamertag", 15, false, Names::english())
+        Keyboard::new("Gamertag", Purpose::Gamertag, false, Names::english())
     }
 
-    /// Every link KeyboardBase.xur gives, for the English keys.
-    #[test]
-    fn the_keys_link_as_keyboardbase_links_them() {
-        use Key::*;
-        // the grid's edges: rows 0-1 to Left / Right, 2-3 to Prev / Next, 4 to Caps / OK
-        assert_eq!(nav(Char(0, 0), Dir::Left), Left);
-        assert_eq!(nav(Char(1, 0), Dir::Left), Left);
-        assert_eq!(nav(Char(2, 0), Dir::Left), Prev);
-        assert_eq!(nav(Char(3, 0), Dir::Left), Prev);
-        assert_eq!(nav(Char(4, 0), Dir::Left), Caps);
-        assert_eq!(nav(Char(1, 9), Dir::Right), Right);
-        assert_eq!(nav(Char(3, 9), Dir::Right), Next);
-        assert_eq!(nav(Char(4, 9), Dir::Right), Ok);
-        // up from the top row and down from the bottom: columns 0-4 Backspace, 5-9 Space
-        assert_eq!(nav(Char(0, 4), Dir::Up), Bs);
-        assert_eq!(nav(Char(0, 5), Dir::Up), Spc);
-        assert_eq!(nav(Char(4, 4), Dir::Down), Bs);
-        assert_eq!(nav(Char(4, 9), Dir::Down), Spc);
-        assert_eq!(nav(Bs, Dir::Down), Char(0, 0));
-        assert_eq!(nav(Spc, Dir::Down), Char(0, 5));
-        assert_eq!(nav(Bs, Dir::Up), Char(4, 0));
-        assert_eq!(nav(Spc, Dir::Up), Char(4, 5));
-        // the side columns wrap across to each other and round among themselves
-        assert_eq!(nav(Left, Dir::Left), Right);
-        assert_eq!(nav(Right, Dir::Right), Left);
-        assert_eq!(nav(Ok, Dir::Right), Caps);
-        assert_eq!(nav(Caps, Dir::Left), Ok);
-        assert_eq!((nav(Left, Dir::Down), nav(Prev, Dir::Down), nav(Caps, Dir::Down)), (Prev, Caps, Left));
-        assert_eq!((nav(Right, Dir::Up), nav(Next, Dir::Up), nav(Ok, Dir::Up)), (Ok, Right, Next));
-        // Key.Left goes right to Key.1_0 (not 0_0), as the file says
-        assert_eq!(nav(Left, Dir::Right), Char(1, 0));
-        assert_eq!(nav(Caps, Dir::Right), Bs);
-        // through the hidden Japanese keys
-        assert_eq!(nav(Spc, Dir::Right), Ok);
-        assert_eq!(nav(Ok, Dir::Left), Spc);
+    fn find(k: &Keyboard, label: &str) -> usize {
+        k.keys().iter().position(|q| q.label == label).unwrap()
     }
 
+    /// messages.cpp Guide::keyboard: Left, the ten digits, Right, q-p, Symbols, a-l and '-', Accents, z-m '_' '@' '.', Caps, Backspace,
+    /// Space, Done: 48 keys on a 12 x 5 grid; the focus starts on key 1 (the '1').
     #[test]
-    fn the_grid_is_ten_by_five_at_the_files_places() {
-        // Key.0_0 at (100,92) in KeysGroup (18,68) in the placeholder (138,61); Key.4_9 at (406,200)
-        assert_eq!(rect(Key::Char(0, 0)), r(256.0, 221.0, 32.0, 25.0));
-        assert_eq!(rect(Key::Char(4, 9)), r(138.0 + 18.0 + 406.0, 61.0 + 68.0 + 200.0, 32.0, 25.0));
-        assert_eq!(rect(Key::Spc), r(138.0 + 18.0 + 236.0, 61.0 + 68.0 + 227.0, 134.0, 25.0));
-        assert_eq!(keys().len(), 58);
+    fn the_keys_are_the_guides_in_its_order() {
+        let k = kb();
+        let keys = k.keys();
+        assert_eq!(keys.len(), 48);
+        let labels: Vec<&str> = keys.iter().map(|q| q.label.as_str()).collect();
+        assert_eq!(&labels[..12], ["Left", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "Right"]);
+        assert_eq!(labels[22], "Symbols");
+        assert_eq!(labels[33], "Accents");
+        assert_eq!(&labels[44..], ["Caps", "Backspace", "Space", "Done"]);
+        assert_eq!(keys[k.focus].label, "1");
+        let bs = &keys[45];
+        assert_eq!((bs.col, bs.row, bs.cols, bs.wide), (1, 4, 5, true));
+        assert_eq!((keys[0].rows, keys[0].badge), (2, "LB"));
     }
 
+    /// The grid: x0 = 206 + 26, the side columns 116 wide, letters (862 - 52 - 232 - 55) / 10 wide, 5 apart; rows 54 high, 59 apart
+    /// from 284.
     #[test]
-    fn keys_type_where_the_caret_is_and_the_shoulders_move_it() {
+    fn the_grid_is_the_guides_artboard_6() {
+        let k = kb();
+        let keys = k.keys();
+        let letter = (862.0 - 52.0 - 232.0 - 55.0) / 10.0;
+        assert_eq!(
+            Keyboard::key_box(&keys[0], 0.0),
+            (232.0, 284.0, 116.0, 113.0),
+            "Left spans two rows: 54 + 5 + 54"
+        );
+        let one = Keyboard::key_box(&keys[1], 0.0);
+        assert_eq!((one.0, one.1, one.3), (232.0 + 121.0, 284.0, 54.0));
+        assert!((one.2 - letter).abs() < 1e-4);
+        let done = Keyboard::key_box(&keys[47], 0.0);
+        assert!((done.0 - (232.0 + 121.0 + 10.0 * (letter + 5.0))).abs() < 1e-3 && done.1 == 284.0 + 4.0 * 59.0);
+    }
+
+    /// handle_keyboard's d-pad: from '0' right to Right (it spans rows 0-1), from Right down to Accents, from 'q' left to Left, from
+    /// the bottom row of letters down to Backspace or Space by column, from Space right to Done.
+    #[test]
+    fn the_d_pad_goes_to_the_nearest_key_that_way() {
         let mut k = kb();
-        k.focus = Key::Char(1, 0); // a
-        k.press();
-        k.pad(PadEvent::Right); // b
-        k.press();
-        assert_eq!(k.text(), "ab");
+        let go = |k: &mut Keyboard, e| {
+            k.pad(e);
+            k.keys()[k.focus].label.clone()
+        };
+        k.focus = find(&k, "0");
+        assert_eq!(go(&mut k, PadEvent::Right), "Right");
+        assert_eq!(go(&mut k, PadEvent::Down), "Accents");
+        k.focus = find(&k, "q");
+        assert_eq!(go(&mut k, PadEvent::Left), "Left");
+        k.focus = find(&k, "x");
+        assert_eq!(go(&mut k, PadEvent::Down), "Backspace");
+        k.focus = find(&k, "n");
+        assert_eq!(go(&mut k, PadEvent::Down), "Space");
+        assert_eq!(go(&mut k, PadEvent::Right), "Done");
+        assert_eq!(go(&mut k, PadEvent::Up), "Accents");
+        k.focus = find(&k, "Caps");
+        assert_eq!(go(&mut k, PadEvent::Up), "Symbols");
+    }
+
+    #[test]
+    fn the_pad_shortcuts_are_the_guides() {
+        let mut k = Keyboard::new("Code", Purpose::Text, false, Names::english());
+        k.focus = find(&k, "q");
+        k.pad(PadEvent::A);
+        k.pad(PadEvent::Y);
+        k.focus = find(&k, "w");
+        k.pad(PadEvent::A);
+        assert_eq!(k.text(), "q w");
         k.pad(PadEvent::Lb);
-        k.pad(PadEvent::Y); // a space between them
-        assert_eq!(k.text(), "a b");
         k.pad(PadEvent::X);
-        assert_eq!(k.text(), "ab");
-        k.pad(PadEvent::Rb);
-        k.type_text("c");
-        assert_eq!(k.text(), "abc");
-    }
-
-    #[test]
-    fn caps_and_the_triggers_change_what_the_keys_type() {
-        let mut k = kb();
-        assert_eq!(k.char_at(1, 0), Some('a'));
+        assert_eq!(k.text(), "qw", "the space before the caret goes");
         k.pad(PadEvent::Ls);
-        assert_eq!(k.char_at(1, 0), Some('A'));
-        assert_eq!(k.char_at(0, 0), Some('1'), "caps changes letters only");
-        k.pad(PadEvent::Rt);
-        assert_eq!(k.char_at(1, 0), Some(','), "the symbols table's row 1 starts with a comma");
-        assert_eq!(k.char_at(3, 4), Some('€'));
+        assert_eq!(k.keys()[find(&k, "Q")].label, "Q", "Caps: capitals on the letters");
         k.pad(PadEvent::Lt);
-        assert_eq!(k.char_at(3, 9), Some('`'));
-        assert_eq!(k.char_at(3, 6), None, "a blank key");
+        assert_eq!(k.keys()[1].label, "!", "LT: the symbols, which Caps leaves alone");
+        k.pad(PadEvent::Lt);
+        k.pad(PadEvent::Rt);
+        assert_eq!(k.keys()[1].label, "À", "RT: the accents, in capitals with Caps on");
+        k.pad(PadEvent::Start);
+        assert!(k.submitted);
     }
 
+    /// guide.cpp sounds_for on the keyboard: a key that types vk_Select, the focus moving vk_Focus, an A that changes nothing
+    /// btn_InactiveSelect, a shoulder that does something btn_selectG and one that does nothing nothing, Done btn_selectG.
     #[test]
-    fn a_blank_key_is_disabled_and_says_so() {
+    fn the_keyboard_sounds_as_the_guides_does() {
         let mut k = kb();
-        k.focus = Key::Char(3, 5);
+        k.pad(PadEvent::A);
+        assert_eq!(k.sounds, [VK_SELECT]);
         k.sounds.clear();
         k.pad(PadEvent::Right);
-        assert_eq!(k.sounds, [hud::INACTIVE_FOCUS]);
-        k.press();
-        assert_eq!(k.sounds.last().map(String::as_str), Some(hud::INACTIVE_SELECT));
-        assert_eq!(k.text(), "");
+        assert_eq!(k.sounds, [VK_FOCUS]);
+        k.sounds.clear();
+        k.pad(PadEvent::Lb);
+        assert_eq!(k.sounds, [hud::SELECT]);
+        k.sounds.clear();
+        k.pad(PadEvent::Lb);
+        assert!(k.sounds.is_empty(), "the caret is at the start already");
+        k.focus = find(&k, "@");
+        k.pad(PadEvent::A);
+        assert_eq!(k.sounds, [hud::INACTIVE_SELECT], "a gamertag takes no @");
+        k.sounds.clear();
+        k.pad(PadEvent::Start);
+        assert_eq!(k.sounds, [hud::SELECT]);
     }
 
     #[test]
-    fn keys_play_the_keyboards_own_sounds() {
+    fn a_gamertag_takes_letters_digits_and_spaces_up_to_fifteen() {
         let mut k = kb();
-        k.pad(PadEvent::Right);
-        k.pad(PadEvent::A);
-        assert_eq!(k.sounds, [VK_FOCUS, VK_SELECT]);
+        k.type_text("Major_Nelson!! the second");
+        assert_eq!(k.text(), "MajorNelson the");
+        let mut c = Keyboard::new("Recovery Code", Purpose::Text, true, Names::english());
+        c.type_text("fh2r1-abcde");
+        assert_eq!(c.text(), "FH2R1-ABCDE");
+        assert_eq!(
+            Keyboard::new("x", Purpose::Text, false, Names::english()).with_text(&"a".repeat(130)).max,
+            130
+        );
     }
 
     #[test]
@@ -717,36 +1115,28 @@ mod tests {
         assert!(!k.submitted, "nothing typed");
         k.type_text("Major Nelson");
         k.refused("That gamertag is taken.");
-        k.pad(PadEvent::Start);
+        k.enter();
         assert!(k.submitted && k.busy);
         assert_eq!(k.prompt, None);
         k.type_text("x");
         k.backspace();
         assert_eq!(k.text(), "Major Nelson", "no typing while the text is out");
-        k.refused("Can't reach the server.");
-        assert!(!k.busy);
     }
 
     #[test]
-    fn typing_keeps_to_the_length_drops_control_characters_and_capitalises_codes() {
+    fn a_key_hit_is_the_key_drawn_there() {
         let mut k = kb();
-        k.type_text("Major Nelson\n\tthe second");
-        assert_eq!(k.text(), "Major Nelsonthe");
-        assert!(k.take_edited() && !k.take_edited());
-        let mut c = Keyboard::new("Recovery Code", 80, true, Names::english());
-        c.type_text("fh2r1-abcde");
-        assert_eq!(c.text(), "FH2R1-ABCDE");
+        k.settle();
+        // the '1' key: x 353, y 284, 54 high; the Guide draws 4.5 higher
+        assert_eq!(k.hit(360.0, 284.0 - 4.5 + 10.0), Some(1));
+        assert_eq!(k.hit(240.0, 300.0), Some(0), "Left");
+        assert_eq!(k.hit(10.0, 10.0), None);
     }
 
     #[test]
-    fn a_key_hit_on_the_dash_canvas_is_the_key_drawn_there() {
-        let k = kb();
-        // Key.0_0 is (256,221) .. (288,246) on the HUD canvas: its middle on the dash canvas
-        let (x, y) = (hud::X0 + 272.0 * hud::K, 233.0 * hud::K);
-        assert_eq!(k.hit(x, y), Some(0));
-        let ok = keys().iter().position(|q| *q == Key::Ok).unwrap();
-        let a = rect(Key::Ok);
-        assert_eq!(k.hit(hud::X0 + (a.x + 5.0) * hud::K, (a.y + 5.0) * hud::K), Some(ok));
-        assert_eq!(k.hit(0.0, 0.0), None);
+    fn the_guides_curve_eases_out() {
+        assert_eq!(ease_guide(0.0), 0.0);
+        assert_eq!(ease_guide(1.0), 1.0);
+        assert!(ease_guide(0.5) > 0.9, "cubic-bezier(.1,.9,.2,1) is nearly there half way");
     }
 }

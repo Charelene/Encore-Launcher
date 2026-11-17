@@ -506,6 +506,26 @@ fn add_fonts(ctx: &egui::Context) -> bool {
         ));
         window::ICONS.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    // the FH2MP Guide's faces for its keyboard (art.rs Face::Bold, Face::Icons): Segoe UI Bold, and Material Icons embedded
+    if let Ok(bytes) = std::fs::read(dir.join("segoeuib.ttf")) {
+        ctx.add_font(FontInsert::new(
+            "segoeuib.ttf",
+            egui::FontData::from_owned(bytes),
+            vec![InsertFontFamily {
+                family: FontFamily::Name("bold".into()),
+                priority: egui::epaint::text::FontPriority::Highest,
+            }],
+        ));
+        crate::art::BOLD.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    ctx.add_font(FontInsert::new(
+        crate::art::ICONS_FAMILY,
+        egui::FontData::from_static(crate::art::ICONS_TTF),
+        vec![InsertFontFamily {
+            family: FontFamily::Name(crate::art::ICONS_FAMILY.into()),
+            priority: egui::epaint::text::FontPriority::Highest,
+        }],
+    ));
     found
 }
 
@@ -1073,13 +1093,9 @@ impl Dash {
             });
         }
         ctx.input(|i| {
+            // on the keyboard, as the Guide takes a PC's keys there (overlay.cpp): Left and Right are LB and RB, the caret
             for (k, e) in if typing {
-                vec![
-                    (Key::ArrowUp, PadEvent::Up),
-                    (Key::ArrowDown, PadEvent::Down),
-                    (Key::ArrowLeft, PadEvent::Left),
-                    (Key::ArrowRight, PadEvent::Right),
-                ]
+                vec![(Key::ArrowLeft, PadEvent::Lb), (Key::ArrowRight, PadEvent::Rb)]
             } else {
                 vec![
                     (Key::ArrowUp, PadEvent::Up),
