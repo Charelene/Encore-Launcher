@@ -112,6 +112,27 @@ pub fn cover_uv(pic: [f32; 2], box_: [f32; 2], x: f32) -> [f32; 4] {
     [left, (1.0 - v) / 2.0, left + u, (1.0 + v) / 2.0]
 }
 
+/// The player's own picture: Encore's copy of the one the server shows (`<config>/gamerpic.png`, written by account.rs), drawn as
+/// `OWN_PICTURE_NAME`. `OWN_PICTURE` says it is there; `PICTURE_VERSION` counts its changes, so the dash drops the old texture.
+pub static OWN_PICTURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static PICTURE_VERSION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub static OWN_PICTURE_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+pub const OWN_PICTURE_NAME: &str = "me:gamerpic";
+
+/// The stock gamer picture `n` (the 360's, in the pack).
+pub fn stock_picture(n: u32) -> String {
+    format!("64_fffe07d10002{n:04x}0001{n:04x}.png", n = n.min(12))
+}
+
+/// The player's picture as the dash draws it: their own when Encore has it, else stock picture `n`.
+pub fn player_picture(n: u32) -> String {
+    if OWN_PICTURE.load(std::sync::atomic::Ordering::Relaxed) {
+        OWN_PICTURE_NAME.to_string()
+    } else {
+        stock_picture(n)
+    }
+}
+
 /// The pack's pictures as textures, loaded on first use.
 pub struct Art {
     pack: Option<Pack>,
@@ -148,10 +169,30 @@ impl Art {
         self
     }
 
+    /// Drops a picture's texture, so the next draw loads it again (the player's own picture after it changed).
+    pub fn forget(&self, name: &str) {
+        self.tex.borrow_mut().remove(name);
+    }
+
+    /// A pack picture's file, as it is (a stock gamer picture to upload).
+    pub fn picture_bytes(&self, name: &str) -> Option<Vec<u8>> {
+        let p = self.names.get(&name.to_ascii_lowercase())?;
+        self.pack.as_ref()?.bytes(p)
+    }
+
     /// A picture by file name (any module; case does not matter), or `module/name` for one module's.
     pub fn tex(&self, ctx: &egui::Context, name: &str) -> Option<TextureHandle> {
         if let Some(t) = self.tex.borrow().get(name) {
             return t.clone();
+        }
+        if name == OWN_PICTURE_NAME {
+            let t = OWN_PICTURE_PATH.get().and_then(|p| image::open(p).ok()).map(|img| {
+                let img = img.to_rgba8();
+                let size = [img.width() as usize, img.height() as usize];
+                ctx.load_texture(name, ColorImage::from_rgba_unmultiplied(size, img.as_raw()), TextureOptions::LINEAR)
+            });
+            self.tex.borrow_mut().insert(name.to_string(), t.clone());
+            return t;
         }
         if let Some(art) = name.strip_prefix("art:") {
             let t = self.art_dir.as_ref().and_then(|d| {

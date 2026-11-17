@@ -52,6 +52,12 @@ pub enum Outcome {
     Reveal(PathBuf),
     /// This link in the browser.
     Link(String),
+    /// This picture file as the account's gamer picture (uploaded).
+    Picture(PathBuf),
+    /// The account's gamer picture removed.
+    RemovePicture,
+    /// Stock picture `n` chosen: shown, and uploaded as the account's picture.
+    StockPicture(u32),
     /// Azimuth with its own window for this game (its settings), then the game.
     AzimuthWindow(crate::details::Game),
 }
@@ -261,7 +267,7 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
         "profile" => {
             let mut rows = vec![
                 Row::new("gamerpic", c.tr("row-gamer-picture"))
-                    .picture(&gamerpic(s.gamerpic))
+                    .picture(&crate::art::player_picture(s.gamerpic))
                     .value(c.strings.tr_args("gamer-picture-n", &[("n", FluentValue::from(s.gamerpic as i64 + 1))])),
             ];
             if account::has_key(c.dev) {
@@ -384,6 +390,14 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
             toggle_row(c, s, "offline", toggle_label(c, "offline"), "ico_32x_OfflineCapability.png"),
             toggle_row(c, s, "tcp", toggle_label(c, "tcp"), "ico_32x_network.png"),
             toggle_row(c, s, "crash-reports", toggle_label(c, "crash-reports"), "ico_32x_info.png"),
+        ],
+        // the gamer picture: the 360's stock ones, one from this PC, or none (the server keeps the one the others see)
+        "gamerpic" => vec![
+            Row::new("stock", c.tr("row-stock-pictures")).icon("ico_32x_GamerPics.png"),
+            Row::new("upload", c.tr("row-picture-from-pc")).icon("ico_32x_PC.png"),
+            Row::new("remove", c.tr("row-remove-picture"))
+                .icon("ico_32x_No.png")
+                .enabled(crate::art::OWN_PICTURE.load(std::sync::atomic::Ordering::Relaxed)),
         ],
         "storage" => vec![
             Row::new("data-folder", c.tr("row-data-folder"))
@@ -510,7 +524,11 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
             "theme" => s.theme = r.key.clone(),
             "language" => s.language = r.key.clone(),
             "channel" => s.channel = r.key.clone(),
-            "gamerpic" => s.gamerpic = r.key.parse().unwrap_or(0),
+            "gamerpic" => {
+                s.gamerpic = r.key.parse().unwrap_or(0);
+                tracing::info!(target: "settings", setting = "gamerpic", value = %r.key, "settings.changed");
+                return (Outcome::StockPicture(s.gamerpic), Some(s));
+            }
             // an Azimuth setting: written into that game's azimuth.ini, as Azimuth's own window would
             k if k.starts_with("azimuth:") => {
                 let mut parts = k["azimuth:".len()..].splitn(2, ':');
@@ -540,6 +558,15 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
         f.sounds.clear();
         f.snap();
         return (Outcome::Changed(Box::new(f)), Some(s));
+    }
+    // a picture to upload: folders open, an image file is the choice
+    if form.tag.starts_with("picfile:") {
+        let o = match r.key.split_once(':') {
+            Some(("dir", d)) => open(picture_list(c, (!d.is_empty()).then(|| Path::new(d)))),
+            Some(("file", f)) => Outcome::Picture(PathBuf::from(f)),
+            _ => Outcome::Nothing,
+        };
+        return (o, None);
     }
     if let Some(rest) = form.tag.strip_prefix("folder:") {
         let o = match r.key.as_str() {
@@ -587,7 +614,15 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
             opts(&[("stable", "server-stable"), ("dev", "server-dev")]),
             &s.channel,
         )),
-        "gamerpic" => open(gamerpic_grid(c, &s)),
+        "gamerpic" => build(c, &s, "gamerpic").map_or(Outcome::Nothing, open),
+        "stock" => open(gamerpic_grid(c, &s)),
+        "upload" => {
+            let pictures = std::env::var_os("USERPROFILE")
+                .map(|h| PathBuf::from(h).join("Pictures"))
+                .filter(|p| p.is_dir());
+            open(picture_list(c, pictures.as_deref()))
+        }
+        "remove" => Outcome::RemovePicture,
         "azimuth" => {
             let start = (!s.azimuth_dir.is_empty()).then(|| PathBuf::from(&s.azimuth_dir));
             open(folder_list(c, "azimuth", start.as_deref()))
@@ -647,6 +682,54 @@ pub fn choose_folder(c: &Ctx, form: &Form) -> Outcome {
     c.save(&s);
     tracing::info!(target: "settings", setting = key, folder = %path, "settings.folder_chosen");
     Outcome::Back
+}
+
+/// A folder's sub-folders and pictures (PNG, JPEG, WebP, BMP), to pick a gamer picture (`at` None: the drives). A folder opens, a
+/// picture is the choice.
+pub fn picture_list(c: &Ctx, at: Option<&Path>) -> Form {
+    let at = at.filter(|p| p.is_dir());
+    let mut rows = Vec::new();
+    match at {
+        None => rows.extend(
+            roots()
+                .into_iter()
+                .map(|p| Row::new(format!("dir:{}", p.display()), p.display().to_string()).icon("ico_32x_MU.png")),
+        ),
+        Some(p) => {
+            let up = p.parent().map(|q| q.display().to_string()).unwrap_or_default();
+            rows.push(Row::new(format!("dir:{up}"), c.tr("folder-up")).icon("ico_32x_Back.png"));
+            let mut entries: Vec<PathBuf> = std::fs::read_dir(p)
+                .map(|rd| rd.flatten().map(|e| e.path()).collect())
+                .unwrap_or_default();
+            entries.sort_by_key(|d| (!d.is_dir(), d.file_name().map(|n| n.to_string_lossy().to_lowercase())));
+            let picture = |q: &Path| {
+                q.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| ["png", "jpg", "jpeg", "webp", "bmp"].contains(&e.to_ascii_lowercase().as_str()))
+            };
+            rows.extend(entries.into_iter().filter_map(|d| {
+                let name = d.file_name()?.to_string_lossy().to_string();
+                if name.starts_with(['$', '.']) {
+                    return None;
+                }
+                if d.is_dir() {
+                    Some(Row::new(format!("dir:{}", d.display()), name).icon("ico_32x_Folder.png"))
+                } else if picture(&d) {
+                    Some(Row::new(format!("file:{}", d.display()), name).icon("ico_32x_GamerPics.png"))
+                } else {
+                    None
+                }
+            }));
+        }
+    }
+    let title = at.map_or_else(|| c.tr("row-picture-from-pc"), |p| p.display().to_string());
+    Form::new(
+        format!("picfile:{}", at.map(|p| p.display().to_string()).unwrap_or_default()),
+        title,
+        rows,
+        "",
+        0,
+    )
 }
 
 /// The drives (Windows) or `/` and the home folder, at the top of a folder list.
@@ -907,9 +990,35 @@ mod tests {
         let f = gamerpic_grid(&c, &s);
         assert_eq!((f.kind, f.rows.len(), f.focus, f.gamertag.as_str()), (Kind::Tiles, 13, 5, "DebugFox"));
         assert_eq!(f.rows[12].icon.as_deref(), Some("64_fffe07d10002000c0001000c.png"));
+        // a stock picture is the account's picture online too: the dash uploads it
         let (o, saved) = decide(&c, s, &f, 12);
-        assert!(matches!(o, Outcome::Back));
+        assert!(matches!(o, Outcome::StockPicture(12)));
         assert_eq!(saved.unwrap().gamerpic, 12);
+    }
+
+    #[test]
+    fn picture_from_this_pc_lists_folders_then_pictures_and_a_picture_is_the_choice() {
+        let strings = Strings::new("en-US");
+        let c = ctx(&strings, false);
+        let d = std::env::temp_dir().join(format!("encore-pictures-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("Album")).unwrap();
+        for f in ["me.PNG", "car.jpg", "notes.txt", ".hidden.png"] {
+            std::fs::write(d.join(f), b"x").unwrap();
+        }
+        let f = picture_list(&c, Some(&d));
+        let labels: Vec<&str> = f.rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Up one level", "Album", "car.jpg", "me.PNG"],
+            "folders first, pictures only, nothing hidden"
+        );
+        assert!(matches!(decide(&c, Settings::default(), &f, 3).0, Outcome::Picture(p) if p == d.join("me.PNG")));
+        let Outcome::Open(album) = decide(&c, Settings::default(), &f, 1).0 else {
+            panic!("a folder opens")
+        };
+        assert!(album.tag.ends_with("Album"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

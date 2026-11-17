@@ -828,7 +828,7 @@ fn draw_header(s: &Surface, v: &View, title: &str, gamerpic: u32, op: f32, title
     );
     let (p0, p1) = (v.pt(ux(410.0), uy(24.0)), v.pt(ux(442.0), uy(56.0)));
     s.image(
-        &crate::screens::gamerpic(gamerpic),
+        &crate::art::player_picture(gamerpic),
         r(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y),
         rgb(255, 255, 255),
         op,

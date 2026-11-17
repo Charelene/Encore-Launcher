@@ -28,6 +28,8 @@ pub enum Job {
         field: &'static str,
         text: String,
     },
+    /// The account's gamer picture: a 256 PNG to upload (PUT /v1/me/gamerpic), or None to remove it.
+    Gamerpic(Option<Vec<u8>>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -47,6 +49,7 @@ pub enum Done {
         field: &'static str,
         text: String,
     },
+    GamerpicSet,
     /// The server takes new accounts with an invite code only.
     NeedsInvite {
         gamertag: String,
@@ -94,7 +97,33 @@ pub fn load_profile(dev: bool) {
             Ok(v) => *PROFILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(v),
             Err(e) => tracing::warn!(target: "auth", error = %e, "account.profile_unread"),
         }
+        // the picture the others see (GET /v1/gamerpic/<xuid>.png, none when the account has not set one)
+        let xuid = Settings::load(&paths::config_dir(dev), None, dev).xuid;
+        if xuid != 0 {
+            match api.gamerpic(xuid) {
+                Ok(png) if png.starts_with(b"\x89PNG") => keep_own_picture(Some(&png)),
+                Ok(_) => {}
+                Err(e) if e.code() == "not_found" || e.status() == 404 => keep_own_picture(None),
+                Err(e) => tracing::warn!(target: "auth", error = %e, "account.gamerpic_unread"),
+            }
+        }
     });
+}
+
+/// Keeps Encore's copy of the player's picture (`<config>/gamerpic.png`) as the server has it now: written, or removed with None.
+fn keep_own_picture(png: Option<&[u8]>) {
+    use std::sync::atomic::Ordering;
+    let Some(path) = crate::art::OWN_PICTURE_PATH.get() else { return };
+    let r = match png {
+        Some(p) => paths::atomic_write(path, p, 0o644, false),
+        None => std::fs::remove_file(path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
+    };
+    if let Err(e) = r {
+        tracing::warn!(target: "auth", error = %e, "account.gamerpic_not_kept");
+        return;
+    }
+    crate::art::OWN_PICTURE.store(png.is_some(), Ordering::Relaxed);
+    crate::art::PICTURE_VERSION.fetch_add(1, Ordering::Relaxed);
 }
 
 /// This PC has an account key (Encore's or the FH2MP launcher's: the same entry).
@@ -119,6 +148,7 @@ pub fn start(job: Job, dev: bool, tx: Sender<Done>, wake: impl Fn() + Send + 'st
             Done::Restored { gamertag } => tracing::info!(target: "auth", gamertag = %gamertag, "account.restored"),
             Done::Renamed { gamertag } => tracing::info!(target: "auth", gamertag = %gamertag, "account.renamed"),
             Done::ProfileSet { field, .. } => tracing::info!(target: "auth", field = %field, "account.profile_set"),
+            Done::GamerpicSet => tracing::info!(target: "auth", "account.gamerpic_set"),
         }
         let _ = tx.send(done);
         wake();
@@ -202,6 +232,26 @@ pub fn keep_new_key(err: &ApiError, login_after: Option<&ApiError>) -> bool {
 pub fn work(job: Job, dev: bool) -> Done {
     let mut api = Api::for_channel(dev);
     match job {
+        Job::Gamerpic(png) => {
+            let Ok(Some((k, _))) = keystore::load(dev) else {
+                return Done::Failed("No account key on this PC.".into());
+            };
+            let token = match api.login(&Identity::from_key(k), &client()) {
+                Ok(r) => r["token"].as_str().unwrap_or("").to_string(),
+                Err(e) => return Done::Failed(friendly(&e)),
+            };
+            let r = match &png {
+                Some(p) => api.upload_gamerpic(&token, p).map(|_| ()),
+                None => api.clear_gamerpic(&token).map(|_| ()),
+            };
+            match r {
+                Ok(()) => {
+                    keep_own_picture(png.as_deref());
+                    Done::GamerpicSet
+                }
+                Err(e) => Done::Failed(friendly(&e)),
+            }
+        }
         Job::Profile { field, text } => {
             let Ok(Some((k, _))) = keystore::load(dev) else {
                 return Done::Failed("No account key on this PC.".into());

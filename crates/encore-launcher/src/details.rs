@@ -1073,7 +1073,7 @@ impl Details {
             s.fill(a, WHITE, self.wash(Target::Save(i)) * alpha);
             let pic = r(a.x + 14.0, a.y + 14.0, 56.0, 56.0);
             if sv.mine {
-                s.image(&chrome::gamer_picture(self.gamerpic), pic, WHITE, alpha);
+                s.image(&crate::art::player_picture(self.gamerpic), pic, WHITE, alpha);
             } else {
                 s.fill(pic, rgb(0x9a, 0xa0, 0xa6), alpha);
                 s.text(

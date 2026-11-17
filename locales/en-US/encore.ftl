@@ -209,6 +209,13 @@ saves-none = No saves
 tile-import-save = Import Save
 tile-export-save = Export Save
 tile-backups = Backups
+# Settings > Profile > Gamer Picture
+tile-gamerpic = Gamer Picture
+row-stock-pictures = Stock Pictures
+row-picture-from-pc = Picture from This PC
+row-remove-picture = Remove Picture
+picture-changed = Gamer picture changed
+picture-unreadable = That file is not a picture Encore can read.
 # $name: the save's name (a gamertag, or Azimuth)
 save-import-question = Copy { $name } into your profile? Your profile is backed up first.
 save-export-question = Copy your profile to Azimuth's own, for playing offline? Azimuth's is backed up first.

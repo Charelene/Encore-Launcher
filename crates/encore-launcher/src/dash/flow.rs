@@ -428,6 +428,7 @@ impl Dash {
             }
         }
         self.save_results();
+        self.picture_results();
         let crash: Vec<CrashMsg> = self.flow.crash_rx.try_iter().collect();
         for m in crash {
             match m {

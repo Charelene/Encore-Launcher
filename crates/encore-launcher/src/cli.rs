@@ -447,6 +447,10 @@ recovery code: {code}"
             println!("{field} saved");
             Ok(())
         }
+        crate::account::Done::GamerpicSet => {
+            println!("gamer picture saved");
+            Ok(())
+        }
         crate::account::Done::Failed(e) => Err(e),
     }
 }

@@ -93,6 +93,9 @@ struct Dash {
     /// The save manager: the copy a box asks about (from, to, the game), and the copy running.
     save_copy: Option<(std::path::PathBuf, std::path::PathBuf, Game)>,
     save_rx: Option<Receiver<crate::savecopy::Done>>,
+    /// The gamer picture being uploaded or removed, and the picture's version last drawn (art::PICTURE_VERSION).
+    pic_rx: Option<Receiver<crate::account::Done>>,
+    pic_seen: u32,
     update_row: Option<String>,
     update_tx: Sender<UpdateMsg>,
     update_rx: Receiver<UpdateMsg>,
@@ -227,6 +230,10 @@ pub fn run(mut o: Options) -> eframe::Result {
     };
     let dev = o.dev;
     let config = encore_core::paths::config_dir(dev);
+    // the player's own picture, as last downloaded or uploaded (account.rs keeps it)
+    let own = config.join("gamerpic.png");
+    crate::art::OWN_PICTURE.store(own.is_file(), std::sync::atomic::Ordering::Relaxed);
+    let _ = crate::art::OWN_PICTURE_PATH.set(own);
     let settings = encore_core::settings::Settings::load(&config, Some(&encore_core::keystore::config_dir(dev)), dev);
     let strings = encore_core::i18n::Strings::new(&settings.language);
     tracing::info!(target: "i18n", locale = strings.locale, setting = %settings.language, "i18n.locale");
@@ -390,6 +397,8 @@ pub fn run(mut o: Options) -> eframe::Result {
                 updating: false,
                 save_copy: None,
                 save_rx: None,
+                pic_rx: None,
+                pic_seen: 0,
                 update_row: None,
                 update_tx: utx,
                 update_rx: urx,
@@ -946,6 +955,63 @@ impl Dash {
                     self.open(Screen::Form(Box::new(f)));
                 }
             }
+        }
+    }
+
+    /// A picture file as the account's gamer picture: squared to 256 (images::square_png, as the FH2MP launcher sized it for the game)
+    /// and uploaded; a file that is no picture says so in the list.
+    fn picture_from(&mut self, path: &std::path::Path, ctx: &egui::Context) {
+        match std::fs::read(path).ok().and_then(|b| encore_core::images::square_png(&b, 256, true)) {
+            Some(png) => {
+                self.sounds.play("cue/snd_buttonselect");
+                self.picture_job(Some(png), ctx);
+                // back out of the file list to Gamer Picture
+                while self.stack.last().is_some_and(|s| s.tag().starts_with("picfile:")) {
+                    self.stack.pop();
+                }
+            }
+            None => {
+                self.sounds.play("xam/btn_InactiveSelect");
+                let why = self.strings.tr("picture-unreadable");
+                if let Some(f) = self.stack.last_mut().and_then(Screen::form_mut) {
+                    f.message = Some(why);
+                }
+            }
+        }
+    }
+
+    /// Uploads (Some) or removes (None) the account's gamer picture on a thread.
+    fn picture_job(&mut self, png: Option<Vec<u8>>, ctx: &egui::Context) {
+        let (tx, rx) = channel();
+        let wake = ctx.clone();
+        crate::account::start(crate::account::Job::Gamerpic(png), self.dev, tx, move || wake.request_repaint());
+        self.pic_rx = Some(rx);
+    }
+
+    /// The picture's upload came back, and the picture changed (here or from the server at start): its texture is read again.
+    fn picture_results(&mut self) {
+        let v = crate::art::PICTURE_VERSION.load(std::sync::atomic::Ordering::Relaxed);
+        if v != self.pic_seen {
+            self.pic_seen = v;
+            self.art.forget(crate::art::OWN_PICTURE_NAME);
+        }
+        let Some(done) = self.pic_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+            return;
+        };
+        self.pic_rx = None;
+        match done {
+            crate::account::Done::GamerpicSet => {
+                let title = self.strings.tr("picture-changed");
+                self.flow
+                    .toasts
+                    .push(crate::toast::ToastKind::Info, title, "", crate::guideui::I_SETTINGS);
+                self.rebuild_below();
+            }
+            crate::account::Done::Failed(why) => {
+                let b = self.message("picture-failed", self.strings.tr("row-gamer-picture"), why, &["button-ok"]);
+                self.flow.raise(b);
+            }
+            _ => {}
         }
     }
 
@@ -1534,6 +1600,19 @@ impl eframe::App for Dash {
                 }
                 screens::Outcome::Reveal(dir) => reveal(&dir),
                 screens::Outcome::AzimuthWindow(g) => self.details_act(g, details::Act::AzimuthWindow, ctx),
+                screens::Outcome::Picture(path) => self.picture_from(&path, ctx),
+                screens::Outcome::RemovePicture => self.picture_job(None, ctx),
+                screens::Outcome::StockPicture(n) => {
+                    let png = self
+                        .art
+                        .picture_bytes(&crate::art::stock_picture(n))
+                        .and_then(|b| encore_core::images::square_png(&b, 256, true));
+                    if png.is_some() {
+                        self.picture_job(png, ctx);
+                    }
+                    self.sounds.play(crate::sfx::tiles(crate::sfx::Cue::Back));
+                    self.chosen();
+                }
                 screens::Outcome::Link(url) => open_link(&url),
                 screens::Outcome::Nothing => {}
             }

@@ -327,7 +327,7 @@ impl Hub {
         ]
         .map(String::from)
         .to_vec();
-        v.push(format!("64_fffe07d10002{n:04x}0001{n:04x}.png", n = gamerpic.min(12)));
+        v.push(crate::art::player_picture(gamerpic));
         v.extend(self.pages.iter().flat_map(|p| p.tiles.iter().map(|t| t.icon.to_string())));
         v.sort();
         v.dedup();
@@ -772,7 +772,7 @@ impl Hub {
                 alpha,
             );
         }
-        let pic = format!("64_fffe07d10002{n:04x}0001{n:04x}.png", n = gamerpic.min(12));
+        let pic = crate::art::player_picture(gamerpic);
         s.image(&pic, GAMERPIC, rgb(255, 255, 255), alpha);
 
         // pages in view; on each, everything resting first and then by focus weight, so the one gaining focus grows over its neighbours.

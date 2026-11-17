@@ -561,6 +561,8 @@ impl Flow {
                 self.scene = Scene::Keys(kb, field);
                 self.close();
             }
+            // the flow sets no picture
+            AccountDone::GamerpicSet => {}
             AccountDone::ProfileSet { .. } => {
                 self.changed = true;
                 self.scene = Scene::Keys(kb, field);
@@ -826,7 +828,12 @@ fn gamer_card(s: &Surface, th: &Theme, x: f32, y: f32, gamertag: &str, gamerpic:
         Al::Center,
         alpha,
     );
-    s.image(&crate::screens::gamerpic(gamerpic), r(cx, cy + bar, pic, pic), rgb(255, 255, 255), alpha);
+    s.image(
+        &crate::art::player_picture(gamerpic),
+        r(cx, cy + bar, pic, pic),
+        rgb(255, 255, 255),
+        alpha,
+    );
 }
 
 #[cfg(test)]

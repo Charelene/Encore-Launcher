@@ -23,12 +23,7 @@ const GAMERPIC: R = r(1158.1, 37.5, 32.6, 32.6);
 
 pub fn gamer(s: &Surface, gamertag: &str, gamerpic: u32, alpha: f32) {
     s.text(gamertag, GAMERTAG, GAMERTAG_PT, Face::Regular, INK, [0; 4], Al::End, Al::Center, alpha);
-    s.image(&gamer_picture(gamerpic), GAMERPIC, WHITE, alpha);
-}
-
-/// The stock gamer picture `n` (as the hub draws it).
-pub fn gamer_picture(n: u32) -> String {
-    format!("64_fffe07d10002{n:04x}0001{n:04x}.png", n = n.min(12))
+    s.image(&crate::art::player_picture(gamerpic), GAMERPIC, WHITE, alpha);
 }
 
 /// The pivot names (GameDetails `tablist`: left 155, 44 apart, 32 px, the current one at full opacity and the others at half). Drawn as
