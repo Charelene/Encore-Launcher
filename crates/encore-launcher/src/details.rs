@@ -282,6 +282,12 @@ enum OptKey {
     Achievements,
     NitroSystem,
     Underglow,
+    /// settings `tcp_fallback`: the game's UDP over TCP (experimental, for networks that block UDP)
+    Tcp,
+    /// settings `crash_report_ask`: offer to send a report when the game crashes
+    CrashReports,
+    /// a link the server names (Website, Patreon): A opens it in the browser, no box
+    Link,
 }
 
 struct Opt {
@@ -289,6 +295,8 @@ struct Opt {
     label: String,
     by: String,
     on: bool,
+    /// For `OptKey::Link`: where it goes.
+    link: Option<String>,
 }
 
 struct Save {
@@ -426,13 +434,42 @@ impl Details {
                 label: p.name.to_string(),
                 by: format!("{} · {}", p.author, p.license),
                 on,
+                link: None,
             };
-            vec![
+            let mut v = vec![
                 pin(OptKey::ExtraOptions, &pins::EXTRA_OPTIONS, fh2.extra_options),
                 pin(OptKey::Achievements, &pins::ACHIEVEMENTS, fh2.achievements),
                 pin(OptKey::NitroSystem, &pins::NITRO_SYSTEM, fh2.nitro_system),
                 pin(OptKey::Underglow, &pins::UNDERGLOW, fh2.underglow),
-            ]
+            ];
+            // the rest of the FH2MP launcher's Settings dialog (dialogs.py), and its header's Website / Patreon links
+            let opt = |key: OptKey, label: String, by: String, on: bool| Opt {
+                key,
+                label,
+                by,
+                on,
+                link: None,
+            };
+            v.push(opt(
+                OptKey::Tcp,
+                strings.tr("row-tcp"),
+                strings.tr("note-experimental"),
+                settings.tcp_fallback,
+            ));
+            v.push(opt(
+                OptKey::CrashReports,
+                strings.tr("row-crash-reports"),
+                String::new(),
+                settings.crash_report_ask,
+            ));
+            v.extend(crate::notices::links().into_iter().map(|(name, url)| Opt {
+                key: OptKey::Link,
+                label: name,
+                by: url.trim_start_matches("https://").to_string(),
+                on: false,
+                link: Some(url),
+            }));
+            v
         } else {
             vec![]
         };
@@ -720,6 +757,10 @@ impl Details {
     /// Ticks an option and writes it to the game's settings (Play reads them).
     fn toggle(&mut self, i: usize) {
         let Some(o) = self.opts.get_mut(i) else { return };
+        if let Some(url) = &o.link {
+            crate::notices::open_link(url);
+            return;
+        }
         o.on = !o.on;
         let (key, on) = (o.key, o.on);
         let config = encore_core::paths::config_dir(self.dev);
@@ -730,6 +771,9 @@ impl Details {
             OptKey::Achievements => fh2.achievements = on,
             OptKey::NitroSystem => fh2.nitro_system = on,
             OptKey::Underglow => fh2.underglow = on,
+            OptKey::Tcp => s.tcp_fallback = on,
+            OptKey::CrashReports => s.crash_report_ask = on,
+            OptKey::Link => {}
         }
         match serde_json::to_value(&fh2) {
             Ok(v) => s.set_game("fh2", v),
@@ -894,6 +938,21 @@ impl Details {
             );
             let bx = a.x + a.w - 14.0 - 26.0;
             let by = a.y + (a.h - 26.0) / 2.0;
+            if o.link.is_some() {
+                // a link has no box: where it goes, at the row's right
+                s.text(
+                    &o.by,
+                    r(a.x, a.y, a.w - 14.0, a.h),
+                    11.25,
+                    Face::Regular,
+                    SUB_INK,
+                    [0; 4],
+                    Al::End,
+                    Al::Center,
+                    alpha,
+                );
+                continue;
+            }
             s.text(
                 &o.by,
                 r(a.x, a.y, bx - 12.0 - a.x, a.h),
@@ -1232,7 +1291,7 @@ mod tests {
         assert_eq!((d.pages[d.page], d.current()), (Page::Options, Target::Opt(0)));
         assert_eq!(d.sounds.last().map(String::as_str), Some("cue/snd_channelup"));
         d.pad(PadEvent::Up);
-        assert_eq!(d.current(), Target::Opt(3), "the list wraps");
+        assert_eq!(d.current(), Target::Opt(d.opts.len() - 1), "the list wraps");
         assert_eq!(d.sounds.last().map(String::as_str), Some("xam/btn_Focus"));
         for _ in 0..3 {
             d.pad(PadEvent::Rb);
@@ -1270,7 +1329,23 @@ mod tests {
             d.tick(1.0 / 60.0);
         }
         assert_eq!(d.activated, None);
+        // the FH2MP launcher's Settings dialog: the four add-ons, TCP and the crash report offer, then its header's links
         let opts: Vec<OptKey> = d.opts.iter().map(|o| o.key).collect();
-        assert_eq!(opts, [OptKey::ExtraOptions, OptKey::Achievements, OptKey::NitroSystem, OptKey::Underglow]);
+        assert_eq!(
+            opts[..6],
+            [
+                OptKey::ExtraOptions,
+                OptKey::Achievements,
+                OptKey::NitroSystem,
+                OptKey::Underglow,
+                OptKey::Tcp,
+                OptKey::CrashReports
+            ]
+        );
+        assert!(
+            opts.len() > 6 && opts[6..].iter().all(|k| *k == OptKey::Link),
+            "Website, and Patreon when named: {opts:?}"
+        );
+        assert!(d.opts[6].link.as_deref().is_some_and(|u| u.starts_with("https://")));
     }
 }

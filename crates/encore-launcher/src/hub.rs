@@ -53,15 +53,6 @@ const GAMERPIC: R = r(1158.1, 37.5, 32.6, 32.6);
 const PANEL: R = r(411.0, 180.0, 639.0, 397.2);
 /// The caption band's height (skin.xur HubSlotContainer `_descPromo` `fade`).
 const BAND_H: f32 = 33.0;
-/// `_descPromo` `fade`'s stops, from the bottom (Rotation 90).
-const PROMO_FADE: &[(f32, Rgba)] = &[(0.0, [0, 0, 0, 255]), (0.45, [0, 0, 0, 145]), (0.7, [0, 0, 0, 70]), (1.0, [0, 0, 0, 0])];
-/// CarouselSlotScene.xur (dash xzp10) `_Gradient1` / `_Gradient2`'s stops, from the bottom (FillType 2, Rotation 90).
-const CAROUSEL_SHADE: &[(f32, Rgba)] = &[
-    (0.0, [0, 0, 0, 255]),
-    (0.139, [0, 0, 0, 145]),
-    (0.238, [0, 0, 0, 70]),
-    (0.366, [0, 0, 0, 0]),
-];
 /// The two-line caption's band (`_descHero` `fade`, 57 high at y 93 of its 150-high grid placed at 42 of the 192 slot).
 const HERO_BAND_H: f32 = 57.0;
 /// The panel pops by the edge movement a tile's 1.08 gives a tile (hub_build.py: 1.025 against the tiles' 1.077).
@@ -134,14 +125,11 @@ pub fn pages(dev: bool) -> Vec<PageDef> {
         t("profile", "tile-profile", "ico_64x_pic.png"),
         t("preferences", "tile-preferences", "ico_64x_SettingsPreferences.png"),
         t("account", "tile-account", "ico_64x_AccountManagement.png"),
-        t("fh2", "tile-fh2", "ico_64x_gameAddOn.png"),
-        t("folders", "tile-game-folders", "ico_64x_HD.png"),
-        t("controller", "tile-controller", "ico_64x_controller.png"),
         t("sounds", "tile-sounds", "ico_64x_music.png"),
         t("exit", "tile-exit", "ico_64x_TurnOff.png"),
     ];
     if dev {
-        settings.insert(4, t("servers", "tile-servers", "ico_64x_network.png"));
+        settings.insert(3, t("servers", "tile-servers", "ico_64x_network.png"));
     }
     vec![
         PageDef {
@@ -361,6 +349,15 @@ impl Hub {
         {
             self.focus = Item::Tile(1, 0);
             self.weights.snap(self.focus);
+        }
+    }
+
+    /// Home's News tile opens (an announcement came, with or without headlines).
+    pub fn news_on(&mut self) {
+        for tile in self.pages.iter_mut().take(1).flat_map(|p| p.tiles.iter_mut()) {
+            if tile.id == "news" {
+                tile.enabled = true;
+            }
         }
     }
 
@@ -943,17 +940,11 @@ impl Hub {
             }
         }
         let hero = !lines[1].is_empty();
-        // the shade under the caption. A panel showing a carousel has CarouselSlotScene's: `_Gradient1` / `_Gradient2` over its pictures, the
-        // whole slot high, black from the bottom at 255 / 145 / 70 / 0 at 0 / 13.9 / 23.8 / 36.6 % (Rotation 90), at opacity 0.85. A panel
-        // without pictures has HubSlotContainer's `_descPromo` `fade`: 33 units along the bottom, the same blacks at 0 / 45 / 70 / 100 %,
-        // at opacity 0.7. Which of the two a carousel slot shows when the hub slot hosts it is my reading: the scene's own, over its images.
-        if car.is_some_and(|c| !c.items.is_empty()) {
-            s.gradient(box_, CAROUSEL_SHADE, 90.0, 0.85 * alpha);
-        } else {
-            // with a second line the slot is `_descHero`, whose `fade` is 57 high
-            let band = if hero { HERO_BAND_H } else { BAND_H };
-            s.gradient(r(box_.x, box_.y + box_.h - band * k, box_.w, band * k), PROMO_FADE, 90.0, 0.7 * alpha);
-        }
+        // the caption's stripe: flat black at 57 % with a hard top, as a 360 recording shows it (the user's capture: grey 221 behind it reads
+        // 96 inside it, top to bottom; the user's choice over the files' gradients). 33 units high (HubSlotContainer `_descPromo`), 57 with a
+        // second line (`_descHero`)
+        let band = if hero { HERO_BAND_H } else { BAND_H };
+        s.fill(r(box_.x, box_.y + box_.h - band * k, box_.w, band * k), [0, 0, 0, 145], alpha);
         s.gradient(box_, th.panel_focus, -45.0, alpha * livetile::lit(v, true));
         if let Some(c) = car.filter(|c| c.items.len() > 1) {
             markers(s, box_, c, alpha);
@@ -1123,19 +1114,16 @@ mod tests {
     }
 
     #[test]
-    fn a_players_settings_page_is_two_rows_of_four_and_the_developers_third_row_shares_the_block() {
+    fn the_settings_page_keeps_the_canvas_tile_size_with_the_tiles_the_user_kept() {
+        // the user's cut (2026-11-16): no Forza Horizon 2, Game folders (now in Preferences) or Controller tiles
         let ids = |dev: bool| pages(dev)[3].tiles.iter().map(|t| t.id).collect::<Vec<_>>();
-        assert_eq!(
-            ids(false),
-            ["profile", "preferences", "account", "fh2", "folders", "controller", "sounds", "exit"]
-        );
-        let rs = pages(false)[3].rects();
-        assert_eq!((rs[4].y, rs[4].h), (GRID.1 + GRID_PITCH.1, GRID.3), "the canvas's two rows, unchanged");
-        assert_eq!(ids(true)[4], "servers");
-        let rs = pages(true)[3].rects();
-        let bottom = GRID.1 + GRID_PITCH.1 + GRID.3;
-        assert!((rs[8].y + rs[8].h - bottom).abs() < 1e-3, "three rows end where two did");
-        assert!((rs[4].y - rs[0].y - (rs[0].h + GRID_PITCH.1 - GRID.3)).abs() < 1e-3, "the same grout");
+        assert_eq!(ids(false), ["profile", "preferences", "account", "sounds", "exit"]);
+        assert_eq!(ids(true), ["profile", "preferences", "account", "servers", "sounds", "exit"]);
+        for dev in [false, true] {
+            let rs = pages(dev)[3].rects();
+            assert_eq!((rs[0].y, rs[0].h), (GRID.1, GRID.3), "first row as the canvas draws it");
+            assert_eq!((rs[4].y, rs[4].h), (GRID.1 + GRID_PITCH.1, GRID.3), "second row as the canvas draws it");
+        }
     }
 
     #[test]

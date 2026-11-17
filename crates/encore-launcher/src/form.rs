@@ -384,6 +384,26 @@ impl Form {
             .setting
             .as_ref()
             .or_else(|| self.rows.get(self.focus).and_then(|row| row.value.as_ref()));
+        // the right panel's text wraps inside the panel (a folder path, a server notice): lines a point size and a third apart
+        let lines = |text: &str, x: f32, y: f32, w: f32, pt: f32, a: f32| -> f32 {
+            let step = pt * 4.0 / 3.0 + 2.0;
+            let ls = crate::hud::wrap(text, w, &|t| s.measure(t, pt, Face::Regular));
+            for (i, l) in ls.iter().enumerate() {
+                s.text(
+                    l,
+                    r(x, y + i as f32 * step, w, step),
+                    pt,
+                    Face::Regular,
+                    th.form_meta,
+                    [0; 4],
+                    Al::Start,
+                    Al::Start,
+                    a,
+                );
+            }
+            ls.len().saturating_sub(1) as f32 * step
+        };
+        let mut below = 0.0;
         if let Some(value) = value {
             s.text(
                 &self.current,
@@ -396,44 +416,15 @@ impl Form {
                 Al::Start,
                 alpha,
             );
-            s.text(
-                value,
-                r(ox + META_VALUE.0, oy + META_VALUE.1, META_W - 10.0, 30.0),
-                18.0,
-                Face::Regular,
-                th.form_meta,
-                [0; 4],
-                Al::Start,
-                Al::Start,
-                alpha,
-            );
+            below = lines(value, ox + META_VALUE.0, oy + META_VALUE.1, META_W - 10.0, 18.0, alpha);
         }
         if let Some(m) = self.message.as_ref().filter(|_| value.is_none()) {
-            s.text(
-                m,
-                r(ox + META_HEAD.0, oy + META_HEAD.1, META_W, 120.0),
-                18.0,
-                Face::Regular,
-                th.form_meta,
-                [0; 4],
-                Al::Start,
-                Al::Start,
-                alpha,
-            );
+            below = lines(m, ox + META_HEAD.0, oy + META_HEAD.1, META_W, 18.0, alpha);
         }
         let note = self.rows.get(self.focus).and_then(|row| row.note.as_ref()).or(self.body.as_ref());
         if let Some(note) = note {
-            s.text(
-                note,
-                META_BODY.moved(ox, oy),
-                16.0,
-                Face::Regular,
-                th.form_meta,
-                [0; 4],
-                Al::Start,
-                Al::Start,
-                alpha * 0.6,
-            );
+            let b = META_BODY.moved(ox, oy);
+            lines(note, b.x, b.y + below, b.w, 16.0, alpha * 0.6);
         }
     }
 

@@ -266,6 +266,24 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
                         .value(v.clone()),
                 );
             }
+            // the folders (the Game folders tile, folded in here)
+            let has_azimuth = Path::new(&s.azimuth_dir).join("azimuth.exe").is_file();
+            rows.push(
+                Row::new("azimuth", "Azimuth")
+                    .icon("ico_32x_Folder.png")
+                    .value(folder_value(c, &s.azimuth_dir)),
+            );
+            rows.extend(GAMES.iter().map(|(key, t)| {
+                Row::new(*key, t.name)
+                    .icon("ico_32x_Folder.png")
+                    .value(folder_value(c, &game_folder(&s.azimuth_dir, t)))
+                    .enabled(has_azimuth)
+            }));
+            rows.push(
+                Row::new("data-folder", c.tr("row-data-folder"))
+                    .icon("ico_32x_Folder.png")
+                    .value(c.config().display().to_string()),
+            );
             rows
         }
         "profile" => vec![
@@ -300,51 +318,6 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
             Row::new("channel", c.tr("row-server"))
                 .icon("ico_32x_network.png")
                 .value(server_name(c, &s.channel)),
-        ],
-        "fh2" => {
-            let mut rows = vec![toggle_row(c, s, "offline", toggle_label(c, "offline"), "ico_32x_SignOut.png")];
-            rows.extend(
-                ADDONS
-                    .iter()
-                    .map(|(k, _)| toggle_row(c, s, k, toggle_label(c, k), "ico_32x_gameaddon.png")),
-            );
-            rows.push(toggle_row(c, s, "tcp", toggle_label(c, "tcp"), "ico_32x_network.png"));
-            rows.push(toggle_row(c, s, "crash-reports", toggle_label(c, "crash-reports"), "ico_32x_info.png"));
-            rows.push(Row::new("setup", c.tr("row-check-setup")).icon("ico_32x_systemSet.png"));
-            // the save manager is Game Details > saves, which only shows the saves so far (wave 2)
-            rows.push(Row::new("saves", c.tr("row-save-manager")).icon("ico_32x_MU.png").enabled(false));
-            // the Website and Patreon links the server names (main_window.py header links): the 360 dash has no place for them
-            rows.extend(
-                crate::notices::links()
-                    .into_iter()
-                    .map(|(name, url)| Row::new(format!("link:{url}"), name).icon("ico_32x_weblink.png").value(url)),
-            );
-            rows
-        }
-        "folders" => {
-            let has_azimuth = Path::new(&s.azimuth_dir).join("azimuth.exe").is_file();
-            let mut rows = vec![
-                Row::new("azimuth", "Azimuth")
-                    .icon("ico_32x_Folder.png")
-                    .value(folder_value(c, &s.azimuth_dir)),
-            ];
-            rows.extend(GAMES.iter().map(|(key, t)| {
-                Row::new(*key, t.name)
-                    .icon("ico_32x_Folder.png")
-                    .value(folder_value(c, &game_folder(&s.azimuth_dir, t)))
-                    .enabled(has_azimuth)
-            }));
-            rows.push(
-                Row::new("data-folder", c.tr("row-data-folder"))
-                    .icon("ico_32x_Folder.png")
-                    .value(c.config().display().to_string()),
-            );
-            rows
-        }
-        "controller" => vec![
-            Row::new("pad", c.tr("row-controller"))
-                .icon("ico_32x_controller.png")
-                .value(c.tr(if crate::pad::connected() { "pad-connected" } else { "pad-not-connected" })),
         ],
         "sounds" => vec![toggle_row(c, s, "sounds", toggle_label(c, "sounds"), "ico_32x_volume.png")],
         _ => return None,
@@ -395,12 +368,23 @@ pub fn theme_list(c: &Ctx) -> Form {
     )
 }
 
-/// Home > News: the server's headlines, A opens one in the browser.
-pub fn news_form(c: &Ctx, news: &[(String, String)]) -> Form {
-    let rows = news
+/// Home > News: the server's announcements first (the message of the day and a hotfix notice, read in the right panel; the FH2MP
+/// launcher showed them as a banner, never as a box over the window), then the headlines, A opening one in the browser.
+pub fn news_form(c: &Ctx, notices: &[String], news: &[(String, String)]) -> Form {
+    let mut rows: Vec<Row> = notices
         .iter()
-        .map(|(title, url)| Row::new(url.clone(), title.clone()).icon("ico_32x_weblink.png"))
+        .filter(|t| !t.trim().is_empty())
+        .enumerate()
+        .map(|(i, t)| {
+            Row::new(format!("notice:{i}"), c.tr("notice-title"))
+                .icon("ico_32x_info.png")
+                .value(t.trim())
+        })
         .collect();
+    rows.extend(
+        news.iter()
+            .map(|(title, url)| Row::new(url.clone(), title.clone()).icon("ico_32x_weblink.png")),
+    );
     c.form("news", &c.tr("tile-news"), rows)
 }
 
@@ -661,10 +645,11 @@ mod tests {
         let strings = Strings::new("en-US");
         let mut c = ctx(&strings, true);
         let s = Settings::default();
-        assert_eq!(keys(&build(&c, &s, "preferences").unwrap()), ["theme", "language"]);
+        // the folder rows follow (the Game folders tile folded in)
+        assert_eq!(keys(&build(&c, &s, "preferences").unwrap())[..3], ["theme", "language", "azimuth"]);
         c.update = Some("2.0.1".into());
         let f = build(&c, &s, "preferences").unwrap();
-        assert_eq!(keys(&f), ["theme", "language", "update"]);
+        assert_eq!(keys(&f)[..4], ["theme", "language", "update", "azimuth"]);
         let row = &f.rows[2];
         assert_eq!((row.label.as_str(), row.value.as_deref()), ("Update Encore", Some("2.0.1")));
         assert!(matches!(decide(&c, s, &f, 2).0, Outcome::SelfUpdate));
@@ -676,7 +661,7 @@ mod tests {
         let s = Settings::default();
         let player = ctx(&strings, false);
         if encore_core::i18n::available().len() == 1 {
-            assert_eq!(keys(&build(&player, &s, "preferences").unwrap()), ["theme"]);
+            assert_eq!(keys(&build(&player, &s, "preferences").unwrap())[..2], ["theme", "azimuth"]);
         }
         assert!(build(&player, &s, "servers").is_none(), "the Servers tile has nothing for a player");
         assert_eq!(keys(&build(&ctx(&strings, true), &s, "servers").unwrap()), ["channel"]);
@@ -716,98 +701,24 @@ mod tests {
     }
 
     #[test]
-    fn every_option_of_the_old_settings_dialog_is_on_the_forza_horizon_2_tile() {
-        let strings = Strings::new("en-US");
-        let c = ctx(&strings, false);
-        let f = build(&c, &Settings::default(), "fh2").unwrap();
-        // the old header's links (Website, and Patreon when the server names one) close the list; which ones depends on the server
-        let links = f.rows.iter().filter(|r| r.key.starts_with("link:https://")).count();
-        assert!(
-            links >= 1 && f.rows[f.rows.len() - links..].iter().all(|r| r.key.starts_with("link:")),
-            "links last: {:?}",
-            keys(&f)
-        );
-        let f = Form::new(f.tag.clone(), f.title.clone(), f.rows[..f.rows.len() - links].to_vec(), "", 0);
-        assert_eq!(
-            keys(&f),
-            [
-                "offline",
-                "extra-options",
-                "achievements",
-                "nitro-system",
-                "underglow",
-                "tcp",
-                "crash-reports",
-                "setup",
-                "saves"
-            ]
-        );
-        let labels: Vec<&str> = f.rows.iter().map(|r| r.label.as_str()).collect();
-        assert_eq!(
-            labels,
-            [
-                "Offline Mode",
-                "FH2 Extra Options",
-                "Achievements",
-                "NitroSystem",
-                "Underglow",
-                "Connect over TCP",
-                "Offer Crash Reports",
-                "Check My Setup",
-                "Save Manager"
-            ]
-        );
-        // the defaults of the FH2MP launcher (settings.py DEFAULTS): offline off, EO and Achievements on, NitroSystem and Underglow off,
-        // TCP off, the crash report offer on
-        let values: Vec<&str> = f.rows[..7].iter().map(|r| r.value.as_deref().unwrap()).collect();
-        assert_eq!(values, ["Off", "On", "On", "Off", "Off", "Off", "On"]);
-        let note = |k: &str| f.rows.iter().find(|r| r.key == k).and_then(|r| r.note.clone());
-        assert_eq!(note("extra-options").as_deref(), Some("Needed for online play\nRokkuDayo · GPL-3.0"));
-        assert_eq!(note("achievements").as_deref(), Some("Trinculo54 · GPL-3.0"));
-        assert_eq!(note("nitro-system").as_deref(), Some("qiangqiang101 · MIT"));
-        assert_eq!(note("underglow").as_deref(), Some("qiangqiang101 · MIT"));
-        assert_eq!(note("tcp").as_deref(), Some("Experimental"));
-        assert!(!f.rows[8].enabled, "the save manager waits for wave 2");
-        assert!(matches!(decide(&c, Settings::default(), &f, 7).0, Outcome::Setup));
-    }
-
-    #[test]
     fn an_on_off_setting_opens_the_radio_pair_and_a_choice_dots_it_and_saves_it() {
         let strings = Strings::new("en-US");
         let c = ctx(&strings, false);
         let s = Settings::default();
-        let tile = build(&c, &s, "fh2").unwrap();
+        let tile = build(&c, &s, "sounds").unwrap();
         let Outcome::Open(f) = decide(&c, s.clone(), &tile, 0).0 else {
-            panic!("offline opens its pair")
+            panic!("navigation sounds opens its pair")
         };
-        assert_eq!(
-            (f.tag.as_str(), f.title.as_str(), f.kind),
-            ("toggle:offline", "Offline Mode", Kind::Radio)
-        );
+        assert_eq!((f.tag.as_str(), f.kind), ("toggle:sounds", Kind::Radio));
+        // sounds are on by default (the FH2MP launcher's settings.py DEFAULTS)
         let rows: Vec<(&str, bool)> = f.rows.iter().map(|r| (r.label.as_str(), r.checked)).collect();
-        assert_eq!(rows, [("On", false), ("Off", true)]);
-        assert_eq!((f.focus, f.setting.as_deref()), (0, Some("Off")), "DefaultFocus is the On button");
-        let (o, saved) = decide(&c, s, &f, 0);
-        let saved = saved.expect("the choice is saved");
-        assert!(saved.offline_mode);
+        assert_eq!(rows, [("On", true), ("Off", false)]);
+        assert_eq!((f.focus, f.setting.as_deref()), (0, Some("On")), "DefaultFocus is the On button");
+        let (o, saved) = decide(&c, s, &f, 1);
+        assert!(!saved.expect("the choice is saved").sounds);
         let Outcome::Changed(f) = o else { panic!("the pair stays") };
         let rows: Vec<bool> = f.rows.iter().map(|r| r.checked).collect();
-        assert_eq!((rows, f.setting.as_deref()), (vec![true, false], Some("On")));
-    }
-
-    #[test]
-    fn an_add_on_toggle_writes_the_games_own_settings_that_play_reads() {
-        let strings = Strings::new("en-US");
-        let c = ctx(&strings, false);
-        let s = Settings::default();
-        let f = toggle_form(&c, &s, "extra-options");
-        assert_eq!(f.body.as_deref(), Some("Needed for online play\nRokkuDayo · GPL-3.0"));
-        let (_, saved) = decide(&c, s, &f, 1);
-        let saved = saved.unwrap();
-        let fh2: Fh2Settings = serde_json::from_value(saved.game("fh2")).unwrap();
-        assert!(!fh2.extra_options && fh2.achievements, "only Extra Options changed");
-        let (_, saved) = decide(&c, saved, &toggle_form(&c, &Settings::default(), "tcp"), 0);
-        assert!(saved.unwrap().tcp_fallback);
+        assert_eq!((rows, f.setting.as_deref()), (vec![false, true], Some("Off")));
     }
 
     #[test]
@@ -828,22 +739,31 @@ mod tests {
     }
 
     #[test]
-    fn game_folders_end_with_the_data_folder_which_opens_in_the_file_manager() {
+    fn preferences_hold_the_folders_ending_with_the_data_folder_which_opens_in_the_file_manager() {
+        // the Game folders tile is folded into Preferences (the user, 2026-11-16)
         let strings = Strings::new("en-US");
         let c = ctx(&strings, false);
-        let f = build(&c, &Settings::default(), "folders").unwrap();
-        assert_eq!(keys(&f), ["azimuth", "game-fh2", "game-fh3", "data-folder"]);
-        assert_eq!(f.rows[3].label, "Data Folder");
-        assert!(matches!(decide(&c, Settings::default(), &f, 3).0, Outcome::Reveal(p) if p == c.config()));
+        let f = build(&c, &Settings::default(), "preferences").unwrap();
+        assert_eq!(keys(&f), ["theme", "azimuth", "game-fh2", "game-fh3", "data-folder"]);
+        assert_eq!(f.rows[4].label, "Data Folder");
+        assert!(build(&c, &Settings::default(), "folders").is_none() && build(&c, &Settings::default(), "fh2").is_none());
+        assert!(matches!(decide(&c, Settings::default(), &f, 4).0, Outcome::Reveal(p) if p == c.config()));
     }
 
     #[test]
-    fn a_news_headline_opens_its_link() {
+    fn news_lists_the_announcement_first_then_the_headlines_which_open_their_links() {
         let strings = Strings::new("en-US");
         let c = ctx(&strings, false);
         let news = vec![("Release 1.4.4".to_string(), "https://forza.scuffed.af/news/144".to_string())];
-        let f = news_form(&c, &news);
-        assert_eq!((f.title.as_str(), f.rows[0].label.as_str()), ("News", "Release 1.4.4"));
-        assert!(matches!(decide(&c, Settings::default(), &f, 0).0, Outcome::Link(u) if u == "https://forza.scuffed.af/news/144"));
+        let motd = "Voice chat has been implemented in 1.4.0.".to_string();
+        let f = news_form(&c, &[motd.clone(), " ".into()], &news);
+        assert_eq!(f.rows.len(), 2, "a blank notice is left out");
+        assert_eq!(
+            f.rows[0].value.as_deref(),
+            Some(motd.as_str()),
+            "the announcement is read in the right panel"
+        );
+        assert_eq!((f.title.as_str(), f.rows[1].label.as_str()), ("News", "Release 1.4.4"));
+        assert!(matches!(decide(&c, Settings::default(), &f, 1).0, Outcome::Link(u) if u == "https://forza.scuffed.af/news/144"));
     }
 }

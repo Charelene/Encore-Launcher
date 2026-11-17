@@ -722,7 +722,8 @@ impl Dash {
                     strings: &self.strings,
                     update: self.update_row.clone(),
                 };
-                let f = screens::news_form(&c, &self.news);
+                let notices: Vec<String> = [self.flow.info.motd.clone()].into_iter().chain(self.flow.info.hotfix.clone()).collect();
+                let f = screens::news_form(&c, &notices, &self.news);
                 self.open(Screen::Form(Box::new(f)));
             }
             Some("mygames") => {
@@ -1485,6 +1486,10 @@ impl eframe::App for Dash {
         if let Ok(news) = self.news_rx.try_recv() {
             self.news = news.clone();
             self.hub.set_news(news);
+            // an announcement keeps News open with no headlines
+            if !self.flow.info.motd.trim().is_empty() || self.flow.info.hotfix.as_deref().is_some_and(|h| !h.trim().is_empty()) {
+                self.hub.news_on();
+            }
         }
         if let Some(fd) = &mut self.fade {
             fd.t += dt / TRANSITION_SECONDS;

@@ -322,16 +322,6 @@ impl Dash {
         }
     }
 
-    /// A server notice of `kind` is shown when it is new.
-    fn notice(&mut self, kind: &str, text: &str) {
-        let s = Settings::load(&encore_core::paths::config_dir(self.dev), None, self.dev);
-        if !s.notice_is_new(kind, text) {
-            return;
-        }
-        let b = self.message(&format!("notice:{kind}"), self.tr("notice-title"), text.to_string(), &["button-ok"]);
-        self.flow.raise(b);
-    }
-
     /// Play refused (`code`, `message`; nothing when the player cancelled).
     fn play_refused(&mut self, g: Game, code: &str, message: String) {
         let b = match code {
@@ -424,15 +414,15 @@ impl Dash {
                 info = i;
             }
             notices::set_links(&info);
-            let (motd, hotfix) = (info.motd.clone(), info.hotfix.clone());
             if info.hotfix.is_none() {
                 info.hotfix = self.flow.info.hotfix.take();
             }
+            // the announcements are read in Home > News (no box at start: the user's call); the tile opens once there is one
+            let any = !info.motd.trim().is_empty() || info.hotfix.as_deref().is_some_and(|h| !h.trim().is_empty());
             self.flow.info = info;
-            if let Some(h) = hotfix {
-                self.notice("hotfix", &h);
+            if any {
+                self.hub.news_on();
             }
-            self.notice("motd", &motd);
         }
         let crash: Vec<CrashMsg> = self.flow.crash_rx.try_iter().collect();
         for m in crash {
