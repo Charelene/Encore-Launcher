@@ -77,7 +77,21 @@ pub enum Kind {
     Radio,
     /// btn_tileGrid pictures four to a row, the gamer card on the right.
     Tiles,
+    /// A post to read, laid out as the Guide's message view (messages.cpp `draw_message`): on the left its facts (what it is, the date, the
+    /// time, how long ago) over a rule at 231 and its options under it; on the right its picture and text, which Up and Down scroll.
+    Reader,
 }
+
+/// The reader's left column, from the Guide's `draw_message`: fact lines centred 39.2 down and 32.4 apart, 27 in; the rule at 231 with the
+/// options under it.
+const FACT_X: f32 = 27.0;
+const FACT_Y: f32 = 39.2;
+const FACT_STEP: f32 = 32.4;
+const READER_RULE: f32 = 231.0;
+/// The reader's page: its picture 16:9 across the panel's text width, the text under it; a step of Up or Down moves it three body lines.
+const PAGE_TOP: f32 = 20.0;
+const PAGE_PIC_H: f32 = 380.0 * 9.0 / 16.0;
+const PAGE_STEP: f32 = 3.0 * (16.0 * 4.0 / 3.0 + 2.0);
 
 #[derive(Clone, Debug, Default)]
 pub struct Row {
@@ -165,6 +179,13 @@ pub struct Form {
     pub gamertag: String,
     /// In the right panel when the focused row has no value: what the screen just refused or did.
     pub message: Option<String>,
+    /// Kind::Reader: the fact lines on the left, the picture over the text (a texture name), and how far the page is scrolled, where it is
+    /// going and how tall it was last drawn.
+    pub facts: Vec<String>,
+    pub picture: Option<String>,
+    page: f32,
+    page_to: f32,
+    page_h: std::cell::Cell<f32>,
 }
 
 impl Form {
@@ -187,6 +208,11 @@ impl Form {
             body: None,
             gamertag: String::new(),
             message: None,
+            facts: Vec::new(),
+            picture: None,
+            page: 0.0,
+            page_to: 0.0,
+            page_h: std::cell::Cell::new(0.0),
         };
         f.snap();
         f
@@ -211,8 +237,33 @@ impl Form {
     fn span(&self) -> (f32, f32, f32) {
         match self.kind {
             Kind::Tiles => ((self.focus / TILE_COLS) as f32 * TILE, TILE, TILE_GRID.h),
-            _ => (self.focus as f32 * ROW_H, ROW_H, VISIBLE as f32 * ROW_H),
+            _ => (self.focus as f32 * ROW_H, ROW_H, self.rows_h()),
         }
+    }
+
+    /// Where the rows start in the panel: the reader's options sit under its facts and rule.
+    fn top(&self) -> f32 {
+        if self.kind == Kind::Reader { READER_RULE + 1.0 } else { LIST.y }
+    }
+
+    /// The rows' window height.
+    fn rows_h(&self) -> f32 {
+        if self.kind == Kind::Reader {
+            ((LIST.y + VISIBLE as f32 * ROW_H - self.top()) / ROW_H).floor() * ROW_H
+        } else {
+            VISIBLE as f32 * ROW_H
+        }
+    }
+
+    /// How far the reader's page can scroll: all of it that is below the panel's rows window.
+    fn page_max(&self) -> f32 {
+        (self.page_h.get() - (LIST.y + VISIBLE as f32 * ROW_H)).max(0.0)
+    }
+
+    /// The reader's page as tall as `h` (what drawing it measures).
+    #[cfg(test)]
+    pub fn set_page_height(&mut self, h: f32) {
+        self.page_h.set(h);
     }
 
     /// The scroll target keeps the focused row inside the window, moving no further than it must.
@@ -247,6 +298,11 @@ impl Form {
     /// Up and down; the list wraps (List_1line_icon_1text Wrap; gamerTileList Wrap). In the grid a row up or down, onto the same column
     /// at the other end (how a grid wraps is my reading of Wrap=true).
     pub fn step(&mut self, down: bool) {
+        // the reader's page moves (its options are one or none); it stops at its ends, without a sound
+        if self.kind == Kind::Reader {
+            self.page_to = (self.page_to + if down { PAGE_STEP } else { -PAGE_STEP }).clamp(0.0, self.page_max());
+            return;
+        }
         let n = self.rows.len();
         if n <= 1 {
             return;
@@ -301,7 +357,8 @@ impl Form {
 
     pub fn tick(&mut self, dt: f32) -> bool {
         let moving = self.weights.tick(self.focus, dt, |_| LIST_FOCUS_K).0;
-        chase(&mut self.scroll, self.target, CAMERA_K, dt) || moving
+        let paging = chase(&mut self.page, self.page_to, CAMERA_K, dt);
+        chase(&mut self.scroll, self.target, CAMERA_K, dt) || moving || paging
     }
 
     fn drawn_focused(&self, i: usize) -> bool {
@@ -324,18 +381,21 @@ impl Form {
 
     /// Whether rows lie above and below the list's window (where it is going, so the marks change with the press, not after the glide).
     pub fn scroll_marks(&self) -> (bool, bool) {
-        if self.kind == Kind::Tiles {
-            return (false, false);
+        match self.kind {
+            Kind::Tiles => (false, false),
+            Kind::Reader => (self.page_to > 0.5, self.page_to < self.page_max() - 0.5),
+            _ => {
+                let content = self.rows.len() as f32 * ROW_H;
+                (self.target > 0.5, self.target + VISIBLE as f32 * ROW_H < content - 0.5)
+            }
         }
-        let content = self.rows.len() as f32 * ROW_H;
-        (self.target > 0.5, self.target + VISIBLE as f32 * ROW_H < content - 0.5)
     }
 
     /// The list's window: rows are cut off at its edges while it scrolls (the rules sit a unit above a row).
     fn window(&self) -> R {
         match self.kind {
             Kind::Tiles => TILE_GRID.moved(ORIGIN.0, ORIGIN.1),
-            _ => r(ORIGIN.0 + LIST.x, ORIGIN.1 + LIST.y - 1.0, LIST.w, VISIBLE as f32 * ROW_H + 1.0),
+            _ => r(ORIGIN.0 + LIST.x, ORIGIN.1 + self.top() - 1.0, LIST.w, self.rows_h() + 1.0),
         }
     }
 
@@ -347,7 +407,7 @@ impl Form {
                 TILE,
                 TILE,
             ),
-            _ => r(ORIGIN.0 + LIST.x, ORIGIN.1 + LIST.y + i as f32 * ROW_H - self.scroll, LIST.w, ROW_H),
+            _ => r(ORIGIN.0 + LIST.x, ORIGIN.1 + self.top() + i as f32 * ROW_H - self.scroll, LIST.w, ROW_H),
         }
     }
 
@@ -364,7 +424,7 @@ impl Form {
         }
         let (ox, oy) = ORIGIN;
         s.text(
-            &self.title,
+            &crate::hud::fit(s, &self.title, HEADER.w, HEADER_PT, Face::Regular),
             HEADER,
             HEADER_PT,
             Face::Regular,
@@ -389,6 +449,10 @@ impl Form {
             return;
         }
         self.draw_rows(&list, th, alpha);
+        if self.kind == Kind::Reader {
+            self.draw_page(s, th, alpha);
+            return;
+        }
         // the Guide's scroll marks (ui.h scroll_marks: Material Icons expand_less / expand_more, 28 high, at the list's bottom right): up
         // while rows are above the window, down while rows are below it; centred in the panel's strip under the rows
         let (up, down) = self.scroll_marks();
@@ -449,7 +513,94 @@ impl Form {
         let note = self.rows.get(self.focus).and_then(|row| row.note.as_ref()).or(self.body.as_ref());
         if let Some(note) = note {
             let b = META_BODY.moved(ox, oy);
-            lines(note, b.x, b.y + below, b.w, 16.0, alpha * 0.6);
+            // under an item read from the panel's top (a post's kind and date) the note follows it a line on, not at labMetaBody's place
+            let y = if self.current.is_empty() && value.is_some() {
+                oy + META_HEAD.1 + below + 18.0 * 4.0 / 3.0 + 2.0 + 12.0
+            } else {
+                b.y + below
+            };
+            lines(note, b.x, y, b.w, 16.0, alpha * 0.6);
+        }
+    }
+
+    /// The reader (Kind::Reader): the facts over the rule on the left; the picture and the text on the right, scrolled, cut at the rows'
+    /// window, with the scroll marks under it. Headings 18 pt bold, the text 16 pt, list items with their mark hanging.
+    fn draw_page(&self, s: &Surface, th: &Theme, alpha: f32) {
+        use encore_core::markdown::Block;
+        let (ox, oy) = ORIGIN;
+        let fw = LIST.w - 2.0 * FACT_X;
+        for (i, f) in self.facts.iter().enumerate() {
+            s.text(
+                &crate::hud::fit(s, f, fw, ROW_PT, Face::Regular),
+                r(ox + LIST.x + FACT_X, oy + FACT_Y + (i as f32 - 0.5) * FACT_STEP, fw, FACT_STEP),
+                ROW_PT,
+                Face::Regular,
+                th.form_ink,
+                [0; 4],
+                Al::Start,
+                Al::Center,
+                alpha * if i == 0 { 0.6 } else { 1.0 },
+            );
+        }
+        // the rule parts the facts from the options; with no options there is nothing to part
+        if !self.rows.is_empty() {
+            s.fill(r(ox + LIST.x, oy + READER_RULE, LIST.w, 1.0), th.form_rule, alpha);
+        }
+        let window = LIST.y + VISIBLE as f32 * ROW_H;
+        let page = Surface {
+            p: s.p
+                .with_clip_rect(s.rect(r(ox + PANEL.0 / 2.0, oy, PANEL.0 / 2.0, window)).intersect(s.p.clip_rect())),
+            origin: s.origin,
+            s: s.s,
+            art: s.art,
+            ctx: s.ctx.clone(),
+        };
+        let (x, w) = (ox + META_HEAD.0, META_W);
+        let mut y = oy + PAGE_TOP - self.page;
+        if let Some(p) = &self.picture
+            && page.photo(p, r(x, y, w, PAGE_PIC_H), alpha)
+        {
+            y += PAGE_PIC_H + 16.0;
+        }
+        let blocks = encore_core::markdown::blocks(self.body.as_deref().unwrap_or(""));
+        for (n, b) in blocks.iter().enumerate() {
+            let (pt, face, mark, words, a) = match b {
+                Block::Heading(t) => (18.0, Face::Bold, None, t, 1.0),
+                Block::Para(t) => (16.0, Face::Regular, None, t, 0.85),
+                Block::Item(m, t) => (16.0, Face::Regular, Some(m), t, 0.85),
+            };
+            if n > 0 {
+                y += if matches!(b, Block::Heading(_)) { 14.0 } else { 8.0 };
+            }
+            let indent = if mark.is_some() { 22.0 } else { 0.0 };
+            let step = pt * 4.0 / 3.0 + 2.0;
+            if let Some(m) = mark {
+                page.text(m, r(x, y, indent, step), pt, face, th.form_meta, [0; 4], Al::Start, Al::Start, alpha * a);
+            }
+            for l in crate::hud::wrap(words, w - indent, &|t| page.measure(t, pt, face)) {
+                page.text(
+                    &l,
+                    r(x + indent, y, w - indent, step),
+                    pt,
+                    face,
+                    th.form_meta,
+                    [0; 4],
+                    Al::Start,
+                    Al::Start,
+                    alpha * a,
+                );
+                y += step;
+            }
+        }
+        self.page_h.set(y + self.page - oy + 16.0);
+        let (up, down) = self.scroll_marks();
+        let (right, cy) = (ox + PANEL.0 - 14.0, oy + (window + PANEL.1) / 2.0);
+        let col = crate::art::colour(th.form_meta, alpha);
+        if down {
+            crate::guideui::icon_mid(s, 28.0 * s.s, right - 14.0, cy, col, 0xe5cf);
+        }
+        if up {
+            crate::guideui::icon_mid(s, 28.0 * s.s, right - 42.0, cy, col, 0xe5ce);
         }
     }
 

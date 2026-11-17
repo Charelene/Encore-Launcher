@@ -420,12 +420,9 @@ impl Dash {
             if info.hotfix.is_none() {
                 info.hotfix = self.flow.info.hotfix.take();
             }
-            // the announcements are read in Home > News (no box at start: the user's call); the tile opens once there is one
-            let any = !info.motd.trim().is_empty() || info.hotfix.as_deref().is_some_and(|h| !h.trim().is_empty());
+            // the announcements are read in Home > News and on the social page (no box at start: the user's call)
             self.flow.info = info;
-            if any {
-                self.hub.news_on();
-            }
+            self.refresh_news();
         }
         self.save_results();
         self.picture_results();

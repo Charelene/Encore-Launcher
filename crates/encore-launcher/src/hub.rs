@@ -259,8 +259,8 @@ pub struct Hub {
     pub activated: Option<Item>,
     /// The panels' carousels by page (Home: the installed games; games: every title), filled by the dash.
     pub carousels: HashMap<usize, Carousel>,
-    /// The News headlines on the social page: (title, link).
-    pub news: Vec<(String, String)>,
+    /// The news on the social page: (what the row says, the item's index in Home > News).
+    pub news: Vec<(String, usize)>,
 }
 
 impl Hub {
@@ -334,8 +334,9 @@ impl Hub {
         v
     }
 
-    /// The headlines arrived (at most three are shown on the social page); Home's News tile opens them all once there are any.
-    pub fn set_news(&mut self, news: Vec<(String, String)>) {
+    /// The news items, announcements first (at most three are shown on the social page); Home's News tile opens them all once there are
+    /// any.
+    pub fn set_news(&mut self, news: Vec<(String, usize)>) {
         let any = !news.is_empty();
         for tile in self.pages.iter_mut().take(1).flat_map(|p| p.tiles.iter_mut()) {
             if tile.id == "news" {
@@ -348,15 +349,6 @@ impl Hub {
         {
             self.focus = Item::Tile(1, 0);
             self.weights.snap(self.focus);
-        }
-    }
-
-    /// Home's News tile opens (an announcement came, with or without headlines).
-    pub fn news_on(&mut self) {
-        for tile in self.pages.iter_mut().take(1).flat_map(|p| p.tiles.iter_mut()) {
-            if tile.id == "news" {
-                tile.enabled = true;
-            }
         }
     }
 
@@ -392,9 +384,10 @@ impl Hub {
         v
     }
 
-    pub fn news_link(&self, it: Item) -> Option<&str> {
+    /// The Home > News item a social page news row reads.
+    pub fn news_item(&self, it: Item) -> Option<usize> {
         match it {
-            Item::Side(_, i) => self.news.get(i).map(|n| n.1.as_str()),
+            Item::Side(_, i) => self.news.get(i).map(|n| n.1),
             _ => None,
         }
     }
@@ -714,8 +707,9 @@ impl Hub {
                 ink,
                 alpha,
             );
+            // a notice is a sentence or more: one line, cut short
             s.text(
-                &self.news[i].0,
+                &crate::hud::fit(s, &self.news[i].0, b.w - 44.0 * kx, LABEL_PT * kx, Face::Regular),
                 r(b.x + 40.0 * kx, b.y, b.w - 44.0 * kx, b.h),
                 LABEL_PT * kx,
                 Face::Regular,
@@ -1136,7 +1130,8 @@ mod tests {
         assert_eq!(off, ["lobbies", "news", "friends", "party", "messages", "lobbies", "browse", "search"]);
         h.set_focus(Item::Tile(0, 2));
         assert_eq!(h.sounds.last().map(String::as_str), Some("cue/btn_InactiveFocus"));
-        h.set_news(vec![("FH2MP v1.4.4".into(), "https://forza.scuffed.af/news".into())]);
+        h.set_news(vec![("FH2MP v1.4.4".into(), 0)]);
+        assert_eq!(h.news_item(Item::Side(1, 0)), Some(0), "a news row reads its item");
         assert!(h.pages[0].tiles[2].enabled);
         h.set_news(vec![]);
         assert!(!h.pages[0].tiles[2].enabled, "no headlines, nothing to open");

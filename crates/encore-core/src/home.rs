@@ -24,6 +24,8 @@ pub struct Card {
     /// "play" when the detail view offers to start the game, with its label.
     pub action: String,
     pub action_label: String,
+    /// When it was posted (unix seconds): a release's `published`, a devlog post's or a news item's `date`.
+    pub at: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -105,6 +107,17 @@ fn s(v: &Value) -> String {
         Value::Null => String::new(),
         other => other.to_string(),
     }
+}
+
+/// A time as the server writes it: unix seconds, or an RFC 3339 string (GitHub's `published`). None when it is neither or not after 1970.
+fn posted(v: &Value) -> Option<f64> {
+    v.as_f64()
+        .or_else(|| {
+            v.as_str()
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                .map(|t| t.timestamp() as f64)
+        })
+        .filter(|t| *t > 0.0)
 }
 
 fn https(v: &Value, prefix: &str) -> String {
@@ -217,6 +230,7 @@ pub fn cards(h: &Value, now: f64, game_name: &str, website: &str) -> Vec<Card> {
             link: "Read more".into(),
             image: https(&n["image"], "https://"),
             body: s(&n["text"]),
+            at: posted(&n["date"]),
             ..Default::default()
         });
     }
@@ -234,6 +248,7 @@ pub fn cards(h: &Value, now: f64, game_name: &str, website: &str) -> Vec<Card> {
             url: https(&rel["url"], "https://github.com/"),
             link: "View on GitHub".into(),
             body: notes_markdown(rel["body"].as_str().unwrap_or("")),
+            at: posted(&rel["published"]),
             ..Default::default()
         });
     }
@@ -297,6 +312,7 @@ pub fn cards(h: &Value, now: f64, game_name: &str, website: &str) -> Vec<Card> {
                     format!("\n\n*Posted {when}*")
                 }
             ),
+            at: posted(&p["date"]),
             ..Default::default()
         });
     }
@@ -380,7 +396,7 @@ mod tests {
     fn the_carousel_in_its_order() {
         let h = json!({
             "news": [{"title": "Server move", "tag": "ops", "text": "Tonight", "url": "javascript:x"}],
-            "release": {"tag": "v1.4.1", "name": "", "body": "- Guide fixes", "url": "https://github.com/Charelene/FH2MP/releases/tag/v1.4.1"},
+            "release": {"tag": "v1.4.1", "name": "", "body": "- Guide fixes", "published": "2026-11-16T20:22:03Z","url": "https://github.com/Charelene/FH2MP/releases/tag/v1.4.1"},
             "rotation": {"endsAt": 1000.0 + 3.0 * 86400.0},
             "events": [{"name": "Coast Sprint", "track": "Nice", "km": 4.2, "laps": 2, "class": "A", "rows": [{"gamertag": "Fox", "score": 88.25, "car": "Viper"}]},
                        {"name": "Second", "rows": []}],
@@ -415,5 +431,8 @@ mod tests {
             ("5,120 drivers", "40 car clubs · 9,000 rivals times")
         );
         assert_eq!(c[7].action_label, "Set the first time");
+        // 2026-11-16T20:22:03Z: 20 773 days after 1970-01-01, plus 20:22:03
+        assert_eq!(c[1].at, Some(20_773.0 * 86_400.0 + 73_323.0), "GitHub's published time");
+        assert_eq!((c[0].at, c[4].at), (None, None), "no date, or a date of 0");
     }
 }

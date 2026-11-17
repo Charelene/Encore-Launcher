@@ -10,6 +10,7 @@ use encore_core::i18n::{FluentValue, Strings};
 use encore_core::settings::Settings;
 
 use encore_core::azimuth::{Ini, Title, title_folder};
+use encore_core::home::Card;
 use encore_fh2::pins;
 use encore_fh2::play::Fh2Settings;
 
@@ -58,6 +59,8 @@ pub enum Outcome {
     RemovePicture,
     /// Stock picture `n` chosen: shown, and uploaded as the account's picture.
     StockPicture(u32),
+    /// News item `i` (of the dash's notices then posts, as `news_form` listed them) in the reader.
+    Read(usize),
     /// Azimuth with its own window for this game (its settings), then the game.
     AzimuthWindow(crate::details::Game),
 }
@@ -484,25 +487,109 @@ pub fn theme_list(c: &Ctx) -> Form {
     theme_form(c, &c.settings().theme, None)
 }
 
-/// Home > News: the server's announcements first (the message of the day and a hotfix notice, read in the right panel; the FH2MP
-/// launcher showed them as a banner, never as a box over the window), then the headlines, A opening one in the browser.
-pub fn news_form(c: &Ctx, notices: &[String], news: &[(String, String)]) -> Form {
-    let mut rows: Vec<Row> = notices
+/// Seconds since 1970, now.
+pub fn unix_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// What an item is, as its card's tag says it ("PATCH NOTES" -> "Patch Notes"; a word with a digit, a game's name, stays as written).
+fn kind_words(tag: &str) -> String {
+    tag.split_whitespace()
+        .map(|w| {
+            if w.chars().any(|ch| ch.is_ascii_digit()) {
+                return w.to_string();
+            }
+            let mut cs = w.chars();
+            cs.next()
+                .map(|f| f.to_uppercase().chain(cs.flat_map(char::to_lowercase)).collect())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<String>>()
+        .join(" ")
+}
+
+/// A post's time as the Guide's message view writes it (messages.cpp `draw_message`): "11/16/2026", "8:22 PM" (the Guide puts two
+/// spaces before AM/PM; one reads as a time), and how long ago.
+fn dated(at: f64, now: f64) -> [String; 3] {
+    use chrono::TimeZone;
+    let Some(t) = chrono::Local.timestamp_opt(at as i64, 0).single() else {
+        return Default::default();
+    };
+    [
+        t.format("%-m/%-d/%Y").to_string(),
+        t.format("%-I:%M %p").to_string(),
+        encore_core::home::ago(&serde_json::json!(at), now),
+    ]
+}
+
+/// Home > News' items: the server's announcements (the message of the day, a hotfix notice; blank ones left out), each under the game it
+/// is from, then the server's posts.
+pub fn news_items(c: &Ctx, notices: &[Option<&str>], posts: &[Card]) -> Vec<Card> {
+    notices
         .iter()
+        .flatten()
         .filter(|t| !t.trim().is_empty())
+        .map(|t| Card {
+            kind: "notice".into(),
+            tag: c.tr("notice-kind"),
+            title: c.tr("notice-title"),
+            text: t.trim().to_string(),
+            ..Default::default()
+        })
+        .chain(posts.iter().cloned())
+        .collect()
+}
+
+/// Home > News: the server's announcements first (the message of the day and a hotfix notice, each under its game's name; the FH2MP
+/// launcher showed them as a banner, never as a box over the window), then the posts. The right panel says what the focused one is and
+/// when it came, and its first lines; A opens it in the reader.
+pub fn news_form(c: &Ctx, items: &[Card], now: f64) -> Form {
+    let rows = items
+        .iter()
         .enumerate()
-        .map(|(i, t)| {
-            Row::new(format!("notice:{i}"), c.tr("notice-title"))
-                .icon("ico_32x_info.png")
-                .value(t.trim())
+        .map(|(i, it)| {
+            let head = match (kind_words(&it.tag), it.at.map(|t| dated(t, now)[2].clone())) {
+                (k, Some(ago)) if !ago.is_empty() => format!("{k} · {ago}"),
+                (k, _) => k,
+            };
+            let icon = if it.kind == "notice" {
+                "ico_32x_info.png"
+            } else {
+                "ico_32x_weblink.png"
+            };
+            Row::new(format!("read:{i}"), it.title.clone())
+                .icon(icon)
+                .value(head)
+                .note(it.text.trim())
         })
         .collect();
-    rows.extend(
-        news.iter()
-            .map(|(title, url)| Row::new(url.clone(), title.clone()).icon("ico_32x_weblink.png")),
-    );
     // news and notices are not settings: no "Current Setting" over them (the panel reads the item itself)
     Form::new("news", c.tr("tile-news"), rows, "", 0)
+}
+
+/// A post or a notice in the reader (form.rs Kind::Reader, the Guide's message view): what it is and when on the left, Open in Browser
+/// under them when it has a link (X does the same), its picture and text on the right.
+pub fn reader(c: &Ctx, it: &Card, now: f64) -> Form {
+    let rows = if it.url.is_empty() {
+        Vec::new()
+    } else {
+        vec![Row::new("link", c.tr("row-open-in-browser")).icon("ico_32x_weblink.png")]
+    };
+    let empty = rows.is_empty();
+    let mut f = Form::new(format!("read:{}", it.url), it.title.clone(), rows, "", 0).kind(Kind::Reader);
+    f.facts = std::iter::once(kind_words(&it.tag))
+        .chain(it.at.into_iter().flat_map(|t| dated(t, now)))
+        .filter(|l| !l.is_empty())
+        .collect();
+    let body = if it.body.trim().is_empty() { &it.text } else { &it.body };
+    f.body = Some(body.clone());
+    f.picture = (!it.image.is_empty()).then(|| format!("file:{}", it.image));
+    if empty {
+        f.legend = vec![("Legend_B.png", "button-back")];
+    }
+    f
 }
 
 /// A row of `form` was pressed.
@@ -576,7 +663,20 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
         return (o, None);
     }
     if form.tag == "news" {
-        return (Outcome::Link(r.key.clone()), None);
+        let o = r
+            .key
+            .strip_prefix("read:")
+            .and_then(|i| i.parse().ok())
+            .map_or(Outcome::Nothing, Outcome::Read);
+        return (o, None);
+    }
+    if let Some(url) = form.tag.strip_prefix("read:") {
+        let o = if r.key == "link" {
+            Outcome::Link(url.to_string())
+        } else {
+            Outcome::Nothing
+        };
+        return (o, None);
     }
     let label = r.label.clone();
     let opts = |pairs: &[(&str, &str)]| pairs.iter().map(|(v, id)| (v.to_string(), c.tr(id))).collect::<Vec<_>>();
@@ -1022,19 +1122,94 @@ mod tests {
     }
 
     #[test]
-    fn news_lists_the_announcement_first_then_the_headlines_which_open_their_links() {
+    fn news_lists_the_notices_then_the_posts_and_reads_them_in_the_launcher() {
         let strings = Strings::new("en-US");
         let c = ctx(&strings, false);
-        let news = vec![("Release 1.4.4".to_string(), "https://forza.scuffed.af/news/144".to_string())];
-        let motd = "Voice chat has been implemented in 1.4.0.".to_string();
-        let f = news_form(&c, &[motd.clone(), " ".into()], &news);
-        assert_eq!(f.rows.len(), 2, "a blank notice is left out");
+        let now = 1_794_860_523.0; // 2026-11-16 20:22:03 UTC
+        let post = Card {
+            kind: "news".into(),
+            tag: "PATCH NOTES".into(),
+            title: "FH2MP v1.4.4 (hotfix)".into(),
+            text: "The game freezing right after joining an online Free Roam".into(),
+            url: "https://github.com/Charelene/FH2MP/releases/tag/v1.4.4".into(),
+            body: "## Fixed\n\n- **The game freezing** right after joining.".into(),
+            at: Some(now - 3.0 * 3600.0),
+            ..Default::default()
+        };
+        let motd = "Voice chat has been implemented in 1.4.0.";
+        let items = news_items(&c, &[Some(motd), Some(" "), None], std::slice::from_ref(&post));
+        assert_eq!(items.len(), 2, "a blank notice is left out");
+        let f = news_form(&c, &items, now);
+        let row = |i: usize| {
+            let r = &f.rows[i];
+            (r.label.as_str(), r.value.as_deref(), r.note.as_deref())
+        };
+        assert_eq!(f.title, "News");
         assert_eq!(
-            f.rows[0].value.as_deref(),
-            Some(motd.as_str()),
-            "the announcement is read in the right panel"
+            row(0),
+            ("FH2MP", Some("Notice"), Some(motd)),
+            "the game's notice, its text in the right panel"
         );
-        assert_eq!((f.title.as_str(), f.rows[1].label.as_str()), ("News", "Release 1.4.4"));
-        assert!(matches!(decide(&c, Settings::default(), &f, 1).0, Outcome::Link(u) if u == "https://forza.scuffed.af/news/144"));
+        assert_eq!(
+            row(1),
+            (
+                "FH2MP v1.4.4 (hotfix)",
+                Some("Patch Notes · 3 h ago"),
+                Some("The game freezing right after joining an online Free Roam")
+            ),
+            "what it is, when it came, its first lines"
+        );
+        assert!(
+            matches!(decide(&c, Settings::default(), &f, 1).0, Outcome::Read(1)),
+            "A reads it in the launcher"
+        );
+
+        let r = reader(&c, &items[1], now);
+        assert_eq!(
+            (r.kind, r.title.as_str(), r.tag.as_str()),
+            (
+                Kind::Reader,
+                "FH2MP v1.4.4 (hotfix)",
+                "read:https://github.com/Charelene/FH2MP/releases/tag/v1.4.4"
+            )
+        );
+        assert_eq!(r.facts[0], "Patch Notes");
+        assert_eq!(r.facts.len(), 4, "what it is, the date, the time, how long ago: {:?}", r.facts);
+        assert_eq!(r.facts[3], "3 h ago");
+        assert_eq!(r.body.as_deref(), Some(post.body.as_str()));
+        assert!(matches!(decide(&c, Settings::default(), &r, 0).0, Outcome::Link(u) if u == post.url));
+
+        let n = reader(&c, &items[0], now);
+        assert_eq!(
+            (n.facts.as_slice(), n.rows.len(), n.body.as_deref()),
+            (&["Notice".to_string()][..], 0, Some(motd)),
+            "no date, no link: nothing to press"
+        );
+        assert_eq!(n.legend, [("Legend_B.png", "button-back")]);
+    }
+
+    #[test]
+    fn a_reader_page_longer_than_the_panel_scrolls_and_stops_at_its_ends() {
+        let strings = Strings::new("en-US");
+        let c = ctx(&strings, false);
+        let mut f = reader(
+            &c,
+            &Card {
+                title: "Long".into(),
+                body: "x".into(),
+                ..Default::default()
+            },
+            0.0,
+        );
+        f.step(true);
+        assert_eq!(f.scroll_marks(), (false, false), "a page that fits does not move");
+        f.set_page_height(1000.0);
+        assert_eq!(f.scroll_marks(), (false, true), "more below");
+        for _ in 0..100 {
+            f.step(true);
+        }
+        assert_eq!(f.scroll_marks(), (true, false), "at its end, more above only");
+        f.step(false);
+        assert_eq!(f.scroll_marks(), (true, true));
     }
 }

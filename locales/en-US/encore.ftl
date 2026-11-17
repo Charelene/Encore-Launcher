@@ -99,6 +99,8 @@ crash-not-sent = The report wasn't sent: { $error }
 crash-sent = Crash report sent.
 # Title of a box with a message from the FH2MP server's operators
 notice-title = FH2MP
+notice-kind = Notice
+row-open-in-browser = Open in Browser
 maintenance-title = Server Maintenance
 update-title = Encore Update
 # A button: downloads and installs the newer Encore

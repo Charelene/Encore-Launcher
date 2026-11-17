@@ -20,6 +20,7 @@ pub mod link_wire;
 pub mod linux;
 pub mod logs;
 pub mod manifest;
+pub mod markdown;
 pub mod memguard;
 pub mod mods;
 pub mod paths;

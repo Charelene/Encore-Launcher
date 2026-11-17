@@ -63,10 +63,10 @@ struct Dash {
     /// Game Details' threads report here.
     details_tx: std::sync::mpsc::Sender<details::Msg>,
     details_rx: Receiver<details::Msg>,
-    /// The server's news headlines for the social page: (title, link).
-    news_rx: Receiver<Vec<(String, String)>>,
-    /// Every headline the server gave, for Home > News.
-    news: Vec<(String, String)>,
+    /// The server's posts (home.rs cards of kind "news"; a picture, when there is one, downloaded and named by its file).
+    news_rx: Receiver<Vec<encore_core::home::Card>>,
+    /// Every post the server gave, for Home > News and the social page.
+    news: Vec<encore_core::home::Card>,
     /// Home's carousel: the installed games; the games page's: (name, art id) of every title with a splash.
     /// The input clock at the last frame (seconds), for the carousels' real time.
     clock: Option<f64>,
@@ -272,14 +272,31 @@ pub fn run(mut o: Options) -> eframe::Result {
                     let api = encore_core::api::Api::for_channel(dev);
                     match api.home() {
                         Ok(h) => {
-                            let now = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .map_or(0.0, |d| d.as_secs_f64());
-                            let news: Vec<(String, String)> = encore_core::home::cards(&h, now, "FH2MP", "https://forza.scuffed.af")
-                                .into_iter()
-                                .filter(|c| c.kind == "news")
-                                .map(|c| (c.title, c.url))
-                                .collect();
+                            let mut news: Vec<encore_core::home::Card> =
+                                encore_core::home::cards(&h, screens::unix_now(), "FH2MP", "https://forza.scuffed.af")
+                                    .into_iter()
+                                    .filter(|c| c.kind == "news")
+                                    .collect();
+                            // a post's picture is read from disk by the reader: fetched once into the cache, named by its address
+                            let dir = encore_core::paths::cache_dir(dev).join("news");
+                            for c in news.iter_mut().filter(|c| !c.image.is_empty()) {
+                                use std::hash::{Hash, Hasher};
+                                let mut hs = std::collections::hash_map::DefaultHasher::new();
+                                c.image.hash(&mut hs);
+                                let file = dir.join(format!("{:016x}", hs.finish()));
+                                let kept = file.is_file()
+                                    || api
+                                        .image(&c.image, 8 << 20)
+                                        .map_err(|e| e.to_string())
+                                        .and_then(|b| {
+                                            std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&file, b)).map_err(|e| e.to_string())
+                                        })
+                                        .inspect_err(|e| {
+                                            tracing::warn!(target: "dash", url = %c.image, error = %e, effect = "the post shows no picture", "dash.news_picture_unread")
+                                        })
+                                        .is_ok();
+                                c.image = if kept { file.display().to_string() } else { String::new() };
+                            }
                             let _ = ntx.send(news);
                             wake.request_repaint();
                         }
@@ -333,6 +350,8 @@ pub fn run(mut o: Options) -> eframe::Result {
                     None
                 } else if id == "gamerpic" {
                     Some(Screen::Form(Box::new(screens::gamerpic_grid(&c, &settings))))
+                } else if id == "news" || id.starts_with("reader:") {
+                    sample_news(&c, id)
                 } else if let Some(key) = id.strip_prefix("toggle:") {
                     Some(Screen::Form(Box::new(screens::toggle_form(&c, &settings, key))))
                 } else {
@@ -439,6 +458,44 @@ fn sample_flow(id: &str, dev: bool, strings: &encore_core::i18n::Strings) -> Opt
         _ => Flow::sample(dev, strings, id.strip_prefix("firstrun:")?, code()),
     };
     Some(Screen::Flow(Box::new(f)))
+}
+
+/// `--screen news` and `--screen reader:<n>` (screenshots): Home > News and its item `n` with what the server sent on 2026-11-16 (its
+/// notice, v1.4.4's notes, the newest Azimuth devlog post), the notes with the FH2 splash from the art folder as their picture.
+fn sample_news(c: &screens::Ctx, id: &str) -> Option<Screen> {
+    use encore_core::home::Card;
+    let now = screens::unix_now();
+    let splash = art_dir(c.dev).join("splash-fh2.webp");
+    let posts = [
+        Card {
+            kind: "news".into(),
+            tag: "PATCH NOTES".into(),
+            title: "FH2MP v1.4.4 (hotfix)".into(),
+            text: "The game freezing right after joining an online Free Roam, on some PCs.".into(),
+            url: "https://github.com/Charelene/FH2MP/releases/tag/v1.4.4".into(),
+            image: if splash.is_file() { splash.display().to_string() } else { String::new() },
+            body: "### Fixed\n\n- **The game freezing right after joining an online Free Roam, on some PCs.** Voice chat opened your speakers and your microphone every time you joined, even with voice chat and the microphone switched off in the Guide's settings. It now opens nothing while voice chat is off, and opens the microphone only when voice chat and the microphone are both on. Turning them on in the Guide's settings opens them at that moment. If your game still freezes on joining, send your logs.\n".into(),
+            at: Some(now - 2.0 * 3600.0),
+            ..Default::default()
+        },
+        Card {
+            kind: "news".into(),
+            tag: "AZIMUTH DEVLOG".into(),
+            title: "Beyond the Horizon".into(),
+            text: "Hi all, Just a quick update, as it's been two weeks since the last one.".into(),
+            url: "https://almost-there-games.itch.io/azimuth/devlog/1771917/beyond-the-horizon".into(),
+            body: "Hi all, Just a quick update, as it's been two weeks since the last one. As we kept adding support for more Forza games, Azimuth itself, as a translation layer, has started evolving into something much...".into(),
+            at: Some(now - 4.0 * 86400.0),
+            ..Default::default()
+        },
+    ];
+    let motd = "Voice chat has been implemented in 1.4.0 and its default setting is set to open mic. If you wish to mute yourself you can do it by holding Guide buttton for 1 second, then Setttings -> Voice -> Microphone Off.";
+    let items = screens::news_items(c, &[Some(motd)], &posts);
+    let f = match id {
+        "news" => screens::news_form(c, &items, now),
+        _ => screens::reader(c, items.get(id.strip_prefix("reader:")?.parse::<usize>().ok()?)?, now),
+    };
+    Some(Screen::Form(Box::new(f)))
 }
 
 /// Where cover and key art are: `ENCORE_ART_DIR`, else `<cache>/art` (filled from the server; the art is never in this repository).
@@ -746,8 +803,7 @@ impl Dash {
                     strings: &self.strings,
                     update: self.update_row.clone(),
                 };
-                let notices: Vec<String> = [self.flow.info.motd.clone()].into_iter().chain(self.flow.info.hotfix.clone()).collect();
-                let f = screens::news_form(&c, &notices, &self.news);
+                let f = screens::news_form(&c, &self.news_items(), screens::unix_now());
                 self.open(Screen::Form(Box::new(f)));
             }
             Some("mygames") => {
@@ -764,12 +820,43 @@ impl Dash {
                     self.open(Screen::Form(Box::new(f)));
                 }
             }
-            None if self.hub.news_link(it).is_some() => {
-                let url = self.hub.news_link(it).unwrap_or_default().to_string();
-                crate::notices::open_link(&url);
-            }
+            None if self.hub.news_item(it).is_some() => self.read(self.hub.news_item(it).unwrap_or_default()),
             other => tracing::info!(target: "dash", item = ?it, tile = other.unwrap_or("panel"), "dash.no_screen_yet"),
         }
+    }
+
+    /// Home > News' items: the server's announcements (the message of the day, a hotfix notice), each under the game it is from, then
+    /// the server's posts.
+    fn news_items(&self) -> Vec<encore_core::home::Card> {
+        let c = screens::Ctx {
+            dev: self.dev,
+            strings: &self.strings,
+            update: None,
+        };
+        screens::news_items(&c, &[Some(&self.flow.info.motd), self.flow.info.hotfix.as_deref()], &self.news)
+    }
+
+    /// The news items again on the social page (a notice by its text, a post by its title) and the News tile, once there is any.
+    fn refresh_news(&mut self) {
+        let rows = self
+            .news_items()
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| (if c.kind == "notice" { c.text } else { c.title }, i))
+            .collect();
+        self.hub.set_news(rows);
+    }
+
+    /// News item `i` in the reader.
+    fn read(&mut self, i: usize) {
+        let Some(it) = self.news_items().into_iter().nth(i) else { return };
+        let c = screens::Ctx {
+            dev: self.dev,
+            strings: &self.strings,
+            update: self.update_row.clone(),
+        };
+        let f = screens::reader(&c, &it, screens::unix_now());
+        self.open(Screen::Form(Box::new(f)));
     }
 
     /// My Games, its focus on the selected game; a title Encore runs is Ready when its Azimuth folder is there.
@@ -1259,6 +1346,11 @@ impl Dash {
             if let Some(sc) = self.stack.last_mut() {
                 match e {
                     PadEvent::B => self.back(),
+                    // X in the reader: the post in the browser, as its Open in Browser row
+                    PadEvent::X if sc.tag().strip_prefix("read:").is_some_and(|u| !u.is_empty()) => {
+                        self.sounds.play("cue/snd_buttonselect"); // legend_X
+                        crate::notices::open_link(&sc.tag()["read:".len()..]);
+                    }
                     PadEvent::X if sc.tag().starts_with("folder:") => {
                         let c = screens::Ctx {
                             dev: self.dev,
@@ -1418,21 +1510,6 @@ fn reveal(dir: &std::path::Path) {
     }
 }
 
-/// Opens a news link in the browser (https only, as the server's cards carry).
-fn open_link(url: &str) {
-    if !url.starts_with("https://") {
-        return;
-    }
-    let r = if cfg!(windows) {
-        std::process::Command::new("explorer").arg(url).spawn()
-    } else {
-        std::process::Command::new("xdg-open").arg(url).spawn()
-    };
-    if let Err(e) = r {
-        tracing::warn!(target: "dash", error = %e, "dash.link_not_opened");
-    }
-}
-
 impl eframe::App for Dash {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         let c = if self.theme.x360 {
@@ -1531,7 +1608,7 @@ impl eframe::App for Dash {
             }
         }
         if let Some(url) = link {
-            open_link(&url);
+            crate::notices::open_link(&url);
         }
         // an options row of Game Details: its list over the screen (screens.rs builds it)
         if let Some(name) = details_form {
@@ -1613,7 +1690,8 @@ impl eframe::App for Dash {
                     self.sounds.play(crate::sfx::tiles(crate::sfx::Cue::Back));
                     self.chosen();
                 }
-                screens::Outcome::Link(url) => open_link(&url),
+                screens::Outcome::Link(url) => crate::notices::open_link(&url),
+                screens::Outcome::Read(i) => self.read(i),
                 screens::Outcome::Nothing => {}
             }
         }
@@ -1624,12 +1702,8 @@ impl eframe::App for Dash {
         self.update_messages(ctx);
         moving |= self.flow_logic(ctx);
         if let Ok(news) = self.news_rx.try_recv() {
-            self.news = news.clone();
-            self.hub.set_news(news);
-            // an announcement keeps News open with no headlines
-            if !self.flow.info.motd.trim().is_empty() || self.flow.info.hotfix.as_deref().is_some_and(|h| !h.trim().is_empty()) {
-                self.hub.news_on();
-            }
+            self.news = news;
+            self.refresh_news();
         }
         if let Some(fd) = &mut self.fade {
             fd.t += dt / TRANSITION_SECONDS;

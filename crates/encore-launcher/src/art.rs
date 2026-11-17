@@ -194,6 +194,24 @@ impl Art {
             self.tex.borrow_mut().insert(name.to_string(), t.clone());
             return t;
         }
+        // a picture on disk (a news post's, downloaded by the dash), its format read from its bytes
+        if let Some(path) = name.strip_prefix("file:") {
+            let t = image::ImageReader::open(path)
+                .ok()
+                .and_then(|r| r.with_guessed_format().ok())
+                .and_then(|r| r.decode().ok())
+                .map(|img| {
+                    let img = img.to_rgba8();
+                    let size = [img.width() as usize, img.height() as usize];
+                    ctx.load_texture(
+                        name,
+                        ColorImage::from_rgba_unmultiplied(size, img.as_raw()),
+                        TextureOptions::LINEAR_MIPMAP,
+                    )
+                });
+            self.tex.borrow_mut().insert(name.to_string(), t.clone());
+            return t;
+        }
         if let Some(art) = name.strip_prefix("art:") {
             let t = self.art_dir.as_ref().and_then(|d| {
                 let p = ["webp", "png", "jpg"]
