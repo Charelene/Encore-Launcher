@@ -2,11 +2,11 @@
 //! develop) ported to the dash in its Xbox 360 look (the Guide's 360 layout in its Xbox 360 theme, theme.cpp XBOX360):
 //!
 //! - draw_box: the frame grows in over 0.2 s (ease_guide; the View's zoom 0.96 -> 1, everything fading in); a title band (the description
-//!   pane's gradient, SIDE_HI -> SIDE_LO) from the 360's (243, 30) to (608, 60) with the title at (270, 45.5), 16 units high, in SIDE_TEXT;
+//!   pane's gradient, SIDE_HI -> SIDE_LO) from the 360's (243, 30) to (608, 60) with the title at (261, 45.5), 16 units high, in SIDE_TEXT;
 //!   the blade (242, 60) to (608, 411) with its shadow and the panel's gradient (PANEL_HI -> PANEL_LO); the text from (261, 74), 16 high,
 //!   19.75 apart, 330 wide, in MUTED; the buttons 28-unit rows that end at the blade's foot (365 wide from 243, text 16 high 18 in, a line
 //!   over the first), the focus bar in ACCENT gliding between them (0.14 s), INK on it, TEXT with its EMBOSS copy off it, a line under every
-//!   other row; and the box's own legend (A Select, B Back) at (240, 424).
+//!   other row; and the box's own legend (A Select, B Back) at (261, 424).
 //! - handle: up and down move the focus (clamped, no wrap), A answers with the focused button, B with the last one (OK, or the "No" of a
 //!   question).
 //! - sounds (b3e32d1, the Xbox 360 theme): btn_focusG when the focus moves, btn_selectG for A, btn_backG for B.
@@ -153,7 +153,9 @@ impl MessageBox {
             alpha(x360::SIDE_HI, k),
             alpha(x360::SIDE_LO, k),
         );
-        let t = v.pt(ux(270.0), uy(45.5));
+        // title, text, buttons and legend share one left edge, 261 (the Guide had the title at 270 and the legend at 240; aligned on the
+        // user's word, 2026-11-16, here and in guide.cpp draw_box)
+        let t = v.pt(ux(261.0), uy(45.5));
         ui::text_fit(s, v.sz(uu(16.0)), t.x, t.y, v.sz(uu(330.0)), alpha(x360::SIDE_TEXT, k), &self.title);
         let (b0, b1) = (v.pt(ux(242.0), uy(60.0)), v.pt(ux(608.0), uy(411.0)));
         ui::blade_shadow(s, b0, b1, v.sz(uu(1.0)), k);
@@ -204,7 +206,7 @@ impl MessageBox {
         ui::hint_bar(
             s,
             &v,
-            ux(240.0),
+            ux(261.0),
             uy(424.0),
             &[("A", &self.legend[0], x360::RING_A), ("B", &self.legend[1], x360::RING_B)],
             k,

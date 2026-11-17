@@ -46,8 +46,6 @@ pub enum Outcome {
     Note(String),
     /// Update Encore: download the newer Encore and start its installer.
     SelfUpdate,
-    /// Forza Horizon 2's Game Details on its setup page.
-    Setup,
     /// This folder in the system's file manager.
     Reveal(PathBuf),
     /// This link in the browser.
@@ -147,6 +145,7 @@ fn toggle_value(s: &Settings, key: &str) -> Option<bool> {
     let fh2 = fh2_of(s);
     Some(match key {
         "sounds" => s.sounds,
+        "fullscreen" => s.fullscreen,
         "offline" => s.offline_mode,
         "tcp" => s.tcp_fallback,
         "crash-reports" => s.crash_report_ask,
@@ -163,6 +162,7 @@ fn set_toggle(s: &mut Settings, key: &str, on: bool) -> bool {
     let mut fh2 = fh2_of(s);
     match key {
         "sounds" => s.sounds = on,
+        "fullscreen" => s.fullscreen = on,
         "offline" => s.offline_mode = on,
         "tcp" => s.tcp_fallback = on,
         "crash-reports" => s.crash_report_ask = on,
@@ -215,6 +215,7 @@ fn toggle_label(c: &Ctx, key: &str) -> String {
     }
     c.tr(match key {
         "sounds" => "row-sounds",
+        "fullscreen" => "row-fullscreen",
         "offline" => "row-offline-mode",
         "tcp" => "row-tcp",
         _ => "row-crash-reports",
@@ -244,61 +245,30 @@ pub fn for_tile(c: &Ctx, tile: &str) -> Option<Form> {
 
 /// The screen of `tile` for the settings `s`.
 pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
-    let title = c.tr(&format!("tile-{}", if tile == "folders" { "game-folders" } else { tile }));
+    let title = c.tr(&format!("tile-{tile}"));
+    // a row that opens a sub-list of this map
+    let sub = |name: &str, icon: &str| Row::new(format!("open:{name}"), c.tr(&format!("tile-{name}"))).icon(icon);
     let rows = match tile {
-        "preferences" => {
+        // you (the 360's Edit Profile): picture, gamertag, and the account behind them
+        "profile" => {
             let mut rows = vec![
-                Row::new("theme", c.tr("row-theme"))
-                    .icon("ico_32x_changeTheme.png")
-                    .value(crate::theme::name(&s.theme)),
+                Row::new("gamerpic", c.tr("row-gamer-picture"))
+                    .picture(&gamerpic(s.gamerpic))
+                    .value(c.strings.tr_args("gamer-picture-n", &[("n", FluentValue::from(s.gamerpic as i64 + 1))])),
             ];
-            if has_languages(c) {
+            if account::has_key(c.dev) {
                 rows.push(
-                    Row::new("language", c.tr("row-language"))
-                        .icon("ico_32x_systemSet.png")
-                        .value(language_name(c, &s.language)),
+                    Row::new("gamertag", c.tr("row-gamertag"))
+                        .icon("ico_32x_Friend.png")
+                        .value(s.gamertag.clone())
+                        .enabled(!s.gamertag.is_empty()),
                 );
             }
-            if let Some(v) = &c.update {
-                rows.push(
-                    Row::new("update", c.tr("row-update-encore"))
-                        .icon("ico_32x_Download.png")
-                        .value(v.clone()),
-                );
-            }
-            // the folders (the Game folders tile, folded in here)
-            let has_azimuth = Path::new(&s.azimuth_dir).join("azimuth.exe").is_file();
-            rows.push(
-                Row::new("azimuth", "Azimuth")
-                    .icon("ico_32x_Folder.png")
-                    .value(folder_value(c, &s.azimuth_dir)),
-            );
-            rows.extend(GAMES.iter().map(|(key, t)| {
-                Row::new(*key, t.name)
-                    .icon("ico_32x_Folder.png")
-                    .value(folder_value(c, &game_folder(&s.azimuth_dir, t)))
-                    .enabled(has_azimuth)
-            }));
-            rows.push(
-                Row::new("data-folder", c.tr("row-data-folder"))
-                    .icon("ico_32x_Folder.png")
-                    .value(c.config().display().to_string()),
-            );
+            rows.push(sub("account", "ico_32x_lock.png"));
             rows
         }
-        "profile" => vec![
-            Row::new("gamerpic", c.tr("row-gamer-picture"))
-                .picture(&gamerpic(s.gamerpic))
-                .value(c.strings.tr_args("gamer-picture-n", &[("n", FluentValue::from(s.gamerpic as i64 + 1))])),
-        ],
         "account" if account::has_key(c.dev) => {
-            let mut rows = vec![
-                Row::new("gamertag", c.tr("row-gamertag"))
-                    .icon("ico_32x_Friend.png")
-                    .value(s.gamertag.clone())
-                    .enabled(!s.gamertag.is_empty()),
-                Row::new("recovery", c.tr("row-recovery-code")).icon("ico_32x_lock.png"),
-            ];
+            let mut rows = Vec::new();
             // the account's id, as the FH2MP launcher's profile menu showed it: A copies it
             if s.xuid != 0 {
                 rows.push(
@@ -307,22 +277,118 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
                         .value(account::xuid_hex(s.xuid)),
                 );
             }
+            rows.push(Row::new("recovery", c.tr("row-recovery-code")).icon("ico_32x_lock.png"));
             rows
         }
         "account" => vec![
             Row::new("new-account", c.tr("row-new-account")).icon("ico_32x_addfriend.png"),
             Row::new("restore", c.tr("row-restore-account")).icon("ico_32x_lock.png"),
         ],
-        // the test servers are the developer's (the old launcher showed the channel in its dev build only)
-        "servers" if c.dev => vec![
-            Row::new("channel", c.tr("row-server"))
-                .icon("ico_32x_network.png")
-                .value(server_name(c, &s.channel)),
+        // the dash: how it looks and sounds
+        "preferences" => {
+            let mut rows = vec![
+                Row::new("theme", c.tr("row-theme"))
+                    .icon("ico_32x_changeTheme.png")
+                    .value(crate::theme::name(&s.theme)),
+                toggle_row(c, s, "fullscreen", toggle_label(c, "fullscreen"), "ico_32x_FullScreen.png"),
+                toggle_row(c, s, "sounds", toggle_label(c, "sounds"), "ico_32x_volume.png"),
+            ];
+            if has_languages(c) {
+                rows.push(
+                    Row::new("language", c.tr("row-language"))
+                        .icon("ico_32x_systemSet.png")
+                        .value(language_name(c, &s.language)),
+                );
+            }
+            rows
+        }
+        // this PC
+        "system" => {
+            let mut rows = vec![sub("folders", "ico_32x_Folder.png"), sub("storage", "ico_32x_MU.png")];
+            if let Some(v) = &c.update {
+                rows.push(
+                    Row::new("update", c.tr("row-update-encore"))
+                        .icon("ico_32x_Download.png")
+                        .value(v.clone()),
+                );
+            }
+            rows.push(
+                Row::new("version", c.tr("row-version"))
+                    .icon("ico_32x_info.png")
+                    .value(encore_core::version().to_string())
+                    .enabled(false),
+            );
+            // the test servers are the developer's (the old launcher showed the channel in its dev build only)
+            if c.dev {
+                rows.push(
+                    Row::new("channel", c.tr("row-server"))
+                        .icon("ico_32x_network.png")
+                        .value(server_name(c, &s.channel)),
+                );
+            }
+            rows
+        }
+        "folders" => {
+            let has_azimuth = Path::new(&s.azimuth_dir).join("azimuth.exe").is_file();
+            let mut rows = vec![
+                Row::new("azimuth", "Azimuth")
+                    .icon("ico_32x_Folder.png")
+                    .value(folder_value(c, &s.azimuth_dir)),
+            ];
+            rows.extend(GAMES.iter().map(|(key, t)| {
+                Row::new(*key, t.name)
+                    .icon("ico_32x_Folder.png")
+                    .value(folder_value(c, &game_folder(&s.azimuth_dir, t)))
+                    .enabled(has_azimuth)
+            }));
+            rows
+        }
+        "storage" => vec![
+            Row::new("data-folder", c.tr("row-data-folder"))
+                .icon("ico_32x_Folder.png")
+                .value(c.config().display().to_string()),
+            Row::new("logs-folder", c.tr("row-logs-folder"))
+                .icon("ico_32x_Folder.png")
+                .value(encore_core::paths::cache_dir(c.dev).display().to_string()),
         ],
-        "sounds" => vec![toggle_row(c, s, "sounds", toggle_label(c, "sounds"), "ico_32x_volume.png")],
         _ => return None,
     };
     Some(c.form(tile, &title, rows))
+}
+
+/// Preferences > Theme: Xbox and FH2MP, then the Guide's colours and its plastic colours each as a list of their own (`group`: None for
+/// the top list, "colours" or "plastic"), opening on the theme in use, whose name is the right panel's value.
+pub fn theme_form(c: &Ctx, current: &str, group: Option<&str>) -> Form {
+    let current = crate::theme::canonical(current);
+    let all = theme_choices();
+    let in_group = |k: &str, g: &str| match g {
+        "plastic" => k.ends_with("-plastic"),
+        _ => !k.ends_with("-plastic") && k != "xbox" && k != "fh2mp",
+    };
+    let options: Vec<(String, String)> = match group {
+        Some(g) => all.iter().filter(|(k, _)| in_group(k, g)).cloned().collect(),
+        None => {
+            let mut o: Vec<(String, String)> = all.iter().filter(|(k, _)| k == "xbox" || k == "fh2mp").cloned().collect();
+            o.push(("group:colours".into(), c.tr("theme-colours")));
+            o.push(("group:plastic".into(), c.tr("theme-plastic")));
+            o
+        }
+    };
+    // the row the list opens on: the theme in use, or the group that holds it
+    let at = if options.iter().any(|(k, _)| *k == current) {
+        current.clone()
+    } else if in_group(&current, "plastic") {
+        "group:plastic".into()
+    } else {
+        "group:colours".into()
+    };
+    let title = match group {
+        Some(g) => c.tr(&format!("theme-{g}")),
+        None => c.tr("row-theme"),
+    };
+    let mut f = choices(c, "theme", &title, options, &at);
+    f.setting = Some(crate::theme::name(&current));
+    f
 }
 
 pub fn gamerpic(n: u32) -> String {
@@ -359,13 +425,7 @@ pub fn gamerpic_grid(c: &Ctx, s: &Settings) -> Form {
 
 /// Preferences > Theme: every Guide theme, opening on the one in use.
 pub fn theme_list(c: &Ctx) -> Form {
-    choices(
-        c,
-        "theme",
-        &c.tr("row-theme"),
-        theme_choices(),
-        &crate::theme::canonical(&c.settings().theme),
-    )
+    theme_form(c, &c.settings().theme, None)
 }
 
 /// Home > News: the server's announcements first (the message of the day and a hotfix notice, read in the right panel; the FH2MP
@@ -385,7 +445,8 @@ pub fn news_form(c: &Ctx, notices: &[String], news: &[(String, String)]) -> Form
         news.iter()
             .map(|(title, url)| Row::new(url.clone(), title.clone()).icon("ico_32x_weblink.png")),
     );
-    c.form("news", &c.tr("tile-news"), rows)
+    // news and notices are not settings: no "Current Setting" over them (the panel reads the item itself)
+    Form::new("news", c.tr("tile-news"), rows, "", 0)
 }
 
 /// A row of `form` was pressed.
@@ -403,6 +464,7 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
     if let Some(key) = form.tag.strip_prefix("choice:") {
         let mut s = s;
         match key {
+            "theme" if r.key.starts_with("group:") => return (open(theme_form(c, &s.theme, Some(&r.key["group:".len()..]))), None),
             "theme" => s.theme = r.key.clone(),
             "language" => s.language = r.key.clone(),
             "channel" => s.channel = r.key.clone(),
@@ -437,7 +499,9 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
     let label = r.label.clone();
     let opts = |pairs: &[(&str, &str)]| pairs.iter().map(|(v, id)| (v.to_string(), c.tr(id))).collect::<Vec<_>>();
     let o = match r.key.as_str() {
-        "theme" => open(choices(c, "theme", &label, theme_choices(), &crate::theme::canonical(&s.theme))),
+        "theme" => open(theme_form(c, &s.theme, None)),
+        k if k.starts_with("open:") => build(c, &s, &k["open:".len()..]).map_or(Outcome::Nothing, open),
+        "logs-folder" => Outcome::Reveal(encore_core::paths::cache_dir(c.dev)),
         "language" => {
             let mut o = vec![(String::new(), c.tr("language-system"))];
             o.extend(encore_core::i18n::available().into_iter().map(|l| (l.to_string(), l.to_string())));
@@ -466,13 +530,12 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
             open(folder_list(c, k, start.as_deref()))
         }
         "data-folder" => Outcome::Reveal(c.config()),
-        "setup" if form.tag == "fh2" => Outcome::Setup,
         "new-account" => Outcome::Account(AccountFlow::Create),
         "restore" => Outcome::Account(AccountFlow::Restore),
         "gamertag" => Outcome::Account(AccountFlow::Rename),
         "recovery" => Outcome::Account(AccountFlow::AskCode),
         "xuid" => Outcome::Copy(r.value.clone().unwrap_or_default()),
-        "update" if form.tag == "preferences" => Outcome::SelfUpdate,
+        "update" if form.tag == "system" => Outcome::SelfUpdate,
         k if k.starts_with("link:") => {
             crate::notices::open_link(&k["link:".len()..]);
             Outcome::Nothing
@@ -640,50 +703,87 @@ mod tests {
         assert!(matches!(act(&c, &f, 1), Outcome::Account(AccountFlow::Restore)));
     }
 
+    /// The user's map (2026-11-16): Profile is you, Preferences the dash, System this PC; each holds only its own rows, sub-lists open
+    /// by name. Expected rows are the plan's, row by row.
     #[test]
-    fn preferences_hold_update_encore_with_the_new_version_only_when_there_is_one() {
+    fn every_setting_lives_in_one_place_as_the_users_map_says() {
         let strings = Strings::new("en-US");
-        let mut c = ctx(&strings, true);
-        let s = Settings::default();
-        // the folder rows follow (the Game folders tile folded in)
-        assert_eq!(keys(&build(&c, &s, "preferences").unwrap())[..3], ["theme", "language", "azimuth"]);
-        c.update = Some("2.0.1".into());
-        let f = build(&c, &s, "preferences").unwrap();
-        assert_eq!(keys(&f)[..4], ["theme", "language", "update", "azimuth"]);
-        let row = &f.rows[2];
-        assert_eq!((row.label.as_str(), row.value.as_deref()), ("Update Encore", Some("2.0.1")));
-        assert!(matches!(decide(&c, s, &f, 2).0, Outcome::SelfUpdate));
-    }
-
-    #[test]
-    fn a_player_sees_no_language_row_while_english_is_the_only_one_and_no_test_servers() {
-        let strings = Strings::new("en-US");
-        let s = Settings::default();
         let player = ctx(&strings, false);
-        if encore_core::i18n::available().len() == 1 {
-            assert_eq!(keys(&build(&player, &s, "preferences").unwrap())[..2], ["theme", "azimuth"]);
+        let s = Settings::default();
+        let rows = |tile: &str| keys(&build(&player, &s, tile).unwrap()).iter().map(|k| k.to_string()).collect::<Vec<_>>();
+        let english_only = encore_core::i18n::available().len() == 1;
+        if english_only {
+            assert_eq!(rows("preferences"), ["theme", "fullscreen", "sounds"]);
         }
-        assert!(build(&player, &s, "servers").is_none(), "the Servers tile has nothing for a player");
-        assert_eq!(keys(&build(&ctx(&strings, true), &s, "servers").unwrap()), ["channel"]);
+        assert_eq!(
+            rows("system"),
+            ["open:folders", "open:storage", "version"],
+            "no test servers for a player"
+        );
+        assert_eq!(rows("folders"), ["azimuth", "game-fh2", "game-fh3"]);
+        assert_eq!(rows("storage"), ["data-folder", "logs-folder"]);
+        assert!(rows("profile").starts_with(&["gamerpic".to_string()]) && rows("profile").ends_with(&["open:account".to_string()]));
+        for gone in ["fh2", "sounds", "servers", "controller", "game-folders"] {
+            assert!(build(&player, &s, gone).is_none(), "{gone} is no screen of its own any more");
+        }
+        let dev = ctx(&strings, true);
+        assert_eq!(
+            keys(&build(&dev, &s, "system").unwrap()).last(),
+            Some(&"channel"),
+            "the test servers: developer builds only"
+        );
     }
 
     #[test]
-    fn the_theme_list_marks_nothing_opens_on_the_theme_in_use_and_names_it_as_the_current_setting() {
+    fn a_sub_list_row_opens_its_list_and_storage_rows_open_their_folders() {
+        let strings = Strings::new("en-US");
+        let c = ctx(&strings, false);
+        let s = Settings::default();
+        let system = build(&c, &s, "system").unwrap();
+        let Outcome::Open(f) = decide(&c, s.clone(), &system, 0).0 else {
+            panic!("Game Folders opens its list")
+        };
+        assert_eq!((f.tag.as_str(), f.title.as_str()), ("folders", "Game Folders"));
+        let storage = build(&c, &s, "storage").unwrap();
+        assert!(matches!(decide(&c, s.clone(), &storage, 0).0, Outcome::Reveal(p) if p == c.config()));
+        assert!(matches!(decide(&c, s, &storage, 1).0, Outcome::Reveal(p) if p == encore_core::paths::cache_dir(false)));
+    }
+
+    #[test]
+    fn system_holds_update_encore_with_the_new_version_only_when_there_is_one() {
+        let strings = Strings::new("en-US");
+        let mut c = ctx(&strings, false);
+        let s = Settings::default();
+        assert!(!keys(&build(&c, &s, "system").unwrap()).contains(&"update"));
+        c.update = Some("2.0.1".into());
+        let f = build(&c, &s, "system").unwrap();
+        let i = f.rows.iter().position(|r| r.key == "update").expect("Update Encore is there");
+        assert_eq!((f.rows[i].label.as_str(), f.rows[i].value.as_deref()), ("Update Encore", Some("2.0.1")));
+        assert!(matches!(decide(&c, s, &f, i).0, Outcome::SelfUpdate));
+    }
+
+    /// The user, 2026-11-16: "you can literally group those into Theme and color subsections".
+    #[test]
+    fn the_theme_list_is_xbox_fh2mp_and_two_groups_opening_on_the_theme_in_use() {
         let strings = Strings::new("en-US");
         let c = ctx(&strings, true);
-        let f = choices(&c, "theme", "Theme", theme_choices(), &crate::theme::canonical("fh2mp"));
-        let labels: Vec<&str> = f.rows.iter().map(|r| r.label.as_str()).collect();
+        let labels = |f: &Form| f.rows.iter().map(|r| r.label.clone()).collect::<Vec<_>>();
+        let top = theme_form(&c, "fh2mp", None);
+        assert_eq!(labels(&top), ["Xbox", "FH2MP", "Colours", "Plastic"]);
+        assert_eq!((top.focus, top.setting.as_deref()), (1, Some("FH2MP")));
+        assert!(
+            top.rows.iter().all(|r| r.icon.is_none() && r.value.is_none() && !r.checked),
+            "no check, no per-row value"
+        );
+        // a plastic theme in use: the top list opens on Plastic, the Plastic list on that theme
+        let top = theme_form(&c, "red-plastic", None);
+        assert_eq!((top.focus, top.setting.as_deref()), (3, Some("Red Plastic")));
+        let Outcome::Open(plastic) = decide(&c, Settings::default(), &top, 3).0 else {
+            panic!("Plastic opens its list")
+        };
         assert_eq!(
-            labels,
+            labels(&plastic),
             [
-                "Xbox",
-                "FH2MP",
-                "Red",
-                "Orange",
-                "Yellow",
-                "Green",
-                "Blue",
-                "Pink",
                 "Red Plastic",
                 "Orange Plastic",
                 "Yellow Plastic",
@@ -692,12 +792,12 @@ mod tests {
                 "Pink Plastic"
             ]
         );
-        assert_eq!(f.focus, 1);
-        assert!(
-            f.rows.iter().all(|r| r.icon.is_none() && r.value.is_none() && !r.checked),
-            "no check, no per-row value"
-        );
-        assert_eq!((f.current.as_str(), f.setting.as_deref()), ("Current Setting", Some("FH2MP")));
+        let colours = theme_form(&c, "blue", Some("colours"));
+        assert_eq!(labels(&colours), ["Red", "Orange", "Yellow", "Green", "Blue", "Pink"]);
+        assert_eq!(colours.focus, 4);
+        let (o, saved) = decide(&c, Settings::default(), &colours, 0);
+        assert!(matches!(o, Outcome::Back));
+        assert_eq!(saved.unwrap().theme, "red");
     }
 
     #[test]
@@ -705,8 +805,9 @@ mod tests {
         let strings = Strings::new("en-US");
         let c = ctx(&strings, false);
         let s = Settings::default();
-        let tile = build(&c, &s, "sounds").unwrap();
-        let Outcome::Open(f) = decide(&c, s.clone(), &tile, 0).0 else {
+        let prefs = build(&c, &s, "preferences").unwrap();
+        let i = prefs.rows.iter().position(|r| r.key == "sounds").unwrap();
+        let Outcome::Open(f) = decide(&c, s.clone(), &prefs, i).0 else {
             panic!("navigation sounds opens its pair")
         };
         assert_eq!((f.tag.as_str(), f.kind), ("toggle:sounds", Kind::Radio));
@@ -736,18 +837,6 @@ mod tests {
         let (o, saved) = decide(&c, s, &f, 12);
         assert!(matches!(o, Outcome::Back));
         assert_eq!(saved.unwrap().gamerpic, 12);
-    }
-
-    #[test]
-    fn preferences_hold_the_folders_ending_with_the_data_folder_which_opens_in_the_file_manager() {
-        // the Game folders tile is folded into Preferences (the user, 2026-11-16)
-        let strings = Strings::new("en-US");
-        let c = ctx(&strings, false);
-        let f = build(&c, &Settings::default(), "preferences").unwrap();
-        assert_eq!(keys(&f), ["theme", "azimuth", "game-fh2", "game-fh3", "data-folder"]);
-        assert_eq!(f.rows[4].label, "Data Folder");
-        assert!(build(&c, &Settings::default(), "folders").is_none() && build(&c, &Settings::default(), "fh2").is_none());
-        assert!(matches!(decide(&c, Settings::default(), &f, 4).0, Outcome::Reveal(p) if p == c.config()));
     }
 
     #[test]

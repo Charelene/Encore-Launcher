@@ -987,7 +987,7 @@ void Guide::draw_box(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float 
     float k = ease_guide(std::clamp(float((now - box_.at) / 0.2), 0.0f, 1.0f));
     View v{origin, s, 0.96f + 0.04f * k};
     side_fill(dl, v.pt(ux(243), uy(30)), v.pt(ux(608), uy(60)), k);
-    ImVec2 t = v.pt(ux(270), uy(45.5f));
+    ImVec2 t = v.pt(ux(261), uy(45.5f));  // title, text, buttons and legend on one left edge (261)
     text_fit(dl, a.text, a.text_m, v.sz(uu(16)), t.x, t.y, v.sz(uu(330)), alpha(SIDE_TEXT, k), box_.title);
     ImVec2 b0 = v.pt(ux(242), uy(60)), b1 = v.pt(ux(608), uy(411));
     blade_shadow(dl, b0, b1, v.sz(uu(1)), k);
@@ -1000,7 +1000,7 @@ void Guide::draw_box(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float 
     dl->AddLine(v.pt(ux(243), top - 0.5f), v.pt(ux(608), top - 0.5f), alpha(LINE, k), v.sz(1));
     option_list(dl, a, v, ux(243), top, uu(365), uu(28), uu(16), uu(18), opts, box_.focus, box_.bar.value(now), k);
     const Hint hints[] = {{"A", "Select", RING_A}, {"B", "Back", RING_B}};
-    hint_bar(dl, a, v, ux(240), uy(424), hints, 2, k);
+    hint_bar(dl, a, v, ux(261), uy(424), hints, 2, k);
 }
 
 void Guide::draw_toast(ImDrawList* dl, const GuideAssets& a, float s, ImVec2 origin, double now) {

@@ -48,6 +48,10 @@ tile-servers = Servers
 tile-game-folders = Game folders
 tile-controller = Controller
 tile-sounds = Sounds
+# Settings for this PC: game folders, storage, updates
+tile-system = System
+tile-folders = Game Folders
+tile-storage = Storage
 # Closes the launcher
 tile-exit = Exit
 
@@ -116,6 +120,7 @@ row-language = Language
 # The language Windows (or the system) uses
 language-system = System language
 row-sounds = Navigation sounds
+row-fullscreen = Full Screen
 value-on = On
 value-off = Off
 row-gamer-picture = Gamer Picture
@@ -142,6 +147,12 @@ row-check-setup = Check My Setup
 row-save-manager = Save Manager
 # Settings > Game folders: Encore's own settings folder, opened in the file manager
 row-data-folder = Data Folder
+row-logs-folder = Logs Folder
+# Encore's own version
+row-version = Version
+# Theme lists: the Guide's plain colours and its plastic ones
+theme-colours = Colours
+theme-plastic = Plastic
 # Under FH2 Extra Options: online play does not start without it
 note-needed-online = Needed for online play
 # Under Connect over TCP

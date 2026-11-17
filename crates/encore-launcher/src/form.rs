@@ -322,6 +322,15 @@ impl Form {
         first.min(self.rows.len())..last.min(self.rows.len())
     }
 
+    /// Whether rows lie above and below the list's window (where it is going, so the marks change with the press, not after the glide).
+    pub fn scroll_marks(&self) -> (bool, bool) {
+        if self.kind == Kind::Tiles {
+            return (false, false);
+        }
+        let content = self.rows.len() as f32 * ROW_H;
+        (self.target > 0.5, self.target + VISIBLE as f32 * ROW_H < content - 0.5)
+    }
+
     /// The list's window: rows are cut off at its edges while it scrolls (the rules sit a unit above a row).
     fn window(&self) -> R {
         match self.kind {
@@ -380,6 +389,17 @@ impl Form {
             return;
         }
         self.draw_rows(&list, th, alpha);
+        // the Guide's scroll marks (ui.h scroll_marks: Material Icons expand_less / expand_more, 28 high, at the list's bottom right): up
+        // while rows are above the window, down while rows are below it; centred in the panel's strip under the rows
+        let (up, down) = self.scroll_marks();
+        let (right, cy) = (ox + LIST.x + LIST.w - 14.0, oy + (LIST.y + VISIBLE as f32 * ROW_H + PANEL.1) / 2.0);
+        let col = crate::art::colour(th.form_ink, alpha);
+        if down {
+            crate::guideui::icon_mid(s, 28.0 * s.s, right - 14.0, cy, col, 0xe5cf);
+        }
+        if up {
+            crate::guideui::icon_mid(s, 28.0 * s.s, right - 42.0, cy, col, 0xe5ce);
+        }
         let value = self
             .setting
             .as_ref()
@@ -405,18 +425,23 @@ impl Form {
         };
         let mut below = 0.0;
         if let Some(value) = value {
-            s.text(
-                &self.current,
-                r(ox + META_HEAD.0, oy + META_HEAD.1, META_W, 34.0),
-                22.0,
-                Face::Regular,
-                th.form_meta,
-                [0; 4],
-                Al::Start,
-                Al::Start,
-                alpha,
-            );
-            below = lines(value, ox + META_VALUE.0, oy + META_VALUE.1, META_W - 10.0, 18.0, alpha);
+            if self.current.is_empty() {
+                // a list of things that are not settings (news, notices): the value is the item itself, read from the panel's top
+                below = lines(value, ox + META_HEAD.0, oy + META_HEAD.1, META_W, 18.0, alpha);
+            } else {
+                s.text(
+                    &self.current,
+                    r(ox + META_HEAD.0, oy + META_HEAD.1, META_W, 34.0),
+                    22.0,
+                    Face::Regular,
+                    th.form_meta,
+                    [0; 4],
+                    Al::Start,
+                    Al::Start,
+                    alpha,
+                );
+                below = lines(value, ox + META_VALUE.0, oy + META_VALUE.1, META_W - 10.0, 18.0, alpha);
+            }
         }
         if let Some(m) = self.message.as_ref().filter(|_| value.is_none()) {
             below = lines(m, ox + META_HEAD.0, oy + META_HEAD.1, META_W, 18.0, alpha);
@@ -581,6 +606,20 @@ mod tests {
         f.press();
         assert_eq!(f.activated, Some(2));
         assert_eq!(f.sounds.last().map(String::as_str), Some("xam/btn_Select"));
+    }
+
+    /// The user, 2026-11-16: "there is still no indication there's something else" (14 themes, 9 rows shown).
+    #[test]
+    fn a_list_longer_than_its_window_shows_which_way_more_rows_are() {
+        let mut f = form(14);
+        assert_eq!(f.scroll_marks(), (false, true), "at the top: more below");
+        for _ in 0..13 {
+            f.step(true);
+        }
+        assert_eq!(f.scroll_marks(), (true, false), "at the bottom: more above");
+        f.set_focus(2);
+        assert_eq!(f.scroll_marks(), (true, true), "the window moved up to row 2: rows above and below it");
+        assert_eq!(form(9).scroll_marks(), (false, false), "a list that fits has none");
     }
 
     #[test]

@@ -110,6 +110,10 @@ fn spot(s: &Surface, full: Rect, maximized: bool, p: Pos2) -> Spot {
 
 /// Draws the buttons (the one under the pointer, or `hover`, lit in the theme's focus colour). -> what the pointer is over.
 pub fn draw(s: &Surface, th: &Theme, ctx: &egui::Context, full: Rect, pointer: Option<Pos2>, hover: Option<Button>) -> Spot {
+    // full screen: no caption, no buttons, no edges to resize by (F11 or Alt+Enter leave it)
+    if ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+        return Spot::Dash;
+    }
     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
     let at = pointer.map_or(Spot::Dash, |p| spot(s, full, maximized, p));
     let px = 1.0 / ctx.pixels_per_point();

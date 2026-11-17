@@ -84,6 +84,8 @@ struct Dash {
     window: window::State,
     /// `--hover`: a window button drawn lit.
     hover: Option<window::Button>,
+    /// Full screen as the settings want it, to be applied on the next frame (the setting changed, or F11 / Alt+Enter).
+    fullscreen: Option<bool>,
     /// Encore's own update (selfupdate.rs): what the start's check found, whether its installer is on its way, and the Update Encore
     /// row's value (Settings > Preferences).
     update: Option<Update>,
@@ -206,6 +208,8 @@ pub fn run(mut o: Options) -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(ICON_PNG)
         .inspect_err(|e| tracing::warn!(target: "dash", error = %e, "window.icon_unusable"))
         .unwrap_or_default();
+    // full screen as last chosen (a screenshot run keeps its window)
+    let fullscreen = o.screenshot.is_none() && encore_core::settings::Settings::load(&encore_core::paths::config_dir(o.dev), None, o.dev).fullscreen;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
@@ -214,6 +218,7 @@ pub fn run(mut o: Options) -> eframe::Result {
             .with_decorations(false)
             .with_inner_size(o.size.unwrap_or([W, H]))
             .with_maximized(o.maximized)
+            .with_fullscreen(fullscreen)
             .with_min_inner_size([640.0, 360.0]),
         ..Default::default()
     };
@@ -377,6 +382,7 @@ pub fn run(mut o: Options) -> eframe::Result {
                 preload: true,
                 window: window::State::default(),
                 hover: o.hover,
+                fullscreen: None,
                 update: None,
                 updating: false,
                 update_row: None,
@@ -577,7 +583,7 @@ impl Dash {
     /// The Update Encore row of every open Preferences list takes `update_row` (and `note`, when given: "" clears it).
     fn show_update(&mut self, note: Option<String>) {
         for sc in self.stack.iter_mut() {
-            if let Some(f) = sc.form_mut().filter(|f| f.tag == "preferences")
+            if let Some(f) = sc.form_mut().filter(|f| f.tag == "system")
                 && let Some(r) = f.rows.iter_mut().find(|r| r.key == "update")
             {
                 r.value = self.update_row.clone();
@@ -603,9 +609,9 @@ impl Dash {
                         update: self.update_row.clone(),
                     };
                     for sc in self.stack.iter_mut() {
-                        if sc.tag() == "preferences"
+                        if sc.tag() == "system"
                             && let Some(focus) = sc.form().map(|f| f.focus)
-                            && let Some(mut f) = screens::for_tile(&c, "preferences")
+                            && let Some(mut f) = screens::for_tile(&c, "system")
                         {
                             f.set_focus(focus);
                             f.sounds.clear();
@@ -944,6 +950,7 @@ impl Dash {
             self.theme = Theme::named(&s.theme);
         }
         self.sounds.on = s.sounds && self.screenshot.is_none();
+        self.fullscreen = Some(s.fullscreen);
         self.gamerpic = s.gamerpic;
         self.gamertag = s.gamertag.clone();
         if encore_core::i18n::pick(&s.language) != self.strings.locale {
@@ -1091,6 +1098,7 @@ impl Dash {
                 }
             });
         }
+        let mut toggle_fs = false;
         ctx.input(|i| {
             // on the keyboard, as the Guide takes a PC's keys there (overlay.cpp): Left and Right are LB and RB, the caret
             for (k, e) in if typing {
@@ -1113,9 +1121,17 @@ impl Dash {
                     (Key::E, PadEvent::Rb),
                 ]
             } {
+                // Alt+Enter is full screen, not A
+                if k == Key::Enter && i.modifiers.alt {
+                    continue;
+                }
                 if i.key_pressed(k) {
                     events.push(e);
                 }
+            }
+            // F11 and Alt+Enter switch full screen
+            if self.screenshot.is_none() && (i.key_pressed(Key::F11) || (i.modifiers.alt && i.key_pressed(Key::Enter))) {
+                toggle_fs = true;
             }
             // the mouse's right button and its back button are B
             if self.screenshot.is_none() && (i.pointer.secondary_clicked() || i.pointer.button_clicked(egui::PointerButton::Extra1)) {
@@ -1135,6 +1151,14 @@ impl Dash {
                 }
             }
         });
+        if toggle_fs {
+            let on = !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            match encore_core::settings::Settings::edit(&encore_core::paths::config_dir(self.dev), self.dev, |s| s.fullscreen = on) {
+                Ok(_) => tracing::info!(target: "settings", setting = "fullscreen", value = on, by = "key", "settings.changed"),
+                Err(e) => tracing::warn!(target: "settings", error = %e, "settings.not_saved"),
+            }
+            self.fullscreen = Some(on);
+        }
         while self.wheel.abs() >= WHEEL_NOTCH {
             let fwd = self.wheel > 0.0;
             self.wheel -= WHEEL_NOTCH.copysign(self.wheel);
@@ -1357,6 +1381,13 @@ impl eframe::App for Dash {
                 ctx.request_repaint();
             }
         }
+        // full screen as the settings want it
+        if let Some(want) = self.fullscreen.take()
+            && self.screenshot.is_none()
+            && ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) != want
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(want));
+        }
         if let Some(rx) = &self.pack
             && let Ok(r) = rx.try_recv()
         {
@@ -1465,12 +1496,6 @@ impl eframe::App for Dash {
                     }
                     self.apply_settings();
                     self.rebuild_below();
-                }
-                screens::Outcome::Setup => {
-                    let g = Game::Fh2;
-                    let d = details::Details::new(g, &self.strings, self.dev, &self.gamertag, self.gamerpic, details::Page::Setup);
-                    self.open(Screen::Details(Box::new(d)));
-                    self.load(g, ctx);
                 }
                 screens::Outcome::Reveal(dir) => reveal(&dir),
                 screens::Outcome::Link(url) => open_link(&url),

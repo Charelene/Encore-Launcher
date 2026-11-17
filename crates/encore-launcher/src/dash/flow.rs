@@ -362,7 +362,7 @@ impl Dash {
             strings: &self.strings,
             update: self.update_row.clone(),
         };
-        let Some(f) = crate::screens::for_tile(&c, "preferences") else { return };
+        let Some(f) = crate::screens::for_tile(&c, "system") else { return };
         let row = f.rows.iter().position(|r| r.key == "update").unwrap_or(usize::MAX);
         self.open(Screen::Form(Box::new(f)));
         self.self_update(row, ctx);

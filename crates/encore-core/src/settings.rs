@@ -52,6 +52,8 @@ pub struct Settings {
     pub gamerpic: u32,
     /// The dash's navigation sounds.
     pub sounds: bool,
+    /// The dash fills the screen (F11 or Alt+Enter switch it).
+    pub fullscreen: bool,
     pub azimuth_dir: String,
     /// `stable` or `dev`.
     pub channel: String,
@@ -105,6 +107,7 @@ impl Default for Settings {
             theme: "xbox".into(),
             gamerpic: 0,
             sounds: true,
+            fullscreen: false,
             azimuth_dir: String::new(),
             channel: "stable".into(),
             api_base: String::new(),
@@ -145,13 +148,35 @@ impl Settings {
 
     /// `settings.json` in `dir`. A missing file is a first start; an unreadable one is an error in the log and every setting falls back to
     /// its default (its content is not logged). When Encore has no file yet, the FH2MP launcher's in `legacy_dir` is copied in.
-    /// `FH2MP_API` overrides the server, as for the FH2MP launcher.
+    /// `FH2MP_API` overrides the server, as for the FH2MP launcher. Encore's own folder always reads the FH2MP launcher's beside it, whatever
+    /// the caller passed; and a file that has no Azimuth folder, or no account, takes them from there (2026-11-16: the dash's first save
+    /// loaded without the FH2MP settings and wrote the defaults, so the folder and the account were gone).
     pub fn load(dir: &Path, legacy_dir: Option<&Path>, dev: bool) -> Settings {
+        let own = (legacy_dir.is_none() && dir == crate::paths::config_dir(dev)).then(|| crate::keystore::config_dir(dev));
+        let legacy_dir = legacy_dir.or(own.as_deref());
         let path = dir.join("settings.json");
         let base = if dev { Settings::dev_defaults() } else { Settings::default() };
         let mut s = match std::fs::read(&path) {
             Ok(raw) => match merge(&base, serde_json::from_slice::<Value>(&raw).ok()) {
-                Some(s) => s,
+                Some(mut s) => {
+                    if (s.azimuth_dir.is_empty() || (s.gamertag.is_empty() && s.xuid == 0))
+                        && let Some(old) = legacy_dir.and_then(|d| import_legacy(d, &base))
+                    {
+                        let mut took = Vec::new();
+                        if s.azimuth_dir.is_empty() && !old.azimuth_dir.is_empty() {
+                            s.azimuth_dir = old.azimuth_dir;
+                            took.push("azimuth_dir");
+                        }
+                        if s.gamertag.is_empty() && s.xuid == 0 && (old.xuid != 0 || !old.gamertag.is_empty()) {
+                            (s.gamertag, s.xuid) = (old.gamertag, old.xuid);
+                            took.push("account");
+                        }
+                        if !took.is_empty() {
+                            tracing::info!(target: "settings", took = ?took, reason = "empty in Encore's file", "settings.repaired");
+                        }
+                    }
+                    s
+                }
                 None => {
                     tracing::error!(target: "settings", path = %path.display(), error = "not a settings object", effect = "defaults used",
                         "settings.unreadable");
@@ -351,5 +376,32 @@ mod tests {
         .unwrap();
         let s = Settings::load(&d, None, false);
         assert_eq!((s.azimuth_dir.as_str(), s.xuid), ("C:/A", 0));
+    }
+
+    /// 2026-11-16: the dash's first save (the crash check) loaded Encore's settings without the FH2MP launcher's and wrote the defaults,
+    /// so the Azimuth folder, gamertag and account id were gone from then on (the file existed, so the import never ran again).
+    #[test]
+    fn a_file_written_without_the_fh2mp_settings_takes_the_folder_and_account_from_them() {
+        let (enc, old) = (dir("repair-encore"), dir("repair-fh2mp"));
+        let written = r#"{"azimuth_dir": "", "gamertag": "", "xuid": 0, "theme": "fh2mp", "crash_handled": 5.0}"#;
+        std::fs::write(enc.join("settings.json"), written).unwrap();
+        let fh2mp = r#"{"azimuth_dir": "C:/Games/Azimuth", "gamertag": "Charelene", "xuid": 9007199254740993}"#;
+        std::fs::write(old.join("settings.json"), fh2mp).unwrap();
+        let s = Settings::load(&enc, Some(&old), false);
+        assert_eq!(
+            (s.azimuth_dir.as_str(), s.gamertag.as_str(), s.xuid),
+            ("C:/Games/Azimuth", "Charelene", 9007199254740993)
+        );
+        assert_eq!((s.theme.as_str(), s.crash_handled), ("fh2mp", 5.0), "what Encore saved itself stays");
+    }
+
+    /// A folder or account Encore holds itself is never replaced by the FH2MP launcher's.
+    #[test]
+    fn encores_own_folder_and_account_are_kept() {
+        let (enc, old) = (dir("keep-encore"), dir("keep-fh2mp"));
+        std::fs::write(enc.join("settings.json"), r#"{"azimuth_dir": "D:/Mine", "gamertag": "New", "xuid": 7}"#).unwrap();
+        std::fs::write(old.join("settings.json"), r#"{"azimuth_dir": "C:/Old", "gamertag": "Old", "xuid": 3}"#).unwrap();
+        let s = Settings::load(&enc, Some(&old), false);
+        assert_eq!((s.azimuth_dir.as_str(), s.gamertag.as_str(), s.xuid), ("D:/Mine", "New", 7));
     }
 }

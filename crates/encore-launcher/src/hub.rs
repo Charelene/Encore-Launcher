@@ -121,16 +121,15 @@ const fn off(d: TileDef) -> TileDef {
 /// Encore's hub (the canvas's pages and tiles). Tiles with nothing behind them yet are disabled; Home's News is enabled once the server's
 /// headlines have come (`Hub::set_news`). `dev`: the developer build, whose settings page also has the test servers.
 pub fn pages(dev: bool) -> Vec<PageDef> {
-    let mut settings = vec![
+    // one place per kind of setting (the user's structure, 2026-11-16): you, the dash, this PC; a game's own settings are in its Game
+    // Details. The test servers are a row of System in the developer build.
+    let _ = dev;
+    let settings = vec![
         t("profile", "tile-profile", "ico_64x_pic.png"),
         t("preferences", "tile-preferences", "ico_64x_SettingsPreferences.png"),
-        t("account", "tile-account", "ico_64x_AccountManagement.png"),
-        t("sounds", "tile-sounds", "ico_64x_music.png"),
+        t("system", "tile-system", "ico_64x_console.png"),
         t("exit", "tile-exit", "ico_64x_TurnOff.png"),
     ];
-    if dev {
-        settings.insert(3, t("servers", "tile-servers", "ico_64x_network.png"));
-    }
     vec![
         PageDef {
             name: "page-home",
@@ -182,7 +181,7 @@ impl PageDef {
         if self.kind == Kind::Grid {
             // two rows of four fill the tile block as the canvas draws them; a third row (the developer build's ninth tile) shares the same
             // block, the rows sharing it as a column's tiles share theirs (my extension of the canvas)
-            let rows = n.div_ceil(4).max(2) as f32;
+            let rows = n.div_ceil(4).max(1) as f32;
             let gap = GRID_PITCH.1 - GRID.3;
             let block = 2.0 * GRID.3 + gap;
             let h = (block - gap * (rows - 1.0)) / rows;
@@ -1114,15 +1113,19 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_page_keeps_the_canvas_tile_size_with_the_tiles_the_user_kept() {
-        // the user's cut (2026-11-16): no Forza Horizon 2, Game folders (now in Preferences) or Controller tiles
+    fn the_settings_page_is_profile_preferences_system_and_exit_in_one_row_filling_the_block() {
+        // the user's map (2026-11-16): you, the dash, this PC, and Exit; the test servers are a row of System
         let ids = |dev: bool| pages(dev)[3].tiles.iter().map(|t| t.id).collect::<Vec<_>>();
-        assert_eq!(ids(false), ["profile", "preferences", "account", "sounds", "exit"]);
-        assert_eq!(ids(true), ["profile", "preferences", "account", "servers", "sounds", "exit"]);
-        for dev in [false, true] {
-            let rs = pages(dev)[3].rects();
-            assert_eq!((rs[0].y, rs[0].h), (GRID.1, GRID.3), "first row as the canvas draws it");
-            assert_eq!((rs[4].y, rs[4].h), (GRID.1 + GRID_PITCH.1, GRID.3), "second row as the canvas draws it");
+        assert_eq!(ids(false), ["profile", "preferences", "system", "exit"]);
+        assert_eq!(ids(true), ids(false));
+        let rs = pages(false)[3].rects();
+        let block = 2.0 * GRID.3 + (GRID_PITCH.1 - GRID.3);
+        for (i, r) in rs.iter().enumerate() {
+            assert_eq!(
+                (r.y, r.h),
+                (GRID.1, block),
+                "tile {i}: one row, as high as the canvas's two rows with their grout"
+            );
         }
     }
 
