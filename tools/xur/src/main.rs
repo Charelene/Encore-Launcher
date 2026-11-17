@@ -1,6 +1,7 @@
 //! xurdump: the Xbox 360 dashboard's UI files, read from a dump on this PC (nothing from a console is in this repository).
 //!
-//!   xurdump pack <dump> <out> --ffmpeg <exe> Encore's 360 asset pack: pictures, decoded sounds, the cue table, manifest.json
+//!   xurdump pack <dump> <out> --ffmpeg <exe> Encore's 360 asset pack: pictures, decoded sounds, the cue table, manifest.json, pack.zip
+//!   xurdump hd <pack> <out>                 a built pack copied with crisp larger copies of its flat icons added, manifest and zip anew
 //!   xurdump xact <file> <out-dir>           the XACT sound and wave bank inside a file: one .xma per simple cue, named after it
 //!   xurdump xex <module.xex> <out-dir>      an unencrypted XEX2 module: its memory image and every UI pack among its resources
 //!   xurdump xzp <file> <out-dir>            every XUIZ pack inside a file (an unpacked XEX image holds several), extracted
@@ -10,6 +11,7 @@
 //! Formats: XUIZ and XUIS as Trinculo54's XB360_DASH documents them (XZP/xzp_extract.py); XUR version 8 as SGCSam's XUIHelper reads
 //! it (GPL-3.0), with the class schema from XUIHelper's V8 extension XMLs in `tools/xur/schema` (`--schema <dir>` for another copy).
 
+mod hd;
 mod pack;
 mod schema;
 mod xact;
@@ -40,6 +42,7 @@ fn main() -> ExitCode {
                 .unwrap_or_else(|| PathBuf::from("ffmpeg"));
             pack::build(&PathBuf::from(&args[1]), &PathBuf::from(&args[2]), &ffmpeg)
         }
+        Some("hd") if args.len() >= 3 => pack::hd(&PathBuf::from(&args[1]), &PathBuf::from(&args[2])),
         Some("xex") if args.len() >= 3 => xex::extract(&PathBuf::from(&args[1]), &PathBuf::from(&args[2])),
         Some("xus") if args.len() >= 2 => xzp::print_xus(&PathBuf::from(&args[1])),
         Some("xur") if args.len() >= 2 => schema::Schema::load(&schema_dir).and_then(|s| {
@@ -53,7 +56,7 @@ fn main() -> ExitCode {
             Ok(())
         }),
         _ => {
-            Err("usage: xurdump xex <module.xex> <out-dir> | xzp <file> <out-dir> | xus <file.xus> | xur <file.xur> [--json] [--schema <dir>]".into())
+            Err("usage: xurdump pack <dump> <out> [--ffmpeg <exe>] | hd <pack> <out> | xact <file> <out-dir> | xex <module.xex> <out-dir> | xzp <file> <out-dir> | xus <file.xus> | xur <file.xur> [--json] [--schema <dir>]".into())
         }
     };
     match r {

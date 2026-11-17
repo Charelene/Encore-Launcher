@@ -1,8 +1,9 @@
 //! `xurdump pack <dump> <out> --ffmpeg <ffmpeg.exe>`: Encore's 360 asset pack, built from a 17559 dump on this PC. `<dump>` is the folder
 //! the other commands filled (`xzp/` from `xurdump xzp|xex`, `snd/` with the dashboard's loose .xma files and `xurdump xact`'s
 //! `dashbank/`). The pack holds the pictures Encore draws (icons, legend buttons, blades, tabs, key edges, stock gamer pictures, the
-//! keyboard's pictures), every UI sound decoded to 16-bit WAV, the dash's cue table, and `manifest.json` (name, size, SHA-256). It is
-//! never committed: players get it from the FH2MP mirror.
+//! keyboard's pictures), crisp larger copies of its flat icons for windows above 720p (hd.rs), every UI sound decoded to 16-bit WAV, the
+//! dash's cue table, `manifest.json` (name, size, SHA-256) and `pack.zip` (every file in one download). It is never committed: players
+//! get it from the FH2MP mirror. `xurdump hd <pack> <out>` adds the icon copies to a pack already built.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -157,6 +158,64 @@ pub fn build(dump: &Path, out: &Path, ffmpeg: &Path) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&tmp);
     let cues = std::fs::read(dump.join("snd/dashbank/cues.tsv")).map_err(|e| format!("cues.tsv (run `xurdump xact` first): {e}"))?;
     put(out, &mut manifest, "sounds/cue/cues.tsv".into(), &cues)?;
+    finish(out, manifest)
+}
+
+/// `xurdump hd <pack> <out>`: a built pack (its manifest.json and files, as the mirror has it) copied to `<out>` with the crisp icon
+/// copies added (or made again), its manifest and zip written anew.
+pub fn hd(pack: &Path, out: &Path) -> Result<(), String> {
+    let text = std::fs::read(pack.join("manifest.json")).map_err(|e| format!("{}: {e}", pack.join("manifest.json").display()))?;
+    let doc: serde_json::Value = serde_json::from_slice(&text).map_err(|e| e.to_string())?;
+    let mut manifest: Manifest = BTreeMap::new();
+    for f in doc["files"].as_array().ok_or("the manifest lists no files")? {
+        let rel = f["name"].as_str().ok_or("a file without a name")?;
+        if rel.starts_with(HD) {
+            continue;
+        }
+        let bytes = std::fs::read(pack.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
+        if crate::sha256_hex(&bytes) != f["sha256"].as_str().unwrap_or("") {
+            return Err(format!("{rel} does not match the manifest"));
+        }
+        let p = out.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
+        put(out, &mut manifest, rel.to_string(), &bytes)?;
+    }
+    finish(out, manifest)
+}
+
+/// Where the crisp icon copies go: `pictures/hd/<module>/<file>`, beside the modules' own folders.
+const HD: &str = "pictures/hd/";
+
+/// The crisp copies of the pack's flat icons (hd.rs) added, then `manifest.json` and `pack.zip` (every listed file, fixed timestamps)
+/// written, with the hashes and sizes the launcher pins (encore_core::x360::DASH).
+fn finish(out: &Path, mut manifest: Manifest) -> Result<(), String> {
+    let icons: Vec<String> = manifest
+        .keys()
+        .filter(|n| {
+            let mut parts = n.split('/');
+            let (Some("pictures"), Some(_module), Some(file), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+                return false;
+            };
+            let f = file.to_ascii_lowercase();
+            f.starts_with("ico_") && f.ends_with(".png")
+        })
+        .cloned()
+        .collect();
+    let (mut made, mut left) = (0, Vec::new());
+    for rel in icons {
+        let img = image::open(out.join(&rel)).map_err(|e| format!("{rel}: {e}"))?.to_rgba8();
+        let Some(big) = crate::hd::upscale(&img) else {
+            if img.width() == img.height() && img.width() < crate::hd::SIZE {
+                left.push(rel);
+            }
+            continue;
+        };
+        let to = format!("{HD}{}", &rel["pictures/".len()..]);
+        std::fs::create_dir_all(out.join(&to).parent().unwrap()).map_err(|e| e.to_string())?;
+        put(out, &mut manifest, to, &crate::hd::png(&big))?;
+        made += 1;
+    }
+    println!("{made} crisp icon copies; left as they are (not one flat colour): {}", left.join(", "));
     let files: Vec<_> = manifest
         .iter()
         .map(|(n, (size, sha))| json!({"name": n, "size": size, "sha256": sha}))
@@ -164,6 +223,28 @@ pub fn build(dump: &Path, out: &Path, ffmpeg: &Path) -> Result<(), String> {
     let doc = json!({"schema": 1, "source": "Xbox 360 dashboard 2.0.17559.0", "files": files});
     let text = serde_json::to_string_pretty(&doc).unwrap();
     std::fs::write(out.join("manifest.json"), &text).map_err(|e| e.to_string())?;
-    println!("{} files, manifest sha256 {}", manifest.len(), crate::sha256_hex(text.as_bytes()));
+    let zpath = out.join("pack.zip");
+    {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&zpath).map_err(|e| e.to_string())?);
+        let o = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .last_modified_time(zip::DateTime::default());
+        for rel in manifest.keys() {
+            z.start_file(rel.as_str(), o).map_err(|e| e.to_string())?;
+            z.write_all(&std::fs::read(out.join(rel)).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        }
+        z.finish().map_err(|e| e.to_string())?;
+    }
+    let zip = std::fs::read(&zpath).map_err(|e| e.to_string())?;
+    println!(
+        "{} files; manifest sha256 {} size {}; pack.zip sha256 {} size {}",
+        manifest.len(),
+        crate::sha256_hex(text.as_bytes()),
+        text.len(),
+        crate::sha256_hex(&zip),
+        zip.len()
+    );
     Ok(())
 }

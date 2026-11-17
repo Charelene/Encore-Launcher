@@ -11,6 +11,8 @@ name = "xurdump"
 path = "src/main.rs"
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
 regex = "1"
 serde_json = { workspace = true }
 sha2 = "0.10"
+zip = { version = "9", default-features = false, features = ["deflate"] }

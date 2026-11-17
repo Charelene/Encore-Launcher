@@ -1,4 +1,5 @@
-//! The Xbox 360 asset pack: the dashboard's own pictures (icons, legend buttons, blades, tabs, key edges, stock gamer pictures) and UI
+//! The Xbox 360 asset pack: the dashboard's own pictures (icons, legend buttons, blades, tabs, key edges, stock gamer pictures; crisp
+//! larger copies of the flat icons in `pictures/hd`, made from them by `xurdump hd` for windows above 720p) and UI
 //! sounds (sounds/cue: the dash bank's cues and cues.tsv; sounds/dash, sounds/xam, sounds/hud: the loose files), which the dash draws and plays. Microsoft's files never go in this repository or in Encore's download: the pack is built from a
 //! 17559 dump with `xurdump pack` and fetched from the FH2MP mirror, pinned by the SHA-256 of its manifest, and every file is checked
 //! against the manifest. `ENCORE_X360_DIR` uses a pack folder on this PC instead (development).
@@ -10,10 +11,11 @@ use serde_json::Value;
 
 use crate::download::{self, Entry, sha256_bytes, sha256_file};
 
-/// SHA-256 of the pack's manifest.json (dashboard 2.0.17559.0, built by `xurdump pack`).
-pub const MANIFEST_SHA256: &str = "640429f60bb33147969d35cea3b918b33b886b5e7b33dfbfbc9a0ed583d6c4a8";
+/// SHA-256 of the pack's manifest.json (dashboard 2.0.17559.0, built by `xurdump pack`; its flat icons' crisp copies added by
+/// `xurdump hd`, 2026-11-17).
+pub const MANIFEST_SHA256: &str = "2947cf484e89ddecd5c4caab7f2d404759cba14cb7a5652a920693d7b5c67999";
 /// Its size in bytes.
-pub const MANIFEST_SIZE: u64 = 77727;
+pub const MANIFEST_SIZE: u64 = 122451;
 
 /// A pack of files on the FH2MP mirror, pinned by its manifest: `<mirror>/<name>/<sha>/` there, `<cache>/<cache dir>/<sha>/` here.
 pub struct Pinned {
@@ -23,7 +25,7 @@ pub struct Pinned {
     pub size: u64,
     /// What it is, for messages.
     pub what: &'static str,
-    /// Every file of the pack in one zip beside the manifest, fetched instead of the files one by one (the 360 pack is 467 files: one
+    /// Every file of the pack in one zip beside the manifest, fetched instead of the files one by one (the 360 pack is 729 files: one
     /// request each took minutes on a first start). The files still come out checked against the manifest.
     pub archive: Option<Archive>,
 }
@@ -44,8 +46,8 @@ pub const DASH: Pinned = Pinned {
     what: "the 360 asset pack",
     archive: Some(Archive {
         name: "pack.zip",
-        sha256: "21148e4848a4108cd20b0595733659efa6c5c626caf2f87496495460418f3318",
-        size: 5_238_543,
+        sha256: "27c7fc1aec739beb626281d32b9ad454f27855acf1d85ad60e4d0d358fe6ff0c",
+        size: 6_146_212,
     }),
 };
 
@@ -304,7 +306,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cache);
     }
 
-    /// The 360 pack comes as one zip (one request, not 467): only the files the manifest lists come out of it, and they open as the pack.
+    /// The 360 pack comes as one zip (one request, not 729): only the files the manifest lists come out of it, and they open as the pack.
     #[test]
     fn a_packs_zip_gives_only_the_files_its_manifest_lists() {
         use std::io::Write;

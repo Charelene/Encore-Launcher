@@ -137,7 +137,8 @@ pub fn player_picture(n: u32) -> String {
 /// icon is shown bigger than its file's pixels (a window above 720p), so the 360's pixels are not stretched. The pack's 32x, 64x and
 /// 96x files of one name are drawn apart and are not always the same picture (ico_32x_network is a node graph, ico_64x_network a plug;
 /// the arrow of ico_64x_Back sits smaller in its square), so only the pairs compared by eye and by alpha against the small file
-/// (2026-11-17). ico_32x_lobby is the party glyph, whose 64 px drawing is ico_64x_StartParty. Lower case.
+/// (2026-11-17). ico_32x_lobby is the party glyph, whose 64 px drawing is ico_64x_StartParty. Past the larger drawing's own size, its
+/// crisp copy is drawn (Art::hd). Lower case.
 const LARGER: &[(&str, &str)] = &[
     ("ico_32x_changetheme.png", "ico_96x_changeTheme.png"),
     ("ico_32x_folder.png", "ico_96x_folder.png"),
@@ -195,6 +196,18 @@ impl Art {
     /// Drops a picture's texture, so the next draw loads it again (the player's own picture after it changed).
     pub fn forget(&self, name: &str) {
         self.tex.borrow_mut().remove(name);
+    }
+
+    /// The crisp larger copy of picture `name` the pack carries (`pictures/hd/<module>/<file>`, built by `xurdump hd`), as a name `tex`
+    /// loads: only flat one-colour icons have one.
+    pub fn hd(&self, name: &str) -> Option<String> {
+        let path = if name.contains('/') {
+            format!("pictures/{name}")
+        } else {
+            self.names.get(&name.to_ascii_lowercase())?.clone()
+        };
+        let copy = format!("hd/{}", path.strip_prefix("pictures/")?);
+        self.pack.as_ref()?.files.contains_key(&format!("pictures/{copy}")).then_some(copy)
     }
 
     /// A pack picture's file, as it is (a stock gamer picture to upload).
@@ -472,21 +485,33 @@ impl<'a> Surface<'a> {
         self.p.add(m);
     }
 
-    /// A picture stretched over `a`, multiplied by `tint` (XUI's ColorFactor) and `alpha`; its larger drawing (LARGER) once `a` covers
-    /// more pixels than its file has.
+    /// What picture `name` is drawn with over `px` pixels: its own file while that has about as many (a tenth more is no visible
+    /// stretch, and keeps a focused tile's 1.08 from switching files); past that the pack's larger drawing of it (LARGER) while that one
+    /// has; past that the pack's crisp copy of the largest (Art::hd), where there is one.
+    fn sharpest(&self, name: &str, px: f32) -> Option<TextureHandle> {
+        let covers = |t: &TextureHandle| px <= t.size()[0].max(t.size()[1]) as f32 * 1.1;
+        let own = self.art.tex(&self.ctx, name)?;
+        if covers(&own) {
+            return Some(own);
+        }
+        let (source, t) = match larger(name).and_then(|b| Some((b, self.art.tex(&self.ctx, b)?))) {
+            Some(big) => big,
+            None => (name, own),
+        };
+        if covers(&t) {
+            return Some(t);
+        }
+        Some(self.art.hd(source).and_then(|c| self.art.tex(&self.ctx, &c)).unwrap_or(t))
+    }
+
+    /// A picture stretched over `a`, multiplied by `tint` (XUI's ColorFactor) and `alpha`; drawn from a bigger file once `a` covers more
+    /// pixels than its own has (Surface::sharpest).
     pub fn image(&self, name: &str, a: R, tint: Rgba, alpha: f32) {
         if alpha <= 0.0 {
             return;
         }
         let px = a.w.max(a.h) * self.s * self.ctx.pixels_per_point();
-        let t = self.art.tex(&self.ctx, name).map(|t| {
-            let stretched = px > t.size()[0].max(t.size()[1]) as f32;
-            match larger(name).filter(|_| stretched) {
-                Some(big) => self.art.tex(&self.ctx, big).unwrap_or(t),
-                None => t,
-            }
-        });
-        if let Some(t) = t {
+        if let Some(t) = self.sharpest(name, px) {
             self.p.image(
                 t.id(),
                 self.rect(a),
@@ -652,6 +677,27 @@ mod tests {
             assert!(size(big) > size(small), "{small} -> {big}");
             assert_eq!(*small, small.to_ascii_lowercase());
         }
+    }
+
+    #[test]
+    fn a_flat_icon_finds_its_crisp_copy_in_its_own_module() {
+        let files = [
+            "pictures/dash/ico_64x_News.png",
+            "pictures/hd/dash/ico_64x_News.png",
+            "pictures/xam/ico_32x_Badge.png",
+            "pictures/xam/ico_64x_News.png",
+        ];
+        let pack = Pack {
+            dir: std::path::PathBuf::new(),
+            files: files.iter().map(|f| (f.to_string(), (0, String::new()))).collect(),
+        };
+        let art = Art::new(Some(pack), false);
+        assert_eq!(art.hd("ico_64x_news.png").as_deref(), Some("hd/dash/ico_64x_News.png"));
+        assert_eq!(art.hd("dash/ico_64x_News.png").as_deref(), Some("hd/dash/ico_64x_News.png"));
+        // xam's own file of that name has no copy; nor has a picture in more than one colour
+        assert_eq!(art.hd("xam/ico_64x_News.png"), None);
+        assert_eq!(art.hd("ico_32x_Badge.png"), None);
+        assert_eq!(Art::new(None, false).hd("ico_64x_News.png"), None);
     }
 
     #[test]
