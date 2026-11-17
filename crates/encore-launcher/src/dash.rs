@@ -1266,6 +1266,8 @@ impl Dash {
     }
 
     fn input(&mut self, ctx: &egui::Context, pointer: Option<egui::Pos2>, hit: Hit, clicked: bool) {
+        // the pad reader asks it on Linux, where no system query says which window is in front (pad::in_front)
+        crate::pad::window_focused(ctx.input(|i| i.viewport().focused.unwrap_or(true)));
         let mut events: Vec<PadEvent> = self.pad.try_iter().collect();
         // a message box over everything takes the pad, the keys and the mouse (dash/flow.rs)
         let boxed = self.flow.box_up();

@@ -81,7 +81,9 @@ installer), the Linux AppImage from its `encore-linux` entry (`Encore-<version>-
 On Linux the games start through Proton: the player's choice in Settings > System > Proton, else the newest Proton in Steam's folders;
 in the prefix chosen there, else the Steam prefix that holds the game, else Encore's own (`~/.config/encore/prefix`). Play puts
 Microsoft's shader compiler into that prefix the first time (Wine's own does not compile Azimuth's shaders). Started from the AppImage,
-Encore adds itself to the application menu (`~/.local/share/applications/encore.desktop`).
+Encore adds itself to the application menu (`~/.local/share/applications/encore.desktop`). The dash takes the first gamepad among
+`/dev/input/event*`, which systemd's uaccess rule lets the player read. On a Steam Deck, Steam holds the built-in controls while it runs
+and gives a pad only to what it starts: add Encore to Steam as a non-Steam game and start it from there.
 
 Encore keeps its settings in `%APPDATA%\Encore` (`~/.config/encore`); `ENCORE_HOME` puts everything in one folder. The account key stays
 where the FH2MP launcher keeps it (the system keyring, service `fh2mp-launcher`), so both launchers use the same account.
@@ -92,6 +94,9 @@ where the FH2MP launcher keeps it (the system keyring, service `fh2mp-launcher`)
   notification and keyboard are ports of his Guide code (`msgbox.rs`, `toast.rs`, `keyboard.rs`, `guideui.rs`).
 - The AppImage project: appimagetool and the type 2 runtime (MIT, github.com/AppImage) build and start the Linux AppImage
   (`packaging/linux/build-appimage.sh` downloads pinned releases of both; the runtime is part of every AppImage).
+- The Linux kernel's input subsystem (GPL-2.0): the Linux pad reader (`pad/evdev.rs`) follows its evdev interface (`linux/input.h`,
+  `linux/input-event-codes.h`, Documentation/input/gamepad.rst) and the button and axis layouts of its xpad, hid-playstation and
+  hid-steam drivers (hid-steam: Rodrigo Rivas Costa and Valve Software).
 
 ## Licence
 

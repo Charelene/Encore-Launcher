@@ -1,9 +1,24 @@
 //! The pad and keys that drive the Guide (plan phase 3, Guide v0). On Windows a thread reads the first connected pad through XInput every
 //! 33 ms, with `XInputGetStateEx` (xinput1_4 ordinal 100) so the Guide button is seen; holding it for one second opens or closes the Guide.
 //! Home also toggles it while the game or the Guide has the focus. While the Guide is open the thread turns the pad into navigation events
-//! (a held direction repeats after 400 ms, then every 80 ms). Other systems get no events yet.
+//! (a held direction repeats after 400 ms, then every 80 ms). On Linux the thread reads the first gamepad's evdev node instead
+//! (pad/evdev.rs) into the same XInput reading, so all of that is shared; there Home is not read (no system-wide key state without the
+//! keyboard's node), and whether the dash is in front is egui's window focus (`window_focused`). Other systems get no events yet.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // the mapping is tested everywhere, read only on Linux
+mod evdev;
+
+/// Whether the dash's window has the focus, as egui saw it on the last frame (`window_focused`). On Linux `in_front` answers from it:
+/// Wayland has no query for the window in front, and without it the pad would drive the dash behind the game.
+static FOCUSED: AtomicBool = AtomicBool::new(true);
+
+/// The dash's window focus, from egui each frame.
+pub fn window_focused(focused: bool) {
+    FOCUSED.store(focused, Ordering::Relaxed);
+}
 
 /// What the Guide gets from the pad and the keyboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,7 +199,9 @@ impl Reader {
 pub fn start(tx: Sender<PadEvent>, wake: impl Fn() + Send + 'static, open: impl Fn() -> bool + Send + 'static) {
     #[cfg(windows)]
     win::start(tx, wake, open);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    evdev::start(tx, wake, open);
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (tx, wake, open);
         tracing::info!("guide: no pad reader on this system yet");
@@ -225,13 +242,18 @@ pub fn connected() -> bool {
     {
         win::connected()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        evdev::connected()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         false
     }
 }
 
-/// Whether the window in front is this program's window titled `title` (the dash takes the pad only then).
+/// Whether the window in front is this program's window titled `title` (the dash takes the pad only then); elsewhere than on Windows,
+/// whether egui last saw the dash's window focused.
 pub fn in_front(title: &str) -> bool {
     #[cfg(windows)]
     {
@@ -240,7 +262,7 @@ pub fn in_front(title: &str) -> bool {
     #[cfg(not(windows))]
     {
         let _ = title;
-        true
+        FOCUSED.load(Ordering::Relaxed)
     }
 }
 

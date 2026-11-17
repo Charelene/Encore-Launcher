@@ -1459,6 +1459,7 @@ dependencies = [
  "encore-fh3",
  "fh2mp-mtproto",
  "image",
+ "libc",
  "serde_json",
  "tokio",
  "tracing",
