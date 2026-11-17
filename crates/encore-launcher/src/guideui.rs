@@ -1,4 +1,4 @@
-//! The in-game Guide's drawing helpers (guide/src/ui.h and guide.cpp of branch `guide-xbox-one`, FH2MP develop), as the dash needs them for
+//! The in-game Guide's drawing helpers (Trinculo54's) (guide/src/ui.h and guide.cpp of branch `guide-xbox-one`, FH2MP develop), as the dash needs them for
 //! the Guide's message box and the Guide's Xbox 360 notification: the Xbox 360 theme's colours (theme.cpp XBOX360 and theme_apply), the
 //! 360's 853 x 480 units at 1.5 on the 1280 x 720 canvas (ux, uy, uu, View), the canvas' easing (css_bezier, ease_guide), CSS-like text
 //! (text_fit, wrapped, row_text), the pad's key discs (badge with KEY_DISCS) and the legend (hint_bar), and the Material Icons glyphs the

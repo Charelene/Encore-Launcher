@@ -1,4 +1,4 @@
-//! Notifications: the in-game Guide's Xbox 360 notification (guide/src/achievements.cpp draw_ach_toast_360, ach_toast_seconds; dd0daec
+//! Notifications: Trinculo54's Xbox 360 notification from the in-game Guide (guide/src/achievements.cpp draw_ach_toast_360, ach_toast_seconds; dd0daec
 //! "Settings > Notifications, with the Xbox 360's achievement notification"; branch `guide-xbox-one`, FH2MP develop) ported to the dash,
 //! with the Guide's toast queue (guide.cpp toast_to: one at a time, the others waiting, four at most, the oldest waiting giving way) and
 //! its kinds (guide.h ToastKind: Invite, Info, Saving, Warning), and the sound the Xbox 360 theme plays for every toast (b3e32d1:

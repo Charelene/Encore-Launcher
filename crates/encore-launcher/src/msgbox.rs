@@ -1,4 +1,4 @@
-//! The message box: the in-game Guide's (guide/src/guide.cpp show_box, handle, draw_box; guide.h Box; branch `guide-xbox-one`, FH2MP
+//! The message box: Trinculo54's, from the in-game Guide (guide/src/guide.cpp show_box, handle, draw_box; guide.h Box; branch `guide-xbox-one`, FH2MP
 //! develop) ported to the dash in its Xbox 360 look (the Guide's 360 layout in its Xbox 360 theme, theme.cpp XBOX360):
 //!
 //! - draw_box: the frame grows in over 0.2 s (ease_guide; the View's zoom 0.96 -> 1, everything fading in); a title band (the description
