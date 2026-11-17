@@ -1,25 +1,27 @@
-//! The Xbox One-style dash: Home after the console's 2111 dashboard, drawn by hand like dash.rs on a fixed 1920x1080 design surface
-//! scaled to the window. The tiles' boxes, the focus ring and the wave's greens are the console Home's own numbers (as the DashXB1Native
-//! port cooked them); nothing from the console is shipped.
+//! The Xbox One-style dash: Home after the console's 2111 dashboard, and Settings (xb1_settings.rs), drawn by hand like dash.rs on a fixed
+//! 1920x1080 design surface scaled to the window. The tiles' boxes, the focus ring and the wave's greens are the console Home's own numbers
+//! (as the DashXB1Native port cooked them); nothing from the console is shipped.
 //!
-//! Arrows move the focus to the nearest tile that way, hovering a tile focuses it. Stand-ins: Segoe UI from Windows, Material Icons, the
-//! hatched placeholder for key art, and a still swoosh for the console's animated wave background. The console's UI sounds play when the
-//! player has them (sounds.rs).
+//! Arrows move the focus to the nearest tile that way, hovering a tile focuses it, Enter / Space / a click is A, Escape / Backspace is B.
+//! A on Home's Settings tile opens Settings. Stand-ins: Segoe UI from Windows, Material Icons, the hatched placeholder for key art, and a
+//! still swoosh for the console's animated wave background. The console's UI sounds play when the player has them (sounds.rs).
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use eframe::egui::{self, Align2, Color32, Key, Mesh, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Key, Mesh, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use encore_core::settings::Settings;
 
 use crate::dash::{font, hatch, quad, screenshot_tick, shadow, shadowed};
 use crate::sounds::Sounds;
+use crate::xb1_settings::{self as set, Category};
 
 const W: f32 = 1920.0;
 const H: f32 = 1080.0;
-const WHITE: Color32 = Color32::WHITE;
+pub(crate) const WHITE: Color32 = Color32::WHITE;
 /// The focus ring (the console's 64,150,64) and its glow (the accent, 107C10).
 const RING: Color32 = Color32::from_rgb(64, 150, 64);
-const ACCENT: Color32 = Color32::from_rgb(0x10, 0x7c, 0x10);
+pub(crate) const ACCENT: Color32 = Color32::from_rgb(0x10, 0x7c, 0x10);
 /// The console's ScarlettWaveShader colours for 107C10, darkest first.
 const WAVE: [[f32; 3]; 6] = [
     [0.0, 0.102, 0.0],
@@ -29,6 +31,50 @@ const WAVE: [[f32; 3]; 6] = [
     [0.380, 0.769, 0.122],
     [0.608, 0.941, 0.043],
 ];
+
+/// What the controller (or its keys) asks of a screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Nav {
+    Up,
+    Down,
+    Left,
+    Right,
+    A,
+    B,
+}
+
+/// The design surface as it lies in the window: where its corner is and how much it is scaled.
+pub(crate) struct View {
+    pub origin: Pos2,
+    pub s: f32,
+    fonts: bool,
+}
+
+impl View {
+    pub fn at(&self, x: f32, y: f32) -> Pos2 {
+        self.origin + Vec2::new(x, y) * self.s
+    }
+
+    /// A design rectangle on the window.
+    pub fn rect(&self, r: Rect) -> Rect {
+        Rect::from_min_max(self.at(r.min.x, r.min.y), self.at(r.max.x, r.max.y))
+    }
+
+    pub fn font(&self, family: &str, px: f32) -> FontId {
+        font(self.fonts, family, px, self.s)
+    }
+}
+
+/// Under a focused element (window rectangle `r`): its green glow. Draw the element over it, then `focus_ring`.
+pub(crate) fn focus_glow(p: &egui::Painter, r: Rect, s: f32) {
+    shadow(p, r.expand(8.0 * s), 28.0 * s, 0.9);
+    p.rect_filled(r.expand(8.0 * s), 10.0 * s, ACCENT.gamma_multiply(0.35));
+}
+
+/// Over a focused element: the console's ring, 4 wide, 8 outside it.
+pub(crate) fn focus_ring(p: &egui::Painter, r: Rect, s: f32) {
+    p.rect_stroke(r.expand(8.0 * s), 10.0 * s, Stroke::new(4.0 * s, RING), StrokeKind::Inside);
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Look {
@@ -72,14 +118,14 @@ const TILES: [Tile; 6] = [
     tile("tile-friends", '\u{e7ef}', 536.0, 690.0, 416.0, 216.0, Look::Wide),
 ];
 
-/// The tile focus moves to from `from` on `key`: the nearest one whose centre lies that way, a sideways offset counting double.
-fn step(tiles: &[Tile], from: usize, key: Key) -> usize {
-    let dir = match key {
-        Key::ArrowUp => Vec2::new(0.0, -1.0),
-        Key::ArrowDown => Vec2::new(0.0, 1.0),
-        Key::ArrowLeft => Vec2::new(-1.0, 0.0),
-        Key::ArrowRight => Vec2::new(1.0, 0.0),
-        _ => return from,
+/// The tile focus moves to from `from` on `nav`: the nearest one whose centre lies that way, a sideways offset counting double.
+fn step(tiles: &[Tile], from: usize, nav: Nav) -> usize {
+    let dir = match nav {
+        Nav::Up => Vec2::new(0.0, -1.0),
+        Nav::Down => Vec2::new(0.0, 1.0),
+        Nav::Left => Vec2::new(-1.0, 0.0),
+        Nav::Right => Vec2::new(1.0, 0.0),
+        Nav::A | Nav::B => return from,
     };
     let c = tiles[from].r.center();
     tiles
@@ -94,9 +140,21 @@ fn step(tiles: &[Tile], from: usize, key: Key) -> usize {
         .map_or(from, |(i, _)| i)
 }
 
-pub struct Home {
+#[derive(Clone, Copy, PartialEq)]
+enum Screen {
+    Home,
+    Settings,
+}
+
+pub struct Dash {
+    screen: Screen,
+    /// Home's focused tile.
     focus: usize,
-    gamertag: String,
+    settings: Settings,
+    /// Where settings.json is saved.
+    config: PathBuf,
+    cats: Vec<Category>,
+    set: set::State,
     fonts: bool,
     screenshot: Option<PathBuf>,
     frames: u32,
@@ -105,26 +163,42 @@ pub struct Home {
     sounds: Option<Sounds>,
 }
 
-impl Home {
+impl Dash {
+    /// `config`: the settings folder; its `xb1-sounds/` has the sounds. `open`: "" for Home, or a place in Settings (`State::at`).
     pub fn new(
-        gamertag: String,
+        settings: Settings,
+        config: PathBuf,
         fonts: bool,
         screenshot: Option<PathBuf>,
         strings: encore_core::i18n::Strings,
-        sounds_dir: &std::path::Path,
-    ) -> Home {
-        let sounds = screenshot.is_none().then(|| Sounds::load(sounds_dir));
-        let home = Home {
+        open: &str,
+    ) -> Dash {
+        let sounds = screenshot.is_none().then(|| Sounds::load(&config.join("xb1-sounds")));
+        let cats = set::categories();
+        let (screen, set) = if open.starts_with("settings") {
+            (Screen::Settings, set::State::at(open, &cats))
+        } else {
+            (Screen::Home, set::State::default())
+        };
+        let dash = Dash {
+            screen,
             focus: 0,
-            gamertag,
+            settings,
+            config,
+            cats,
+            set,
             fonts,
             screenshot,
             frames: 0,
             strings,
             sounds,
         };
-        home.play("DashLoad"); // HomePage's DashLoad, as Home first appears
-        home
+        dash.play("DashLoad"); // HomePage's DashLoad, as Home first appears
+        dash
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
     }
 
     fn play(&self, name: &str) {
@@ -132,25 +206,73 @@ impl Home {
             s.play(name);
         }
     }
+
+    fn nav(&mut self, nav: Nav) {
+        match self.screen {
+            Screen::Home => match nav {
+                Nav::A => {
+                    self.play("Invoke");
+                    if TILES[self.focus].label == "tile-settings" {
+                        self.set = set::State::default();
+                        self.screen = Screen::Settings;
+                    }
+                }
+                Nav::B => {}
+                _ => {
+                    let to = step(&TILES, self.focus, nav);
+                    if to != self.focus {
+                        self.play("Focus"); // only a move that lands ticks
+                    }
+                    self.focus = to;
+                }
+            },
+            Screen::Settings => {
+                let out = self.set.nav(&self.cats, nav, &mut self.settings);
+                if let Some(sound) = out.sound {
+                    self.play(sound);
+                }
+                if out.leave {
+                    self.screen = Screen::Home;
+                }
+                if out.changed {
+                    self.save();
+                }
+            }
+        }
+    }
+
+    /// settings.json, and the words again in case the language changed.
+    fn save(&mut self) {
+        if let Err(e) = self.settings.save(&self.config) {
+            tracing::warn!(error = %e, "xb1 settings: settings.json could not be saved");
+        }
+        self.strings = encore_core::i18n::Strings::new(&self.settings.language);
+    }
 }
 
-impl eframe::App for Home {
+impl eframe::App for Dash {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         Color32::BLACK.to_normalized_gamma_f32()
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        for k in [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight] {
-            if ctx.input(|i| i.key_pressed(k)) {
-                let to = step(&TILES, self.focus, k);
-                if to != self.focus {
-                    self.play("Focus"); // only a move that lands ticks
+        // while a row is being typed into, the keys are the text box's
+        if !self.set.typing() {
+            let keys = [
+                (Key::ArrowUp, Nav::Up),
+                (Key::ArrowDown, Nav::Down),
+                (Key::ArrowLeft, Nav::Left),
+                (Key::ArrowRight, Nav::Right),
+                (Key::Enter, Nav::A),
+                (Key::Space, Nav::A),
+                (Key::Escape, Nav::B),
+                (Key::Backspace, Nav::B),
+            ];
+            for (k, nav) in keys {
+                if ctx.input(|i| i.key_pressed(k)) {
+                    self.nav(nav);
                 }
-                self.focus = to;
             }
-        }
-        if ctx.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)) {
-            self.play("Invoke");
         }
         screenshot_tick(ctx, &mut self.frames, self.screenshot.as_ref());
         ctx.request_repaint_after(Duration::from_secs(1)); // the clock
@@ -160,70 +282,89 @@ impl eframe::App for Home {
         let full = ui.max_rect();
         let s = (full.width() / W).min(full.height() / H);
         let origin = full.center() - Vec2::new(W, H) * s / 2.0;
+        let v = View {
+            origin,
+            s,
+            fonts: self.fonts,
+        };
         let surface = Rect::from_min_size(origin, Vec2::new(W, H) * s);
         let p = ui.painter().with_clip_rect(surface);
-        let at = |x: f32, y: f32| origin + Vec2::new(x, y) * s;
-        let box_ = |r: Rect| Rect::from_min_max(at(r.min.x, r.min.y), at(r.max.x, r.max.y));
-        let f = |family: &str, px: f32| font(self.fonts, family, px, s);
-
-        p.rect_filled(surface, 0.0, Color32::BLACK);
-        wave(&p, &at, s);
-
-        let hover = ui.input(|i| i.pointer.hover_pos());
-        if let Some(i) = TILES.iter().position(|t| hover.is_some_and(|h| box_(t.r).contains(h))) {
-            self.focus = i;
-            if ui.input(|i| i.pointer.primary_clicked()) {
-                self.play("Invoke");
+        // the pointer focuses what it moves over (only as it moves, so a still mouse does not hold the focus against the keys)
+        let hover = ui.input(|i| i.pointer.hover_pos().filter(|_| i.pointer.is_moving()));
+        let click = ui.input(|i| i.pointer.primary_clicked().then_some(i.pointer.interact_pos()).flatten());
+        match self.screen {
+            Screen::Home => {
+                if let Some(i) = TILES.iter().position(|t| hover.is_some_and(|h| v.rect(t.r).contains(h))) {
+                    self.focus = i;
+                }
+                self.home(&p, &v, surface);
+                if click.is_some_and(|c| v.rect(TILES[self.focus].r).contains(c)) {
+                    self.nav(Nav::A);
+                }
+            }
+            Screen::Settings => {
+                let drawn = self.set.draw(ui, &p, &v, &self.cats, &mut self.settings, &self.strings, hover, click);
+                if drawn.committed {
+                    self.play("Invoke");
+                    self.save();
+                }
+                if drawn.clicked {
+                    self.nav(Nav::A);
+                }
             }
         }
+    }
+}
+
+impl Dash {
+    fn home(&self, p: &egui::Painter, v: &View, surface: Rect) {
+        let s = v.s;
+        p.rect_filled(surface, 0.0, Color32::BLACK);
+        wave(p, &|x, y| v.at(x, y), s);
+
         // the focused tile last, so its glow lies over its neighbours
         let order = (0..TILES.len()).filter(|&i| i != self.focus).chain([self.focus]);
         for i in order {
             let t = &TILES[i];
-            let r = box_(t.r);
+            let r = v.rect(t.r);
             if i == self.focus {
-                shadow(&p, r.expand(8.0 * s), 28.0 * s, 0.9);
-                p.rect_filled(r.expand(8.0 * s), 10.0 * s, ACCENT.gamma_multiply(0.35));
+                focus_glow(p, r, s);
             }
-            self.draw_tile(&p, r, s, t);
+            self.draw_tile(p, r, v, t);
             if i == self.focus {
-                p.rect_stroke(r.expand(8.0 * s), 10.0 * s, Stroke::new(4.0 * s, RING), StrokeKind::Inside);
+                focus_ring(p, r, s);
             }
         }
 
         // the player, top left: the picture's ring and the gamertag
-        p.circle_filled(at(133.0, 97.0), 28.0 * s, Color32::from_gray(0x1f));
-        p.circle_stroke(at(133.0, 97.0), 28.0 * s, Stroke::new(2.0 * s, Color32::from_gray(0x4e)));
+        p.circle_filled(v.at(133.0, 97.0), 28.0 * s, Color32::from_gray(0x1f));
+        p.circle_stroke(v.at(133.0, 97.0), 28.0 * s, Stroke::new(2.0 * s, Color32::from_gray(0x4e)));
         p.text(
-            at(133.0, 97.0),
+            v.at(133.0, 97.0),
             Align2::CENTER_CENTER,
             '\u{e7fd}',
-            f("icons", 32.0),
+            v.font("icons", 32.0),
             Color32::from_gray(0x99),
         );
-        if !self.gamertag.is_empty() {
-            p.text(at(180.0, 97.0), Align2::LEFT_CENTER, &self.gamertag, f("regular", 24.0), WHITE);
+        if !self.settings.gamertag.is_empty() {
+            p.text(
+                v.at(180.0, 97.0),
+                Align2::LEFT_CENTER,
+                &self.settings.gamertag,
+                v.font("regular", 24.0),
+                WHITE,
+            );
         }
 
         // the clock, top right
         let now = chrono::Local::now().format("%-I:%M %p").to_string();
-        p.text(at(1810.0, 102.0), Align2::RIGHT_CENTER, now, f("semibold", 24.0), WHITE);
+        p.text(v.at(1810.0, 102.0), Align2::RIGHT_CENTER, now, v.font("semibold", 24.0), WHITE);
 
-        // the button legend, bottom right: a ring with the button's letter, then what it does
-        let (k, id, c) = ("A", "button-select", Color32::from_rgb(0x4e, 0xb8, 0x1e));
-        let x = 1841.0;
-        let g = p.layout_no_wrap(self.strings.tr(id).to_string(), f("regular", 26.0), WHITE);
-        let w = g.size().x / s;
-        p.galley(at(x - w, 997.0) - Vec2::new(0.0, g.size().y / 2.0), g, WHITE);
-        let centre = at(x - w - 12.0 - 18.0, 997.0);
-        p.circle_stroke(centre, 17.0 * s, Stroke::new(2.0 * s, c));
-        p.text(centre, Align2::CENTER_CENTER, k, f("semibold", 20.0), c);
+        legend(p, v, "A", "button-select", Color32::from_rgb(0x4e, 0xb8, 0x1e), &self.strings, false);
     }
-}
 
-impl Home {
-    fn draw_tile(&self, p: &egui::Painter, r: Rect, s: f32, t: &Tile) {
-        let f = |family: &str, px: f32| font(self.fonts, family, px, s);
+    fn draw_tile(&self, p: &egui::Painter, r: Rect, v: &View, t: &Tile) {
+        let s = v.s;
         let tile = p.with_clip_rect(r.intersect(p.clip_rect()));
         let label = match t.look {
             Look::Hero => encore_fh2::NAME.to_string(),
@@ -242,7 +383,7 @@ impl Home {
         };
         match t.look {
             Look::Hero => {
-                hatch(&tile, r, s, &format!("[Key art: {label}]"), f("regular", 18.0), 1.0);
+                hatch(&tile, r, s, &format!("[Key art: {label}]"), v.font("regular", 18.0), 1.0);
                 let strip = Rect::from_min_max(Pos2::new(r.left(), r.bottom() - 50.0 * s), r.max);
                 tile.rect_filled(strip, 0.0, Color32::from_black_alpha(200));
                 shadowed(
@@ -250,18 +391,18 @@ impl Home {
                     strip.left_center() + Vec2::new(16.0 * s, 0.0),
                     Align2::LEFT_CENTER,
                     &label,
-                    f("regular", 26.0),
+                    v.font("regular", 26.0),
                     WHITE,
                 );
             }
             Look::Small => {
                 tile.rect_filled(r, 4.0 * s, Color32::from_rgb(12, 93, 12));
-                tile.text(r.center(), Align2::CENTER_CENTER, t.icon, f("icons", 80.0), WHITE);
+                tile.text(r.center(), Align2::CENTER_CENTER, t.icon, v.font("icons", 80.0), WHITE);
                 tile.text(
                     r.left_bottom() + Vec2::new(14.0, -12.0) * s,
                     Align2::LEFT_BOTTOM,
                     &label,
-                    f("regular", 20.0),
+                    v.font("regular", 20.0),
                     WHITE,
                 );
             }
@@ -277,19 +418,36 @@ impl Home {
                     r.center_top() + Vec2::new(0.0, 85.0 * s),
                     Align2::CENTER_CENTER,
                     t.icon,
-                    f("icons", 52.0),
+                    v.font("icons", 52.0),
                     WHITE,
                 );
                 tile.text(
                     r.left_bottom() + Vec2::new(16.0, -30.0) * s,
                     Align2::LEFT_CENTER,
                     &label,
-                    f("regular", 26.0),
+                    v.font("regular", 26.0),
                     WHITE,
                 );
             }
         }
     }
+}
+
+/// The button legend, bottom right: a ring with the button's letter, then what it does; `boxed` on Settings' black plate.
+pub(crate) fn legend(p: &egui::Painter, v: &View, key: &str, id: &str, colour: Color32, strings: &encore_core::i18n::Strings, boxed: bool) {
+    let s = v.s;
+    let x = if boxed { 1790.0 } else { 1841.0 };
+    let y = if boxed { 987.0 } else { 997.0 };
+    let g = p.layout_no_wrap(strings.tr(id), v.font("regular", 26.0), WHITE);
+    let w = g.size().x / s;
+    if boxed {
+        let plate = Rect::from_min_max(v.at(x - w - 70.0, 959.0), v.at(x + 32.0, 1016.0));
+        p.rect_filled(plate, 0.0, Color32::BLACK);
+    }
+    p.galley(v.at(x - w, y) - Vec2::new(0.0, g.size().y / 2.0), g, WHITE);
+    let centre = v.at(x - w - 12.0 - 18.0, y);
+    p.circle_stroke(centre, 17.0 * s, Stroke::new(2.0 * s, colour));
+    p.text(centre, Align2::CENTER_CENTER, key, v.font("semibold", 20.0), colour);
 }
 
 /// The backdrop's swoosh: two bands of the wave's greens rising from the bottom left, the front one with a bright edge.
@@ -345,15 +503,15 @@ mod tests {
     #[test]
     fn arrows_reach_the_neighbouring_tile() {
         let go = |from, k| step(&TILES, from, k);
-        assert_eq!(go(0, Key::ArrowRight), 1, "the game to the first recent");
-        assert_eq!(go(0, Key::ArrowDown), 4, "the game to My games");
-        assert_eq!(go(1, Key::ArrowRight), 2);
-        assert_eq!(go(3, Key::ArrowRight), 3, "nothing right of the last recent");
-        assert_eq!(go(1, Key::ArrowDown), 5);
-        assert_eq!(go(4, Key::ArrowUp), 0);
-        assert_eq!(go(4, Key::ArrowRight), 5);
-        assert_eq!(go(5, Key::ArrowLeft), 4);
-        assert_eq!(go(0, Key::ArrowUp), 0);
+        assert_eq!(go(0, Nav::Right), 1, "the game to the first recent");
+        assert_eq!(go(0, Nav::Down), 4, "the game to My games");
+        assert_eq!(go(1, Nav::Right), 2);
+        assert_eq!(go(3, Nav::Right), 3, "nothing right of the last recent");
+        assert_eq!(go(1, Nav::Down), 5);
+        assert_eq!(go(4, Nav::Up), 0);
+        assert_eq!(go(4, Nav::Right), 5);
+        assert_eq!(go(5, Nav::Left), 4);
+        assert_eq!(go(0, Nav::Up), 0);
     }
 
     #[test]

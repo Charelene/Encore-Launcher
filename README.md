@@ -51,7 +51,10 @@ encore-launcher --screenshot a.png   draws the dash once and saves it
 encore-launcher --xb1               the Xbox One-style dash (or "dash": "xb1" in settings.json)
 ```
 
-The Xbox One-style dash plays the console's UI sounds (Focus, Invoke, DashLoad) when they are in `xb1-sounds/` in the settings folder, as
+On the 360-style dash, A on a tile of the settings page opens its settings, as the 360's System Settings looks; Exit closes the
+launcher. Both dashes change the same settings, and picking the other Dashboard in either one switches to it at once. The Xbox One-style dash has Home and Settings (A on Home's Settings tile): Settings' pages change the launcher's own settings and save them
+to settings.json as they change. It plays the console's UI sounds (Focus, Invoke, GoBack, DashLoad) when they are in `xb1-sounds/` in the
+settings folder, as
 DashXB1Native's `tools/sounds_build.py` writes them (`<name>.raw`, 16-bit mono 48 kHz). They come from a console dump and are not shipped;
 without them the dash is silent.
 
