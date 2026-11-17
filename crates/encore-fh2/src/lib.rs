@@ -8,6 +8,7 @@ pub const AZIMUTH_TITLE: &str = "1a96545b";
 /// The package identity in the game folder's `Mount/AppxManifest.xml` (FH3 1.0.125.0 is "Opus" with the same exe name, #470).
 pub const PACKAGE: &str = "Anthem";
 
+pub mod achievements;
 pub mod addons;
 pub mod extra;
 pub mod gamedb;

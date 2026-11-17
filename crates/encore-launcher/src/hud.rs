@@ -372,25 +372,6 @@ pub fn wrap(text: &str, width: f32, measure: &dyn Fn(&str) -> f32) -> Vec<String
     out
 }
 
-/// `text` on one line no wider than `w`: as it is when it fits, else cut short with an ellipsis (the longest start that fits with it).
-pub fn fit(s: &Surface, text: &str, w: f32, pt: f32, face: Face) -> String {
-    if s.measure(text, pt, face) <= w {
-        return text.to_string();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let cut = |n: usize| format!("{}…", chars[..n].iter().collect::<String>().trim_end());
-    let (mut lo, mut hi) = (0, chars.len());
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        if s.measure(&cut(mid), pt, face) <= w {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    cut(lo)
-}
-
 /// The height of one line at `pt` in the surface's units (the font's row), less two units: the labels' LineSpacingAdjust -2.
 pub fn line_height(s: &Surface, pt: f32) -> f32 {
     let g = s.p.layout_no_wrap("Ag".into(), s.font(pt, Face::Regular), eframe::egui::Color32::WHITE);

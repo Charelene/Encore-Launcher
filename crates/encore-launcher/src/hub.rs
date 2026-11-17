@@ -709,7 +709,7 @@ impl Hub {
             );
             // a notice is a sentence or more: one line, cut short
             s.text(
-                &crate::hud::fit(s, &self.news[i].0, b.w - 44.0 * kx, LABEL_PT * kx, Face::Regular),
+                &crate::chrome::fit(s, &self.news[i].0, b.w - 44.0 * kx, LABEL_PT * kx, Face::Regular),
                 r(b.x + 40.0 * kx, b.y, b.w - 44.0 * kx, b.h),
                 LABEL_PT * kx,
                 Face::Regular,

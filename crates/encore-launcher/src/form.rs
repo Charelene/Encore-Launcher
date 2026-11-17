@@ -424,7 +424,7 @@ impl Form {
         }
         let (ox, oy) = ORIGIN;
         s.text(
-            &crate::hud::fit(s, &self.title, HEADER.w, HEADER_PT, Face::Regular),
+            &crate::chrome::fit(s, &self.title, HEADER.w, HEADER_PT, Face::Regular),
             HEADER,
             HEADER_PT,
             Face::Regular,
@@ -531,7 +531,7 @@ impl Form {
         let fw = LIST.w - 2.0 * FACT_X;
         for (i, f) in self.facts.iter().enumerate() {
             s.text(
-                &crate::hud::fit(s, f, fw, ROW_PT, Face::Regular),
+                &crate::chrome::fit(s, f, fw, ROW_PT, Face::Regular),
                 r(ox + LIST.x + FACT_X, oy + FACT_Y + (i as f32 - 0.5) * FACT_STEP, fw, FACT_STEP),
                 ROW_PT,
                 Face::Regular,

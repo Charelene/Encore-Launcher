@@ -90,16 +90,19 @@ pub fn fit(s: &Surface, text: &str, w: f32, pt: f32, face: Face) -> String {
     if s.measure(text, pt, face) <= w {
         return text.to_string();
     }
+    // the longest start that fits with the ellipsis, found by halving (a notice is hundreds of characters)
     let chars: Vec<char> = text.chars().collect();
-    let mut n = chars.len();
-    while n > 0 {
-        n -= 1;
-        let t: String = chars[..n].iter().collect::<String>().trim_end().to_string() + "…";
-        if s.measure(&t, pt, face) <= w {
-            return t;
+    let cut = |n: usize| format!("{}…", chars[..n].iter().collect::<String>().trim_end());
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if s.measure(&cut(mid), pt, face) <= w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
         }
     }
-    String::new()
+    if lo == 0 { String::new() } else { cut(lo) }
 }
 
 /// A day as the launcher writes it (local time).

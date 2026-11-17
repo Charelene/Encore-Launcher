@@ -187,6 +187,9 @@ details-saves = saves
 details-setup = setup
 # The game's add-ons (mods)
 details-mods = mods
+details-achievements = achievements
+ach-count = { $count } of { $total } Achievements
+ach-mod-off = Achievements mod is off
 # An add-on FH2MP installs and needs
 mod-required = Required
 # Legend: LB and RB move between the pages

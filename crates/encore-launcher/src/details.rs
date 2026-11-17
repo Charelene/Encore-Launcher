@@ -198,6 +198,8 @@ pub fn install(g: Game, dev: bool, tx: Sender<Msg>, wake: impl Fn() + Send + Syn
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Overview,
+    /// The game's achievements as the in-game Guide shows them (guide/src/achievements.cpp `draw_achievements`).
+    Achievements,
     /// The game's add-ons: the ones FH2MP needs, and the ones a player switches on.
     Mods,
     /// The game's own settings, in groups that open as lists (Azimuth, Online).
@@ -210,6 +212,7 @@ impl Page {
     fn word(self) -> &'static str {
         match self {
             Page::Overview => "details-overview",
+            Page::Achievements => "details-achievements",
             Page::Mods => "details-mods",
             Page::Options => "details-options",
             Page::Saves => "details-saves",
@@ -219,6 +222,7 @@ impl Page {
     /// `--screen details:<page>`.
     pub fn named(s: &str) -> Page {
         match s {
+            "achievements" => Page::Achievements,
             "mods" => Page::Mods,
             "options" => Page::Options,
             "saves" => Page::Saves,
@@ -254,6 +258,8 @@ enum Target {
     Save(usize),
     SaveTile(usize),
     Repair,
+    /// An achievement of the grid.
+    Ach(usize),
 }
 
 impl Target {
@@ -269,6 +275,7 @@ impl Target {
             Target::SaveTile(i) => 300 + i,
             Target::Repair => 400,
             Target::Mod(i) => 500 + i,
+            Target::Ach(i) => 600 + i,
         }
     }
     fn from_id(id: usize) -> Option<Target> {
@@ -279,6 +286,7 @@ impl Target {
             300..400 => Target::SaveTile(id - 300),
             400 => Target::Repair,
             500..600 => Target::Mod(id - 500),
+            600..700 => Target::Ach(id - 600),
             _ => return None,
         })
     }
@@ -343,6 +351,69 @@ const TABLE_ROW_H: f32 = 38.0;
 const TABLE_STATE_W: f32 = 40.0;
 const REPAIR: R = r(1000.0, 178.0, 174.5, 197.0);
 const REPAIR_ICON: livetile::Place = (63.0, 58.0, 48.0);
+/// Achievements (the Guide's `draw_achievements` in the board's 720-wide column): the game, its count and Gamerscore in a strip 44 high;
+/// the grid of 64 tiles 8 apart, three rows on screen (the Guide's 11 across do not fit 720: 10 do), 12 under the strip; the focused
+/// achievement under the grid, its tile 96 square. The Guide's panel colours become the board's washes, its accent the theme's focus.
+const ACH: (f32, f32, f32) = (410.0, 178.0, 720.0);
+const ACH_HEAD_H: f32 = 44.0;
+const ACH_COLS: usize = 10;
+const ACH_ROWS: usize = 3;
+const ACH_TILE: f32 = 64.0;
+/// The Guide's 8 apart, widened so the ten columns fill the strip edge to edge (8.9): the grid lines up with the strip and the box under it.
+const ACH_GAP: f32 = (720.0 - 10.0 * 64.0) / 9.0;
+const ACH_GRID_Y: f32 = 178.0 + 44.0 + 12.0;
+const ACH_DETAIL: R = r(410.0, ACH_GRID_Y + 3.0 * 64.0 + 2.0 * 8.0 + 32.0, 720.0, 124.0);
+const I_LOCK: u32 = 0xe897;
+
+fn ach_rect(i: usize, top: usize) -> R {
+    let gx = ACH.0 + (ACH.2 - (ACH_COLS as f32 * ACH_TILE + (ACH_COLS - 1) as f32 * ACH_GAP)) / 2.0;
+    let (c, row) = (i % ACH_COLS, (i / ACH_COLS) as f32 - top as f32);
+    r(
+        gx + c as f32 * (ACH_TILE + ACH_GAP),
+        ACH_GRID_Y + row * (ACH_TILE + ACH_GAP),
+        ACH_TILE,
+        ACH_TILE,
+    )
+}
+
+/// The Gamerscore mark (achievements.cpp `g_mark`): a ring a tenth of its width thick with a bold G, `d` across, centred on (cx, cy).
+fn g_mark(s: &Surface, cx: f32, cy: f32, d: f32, ink: Rgba, alpha: f32) {
+    let c = colour(ink, alpha);
+    crate::guideui::circle(s, eframe::egui::Pos2::new(cx, cy), d * 0.45, c, d * 0.1);
+    s.text(
+        "G",
+        r(cx - d, cy - d, 2.0 * d, 2.0 * d),
+        d * 0.62 * 0.75,
+        Face::Bold,
+        ink,
+        [0; 4],
+        Al::Center,
+        Al::Center,
+        alpha,
+    );
+}
+
+/// A Gamerscore (`g_score`): the number ending at `right`, the mark before it, both centred on `cy`. -> where the mark starts.
+#[allow(clippy::too_many_arguments)]
+fn g_score(s: &Surface, right: f32, cy: f32, pt: f32, points: u32, ink: Rgba, alpha: f32) -> f32 {
+    let num = points.to_string();
+    let w = s.measure(&num, pt, Face::Regular);
+    s.text(
+        &num,
+        r(right - w, cy - pt, w, 2.0 * pt),
+        pt,
+        Face::Regular,
+        ink,
+        [0; 4],
+        Al::End,
+        Al::Center,
+        alpha,
+    );
+    let d = pt * 4.0 / 3.0;
+    g_mark(s, right - w - 7.0 - d / 2.0, cy, d, ink, alpha);
+    right - w - 7.0 - d
+}
+
 /// The board's warning colour for a part that needs repair.
 const AMBER: Rgba = rgb(0xff, 0xd2, 0x3f);
 const SUB_INK: Rgba = rgb(0xf0, 0xf0, 0xf0);
@@ -419,6 +490,14 @@ pub struct Details {
     pub activated: Option<Act>,
     pub sounds: Vec<String>,
     tabs: RefCell<Vec<R>>,
+    /// The Achievements mod's unlocks (None: no file yet), the focused achievement, the grid's first row on screen, and the strip's
+    /// count line ("12 of 88 Achievements", or that the mod is off).
+    ach: Option<encore_fh2::achievements::Unlocks>,
+    ach_f: usize,
+    ach_top: usize,
+    ach_count: String,
+    ach_off: String,
+    ach_on: bool,
 }
 
 impl Details {
@@ -426,7 +505,7 @@ impl Details {
         let settings = load_settings(dev);
         let mut pages = vec![Page::Overview];
         if game == Game::Fh2 {
-            pages.push(Page::Mods);
+            pages.extend([Page::Achievements, Page::Mods]);
         }
         pages.extend([Page::Options, Page::Saves, Page::Setup]);
         let names = pages.iter().map(|p| strings.tr(p.word())).collect();
@@ -530,7 +609,16 @@ impl Details {
             activated: None,
             sounds: vec![],
             tabs: RefCell::new(vec![]),
+            ach: None,
+            ach_f: 0,
+            ach_top: 0,
+            ach_count: String::new(),
+            ach_off: strings.tr("ach-mod-off"),
+            ach_on: serde_json::from_value::<encore_fh2::play::Fh2Settings>(settings.game("fh2")).is_ok_and(|f| f.achievements),
         };
+        if game == Game::Fh2 {
+            d.read_achievements(strings);
+        }
         if d.saves.is_empty() {
             d.save_side = Some(0);
         }
@@ -572,6 +660,14 @@ impl Details {
     pub fn reload_saves(&mut self, strings: &Strings) {
         self.saves = read_saves(&self.folder, self.game.title_dir(), self.xuid, &self.gamertag, strings);
         self.save_f = self.save_f.min(self.saves.len().saturating_sub(1));
+    }
+
+    /// The Achievements mod's file read again (the page shows it as it is now: the mod writes it while the game runs).
+    pub fn read_achievements(&mut self, strings: &Strings) {
+        self.ach = encore_fh2::achievements::read(&self.folder);
+        let count = self.ach.as_ref().map_or(0, |u| u.count());
+        let total = encore_fh2::achievements::defs().len();
+        self.ach_count = strings.tr_args("ach-count", &[("count", FluentValue::from(count)), ("total", FluentValue::from(total))]);
     }
 
     /// The server's link a link tile opens (`Act::Link`).
@@ -620,12 +716,17 @@ impl Details {
     }
 
     pub fn legend(&self) -> Vec<(&'static str, &'static str)> {
-        vec![
+        let mut v = vec![
             ("Legend_A.png", "button-select"),
             ("Legend_B.png", "button-back"),
             ("ico_32x_LB.png", ""),
             ("ico_32x_RB.png", "button-switch"),
-        ]
+        ];
+        // the achievements are only looked at (the Guide's page has Back alone)
+        if self.pages[self.page] == Page::Achievements {
+            v.remove(0);
+        }
+        v
     }
 
     fn enabled(&self, t: Target) -> bool {
@@ -640,6 +741,7 @@ impl Details {
     fn current(&self) -> Target {
         match self.pages[self.page] {
             Page::Overview => Target::Tile(self.tile_f),
+            Page::Achievements => Target::Ach(self.ach_f),
             Page::Mods => Target::Mod(self.mod_f),
             Page::Options => Target::Opt(self.opt_f),
             Page::Saves => match self.save_side {
@@ -658,6 +760,7 @@ impl Details {
             Target::Save(i) => i < self.saves.len(),
             Target::SaveTile(i) => i < self.save_tiles.len(),
             Target::Repair => true,
+            Target::Ach(i) => i < encore_fh2::achievements::defs().len(),
         }
     }
 
@@ -670,11 +773,17 @@ impl Details {
                 | (Page::Mods, Target::Mod(_))
                 | (Page::Saves, Target::Save(_) | Target::SaveTile(_))
                 | (Page::Setup, Target::Repair)
+                | (Page::Achievements, Target::Ach(_))
         )
     }
 
     /// The sound of `t` taking the focus.
     fn focus_sound(&mut self, t: Target) {
+        // a grid of pictures, as the gamer picture grid's btn_tileGrid: btn_Focus
+        if let Target::Ach(_) = t {
+            self.sounds.push("xam/btn_Focus".into());
+            return;
+        }
         let s = if t.is_tile() {
             lt::cue(if self.enabled(t) { lt::FOCUS } else { lt::FOCUS_DISABLE }).map(|c| format!("cue/{c}"))
         } else {
@@ -699,6 +808,12 @@ impl Details {
             }
             Target::SaveTile(i) => self.save_side = Some(i),
             Target::Repair => {}
+            Target::Ach(i) => {
+                self.ach_f = i;
+                // the grid scrolls only as far as keeps the focused row on screen (handle_achievements)
+                let row = i / ACH_COLS;
+                self.ach_top = self.ach_top.clamp((row + 1).saturating_sub(ACH_ROWS), row);
+            }
         }
         self.focus_sound(t);
     }
@@ -732,6 +847,19 @@ impl Details {
             PadEvent::Lb => self.switch_page(self.page.wrapping_sub(1)),
             PadEvent::Rb => self.switch_page(self.page + 1),
             PadEvent::A => self.press(),
+            // the grid as the Guide's handle_achievements moves it: no wrap; down from a row over the shorter last one lands on its end
+            PadEvent::Up | PadEvent::Down | PadEvent::Left | PadEvent::Right if matches!(cur, Target::Ach(_)) => {
+                let (f, n) = (self.ach_f, encore_fh2::achievements::defs().len());
+                let to = match e {
+                    PadEvent::Left if f % ACH_COLS > 0 => f - 1,
+                    PadEvent::Right if f % ACH_COLS < ACH_COLS - 1 && f + 1 < n => f + 1,
+                    PadEvent::Up if f >= ACH_COLS => f - ACH_COLS,
+                    PadEvent::Down if f + ACH_COLS < n => f + ACH_COLS,
+                    PadEvent::Down if f / ACH_COLS < (n - 1) / ACH_COLS => n - 1,
+                    _ => f,
+                };
+                self.move_to(Target::Ach(to));
+            }
             PadEvent::Up | PadEvent::Down => {
                 let down = e == PadEvent::Down;
                 let to = match cur {
@@ -742,6 +870,7 @@ impl Details {
                     Target::Save(i) => Target::Save(step(i, self.saves.len(), down, true)),
                     Target::SaveTile(i) => Target::SaveTile(step(i, self.save_tiles.len(), down, false)),
                     Target::Repair => Target::Repair,
+                    Target::Ach(i) => Target::Ach(i),
                 };
                 self.move_to(to);
             }
@@ -768,7 +897,8 @@ impl Details {
             return;
         }
         let t = self.current();
-        if !self.exists(t) {
+        // an achievement is only looked at: A does nothing there, as on the Guide's page
+        if !self.exists(t) || matches!(t, Target::Ach(_)) {
             return;
         }
         let enabled = self.enabled(t);
@@ -802,7 +932,7 @@ impl Details {
             Target::Mod(i) => self.toggle(i),
             Target::Repair => self.activated = Some(Act::Repair),
             Target::SaveTile(i) => self.activated = self.save_tiles[i].act,
-            Target::Save(_) => {}
+            Target::Save(_) | Target::Ach(_) => {}
         }
     }
 
@@ -865,6 +995,9 @@ impl Details {
                         .map(Target::SaveTile)
                 }),
             Page::Setup => REPAIR.contains(x, y).then_some(Target::Repair),
+            Page::Achievements => (self.ach_top * ACH_COLS..encore_fh2::achievements::defs().len().min((self.ach_top + ACH_ROWS) * ACH_COLS))
+                .find(|&i| ach_rect(i, self.ach_top).contains(x, y))
+                .map(Target::Ach),
         };
         found.map(Target::id)
     }
@@ -911,7 +1044,124 @@ impl Details {
             Page::Options => self.draw_opts(s, &self.opts, Target::Opt, alpha),
             Page::Saves => self.draw_saves(s, th, alpha),
             Page::Setup => self.draw_setup(s, th, alpha),
+            Page::Achievements => self.draw_achievements(s, th, alpha),
         }
+    }
+
+    /// The Guide's achievements page (achievements.cpp `draw_achievements`): the game with its count and Gamerscore, the grid (unlocked
+    /// tiles in the theme's focus with a trophy, locked ones washed with a lock, the focused one ringed), and the focused achievement's
+    /// tile, name, date when unlocked, points and description.
+    fn draw_achievements(&self, s: &Surface, th: &Theme, alpha: f32) {
+        use crate::guideui::{I_TROPHY, icon_mid};
+        let defs = encore_fh2::achievements::defs();
+        let (x, y, w) = ACH;
+        let got = |id: &str| self.ach.as_ref().is_some_and(|u| u.has(id));
+        let tile = |a: R, on: bool| {
+            if on {
+                s.gradient(a, th.tile_focus, -45.0, alpha);
+            } else {
+                s.fill(a, WHITE, WASH * alpha);
+            }
+            let ink = colour(WHITE, alpha * if on { 1.0 } else { 0.35 });
+            icon_mid(
+                s,
+                a.w * 0.56 * s.s,
+                a.x + a.w / 2.0,
+                a.y + a.h / 2.0,
+                ink,
+                if on { I_TROPHY } else { I_LOCK },
+            );
+        };
+        // the strip: the game on the left; the count and the Gamerscore on the right
+        s.fill(r(x, y, w, ACH_HEAD_H), WHITE, WASH * alpha);
+        s.text(
+            self.game.name(),
+            r(x + 14.0, y, w, ACH_HEAD_H),
+            16.0,
+            Face::Regular,
+            INK,
+            [0; 4],
+            Al::Start,
+            Al::Center,
+            alpha,
+        );
+        let cy = y + ACH_HEAD_H / 2.0;
+        let (count, before) = if self.ach.is_none() && !self.ach_on {
+            (&self.ach_off, x + w - 14.0)
+        } else {
+            let score = self.ach.as_ref().map_or(0, |u| u.gamerscore());
+            (&self.ach_count, g_score(s, x + w - 14.0, cy, 16.0, score, INK, alpha) - 14.0)
+        };
+        s.text(
+            count,
+            r(x, y, before - x, ACH_HEAD_H),
+            14.0,
+            Face::Regular,
+            INK,
+            [0; 4],
+            Al::End,
+            Al::Center,
+            alpha * 0.7,
+        );
+        // the grid, three rows on screen
+        for (i, def) in defs.iter().enumerate().skip(self.ach_top * ACH_COLS).take(ACH_ROWS * ACH_COLS) {
+            let a = ach_rect(i, self.ach_top);
+            tile(a, got(&def.id));
+            if i == self.ach_f {
+                // the Guide's ring: 3 wide, 2.5 outside the tile
+                let (o, k) = (2.5, 3.0);
+                for b in [
+                    r(a.x - o, a.y - o, a.w + 2.0 * o, k),
+                    r(a.x - o, a.y + a.h + o - k, a.w + 2.0 * o, k),
+                    r(a.x - o, a.y - o, k, a.h + 2.0 * o),
+                    r(a.x + a.w + o - k, a.y - o, k, a.h + 2.0 * o),
+                ] {
+                    s.fill(b, WHITE, alpha);
+                }
+            }
+        }
+        // the scroll marks under the grid's right end, while rows are above or below it
+        let rows = defs.len().div_ceil(ACH_COLS);
+        let my = (ACH_GRID_Y + ACH_ROWS as f32 * (ACH_TILE + ACH_GAP) - ACH_GAP + ACH_DETAIL.y) / 2.0;
+        let mark = colour(INK, alpha * 0.7);
+        if self.ach_top + ACH_ROWS < rows {
+            icon_mid(s, 28.0 * s.s, x + w - 14.0, my, mark, 0xe5cf);
+        }
+        if self.ach_top > 0 {
+            icon_mid(s, 28.0 * s.s, x + w - 42.0, my, mark, 0xe5ce);
+        }
+        // the focused achievement
+        let Some(d) = defs.get(self.ach_f) else { return };
+        let on = got(&d.id);
+        let b = ACH_DETAIL;
+        s.fill(b, WHITE, WASH * alpha);
+        let t = r(b.x + 14.0, b.y + 14.0, 96.0, 96.0);
+        tile(t, on);
+        let (ix, right) = (t.x + t.w + 18.0, b.x + b.w - 14.0);
+        let mut name_w = right - ix;
+        let line = r(ix, t.y, right - ix, 26.0);
+        if let Some(when) = self.ach.as_ref().and_then(|u| u.when.get(&d.id)) {
+            let date = encore_fh2::achievements::date(when);
+            name_w -= s.text(&date, line, 14.0, Face::Regular, INK, [0; 4], Al::End, Al::Center, alpha) + 20.0;
+        }
+        let name = chrome::fit(s, &d.name, name_w, 18.0, Face::Bold);
+        s.text(&name, line, 18.0, Face::Bold, INK, [0; 4], Al::Start, Al::Center, alpha);
+        // the points: the mark, then the number
+        let ink = if on { 1.0 } else { 0.6 };
+        let px = 16.0 * 4.0 / 3.0;
+        g_mark(s, ix + px / 2.0, t.y + 26.0 + 14.0, px, INK, alpha * ink);
+        s.text(
+            &d.g.to_string(),
+            r(ix + px + 8.0, t.y + 26.0, 80.0, 28.0),
+            16.0,
+            Face::Regular,
+            INK,
+            [0; 4],
+            Al::Start,
+            Al::Center,
+            alpha * ink,
+        );
+        chrome::wrapped(s, &d.desc, ix, t.y + 58.0, right - ix, 14.0, INK, alpha * 0.7);
     }
 
     fn draw_cover(&self, s: &Surface, alpha: f32) {
@@ -1377,8 +1627,10 @@ mod tests {
         d.pad(PadEvent::Lb);
         assert_eq!(d.page, 0);
         d.pad(PadEvent::Rb);
-        assert_eq!((d.pages[d.page], d.current()), (Page::Mods, Target::Mod(0)));
+        assert_eq!((d.pages[d.page], d.current()), (Page::Achievements, Target::Ach(0)));
         assert_eq!(d.sounds.last().map(String::as_str), Some("cue/snd_channelup"));
+        d.pad(PadEvent::Rb);
+        assert_eq!((d.pages[d.page], d.current()), (Page::Mods, Target::Mod(0)));
         d.pad(PadEvent::Up);
         assert_eq!(d.current(), Target::Mod(d.mods.len() - 1), "the list wraps");
         assert_eq!(d.sounds.last().map(String::as_str), Some("xam/btn_Focus"));
@@ -1390,14 +1642,52 @@ mod tests {
         assert_eq!(d.sounds.last().map(String::as_str), Some("cue/snd_channeldown"));
     }
 
-    /// The user's map (2026-11-16): a game's pages are overview, mods, options, saves, setup; Forza Horizon 3 has no add-ons yet.
+    /// The user's map (2026-11-16): a game's pages are overview, achievements, mods, options, saves, setup; Forza Horizon 3 has no add-ons
+    /// or achievements yet.
     #[test]
-    fn a_games_pages_are_overview_mods_options_saves_and_setup() {
+    fn a_games_pages_are_overview_achievements_mods_options_saves_and_setup() {
         let strings = Strings::new("en-US");
         let fh2 = Details::new(Game::Fh2, &strings, true, "", 0, Page::Overview);
-        assert_eq!(fh2.pages, [Page::Overview, Page::Mods, Page::Options, Page::Saves, Page::Setup]);
+        assert_eq!(
+            fh2.pages,
+            [Page::Overview, Page::Achievements, Page::Mods, Page::Options, Page::Saves, Page::Setup]
+        );
         let fh3 = Details::new(Game::Fh3, &strings, true, "", 0, Page::Overview);
         assert_eq!(fh3.pages, [Page::Overview, Page::Options, Page::Saves, Page::Setup]);
+    }
+
+    /// Achievements as the Guide's page moves (achievements.cpp handle_achievements): 10 across here, no wrap, down onto the shorter last
+    /// row lands on its end, the grid scrolls only as far as keeps the focus on screen; A does nothing and the legend has no A.
+    #[test]
+    fn the_achievement_grid_moves_as_the_guides_and_is_only_looked_at() {
+        let strings = Strings::new("en-US");
+        let mut d = Details::new(Game::Fh2, &strings, true, "", 0, Page::Achievements);
+        assert_eq!(d.current(), Target::Ach(0));
+        assert!(!d.legend().iter().any(|l| l.0 == "Legend_A.png"));
+        d.pad(PadEvent::Left);
+        d.pad(PadEvent::Up);
+        assert_eq!(d.current(), Target::Ach(0), "no wrap at the edges");
+        d.pad(PadEvent::Right);
+        assert_eq!(d.sounds.last().map(String::as_str), Some("xam/btn_Focus"));
+        for _ in 0..3 {
+            d.pad(PadEvent::Down);
+        }
+        assert_eq!((d.current(), d.ach_top), (Target::Ach(31), 1), "row 3 on screen: one row scrolled");
+        d.move_to(Target::Ach(79));
+        d.pad(PadEvent::Down);
+        assert_eq!(
+            d.current(),
+            Target::Ach(87),
+            "88 achievements: down from the end of row 7 lands on the last one"
+        );
+        assert_eq!(d.ach_top, 6, "rows 6, 7 and 8 on screen");
+        d.pad(PadEvent::Right);
+        assert_eq!(d.current(), Target::Ach(87), "nothing after the last");
+        let before = d.sounds.len();
+        d.pad(PadEvent::A);
+        assert_eq!((d.sounds.len(), d.activated), (before, None), "A does nothing");
+        let hit = ach_rect(87, d.ach_top);
+        assert_eq!(d.hit(hit.x + 1.0, hit.y + 1.0), Some(600 + 87), "the pointer finds a tile on screen");
     }
 
     /// Mods: the four add-ons FH2MP needs, shown and not switched, then the three a player switches (the old launcher's Settings dialog).
