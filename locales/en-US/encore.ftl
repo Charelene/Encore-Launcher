@@ -52,6 +52,8 @@ tile-sounds = Sounds
 tile-system = System
 tile-folders = Game Folders
 tile-storage = Storage
+# Linux only: settings for Proton, Steam's compatibility tool the games run in
+tile-proton = Proton
 # Closes the launcher
 tile-exit = Exit
 
@@ -79,6 +81,8 @@ play-step-server = Connecting to the server
 # $part: "FH2MP shim" or "FH3MP shim"
 play-step-shim = Checking the { $part }
 play-step-addons = Checking add-ons
+# Linux only: Proton (Steam's compatibility tool) and the folder it runs the game in get ready
+play-step-proton = Preparing Proton
 play-step-signin = Signing in
 play-step-cars = Getting the car database
 play-step-starting = Starting { $game }
@@ -161,6 +165,12 @@ row-data-folder = Data Folder
 row-logs-folder = Logs Folder
 # Encore's own version
 row-version = Version
+# Settings > System > Proton (Linux): which Proton build starts the games
+row-proton-version = Proton Version
+# Settings > System > Proton (Linux): the folder Proton keeps its Windows files in (STEAM_COMPAT_DATA_PATH)
+row-proton-prefix = Prefix
+# A Proton setting left to Encore: the newest Proton, the prefix that holds the game or Encore's own
+value-automatic = Automatic
 # Theme lists: the Guide's plain colours and its plastic ones
 theme-colours = Colours
 theme-plastic = Plastic
@@ -282,6 +292,8 @@ row-account-id = Account ID
 recovery-question = Your recovery code signs in to your account on any PC. Show it now?
 # $game: the game's name
 folder-not-game = This folder doesn't hold { $game }.
+# A Proton prefix folder was chosen that holds other files
+folder-not-prefix = This folder is neither empty nor a Proton prefix.
 
 ## The on-screen keyboard's keys (the FH2MP Guide's words)
 

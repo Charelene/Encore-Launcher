@@ -218,10 +218,15 @@ pub fn run(mut o: Options) -> eframe::Result {
         .unwrap_or_default();
     // full screen as last chosen (a screenshot run keeps its window)
     let fullscreen = o.screenshot.is_none() && encore_core::settings::Settings::load(&encore_core::paths::config_dir(o.dev), None, o.dev).fullscreen;
+    if o.screenshot.is_none() {
+        crate::desktop::install_entry(o.dev, ICON_PNG);
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
             .with_icon(icon)
+            // Wayland: the menu entry (desktop.rs) this window belongs to
+            .with_app_id(crate::desktop::app_id(o.dev))
             // no frame: the dash draws its own minimize, maximize and close, and is moved and resized from its own area
             .with_decorations(false)
             .with_inner_size(o.size.unwrap_or([W, H]))
@@ -669,7 +674,7 @@ impl Dash {
                 &mut progress,
                 &|| false,
                 &|| game_running(&play),
-                &mut |p, flags| selfupdate::start_installer(p, flags),
+                &mut |p, flags| selfupdate::start_update(&u, p, flags),
             );
             let _ = tx.send(match r {
                 Ok(_) => UpdateMsg::Started,

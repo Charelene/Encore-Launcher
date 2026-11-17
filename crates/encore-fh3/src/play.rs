@@ -345,6 +345,7 @@ impl Fh3 {
         if let Some(m) = self.status["maintenance"].as_str().filter(|m| !m.is_empty()) {
             return Err(blocked(m, "maintenance"));
         }
+        notes.extend(self.ensure_proton()?);
         // the last point Play can be cancelled at: from the sign-in on, the server holds a session for this Play
         self.step(steps::SIGN_IN)?;
         let acct = self.sign_in().map_err(|e| blocked(friendly(&e), "sign_in"))?;
@@ -432,6 +433,25 @@ impl Fh3 {
         }
         tracing::info!(target: "play", game = "fh3", "play.done");
         Ok(notes)
+    }
+
+    /// Linux: the Proton prefix the game starts in gets Microsoft's shader compiler (encore-core linux.rs). -> what was done.
+    fn ensure_proton(&self) -> Result<Option<String>, Blocked> {
+        if cfg!(windows) {
+            return Ok(None);
+        }
+        self.step(steps::PROTON)?;
+        let (mut progress, cancel) = (self.steps.progress(), self.steps.cancel_check());
+        encore_core::linux::ensure_prefix(
+            &self.settings,
+            &self.folder(),
+            &TITLE,
+            &self.config_dir,
+            &self.cache_dir,
+            &mut progress,
+            &cancel,
+        )
+        .map_err(|e| self.cancelled_or(blocked(e.0, "proton")))
     }
 
     /// A Play step begins, unless the player cancelled Play.

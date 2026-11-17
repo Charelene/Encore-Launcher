@@ -9,6 +9,8 @@ pub const AZIMUTH: &str = "azimuth";
 pub const SERVER: &str = "server";
 pub const SHIM: &str = "shim";
 pub const ADDONS: &str = "addons";
+/// Linux: the Proton prefix gets Microsoft's shader compiler (linux.rs `ensure_prefix`).
+pub const PROTON: &str = "proton";
 pub const SIGN_IN: &str = "signin";
 pub const CARS: &str = "cars";
 pub const STARTING: &str = "starting";

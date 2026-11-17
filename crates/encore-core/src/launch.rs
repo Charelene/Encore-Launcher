@@ -89,6 +89,12 @@ fn expand(p: &str) -> PathBuf {
 /// The newest `proton` script in the usual Steam compatibility-tool folders: the highest version number in the folder name wins, a name
 /// without a number (Experimental) above all.
 pub fn find_proton() -> Option<PathBuf> {
+    find_protons().into_iter().next()
+}
+
+/// Every `proton` script in the usual Steam compatibility-tool folders, newest first (as [`find_proton`] ranks them), each once
+/// (`~/.steam/steam` is usually a link to `~/.local/share/Steam`).
+pub fn find_protons() -> Vec<PathBuf> {
     let roots = [
         "~/.steam/steam/compatibilitytools.d",
         "~/.local/share/Steam/compatibilitytools.d",
@@ -96,20 +102,32 @@ pub fn find_proton() -> Option<PathBuf> {
         "~/.steam/steam/steamapps/common",
         "~/.local/share/Steam/steamapps/common",
     ];
-    let num = regex::Regex::new(r"\d+").unwrap();
-    let mut found: Vec<(bool, Vec<u64>, PathBuf)> = Vec::new();
+    let mut found = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     for r in roots {
         let Ok(rd) = std::fs::read_dir(expand(r)) else { continue };
         for e in rd.flatten() {
             let script = e.path().join("proton");
-            if script.is_file() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                let nums: Vec<u64> = num.find_iter(&name).filter_map(|m| m.as_str().parse().ok()).collect();
-                found.push((nums.is_empty(), nums, script));
+            if script.is_file() && seen.insert(std::fs::canonicalize(&script).unwrap_or_else(|_| script.clone())) {
+                found.push((e.file_name().to_string_lossy().into_owned(), script));
             }
         }
     }
-    found.into_iter().max().map(|(_, _, p)| p)
+    newest_first(found)
+}
+
+/// (folder name, script) ranked by the numbers in the folder name, highest first; a name without a number (Experimental) above all.
+fn newest_first(found: Vec<(String, PathBuf)>) -> Vec<PathBuf> {
+    let num = regex::Regex::new(r"\d+").unwrap();
+    let mut ranked: Vec<(bool, Vec<u64>, PathBuf)> = found
+        .into_iter()
+        .map(|(name, script)| {
+            let nums: Vec<u64> = num.find_iter(&name).filter_map(|m| m.as_str().parse().ok()).collect();
+            (nums.is_empty(), nums, script)
+        })
+        .collect();
+    ranked.sort();
+    ranked.into_iter().rev().map(|(_, _, p)| p).collect()
 }
 
 /// The `proton` script for what the player typed in Settings: the script itself or the Proton folder. "" -> None.
@@ -218,6 +236,35 @@ pub fn cache_sizes(folder: &Path) -> Option<(u64, usize, u64)> {
 /// The command: (argv, environment added, working folder).
 pub type Launch = (Vec<String>, BTreeMap<String, String>, PathBuf);
 
+/// The player's own launch command is used: chosen, or typed in while the mode is automatic.
+fn custom(s: &Settings) -> bool {
+    s.launch_mode == "custom" || (s.launch_mode == "auto" && !s.custom_command.trim().is_empty())
+}
+
+/// The prefix Proton runs the game in when the player chose none: the one that can see the game, else Encore's own `<config>/prefix`.
+pub fn default_prefix(folder: &Path, title: &Title, config_dir: &Path) -> PathBuf {
+    detect_prefix(folder, title).unwrap_or_else(|| config_dir.join("prefix"))
+}
+
+/// Proton and its prefix (STEAM_COMPAT_DATA_PATH) as [`build_command`] starts the game with them: the player's Proton, else the newest
+/// one found; the player's prefix, else [`default_prefix`]. None when the game does not start through Proton (Windows, Wine, a custom
+/// command, no Proton found).
+pub fn proton_target(s: &Settings, folder: &Path, title: &Title, config_dir: &Path) -> Result<Option<(PathBuf, PathBuf)>, LaunchError> {
+    if cfg!(windows) || custom(s) || !matches!(s.launch_mode.as_str(), "auto" | "proton") {
+        return Ok(None);
+    }
+    let Some(proton) = resolve_proton(&s.proton)?.or_else(find_proton) else {
+        return Ok(None);
+    };
+    // never the system Wine just because no Steam prefix was found: Proton makes its own prefix on first run
+    let prefix = if s.prefix.is_empty() {
+        default_prefix(folder, title, config_dir)
+    } else {
+        expand(&s.prefix)
+    };
+    Ok(Some((proton, prefix)))
+}
+
 /// Builds the command for this platform and the player's settings. `skip_launcher`: straight into the game, not Azimuth's own window.
 pub fn build_command(
     s: &Settings,
@@ -236,7 +283,7 @@ pub fn build_command(
         return Ok((std::iter::once(exe).chain(args).collect(), env, folder.to_path_buf()));
     }
     let mode = s.launch_mode.as_str();
-    if mode == "custom" || (mode == "auto" && !s.custom_command.trim().is_empty()) {
+    if custom(s) {
         let tpl = s.custom_command.trim();
         if tpl.is_empty() {
             return Err(LaunchError("Set the launch command in Settings, or pick Proton/Wine.".into()));
@@ -251,17 +298,7 @@ pub fn build_command(
         return Ok((argv, env, folder.to_path_buf()));
     }
     if matches!(mode, "auto" | "proton") {
-        let proton = match resolve_proton(&s.proton)? {
-            Some(p) => Some(p),
-            None => find_proton(),
-        };
-        if let Some(proton) = proton {
-            // never the system Wine just because no Steam prefix was found: Proton makes its own prefix on first run
-            let prefix = if s.prefix.is_empty() {
-                detect_prefix(folder, title).unwrap_or_else(|| config_dir.join("prefix"))
-            } else {
-                expand(&s.prefix)
-            };
+        if let Some((proton, prefix)) = proton_target(s, folder, title, config_dir)? {
             let _ = std::fs::create_dir_all(&prefix);
             let steam = crate::azimuth::steam_roots()
                 .into_iter()
@@ -576,6 +613,76 @@ mod tests {
         )
         .unwrap();
         assert!(gpu_check_failure(&d, since));
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn protons_rank_by_the_numbers_in_their_names_experimental_first() {
+        let found =
+            ["Proton 9.0 (Beta)", "GE-Proton10-25", "Proton - Experimental", "Proton 11.0"].map(|n| (n.to_string(), PathBuf::from(n).join("proton")));
+        let names: Vec<String> = newest_first(found.to_vec())
+            .iter()
+            .map(|p| p.parent().unwrap().display().to_string())
+            .collect();
+        assert_eq!(names, ["Proton - Experimental", "Proton 11.0", "GE-Proton10-25", "Proton 9.0 (Beta)"]);
+    }
+
+    #[test]
+    fn wine_a_custom_command_and_windows_start_without_proton() {
+        let cfg = Path::new("/cfg");
+        for s in [
+            Settings {
+                launch_mode: "wine".into(),
+                ..Settings::default()
+            },
+            Settings {
+                launch_mode: "custom".into(),
+                ..Settings::default()
+            },
+            Settings {
+                custom_command: "gamescope -- wine {exe}".into(),
+                ..Settings::default()
+            },
+        ] {
+            assert_eq!(proton_target(&s, Path::new("/az"), &T, cfg), Ok(None), "{}", s.launch_mode);
+        }
+        if cfg!(windows) {
+            assert_eq!(proton_target(&Settings::default(), Path::new("/az"), &T, cfg), Ok(None));
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod proton_tests {
+    use super::*;
+
+    #[test]
+    fn the_players_proton_and_prefix_are_the_ones_the_game_starts_with() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("encore-proton-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("GE-Proton10-25")).unwrap();
+        let script = d.join("GE-Proton10-25/proton");
+        std::fs::write(&script, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let t = Title {
+            id: "1a96545b",
+            name: "Forza Horizon 2",
+            package: "Anthem",
+            exe: "forza_durango_release_final.exe",
+        };
+        let s = Settings {
+            proton: d.join("GE-Proton10-25").display().to_string(),
+            prefix: d.join("pfx-own").display().to_string(),
+            ..Settings::default()
+        };
+        let az = d.join("az");
+        assert_eq!(proton_target(&s, &az, &t, &d), Ok(Some((script.clone(), d.join("pfx-own")))));
+        let (argv, env, _) = build_command(&s, &az, &t, &[], true, &d).unwrap();
+        assert_eq!(argv[..2], [script.display().to_string(), "run".to_string()]);
+        assert_eq!(env.get("STEAM_COMPAT_DATA_PATH"), Some(&d.join("pfx-own").display().to_string()));
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(proton_target(&s, &az, &t, &d).is_err(), "a script that cannot run is the player's to fix");
         std::fs::remove_dir_all(&d).ok();
     }
 }

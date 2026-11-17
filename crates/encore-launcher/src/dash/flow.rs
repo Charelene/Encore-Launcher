@@ -176,6 +176,7 @@ impl Dash {
             st::SERVER => self.tr("play-step-server"),
             st::SHIM => self.strings.tr_args("play-step-shim", &[("part", FluentValue::from(g.shim_part()))]),
             st::ADDONS => self.tr("play-step-addons"),
+            st::PROTON => self.tr("play-step-proton"),
             st::SIGN_IN => self.tr("play-step-signin"),
             st::CARS => self.tr("play-step-cars"),
             _ => self.strings.tr_args("play-step-starting", &[("game", FluentValue::from(g.name()))]),

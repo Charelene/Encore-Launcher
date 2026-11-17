@@ -25,9 +25,20 @@ const BODY_INK: Rgba = [15, 18, 20, 153];
 const TRACK_STOPS: [(f32, Rgba); 2] = [(0.0, rgb(199, 201, 203)), (1.0, rgb(165, 168, 170))];
 const FILL_STOPS: [(f32, Rgba); 2] = [(0.0, rgb(43, 51, 56)), (1.0, rgb(77, 88, 94))];
 
-/// The steps of each game's Play, in its pack's order.
+/// The steps of each game's Play, in its pack's order (Linux has Proton's before the sign-in).
 pub fn steps_of(g: Game) -> &'static [&'static str] {
+    let linux = !cfg!(windows);
     match g {
+        Game::Fh2 if linux => &[
+            steps::AZIMUTH,
+            steps::SERVER,
+            steps::SHIM,
+            steps::ADDONS,
+            steps::PROTON,
+            steps::SIGN_IN,
+            steps::CARS,
+            steps::STARTING,
+        ],
         Game::Fh2 => &[
             steps::AZIMUTH,
             steps::SERVER,
@@ -37,6 +48,7 @@ pub fn steps_of(g: Game) -> &'static [&'static str] {
             steps::CARS,
             steps::STARTING,
         ],
+        Game::Fh3 if linux => &[steps::AZIMUTH, steps::SERVER, steps::SHIM, steps::PROTON, steps::SIGN_IN, steps::STARTING],
         Game::Fh3 => &[steps::AZIMUTH, steps::SERVER, steps::SHIM, steps::SIGN_IN, steps::STARTING],
     }
 }

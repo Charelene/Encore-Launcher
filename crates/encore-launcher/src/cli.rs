@@ -469,7 +469,7 @@ fn self_update(dev: bool, args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     if !selfupdate::supported() {
-        return Err("Encore's installer runs on Windows only".into());
+        return Err("this Encore does not update itself: on Linux only the AppImage does".into());
     }
     let config = paths::config_dir(dev);
     let s = encore_core::settings::Settings::load(&config, Some(&keystore::config_dir(dev)), dev);
@@ -488,9 +488,12 @@ fn self_update(dev: bool, args: &[String]) -> Result<(), String> {
         &mut |_, _| {},
         &|| false,
         &running,
-        &mut |p, flags| selfupdate::start_installer(p, flags),
+        &mut |p, flags| selfupdate::start_update(&u, p, flags),
     )
     .map_err(|e| e.to_string())?;
-    println!("started {}; it closes Encore, installs and starts it again", p.display());
+    match u.kind {
+        selfupdate::Kind::Installer => println!("started {}; it closes Encore, installs and starts it again", p.display()),
+        selfupdate::Kind::AppImage => println!("Encore {} took the AppImage's place; it starts when this Encore exits", u.version),
+    }
     Ok(())
 }

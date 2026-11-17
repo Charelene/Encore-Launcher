@@ -134,6 +134,36 @@ pub fn compiler_bytes(cache: &Path, progress: &mut dyn FnMut(u64, u64), cancelle
     result
 }
 
+/// Play's Proton step: the prefix the game starts in ([`crate::launch::proton_target`]) gets Microsoft's shader compiler, the prefix itself
+/// made first when there is none ([`prepare`]). Nothing to do on Windows, with Wine or the player's own command, or when the prefix is
+/// ready. -> what was done, for the player's notes.
+pub fn ensure_prefix(
+    s: &crate::settings::Settings,
+    folder: &Path,
+    title: &crate::azimuth::Title,
+    config_dir: &Path,
+    cache: &Path,
+    progress: &mut dyn FnMut(u64, u64),
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<String>, LinuxError> {
+    let Some((proton, prefix)) = crate::launch::proton_target(s, folder, title, config_dir).map_err(|e| fail(e.0))? else {
+        return Ok(None);
+    };
+    if ready(&prefix) {
+        return Ok(None);
+    }
+    let t0 = Instant::now();
+    tracing::info!(target: "linux", proton = %proton.display(), prefix = %prefix.display(), "linux.prefix_preparing");
+    prepare(&proton, &prefix, cache, progress, cancelled).inspect_err(
+        |e| tracing::warn!(target: "linux", proton = %proton.display(), prefix = %prefix.display(), error = %e, "linux.prefix_failed"),
+    )?;
+    tracing::info!(target: "linux", prefix = %prefix.display(), elapsed_ms = t0.elapsed().as_millis() as u64, "linux.prefix_ready");
+    Ok(Some(format!(
+        "Prepared the Proton prefix {} with Microsoft's shader compiler.",
+        prefix.display()
+    )))
+}
+
 /// Makes the prefix with `proton run wineboot -u` when there is none (only in an empty folder) and puts the compiler in, keeping the one
 /// it replaces as `.before-fh2mp[-N]`.
 pub fn prepare(

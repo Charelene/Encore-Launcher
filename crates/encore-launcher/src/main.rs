@@ -13,6 +13,7 @@ mod carousel;
 mod chrome;
 mod cli;
 mod dash;
+mod desktop;
 mod details;
 mod firstrun;
 mod form;

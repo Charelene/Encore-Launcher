@@ -27,6 +27,7 @@ Forza Motorsport 4, 5 and 6 are listed as not available.
   merged from branch `guide-xbox-one`.
 - `release/ci.sh`: the checks, by lane (`rust`, `guide`, `interop`).
 - `packaging/windows/`: the Windows installer (Inno Setup 6, `encore.iss`) and its build script (`build.ps1`).
+- `packaging/linux/`: the Linux AppImage's build script (`build-appimage.sh`).
 - `assets/`: the logo (`fh2mp-color-E.svg`, `.png`) and the exe's icon `encore.ico`, made from the SVG by `tools/icon`
   (`cargo run -p encore-icon -- assets/fh2mp-color-E.svg assets/encore.ico`).
 - `assets-xb1/`, `scratch/` (not in git): files unpacked from console software (never committed) and working files.
@@ -50,6 +51,15 @@ The Windows installer `dist/EncoreSetup-<version>.exe` needs Inno Setup 6 (`wing
 powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
 ```
 
+On Linux (x86_64): Rust, a C compiler, pkg-config and ALSA's headers (`apt install build-essential pkg-config libasound2-dev`, or
+`dnf install gcc pkgconf alsa-lib-devel`). The AppImage `dist/Encore-<version>-x86_64.AppImage` also needs curl: the script downloads
+the pinned appimagetool and AppImage runtime and checks their SHA-256 first. Build it on Ubuntu 22.04 (glibc 2.35), whose glibc is the
+oldest the AppImage then starts on; the script prints the one it needs.
+
+```
+bash packaging/linux/build-appimage.sh
+```
+
 ## Running
 
 ```
@@ -65,7 +75,13 @@ encore-launcher --screenshot a.png   draws the dash once and saves it
 ```
 
 One dash runs per channel (the dev launcher is a channel of its own): starting it again brings the running one to the front.
-Encore updates itself from the `encore` entry of the signed FH3MP release manifest (Settings > Preferences > Update Encore).
+Encore updates itself from the signed FH3MP release manifest (Settings > System > Update Encore): Windows from its `encore` entry (the
+installer), the Linux AppImage from its `encore-linux` entry (`Encore-<version>-x86_64.AppImage`, which takes the old AppImage's place).
+
+On Linux the games start through Proton: the player's choice in Settings > System > Proton, else the newest Proton in Steam's folders;
+in the prefix chosen there, else the Steam prefix that holds the game, else Encore's own (`~/.config/encore/prefix`). Play puts
+Microsoft's shader compiler into that prefix the first time (Wine's own does not compile Azimuth's shaders). Started from the AppImage,
+Encore adds itself to the application menu (`~/.local/share/applications/encore.desktop`).
 
 Encore keeps its settings in `%APPDATA%\Encore` (`~/.config/encore`); `ENCORE_HOME` puts everything in one folder. The account key stays
 where the FH2MP launcher keeps it (the system keyring, service `fh2mp-launcher`), so both launchers use the same account.
@@ -74,6 +90,8 @@ where the FH2MP launcher keeps it (the system keyring, service `fh2mp-launcher`)
 
 - Trinculo54: the Guide's Xbox 360 and Xbox One layouts, its notifications, message box and on-screen keyboard. The dash's message box,
   notification and keyboard are ports of his Guide code (`msgbox.rs`, `toast.rs`, `keyboard.rs`, `guideui.rs`).
+- The AppImage project: appimagetool and the type 2 runtime (MIT, github.com/AppImage) build and start the Linux AppImage
+  (`packaging/linux/build-appimage.sh` downloads pinned releases of both; the runtime is part of every AppImage).
 
 ## Licence
 

@@ -144,6 +144,34 @@ fn folder_value(c: &Ctx, d: &str) -> String {
     if d.is_empty() { c.tr("value-not-set") } else { d.to_string() }
 }
 
+/// The games start through Proton here (System > Proton is listed).
+const LINUX: bool = cfg!(target_os = "linux");
+
+/// The Proton Version setting's value: Automatic, or the name of the Proton's folder (the setting is its `proton` script or the folder).
+fn proton_name(c: &Ctx, p: &str) -> String {
+    let p = Path::new(p.trim());
+    if p.as_os_str().is_empty() {
+        return c.tr("value-automatic");
+    }
+    let dir = if p.file_name().is_some_and(|n| n == "proton") {
+        p.parent().unwrap_or(p)
+    } else {
+        p
+    };
+    dir.file_name()
+        .map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Every Proton found on this PC as a choice (its script, its folder's name), Automatic first.
+fn proton_choices(c: &Ctx) -> Vec<(String, String)> {
+    let mut o = vec![(String::new(), c.tr("value-automatic"))];
+    o.extend(encore_core::launch::find_protons().into_iter().map(|p| {
+        let key = p.display().to_string();
+        (key.clone(), proton_name(c, &key))
+    }));
+    o
+}
+
 /// Language is a choice only when there is more than English to choose (or in the developer build).
 fn has_languages(c: &Ctx) -> bool {
     c.dev || encore_core::i18n::available().len() > 1
@@ -382,6 +410,9 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
         // this PC
         "system" => {
             let mut rows = vec![sub("folders", "ico_32x_Folder.png"), sub("storage", "ico_32x_MU.png")];
+            if LINUX {
+                rows.push(sub("proton", "ico_32x_systemSet.png"));
+            }
             if let Some(v) = &c.update {
                 rows.push(
                     Row::new("update", c.tr("row-update-encore"))
@@ -482,6 +513,19 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
             Row::new("remove", c.tr("row-remove-picture"))
                 .icon("ico_32x_No.png")
                 .enabled(crate::art::OWN_PICTURE.load(std::sync::atomic::Ordering::Relaxed)),
+        ],
+        // Linux: the Proton the games start with and its prefix (encore-core launch.rs proton_target), Encore's choice unless set
+        "proton" => vec![
+            Row::new("proton", c.tr("row-proton-version"))
+                .icon("ico_32x_systemSet.png")
+                .value(proton_name(c, &s.proton)),
+            Row::new("prefix", c.tr("row-proton-prefix"))
+                .icon("ico_32x_Folder.png")
+                .value(if s.prefix.is_empty() {
+                    c.tr("value-automatic")
+                } else {
+                    s.prefix.clone()
+                }),
         ],
         "storage" => vec![
             Row::new("data-folder", c.tr("row-data-folder"))
@@ -692,6 +736,12 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
             "theme" => s.theme = r.key.clone(),
             "language" => s.language = r.key.clone(),
             "channel" => s.channel = r.key.clone(),
+            // a Proton of the player's: the games start with it (mode "proton" also passes over a custom launch command); Automatic:
+            // the newest found
+            "proton" => {
+                s.proton = r.key.clone();
+                s.launch_mode = if r.key.is_empty() { "auto" } else { "proton" }.into();
+            }
             "gamerpic" => {
                 s.gamerpic = r.key.parse().unwrap_or(0);
                 tracing::info!(target: "settings", setting = "gamerpic", value = %r.key, "settings.changed");
@@ -744,9 +794,17 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
         return (o, None);
     }
     if let Some(rest) = form.tag.strip_prefix("folder:") {
+        let key = rest.split_once(':').map(|x| x.0).unwrap_or(rest);
         let o = match r.key.as_str() {
             "" => Outcome::Nothing,
-            k => open(folder_list(c, rest.split_once(':').map(|x| x.0).unwrap_or(rest), Some(Path::new(k)))),
+            // the prefix list's Automatic row
+            AUTOMATIC if key == "prefix" => {
+                let mut s = s;
+                s.prefix.clear();
+                tracing::info!(target: "settings", setting = "prefix", value = "automatic", "settings.changed");
+                return (Outcome::Back, Some(s));
+            }
+            k => open(folder_list(c, key, Some(Path::new(k)))),
         };
         return (o, None);
     }
@@ -825,11 +883,17 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
         "stock" => open(gamerpic_grid(c, &s)),
         "upload" => {
             let pictures = std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
                 .map(|h| PathBuf::from(h).join("Pictures"))
                 .filter(|p| p.is_dir());
             open(picture_list(c, pictures.as_deref()))
         }
         "remove" => Outcome::RemovePicture,
+        "proton" => open(choices(c, "proton", &label, proton_choices(c), &s.proton)),
+        "prefix" => {
+            let start = (!s.prefix.is_empty()).then(|| PathBuf::from(&s.prefix));
+            open(folder_list(c, "prefix", start.as_deref()))
+        }
         "azimuth" => {
             let start = (!s.azimuth_dir.is_empty()).then(|| PathBuf::from(&s.azimuth_dir));
             open(folder_list(c, "azimuth", start.as_deref()))
@@ -872,6 +936,11 @@ pub fn choose_folder(c: &Ctx, form: &Form) -> Outcome {
     let mut s = c.settings();
     if key == "azimuth" {
         s.azimuth_dir = path.to_string();
+    } else if key == "prefix" {
+        if !prefix_folder(Path::new(path)) {
+            return Outcome::Note(c.tr("folder-not-prefix"));
+        }
+        s.prefix = path.to_string();
     } else if let Some((_, t)) = GAMES.iter().find(|(g, _)| *g == key) {
         // the game's own folder, written where Azimuth reads it; Play makes it the one Azimuth starts
         if !encore_core::azimuth::is_game_dir(t, Path::new(path)) {
@@ -955,10 +1024,22 @@ fn roots() -> Vec<PathBuf> {
     }
 }
 
-/// A folder's sub-folders as a list (`at` None: the drives). Its tag carries the setting and the folder: `folder:<key>:<path>`.
+/// The prefix folder list's first row: the setting back to Encore's choice (no folder is named so: folder rows are absolute paths).
+const AUTOMATIC: &str = "automatic:";
+
+/// A folder that can be the Proton prefix: an empty one, where Play makes the prefix (encore-core linux.rs prepare), or one Proton made.
+fn prefix_folder(p: &Path) -> bool {
+    std::fs::read_dir(p).is_ok_and(|mut d| d.next().is_none()) || p.join("pfx").is_dir()
+}
+
+/// A folder's sub-folders as a list (`at` None: the drives). Its tag carries the setting and the folder: `folder:<key>:<path>`. The
+/// prefix's list starts with Automatic.
 pub fn folder_list(c: &Ctx, key: &str, at: Option<&Path>) -> Form {
     let at = at.filter(|p| p.is_dir());
     let mut rows = Vec::new();
+    if key == "prefix" {
+        rows.push(Row::new(AUTOMATIC, c.tr("value-automatic")).icon("ico_32x_systemSet.png"));
+    }
     match at {
         None => rows.extend(
             roots()
@@ -979,7 +1060,9 @@ pub fn folder_list(c: &Ctx, key: &str, at: Option<&Path>) -> Form {
             }));
         }
     }
-    let title = at.map(|p| p.display().to_string()).unwrap_or_else(|| "Azimuth".into());
+    let title = at
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| if key == "prefix" { c.tr("row-proton-prefix") } else { "Azimuth".into() });
     let mut f = Form::new(
         format!("folder:{key}:{}", at.map(|p| p.display().to_string()).unwrap_or_default()),
         title,
@@ -1078,11 +1161,13 @@ mod tests {
         if english_only {
             assert_eq!(rows("preferences"), ["theme", "fullscreen", "sounds"]);
         }
-        assert_eq!(
-            rows("system"),
-            ["open:folders", "open:storage", "version"],
-            "no test servers for a player"
-        );
+        let system: &[&str] = if LINUX {
+            &["open:folders", "open:storage", "open:proton", "version"]
+        } else {
+            &["open:folders", "open:storage", "version"]
+        };
+        assert_eq!(rows("system"), system, "no test servers for a player");
+        assert_eq!(rows("proton"), ["proton", "prefix"]);
         assert_eq!(rows("folders"), ["azimuth", "game-fh2", "game-fh3"]);
         assert_eq!(rows("storage"), ["data-folder", "logs-folder"]);
         assert!(rows("profile").starts_with(&["gamerpic".to_string()]) && rows("profile").ends_with(&["open:account".to_string()]));
@@ -1110,6 +1195,77 @@ mod tests {
         let storage = build(&c, &s, "storage").unwrap();
         assert!(matches!(decide(&c, s.clone(), &storage, 0).0, Outcome::Reveal(p) if p == c.config()));
         assert!(matches!(decide(&c, s, &storage, 1).0, Outcome::Reveal(p) if p == encore_core::paths::cache_dir(false)));
+    }
+
+    #[test]
+    fn proton_version_is_automatic_or_a_chosen_proton_which_the_games_then_start_with() {
+        let strings = Strings::new("en-US");
+        let c = ctx(&strings, false);
+        let values = |s: &Settings| {
+            build(&c, s, "proton")
+                .unwrap()
+                .rows
+                .iter()
+                .map(|r| r.value.clone().unwrap_or_default())
+                .collect::<Vec<_>>()
+        };
+        let s = Settings::default();
+        assert_eq!(values(&s), ["Automatic", "Automatic"]);
+        let own = Settings {
+            proton: "/home/a/.steam/steam/compatibilitytools.d/GE-Proton10-25/proton".into(),
+            prefix: "/home/a/Games/prefix".into(),
+            ..Settings::default()
+        };
+        assert_eq!(values(&own), ["GE-Proton10-25", "/home/a/Games/prefix"]);
+        assert_eq!(proton_name(&c, "/opt/Proton 11.0"), "Proton 11.0", "a folder works as well as its script");
+
+        let list = build(&c, &s, "proton").unwrap();
+        let Outcome::Open(versions) = decide(&c, s.clone(), &list, 0).0 else {
+            panic!("Proton Version opens its choices")
+        };
+        assert_eq!((versions.tag.as_str(), versions.rows[0].label.as_str()), ("choice:proton", "Automatic"));
+        let mut picked = versions;
+        picked.rows.push(Row::new("/p/GE-Proton10-25/proton", "GE-Proton10-25"));
+        let (o, saved) = decide(&c, s.clone(), &picked, picked.rows.len() - 1);
+        let saved = saved.expect("saved");
+        assert!(matches!(o, Outcome::Back));
+        assert_eq!(
+            (saved.proton.as_str(), saved.launch_mode.as_str()),
+            ("/p/GE-Proton10-25/proton", "proton")
+        );
+        let (_, back) = decide(&c, saved, &picked, 0);
+        let back = back.unwrap();
+        assert_eq!((back.proton.as_str(), back.launch_mode.as_str()), ("", "auto"));
+    }
+
+    #[test]
+    fn the_prefix_list_starts_with_automatic_and_takes_empty_folders_and_prefixes_only() {
+        let d = std::env::temp_dir().join(format!("encore-prefix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("empty")).unwrap();
+        std::fs::create_dir_all(d.join("steam/pfx")).unwrap();
+        std::fs::create_dir_all(d.join("photos")).unwrap();
+        std::fs::write(d.join("photos/a.png"), b"x").unwrap();
+        let strings = Strings::new("en-US");
+        let c = ctx(&strings, false);
+        let f = folder_list(&c, "prefix", Some(&d));
+        assert_eq!(
+            f.rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
+            ["Automatic", "Up one level", "empty", "photos", "steam"]
+        );
+        let own = Settings {
+            prefix: d.join("steam").display().to_string(),
+            ..Settings::default()
+        };
+        let (o, saved) = decide(&c, own, &f, 0);
+        assert!(matches!(o, Outcome::Back));
+        assert_eq!(saved.unwrap().prefix, "");
+        assert!(
+            folder_list(&c, "azimuth", Some(&d)).rows.iter().all(|r| r.key != AUTOMATIC),
+            "the prefix's list only"
+        );
+        assert!(prefix_folder(&d.join("empty")) && prefix_folder(&d.join("steam")) && !prefix_folder(&d.join("photos")));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
