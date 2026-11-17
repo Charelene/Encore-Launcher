@@ -21,6 +21,10 @@ pub enum PadEvent {
     Lb,
     Rb,
     Start,
+    /// The left and right triggers pulled past XInput's threshold, and the left stick clicked (the on-screen keyboard's shortcuts).
+    Lt,
+    Rt,
+    Ls,
     /// The right stick pushed left or right (a carousel turns).
     RsLeft,
     RsRight,
@@ -29,6 +33,8 @@ pub enum PadEvent {
 pub const GUIDE_HOLD_MS: u64 = 1000;
 const REPEAT_DELAY_MS: u64 = 400;
 const REPEAT_EVERY_MS: u64 = 80;
+/// XInput.h XINPUT_GAMEPAD_TRIGGER_THRESHOLD.
+const TRIGGER_THRESHOLD: u8 = 30;
 
 /// XInput button bits.
 pub mod bits {
@@ -37,6 +43,7 @@ pub mod bits {
     pub const LEFT: u16 = 0x0004;
     pub const RIGHT: u16 = 0x0008;
     pub const START: u16 = 0x0010;
+    pub const LEFT_THUMB: u16 = 0x0040;
     pub const LB: u16 = 0x0100;
     pub const RB: u16 = 0x0200;
     pub const GUIDE: u16 = 0x0400;
@@ -56,6 +63,8 @@ pub struct Reader {
     next_at: u64,
     rs: Option<PadEvent>,
     rs_next: u64,
+    lt_held: bool,
+    rt_held: bool,
 }
 
 fn direction(buttons: u16, lx: i16, ly: i16) -> Option<PadEvent> {
@@ -111,6 +120,7 @@ impl Reader {
                 (LB, PadEvent::Lb),
                 (RB, PadEvent::Rb),
                 (START, PadEvent::Start),
+                (LEFT_THUMB, PadEvent::Ls),
             ] {
                 if pressed & b != 0 {
                     out.push(e);
@@ -133,6 +143,19 @@ impl Reader {
             self.dir = None;
         }
         self.prev = buttons;
+        out
+    }
+
+    /// The triggers: one event as a trigger passes XINPUT_GAMEPAD_TRIGGER_THRESHOLD (30 of 255), none while it is held.
+    pub fn triggers(&mut self, lt: u8, rt: u8) -> Vec<PadEvent> {
+        let mut out = Vec::new();
+        for (v, held, e) in [(lt, &mut self.lt_held, PadEvent::Lt), (rt, &mut self.rt_held, PadEvent::Rt)] {
+            let on = v > TRIGGER_THRESHOLD;
+            if on && !*held {
+                out.push(e);
+            }
+            *held = on;
+        }
         out
     }
 
@@ -499,6 +522,7 @@ mod win {
                         events.extend(reader.feed(st.buttons, st.lx, st.ly, now.as_millis() as u64, open()));
                         if open() {
                             events.extend(reader.right_stick(st.rx, now.as_millis() as u64));
+                            events.extend(reader.triggers(st.lt, st.rt));
                         }
                     }
                     if !events.is_empty() {
@@ -529,6 +553,18 @@ mod tests {
         assert_eq!(r.right_stick(30000, 420), Some(PadEvent::RsRight), "held past 400 ms");
         assert_eq!(r.right_stick(-30000, 430), Some(PadEvent::RsLeft), "the other way at once");
         assert_eq!(r.right_stick(-10000, 440), None, "inside the dead zone");
+    }
+
+    #[test]
+    fn a_trigger_fires_once_as_it_passes_the_threshold_and_the_stick_click_is_a_button() {
+        let mut r = Reader::default();
+        assert!(r.triggers(30, 0).is_empty(), "30 is XInput's threshold itself: not past it");
+        assert_eq!(r.triggers(31, 0), vec![PadEvent::Lt]);
+        assert!(r.triggers(255, 0).is_empty(), "held");
+        assert_eq!(r.triggers(0, 200), vec![PadEvent::Rt], "released left, pulled right");
+        assert_eq!(r.triggers(200, 0), vec![PadEvent::Lt]);
+        assert_eq!(r.feed(LEFT_THUMB, 0, 0, 0, true), vec![PadEvent::Ls]);
+        assert!(r.feed(LEFT_THUMB, 0, 0, 40, true).is_empty(), "held");
     }
 
     #[test]

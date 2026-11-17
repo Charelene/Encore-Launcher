@@ -83,7 +83,7 @@ impl Sounds {
             on,
         };
         if s.pack.is_some() {
-            for name in crate::sfx::all() {
+            for name in crate::sfx::all().into_iter().chain(crate::hud::SOUNDS) {
                 s.load(name);
             }
         }

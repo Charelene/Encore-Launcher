@@ -17,8 +17,17 @@ pub const CODE_MAX: usize = 80;
 
 #[derive(Clone, Debug)]
 pub enum Job {
-    Register { gamertag: String, invite: String },
-    Restore { code: String },
+    Register {
+        gamertag: String,
+        invite: String,
+    },
+    Restore {
+        code: String,
+    },
+    /// A new gamertag for the account on this PC: a sign-in with its key, then the rename.
+    Rename {
+        gamertag: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -29,6 +38,9 @@ pub enum Done {
         code: String,
     },
     Restored {
+        gamertag: String,
+    },
+    Renamed {
         gamertag: String,
     },
     /// The server takes new accounts with an invite code only.
@@ -58,10 +70,59 @@ pub fn start(job: Job, dev: bool, tx: Sender<Done>, wake: impl Fn() + Send + 'st
             Done::NeedsInvite { .. } => tracing::info!(target: "auth", "account.invite_required"),
             Done::Registered { gamertag, .. } => tracing::info!(target: "auth", gamertag = %gamertag, "account.registered"),
             Done::Restored { gamertag } => tracing::info!(target: "auth", gamertag = %gamertag, "account.restored"),
+            Done::Renamed { gamertag } => tracing::info!(target: "auth", gamertag = %gamertag, "account.renamed"),
         }
         let _ = tx.send(done);
         wake();
     });
+}
+
+/// The server's answer for a gamertag as it is being typed: (the name asked about, what to say about it). None: no answer (the server
+/// was not reached); the name is checked again when it is sent.
+pub type NameCheck = (String, Option<Result<(), String>>);
+
+/// Asks the server about `name` on a thread (`GET /v1/gamertags/check`: valid, available, reason).
+pub fn check_name(name: String, dev: bool, tx: Sender<NameCheck>) {
+    std::thread::spawn(move || {
+        let answer = match Api::for_channel(dev).check_name(&name) {
+            Ok(v) => Some(name_answer(&v)),
+            Err(e) => {
+                tracing::info!(target: "auth", error = %e, "account.name_check_unanswered");
+                None
+            }
+        };
+        let _ = tx.send((name, answer));
+    });
+}
+
+/// `{valid, available, reason}` -> free, or why not as a sentence.
+pub fn name_answer(v: &Value) -> Result<(), String> {
+    if v["valid"] == true && v["available"] == true {
+        return Ok(());
+    }
+    Err(capital(
+        v["reason"].as_str().filter(|r| !r.is_empty()).unwrap_or("that gamertag is not available"),
+    ))
+}
+
+/// The account's id as the FH2MP launcher showed it (`ID 0x...`, Python's `{xuid:#x}`).
+pub fn xuid_hex(xuid: u64) -> String {
+    format!("{xuid:#x}")
+}
+
+/// The recovery code into Documents\encore-recovery-code.txt, readable by this user only. -> where.
+pub fn save_code(code: &str) -> Result<std::path::PathBuf, String> {
+    let home = std::path::PathBuf::from(
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .ok_or("no home folder")?,
+    );
+    let docs = home.join("Documents");
+    let path = if docs.is_dir() { docs } else { home }.join("encore-recovery-code.txt");
+    let body = format!("Encore / FH2MP recovery code. Whoever has it can play as you.\n\n{code}\n");
+    paths::atomic_write(&path, body.as_bytes(), 0o600, false).map_err(|e| e.to_string())?;
+    tracing::info!(target: "auth", path = %path.display(), "account.code_saved");
+    Ok(path)
 }
 
 fn client() -> String {
@@ -93,6 +154,31 @@ pub fn keep_new_key(err: &ApiError, login_after: Option<&ApiError>) -> bool {
 pub fn work(job: Job, dev: bool) -> Done {
     let mut api = Api::for_channel(dev);
     match job {
+        Job::Rename { gamertag } => {
+            let Ok(Some((k, _))) = keystore::load(dev) else {
+                return Done::Failed("No account key on this PC.".into());
+            };
+            let id = Identity::from_key(k);
+            let token = match api.login(&id, &client()) {
+                Ok(r) => r["token"].as_str().unwrap_or("").to_string(),
+                Err(e) => return Done::Failed(friendly(&e)),
+            };
+            match api.rename(&token, &gamertag) {
+                Ok(acct) => {
+                    // the answer is the account, or the account under "account"
+                    let a = if acct.get("account").is_some() { &acct["account"] } else { &acct };
+                    let name = a["gamertag"].as_str().unwrap_or(&gamertag).to_string();
+                    let dir = paths::config_dir(dev);
+                    let mut s = Settings::load(&dir, Some(&keystore::config_dir(dev)), dev);
+                    s.gamertag = name.clone();
+                    if let Err(e) = s.save(&dir) {
+                        tracing::warn!(target: "settings", error = %e, "settings.not_saved");
+                    }
+                    Done::Renamed { gamertag: name }
+                }
+                Err(e) => Done::Failed(friendly(&e)),
+            }
+        }
         Job::Restore { code } => {
             let id = match Identity::from_recovery_code(&code) {
                 Ok(id) => id,
@@ -200,6 +286,27 @@ mod tests {
             keep_new_key(&refused("key_exists"), Some(&refused("banned"))),
             "registered before, refused now: keep it"
         );
+    }
+
+    /// GET /v1/gamertags/check answers {valid, available, reason} (native/internal/lsp/launcher.go).
+    #[test]
+    fn a_name_check_answer_says_free_or_why_not() {
+        assert_eq!(name_answer(&serde_json::json!({"valid": true, "available": true, "reason": ""})), Ok(()));
+        assert_eq!(
+            name_answer(&serde_json::json!({"valid": true, "available": false, "reason": "that gamertag is taken"})),
+            Err("That gamertag is taken.".into())
+        );
+        assert_eq!(
+            name_answer(&serde_json::json!({"valid": false, "available": false, "reason": ""})),
+            Err("That gamertag is not available.".into())
+        );
+    }
+
+    #[test]
+    fn the_account_id_reads_as_the_old_launcher_wrote_it() {
+        // Python: f"{2533274790395904:#x}"
+        assert_eq!(xuid_hex(2533274790395904), "0x9000000000000");
+        assert_eq!(xuid_hex(0x9000_0006_A1B2_C3D4), "0x90000006a1b2c3d4");
     }
 
     #[test]

@@ -87,6 +87,10 @@ pub struct Form {
     pub current: String,
     /// In the right panel when the focused row has no value: what the screen just refused or did.
     pub message: Option<String>,
+    /// A dash dialog (1031_SaveChangesAlert.xur): its text in the list's place (Label_Body 380 x 322 at (30,15)), and how far down the
+    /// rows start (its two XuiNavButtons 440 x 47 at (0,386) and (0,433): the bottom of the left half).
+    pub body: Option<String>,
+    top: f32,
 }
 
 impl Form {
@@ -105,8 +109,21 @@ impl Form {
             legend: vec![("Legend_A.png", "button-select"), ("Legend_B.png", "button-back")],
             current: current.into(),
             message: None,
+            body: None,
+            top: 0.0,
         };
         f.snap();
+        f
+    }
+
+    /// A dash dialog (dash xzp21 1031_SaveChangesAlert.xur): `body` at the top of the left half, `rows` (Yes / No) at its bottom, the
+    /// first focused (DefaultFocus XuiNavButton1).
+    pub fn dialog(tag: impl Into<String>, title: impl Into<String>, body: impl Into<String>, rows: Vec<Row>) -> Form {
+        let n = rows.len() as f32;
+        let mut f = Form::new(tag, title, rows, "", 0);
+        f.body = Some(body.into());
+        // the last row ends at the panel's bottom (433 + 47 = 480); the list itself starts 1 down (LIST)
+        f.top = PANEL.1 - n * ROW_H - LIST.y;
         f
     }
 
@@ -182,11 +199,21 @@ impl Form {
 
     /// The list's window: rows are cut off at its edges while it scrolls (the rules sit a unit above a row).
     fn window(&self) -> R {
-        r(ORIGIN.0 + LIST.x, ORIGIN.1 + LIST.y - 1.0, LIST.w, VISIBLE as f32 * ROW_H + 1.0)
+        r(
+            ORIGIN.0 + LIST.x,
+            ORIGIN.1 + LIST.y + self.top - 1.0,
+            LIST.w,
+            VISIBLE as f32 * ROW_H + 1.0,
+        )
     }
 
     fn row_rect(&self, i: usize) -> R {
-        r(ORIGIN.0 + LIST.x, ORIGIN.1 + LIST.y + i as f32 * ROW_H - self.scroll, LIST.w, ROW_H)
+        r(
+            ORIGIN.0 + LIST.x,
+            ORIGIN.1 + LIST.y + self.top + i as f32 * ROW_H - self.scroll,
+            LIST.w,
+            ROW_H,
+        )
     }
 
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
@@ -214,6 +241,19 @@ impl Form {
         );
         s.gradient(r(ox, oy, PANEL.0, PANEL.1), th.form_panel, -90.0, alpha);
         s.gradient(r(ox + PANEL.0 / 2.0, oy, PANEL.0 / 2.0, PANEL.1), th.form_shader, -90.0, alpha);
+        if let Some(b) = &self.body {
+            // Label_Body (dash skin): 16 pt (15,18,20) at 0.6, wrapping
+            crate::hud::paragraph(
+                s,
+                b,
+                r(ox + 30.0, oy + 15.0, 380.0, 322.0),
+                16.0,
+                crate::hud::ink(th, [15, 18, 20, 153]),
+                [0; 4],
+                Al::Start,
+                alpha,
+            );
+        }
         let ink = |g: f32| -> Rgba {
             if g <= 58.0 {
                 th.form_ink
@@ -376,6 +416,17 @@ mod tests {
         f.press();
         assert_eq!(f.activated, Some(2));
         assert_eq!(f.sounds.last().map(String::as_str), Some("xam/btn_Select"));
+    }
+
+    /// 1031_SaveChangesAlert.xur: Yes at (0,386) and No at (0,433), 440 x 47, in the 880 x 480 scene; Yes has the focus.
+    #[test]
+    fn a_dialogs_rows_sit_at_the_bottom_of_the_left_half() {
+        let f = Form::dialog("confirm:t", "T", "Body", vec![Row::new("yes", "Yes"), Row::new("no", "No")]);
+        assert_eq!(f.row_rect(0), r(ORIGIN.0, ORIGIN.1 + 386.0, 440.0, 47.0));
+        assert_eq!(f.row_rect(1), r(ORIGIN.0, ORIGIN.1 + 433.0, 440.0, 47.0));
+        assert_eq!(f.focus, 0);
+        assert_eq!(f.hit(ORIGIN.0 + 10.0, ORIGIN.1 + 440.0), Some(1));
+        assert_eq!(f.hit(ORIGIN.0 + 10.0, ORIGIN.1 + 100.0), None, "the text is not a row");
     }
 
     #[test]

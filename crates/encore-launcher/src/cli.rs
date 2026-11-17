@@ -14,6 +14,7 @@
 //!   fh3-play      the same, then starts the game and stays (the UDP relay runs in this process) until it ends
 //!   account-new <gamertag> [invite]   makes an account as Settings > Account does (the key goes where the dash keeps it)
 //!   account-restore <code>          brings an account back from its recovery code
+//!   account-rename <gamertag>       gives the account on this PC a new gamertag, as Settings > Account > Gamertag does
 //!   self-update   a newer Encore in the FH3MP releases (the settings' channel): downloads its installer, checks it, starts it and exits
 //!                 (`--check`: only says what there is). Refused while a game runs from an Azimuth folder of the settings.
 
@@ -41,9 +42,9 @@ pub fn run(dev: bool, args: &[String]) -> ExitCode {
         "fh3-setup" => fh3_setup(dev, args),
         "fh3-session" => fh3_session(dev, args, false),
         "fh3-play" => fh3_session(dev, args, true),
-        "account-new" | "account-restore" => account_cli(dev, cmd, args),
+        "account-new" | "account-restore" | "account-rename" => account_cli(dev, cmd, args),
         "self-update" => self_update(dev, args),
-        _ => Err("commands: status, key, chat, manifest, pins, mods, home, setup, session, fh3-manifest, fh3-setup, fh3-session, fh3-play, account-new, account-restore, self-update".to_string()),
+        _ => Err("commands: status, key, chat, manifest, pins, mods, home, setup, session, fh3-manifest, fh3-setup, fh3-session, fh3-play, account-new, account-restore, account-rename, self-update".to_string()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -409,6 +410,8 @@ fn account_cli(dev: bool, cmd: &str, args: &[String]) -> Result<(), String> {
             gamertag: first,
             invite: rest.get(1).map(|s| s.to_string()).unwrap_or_default(),
         }
+    } else if cmd == "account-rename" {
+        crate::account::Job::Rename { gamertag: first }
     } else {
         crate::account::Job::Restore { code: first }
     };
@@ -422,6 +425,10 @@ recovery code: {code}"
         }
         crate::account::Done::Restored { gamertag } => {
             println!("restored {gamertag}");
+            Ok(())
+        }
+        crate::account::Done::Renamed { gamertag } => {
+            println!("renamed {gamertag}");
             Ok(())
         }
         crate::account::Done::NeedsInvite { .. } => Err("the server wants an invite code".into()),

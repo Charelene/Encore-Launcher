@@ -80,11 +80,6 @@ struct Dash {
     window: window::State,
     /// `--hover`: a window button drawn lit.
     hover: Option<window::Button>,
-    /// The account thread (account.rs) reports here.
-    account_tx: std::sync::mpsc::Sender<crate::account::Done>,
-    account_rx: Receiver<crate::account::Done>,
-    /// The gamertag a registration that needs an invite code is for.
-    pending_gamertag: String,
     /// Encore's own update (selfupdate.rs): what the start's check found, whether its installer is on its way, and the Update Encore
     /// row's value (Settings > Preferences).
     update: Option<Update>,
@@ -376,6 +371,15 @@ pub fn run(mut o: Options) -> eframe::Result {
                     ))))
                 } else if id == "theme" {
                     Some(Screen::Form(Box::new(screens::theme_list(&c))))
+                } else if let Some(flow) = sample_flow(id, dev, &strings) {
+                    // the account flows on the HUD: `firstrun`, `firstrun:<scene>`, `rename`, `showcode` (over Account)
+                    if matches!(id, "rename" | "showcode") {
+                        stack.extend(screens::for_tile(&c, "account").map(|f| Screen::Form(Box::new(f))));
+                    }
+                    Some(flow)
+                } else if id == "recovery-question" {
+                    stack.extend(screens::for_tile(&c, "account").map(|f| Screen::Form(Box::new(f))));
+                    Some(Screen::Form(Box::new(screens::recovery_question(&c))))
                 } else {
                     screens::for_tile(&c, id).map(|f| Screen::Form(Box::new(f)))
                 };
@@ -386,20 +390,11 @@ pub fn run(mut o: Options) -> eframe::Result {
             if !stack.is_empty() {
                 hub.skip_intro();
             }
-            // no account on this PC: the dash opens on Account (Create Account / Enter Recovery Code)
+            // no account on this PC: the dash opens on the first run (Create Profile / Recover Profile)
             if stack.is_empty() && o.screenshot.is_none() && !crate::account::has_key(dev) {
-                let c = screens::Ctx {
-                    dev,
-                    strings: &strings,
-                    update: None,
-                };
-                if let Some(f) = screens::for_tile(&c, "account") {
-                    tracing::info!(target: "auth", reason = "no account key on this PC", "dash.first_run");
-                    stack.push(Screen::Form(Box::new(f)));
-                    hub.skip_intro();
-                }
+                stack.push(Screen::Flow(Box::new(crate::firstrun::Flow::first_run(dev, &strings))));
+                hub.skip_intro();
             }
-            let (atx, arx) = channel();
             let (utx, urx) = channel();
             let play = Arc::new(Mutex::new(PlayState::Idle));
             if let Some(server) = instance {
@@ -441,9 +436,6 @@ pub fn run(mut o: Options) -> eframe::Result {
                 preload: true,
                 window: window::State::default(),
                 hover: o.hover,
-                account_tx: atx,
-                account_rx: arx,
-                pending_gamertag: String::new(),
                 update: None,
                 updating: false,
                 update_row: None,
@@ -462,6 +454,20 @@ pub fn run(mut o: Options) -> eframe::Result {
             Ok(Box::new(dash))
         }),
     )
+}
+
+/// `--screen` for the account flows (screenshots): `firstrun`, `firstrun:<keyboard|keyboard-typed|keyboard-error|working|code|done>`,
+/// `rename`, `showcode`. The code shown is a fresh one that is never saved.
+fn sample_flow(id: &str, dev: bool, strings: &encore_core::i18n::Strings) -> Option<Screen> {
+    use crate::firstrun::Flow;
+    let code = || encore_core::identity::Identity::generate().recovery_code().to_string();
+    let f = match id {
+        "firstrun" => Flow::sample(dev, strings, "", String::new()),
+        "rename" => Flow::rename(dev, strings),
+        "showcode" => Flow::show_code(dev, strings, code()),
+        _ => Flow::sample(dev, strings, id.strip_prefix("firstrun:")?, code()),
+    };
+    Some(Screen::Flow(Box::new(f)))
 }
 
 /// Where cover and key art are: `ENCORE_ART_DIR`, else `<cache>/art` (filled from the server; the art is never in this repository).
@@ -802,18 +808,24 @@ impl Dash {
         Games::new(states, focus, self.strings.tr("my-games-title"), positions)
     }
 
-    /// A screen opens over the hub or over another screen (XB360_DASH Navigator::BeginTransition, forward).
+    /// A screen opens over the hub or over another screen (XB360_DASH Navigator::BeginTransition, forward). A HUD scene has no screen
+    /// change of its own: its blade opens over what is there (hud.rs).
     fn open(&mut self, f: Screen) {
+        let overlay = f.overlay();
         self.stack.push(f);
-        self.fade = Some(Fade {
+        self.fade = (!overlay).then_some(Fade {
             t: 0.0,
             leaving: None,
             forward: true,
         });
     }
 
-    /// Back one screen (the same movement played backwards).
+    /// Back one screen (the same movement played backwards). A HUD scene takes B itself: back a scene, or its blade closes.
     fn back(&mut self) {
+        if let Some(flow) = self.stack.last_mut().and_then(Screen::flow_mut) {
+            flow.back();
+            return;
+        }
         let Some(f) = self.stack.pop() else { return };
         self.sounds.play("cue/snd_buttonback"); // legend_B
         self.fade = Some(Fade {
@@ -828,7 +840,7 @@ impl Dash {
         let mut leaving = None;
         while self.stack.last().is_some_and(|f| {
             let tag = f.tag();
-            tag.starts_with("folder:") || tag.starts_with("choice:") || tag.starts_with("input:") || tag == "recovery"
+            tag.starts_with("folder:") || tag.starts_with("choice:") || tag.starts_with("confirm:")
         }) {
             let f = self.stack.pop();
             if leaving.is_none() {
@@ -840,6 +852,11 @@ impl Dash {
             leaving,
             forward: false,
         });
+        self.rebuild_top();
+    }
+
+    /// The dash takes up the settings again, and the list on top is rebuilt from them (its focus kept).
+    fn rebuild_top(&mut self) {
         self.apply_settings();
         if let Some(top) = self.stack.last().and_then(Screen::form) {
             let (tag, focus) = (top.tag.clone(), top.focus);
@@ -859,39 +876,53 @@ impl Dash {
         }
     }
 
-    /// The account thread's answer: a new account shows its recovery code in place of the line typed; a restored one goes back to
-    /// Account, now signed in; an invite code is asked for; a refusal goes under the line.
-    fn account_done(&mut self, done: crate::account::Done) {
-        use crate::account::Done;
-        let c = screens::Ctx {
-            dev: self.dev,
-            strings: &self.strings,
-            update: self.update_row.clone(),
+    /// An account flow a row asked for, over the screen it is on (a question answered Yes goes away first).
+    fn account_flow(&mut self, which: screens::AccountFlow) {
+        use crate::firstrun::{Field, Flow};
+        use screens::AccountFlow as A;
+        let flow = match which {
+            A::Create => Flow::first_run_at(self.dev, &self.strings, Field::Gamertag),
+            A::Restore => Flow::first_run_at(self.dev, &self.strings, Field::Recovery),
+            A::Rename => Flow::rename(self.dev, &self.strings),
+            A::ShowCode => match crate::account::recovery_code(self.dev) {
+                Some(code) => Flow::show_code(self.dev, &self.strings, code),
+                None => {
+                    self.sounds.play(crate::hud::INACTIVE_SELECT);
+                    return;
+                }
+            },
         };
-        match done {
-            Done::Registered { code, .. } => {
-                let f = screens::recovery_form(&c, &code);
-                if let Some(top) = self.stack.last_mut() {
-                    *top = Screen::Form(Box::new(f));
-                }
-                self.sounds.play("cue/snd_buttonselect");
-                self.apply_settings();
-            }
-            Done::Restored { .. } => {
-                self.sounds.play("cue/snd_buttonselect");
-                self.chosen();
-            }
-            Done::NeedsInvite { .. } => {
-                let mut line = crate::input::Input::new("input:invite", self.strings.tr("row-invite-code"), 64, false);
-                line.note = Some(self.strings.tr("invite-needed"));
-                if let Some(top) = self.stack.last_mut() {
-                    *top = Screen::Input(Box::new(line));
-                }
-            }
-            Done::Failed(why) => {
-                self.sounds.play("xam/btn_InactiveFocus");
-                if let Some(line) = self.stack.last_mut().and_then(Screen::input_mut) {
-                    line.refused(why);
+        if self.stack.last().is_some_and(|s| s.tag().starts_with("confirm:")) {
+            self.stack.pop();
+        }
+        self.open(Screen::Flow(Box::new(flow)));
+    }
+
+    /// What the HUD flow on top asked of the dash: the clipboard, the settings taken up again, and once its blade has closed, its
+    /// screen gone (and the tile it named opened).
+    fn flow_requests(&mut self, ctx: &egui::Context) {
+        let Some(flow) = self.stack.last_mut().and_then(Screen::flow_mut) else {
+            return;
+        };
+        if let Some(t) = flow.copy.take() {
+            ctx.copy_text(t);
+        }
+        let changed = std::mem::take(&mut flow.changed);
+        let (closed, next) = (flow.closed(), flow.next.clone());
+        if changed {
+            self.apply_settings();
+        }
+        if closed {
+            self.stack.pop();
+            self.rebuild_top();
+            if let Some(tile) = next {
+                let c = screens::Ctx {
+                    dev: self.dev,
+                    strings: &self.strings,
+                    update: self.update_row.clone(),
+                };
+                if let Some(f) = screens::for_tile(&c, &tile) {
+                    self.open(Screen::Form(Box::new(f)));
                 }
             }
         }
@@ -1013,23 +1044,24 @@ impl Dash {
 
     fn input(&mut self, ctx: &egui::Context, pointer: Option<egui::Pos2>, hit: Hit, clicked: bool) {
         let mut events: Vec<PadEvent> = self.pad.try_iter().collect();
-        // a line being typed takes the keyboard: what is typed or pasted is text, Backspace deletes, Enter is A, Escape is B
-        let typing = matches!(self.stack.last(), Some(Screen::Input(_)));
-        if let Some(line) = self.stack.last_mut().and_then(Screen::input_mut) {
+        // the on-screen keyboard takes the physical one: what is typed or pasted goes into its line, Backspace deletes, Enter is Done,
+        // Escape is B; the arrows still move between its keys
+        let typing = self.stack.last_mut().and_then(Screen::flow_mut).is_some_and(|f| f.typing());
+        if typing && let Some(flow) = self.stack.last_mut().and_then(Screen::flow_mut) {
             ctx.input(|i| {
                 for ev in &i.events {
                     match ev {
-                        egui::Event::Text(t) | egui::Event::Paste(t) => line.type_text(t),
+                        egui::Event::Text(t) | egui::Event::Paste(t) => flow.type_text(t),
                         egui::Event::Key {
                             key: Key::Backspace,
                             pressed: true,
                             ..
-                        } => line.backspace(),
+                        } => flow.backspace(),
                         egui::Event::Key {
                             key: Key::Enter,
                             pressed: true,
                             ..
-                        } => events.push(PadEvent::A),
+                        } => flow.enter(),
                         egui::Event::Key {
                             key: Key::Escape,
                             pressed: true,
@@ -1042,7 +1074,12 @@ impl Dash {
         }
         ctx.input(|i| {
             for (k, e) in if typing {
-                Vec::new()
+                vec![
+                    (Key::ArrowUp, PadEvent::Up),
+                    (Key::ArrowDown, PadEvent::Down),
+                    (Key::ArrowLeft, PadEvent::Left),
+                    (Key::ArrowRight, PadEvent::Right),
+                ]
             } else {
                 vec![
                     (Key::ArrowUp, PadEvent::Up),
@@ -1317,7 +1354,6 @@ impl eframe::App for Dash {
         let mut row = None;
         let mut tile = None;
         let (mut launch, mut details_of) = (None, None);
-        let mut typed = None;
         if let Some(sc) = self.stack.last_mut() {
             moving |= sc.tick(dt);
             for name in sc.take_sounds() {
@@ -1330,40 +1366,10 @@ impl eframe::App for Dash {
                     launch = g.activated.take().and_then(|i| g.titles[i].game);
                     details_of = g.details.take().and_then(|i| g.titles[i].game);
                 }
-                Screen::Input(i) => {
-                    if std::mem::take(&mut i.submitted) {
-                        typed = Some((i.tag.clone(), i.text.trim().to_string()));
-                        let id = if i.tag == "input:recovery" {
-                            "account-restoring"
-                        } else {
-                            "account-creating"
-                        };
-                        i.note = Some(self.strings.tr(id));
-                    }
-                }
+                Screen::Flow(_) => {}
             }
         }
-        if let Some((tag, text)) = typed {
-            let job = match tag.as_str() {
-                "input:recovery" => crate::account::Job::Restore { code: text },
-                "input:invite" => crate::account::Job::Register {
-                    gamertag: self.pending_gamertag.clone(),
-                    invite: text,
-                },
-                _ => {
-                    self.pending_gamertag = text.clone();
-                    crate::account::Job::Register {
-                        gamertag: text,
-                        invite: String::new(),
-                    }
-                }
-            };
-            let wake = ctx.clone();
-            crate::account::start(job, self.dev, self.account_tx.clone(), move || wake.request_repaint());
-        }
-        if let Ok(done) = self.account_rx.try_recv() {
-            self.account_done(done);
-        }
+        self.flow_requests(ctx);
         if let Some(g) = launch {
             self.select(g);
             if !self.busy() {
@@ -1386,7 +1392,7 @@ impl eframe::App for Dash {
             };
             match outcome {
                 screens::Outcome::Open(next) => self.open(Screen::Form(next)),
-                screens::Outcome::Type(line) => self.open(Screen::Input(line)),
+                screens::Outcome::Account(which) => self.account_flow(which),
                 screens::Outcome::Copy(text) => {
                     ctx.copy_text(text);
                     let copied = self.strings.tr("copied");
@@ -1493,7 +1499,17 @@ impl eframe::App for Dash {
                     .draw(&s, &self.theme, &tr, &self.gamertag, self.gamerpic, &caption, (scale, alpha)),
                 Layer::Screen(f) => f.draw(&s.zoomed(scale), &self.theme, alpha),
             };
+            // a HUD scene on top: what is under it as it is, the HUD over it
+            let overlay = self.stack.last().filter(|sc| sc.overlay());
+            let under = match self.stack.len() {
+                n if n >= 2 => Layer::Screen(&self.stack[n - 2]),
+                _ => Layer::Hub,
+            };
             match &self.fade {
+                _ if overlay.is_some() => {
+                    draw(under, 1.0, 1.0);
+                    draw(current, 1.0, 1.0);
+                }
                 Some(fd) => {
                     let t = fd.t.clamp(0.0, 1.0);
                     let e = t * t * (3.0 - 2.0 * t);

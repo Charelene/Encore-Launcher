@@ -165,7 +165,35 @@ copied = Copied
 saved-to = Saved to { $path }
 account-creating = Creating account…
 account-restoring = Signing in…
+account-renaming = Updating profile…
 invite-needed = This server takes new accounts with an invite code.
-recovery-note = Whoever has this code has your account.
+# The first screen when this PC has no account (the 360's sign-in list)
+signin-title = Sign In
+row-create-profile = Create Profile
+row-recover-profile = Recover Profile
+# Beside a new account's recovery code
+recovery-explain = This code is the only way back into your account on another PC. Keep it somewhere safe and private: whoever has it can play as you.
+row-saved-it = I've Saved It
+signed-in-title = Signed In
+# $gamertag: the account's gamertag
+signed-in-as = You're signed in as { $gamertag }.
+row-customize-profile = Customize Profile
+# The server's answer while a gamertag is typed; $gamertag: the name typed
+name-available = { $gamertag } is available.
+row-account-id = Account ID
+# Asked before Settings > Account shows the recovery code
+recovery-question = Your recovery code signs in to your account on any PC. Show it now?
+button-yes = Yes
+button-no = No
 # $game: the game's name
 folder-not-game = This folder doesn't hold { $game }.
+
+## The on-screen keyboard's keys
+
+vk-cursor = Cursor
+vk-alphabet = Alphabet
+vk-symbols = Symbols
+vk-caps = Caps
+vk-done = Done
+vk-space = Space
+vk-backspace = Backspace

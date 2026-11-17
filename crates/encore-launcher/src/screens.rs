@@ -10,14 +10,25 @@ use encore_core::azimuth::{Ini, Title, title_folder};
 
 use crate::account;
 use crate::form::{Form, Row};
-use crate::input::Input;
+
+/// An account flow on the HUD (firstrun.rs) a row starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountFlow {
+    /// No account: straight to the keyboard for a new gamertag, or for a recovery code.
+    Create,
+    Restore,
+    /// A new gamertag for this PC's account.
+    Rename,
+    /// The recovery code, after its question was answered Yes.
+    ShowCode,
+}
 
 /// What a finished row does.
 pub enum Outcome {
     Nothing,
     Open(Box<Form>),
-    /// A line to type (input.rs).
-    Type(Box<Input>),
+    /// An account flow over this screen.
+    Account(AccountFlow),
     /// Back one screen (a choice was made); the screen under it is rebuilt from the settings.
     Back,
     /// This text onto the clipboard.
@@ -36,39 +47,20 @@ fn game_folder(azimuth_dir: &str, t: &Title) -> String {
     Ini::read(Path::new(azimuth_dir)).map(|i| title_folder(&i, t)).unwrap_or_default()
 }
 
-/// Account > Recovery Code (and the screen a new account ends on): the code as the rows' value, to copy or save.
-pub fn recovery_form(c: &Ctx, code: &str) -> Form {
-    let note = c.tr("recovery-note");
-    let row = |key: &str, id: &str, icon: &str| {
-        let mut r = Row::new(key, c.tr(id)).icon(icon).value(code);
-        r.note = Some(note.clone());
-        r
-    };
-    Form::new(
-        "recovery",
+/// Account > Recovery Code asks first: the code is the account. A stand-in laid out as the dash's Yes / No alert (form.rs
+/// `Form::dialog`), to be swapped for the HUD message box the w1-boxes work ports from the FH2MP Guide.
+pub fn recovery_question(c: &Ctx) -> Form {
+    Form::dialog(
+        "confirm:recovery",
         c.tr("row-recovery-code"),
-        vec![
-            row("copy", "row-copy", "ico_32x_AllItems.png"),
-            row("save", "row-save-code", "ico_32x_Download.png"),
-            row("done", "row-done", "ico_32x_ok.png"),
-        ],
-        c.tr("row-recovery-code"),
-        0,
+        c.tr("recovery-question"),
+        vec![Row::new("yes", c.tr("button-yes")), Row::new("no", c.tr("button-no"))],
     )
 }
 
-/// The recovery code into Documents\encore-recovery-code.txt, readable by this user only. -> where.
-fn save_code(code: &str) -> Result<PathBuf, String> {
-    let home = PathBuf::from(
-        std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .ok_or("no home folder")?,
-    );
-    let docs = home.join("Documents");
-    let path = if docs.is_dir() { docs } else { home }.join("encore-recovery-code.txt");
-    let body = format!("Encore / FH2MP recovery code. Whoever has it can play as you.\n\n{code}\n");
-    encore_core::paths::atomic_write(&path, body.as_bytes(), 0o600, false).map_err(|e| e.to_string())?;
-    Ok(path)
+/// The settings of a channel as they are now.
+pub fn settings_of(dev: bool) -> Settings {
+    Settings::load(&encore_core::paths::config_dir(dev), Some(&encore_core::keystore::config_dir(dev)), dev)
 }
 
 fn open(f: Form) -> Outcome {
@@ -157,13 +149,24 @@ pub fn for_tile(c: &Ctx, tile: &str) -> Option<Form> {
                 .picture(&gamerpic(s.gamerpic))
                 .value(c.strings.tr_args("gamer-picture-n", &[("n", FluentValue::from(s.gamerpic as i64 + 1))])),
         ],
-        "account" if account::has_key(c.dev) => vec![
-            Row::new("gamertag", c.tr("row-gamertag"))
-                .icon("ico_32x_Friend.png")
-                .value(s.gamertag.clone())
-                .enabled(!s.gamertag.is_empty()),
-            Row::new("recovery", c.tr("row-recovery-code")).icon("ico_32x_lock.png"),
-        ],
+        "account" if account::has_key(c.dev) => {
+            let mut rows = vec![
+                Row::new("gamertag", c.tr("row-gamertag"))
+                    .icon("ico_32x_Friend.png")
+                    .value(s.gamertag.clone())
+                    .enabled(!s.gamertag.is_empty()),
+                Row::new("recovery", c.tr("row-recovery-code")).icon("ico_32x_lock.png"),
+            ];
+            // the account's id, as the FH2MP launcher's profile menu showed it: A copies it
+            if s.xuid != 0 {
+                rows.push(
+                    Row::new("xuid", c.tr("row-account-id"))
+                        .icon("ico_32x_AllItems.png")
+                        .value(account::xuid_hex(s.xuid)),
+                );
+            }
+            rows
+        }
         "account" => vec![
             Row::new("new-account", c.tr("row-new-account")).icon("ico_32x_addfriend.png"),
             Row::new("restore", c.tr("row-restore-account")).icon("ico_32x_lock.png"),
@@ -311,18 +314,13 @@ pub fn act(c: &Ctx, form: &Form, row: usize) -> Outcome {
             let start = (!cur.is_empty()).then(|| PathBuf::from(&cur));
             open(folder_list(c, k, start.as_deref()))
         }
-        "new-account" => Outcome::Type(Box::new(Input::new("input:gamertag", c.tr("row-gamertag"), account::GAMERTAG_MAX, false))),
-        "restore" => Outcome::Type(Box::new(Input::new("input:recovery", c.tr("row-recovery-code"), account::CODE_MAX, true))),
-        "recovery" => match account::recovery_code(c.dev) {
-            Some(code) => open(recovery_form(c, &code)),
-            None => Outcome::Nothing,
-        },
-        "copy" if form.tag == "recovery" => Outcome::Copy(r.value.clone().unwrap_or_default()),
-        "save" if form.tag == "recovery" => match save_code(r.value.as_deref().unwrap_or("")) {
-            Ok(p) => Outcome::Note(c.strings.tr_args("saved-to", &[("path", FluentValue::from(p.display().to_string()))])),
-            Err(e) => Outcome::Note(e),
-        },
-        "done" if form.tag == "recovery" => Outcome::Back,
+        "new-account" => Outcome::Account(AccountFlow::Create),
+        "restore" => Outcome::Account(AccountFlow::Restore),
+        "gamertag" => Outcome::Account(AccountFlow::Rename),
+        "recovery" => open(recovery_question(c)),
+        "yes" if form.tag == "confirm:recovery" => Outcome::Account(AccountFlow::ShowCode),
+        "no" if form.tag == "confirm:recovery" => Outcome::Back,
+        "xuid" => Outcome::Copy(r.value.clone().unwrap_or_default()),
         "update" if form.tag == "preferences" => Outcome::SelfUpdate,
         _ => Outcome::Nothing,
     }
@@ -435,6 +433,56 @@ mod tests {
         assert_eq!(labels, ["Up one level", "A", "b"]);
         assert!(f.tag.starts_with("folder:azimuth:"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Account's rows each do something: the gamertag opens the rename keyboard, the recovery code asks first, the id is copied.
+    #[test]
+    fn account_rows_open_the_rename_the_question_and_copy_the_id() {
+        let strings = Strings::new("en-US");
+        let c = Ctx {
+            dev: true,
+            strings: &strings,
+            update: None,
+        };
+        let account = Form::new(
+            "account",
+            "Account",
+            vec![
+                Row::new("gamertag", "Gamertag").value("Maplefox"),
+                Row::new("recovery", "Recovery Code"),
+                Row::new("xuid", "Account ID").value(account::xuid_hex(0x9000_0000_0000_0001)),
+            ],
+            "",
+            0,
+        );
+        assert!(matches!(act(&c, &account, 0), Outcome::Account(AccountFlow::Rename)));
+        let Outcome::Open(q) = act(&c, &account, 1) else { panic!("no question") };
+        assert_eq!(q.tag, "confirm:recovery");
+        assert_eq!(q.rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["Yes", "No"]);
+        assert!(q.body.as_deref().is_some_and(|b| !b.is_empty()));
+        assert!(matches!(act(&c, &q, 0), Outcome::Account(AccountFlow::ShowCode)));
+        assert!(matches!(act(&c, &q, 1), Outcome::Back));
+        let Outcome::Copy(id) = act(&c, &account, 2) else { panic!("not copied") };
+        assert_eq!(id, "0x9000000000000001");
+    }
+
+    #[test]
+    fn without_an_account_the_rows_open_the_keyboards() {
+        let strings = Strings::new("en-US");
+        let c = Ctx {
+            dev: true,
+            strings: &strings,
+            update: None,
+        };
+        let f = Form::new(
+            "account",
+            "Account",
+            vec![Row::new("new-account", "Create Account"), Row::new("restore", "Enter Recovery Code")],
+            "",
+            0,
+        );
+        assert!(matches!(act(&c, &f, 0), Outcome::Account(AccountFlow::Create)));
+        assert!(matches!(act(&c, &f, 1), Outcome::Account(AccountFlow::Restore)));
     }
 
     #[test]

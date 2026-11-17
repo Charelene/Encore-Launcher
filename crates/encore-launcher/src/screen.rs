@@ -1,11 +1,11 @@
-//! A screen open over the hub: a settings list (form.rs) Game Details (details.rs) or My Games (games.rs). The dash keeps a stack of
-//! them and talks to the top one through this.
+//! A screen open over the hub: a settings list (form.rs) Game Details (details.rs), My Games (games.rs) or an account flow on the HUD
+//! (firstrun.rs). The dash keeps a stack of them and talks to the top one through this.
 
 use crate::art::Surface;
 use crate::details::Details;
+use crate::firstrun::Flow;
 use crate::form::Form;
 use crate::games::Games;
-use crate::input::Input;
 use crate::pad::PadEvent;
 use crate::theme::Theme;
 
@@ -13,7 +13,7 @@ pub enum Screen {
     Form(Box<Form>),
     Details(Box<Details>),
     MyGames(Box<Games>),
-    Input(Box<Input>),
+    Flow(Box<Flow>),
 }
 
 impl Screen {
@@ -22,13 +22,19 @@ impl Screen {
             Screen::Form(f) => f.tag.clone(),
             Screen::Details(d) => d.tag(),
             Screen::MyGames(_) => "mygames".into(),
-            Screen::Input(i) => i.tag.clone(),
+            Screen::Flow(_) => "flow".into(),
         }
     }
 
-    pub fn input_mut(&mut self) -> Option<&mut Input> {
+    /// A HUD scene: drawn over the screen under it (or the hub), with its own blade opening and closing instead of the dash's screen
+    /// change.
+    pub fn overlay(&self) -> bool {
+        matches!(self, Screen::Flow(_))
+    }
+
+    pub fn flow_mut(&mut self) -> Option<&mut Flow> {
         match self {
-            Screen::Input(i) => Some(i.as_mut()),
+            Screen::Flow(f) => Some(f.as_mut()),
             _ => None,
         }
     }
@@ -52,7 +58,7 @@ impl Screen {
             Screen::Form(f) => f.tick(dt),
             Screen::Details(d) => d.tick(dt),
             Screen::MyGames(g) => g.tick(dt),
-            Screen::Input(i) => i.tick(dt),
+            Screen::Flow(f) => f.tick(dt),
         }
     }
 
@@ -61,17 +67,18 @@ impl Screen {
             Screen::Form(f) => f.draw(s, th, alpha),
             Screen::Details(d) => d.draw(s, th, alpha),
             Screen::MyGames(g) => g.draw(s, th, alpha),
-            Screen::Input(i) => i.draw(s, th, alpha),
+            Screen::Flow(f) => f.draw(s, th, alpha),
         }
     }
 
-    /// The legend's buttons: (picture, message id); an empty id puts the next picture right after this one (LB RB Switch).
+    /// The legend's buttons: (picture, message id); an empty id puts the next picture right after this one (LB RB Switch). A HUD
+    /// scene draws its own (hud.rs).
     pub fn legend(&self) -> Vec<(&'static str, &'static str)> {
         match self {
             Screen::Form(f) => f.legend.clone(),
             Screen::Details(d) => d.legend(),
             Screen::MyGames(g) => g.legend(),
-            Screen::Input(i) => i.legend(),
+            Screen::Flow(_) => Vec::new(),
         }
     }
 
@@ -81,17 +88,17 @@ impl Screen {
             Screen::Form(f) => &mut f.sounds,
             Screen::Details(d) => &mut d.sounds,
             Screen::MyGames(g) => &mut g.sounds,
-            Screen::Input(i) => &mut i.sounds,
+            Screen::Flow(f) => &mut f.sounds,
         })
     }
 
-    /// What is under (x, y) in design units: a row, or an item of a board.
+    /// What is under (x, y) in design units: a row, a key, or an item of a board.
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
         match self {
             Screen::Form(f) => f.hit(x, y),
             Screen::Details(d) => d.hit(x, y),
             Screen::MyGames(g) => g.hit(x, y),
-            Screen::Input(_) => None,
+            Screen::Flow(f) => f.hit(x, y),
         }
     }
 
@@ -101,7 +108,7 @@ impl Screen {
             Screen::Form(f) => f.set_focus(i),
             Screen::Details(d) => d.hover(i),
             Screen::MyGames(g) => g.set_focus(i),
-            Screen::Input(_) => {}
+            Screen::Flow(f) => f.hover(i),
         }
     }
 
@@ -115,7 +122,7 @@ impl Screen {
             }
             Screen::Details(d) => d.click(i),
             Screen::MyGames(g) => g.click(i),
-            Screen::Input(_) => {}
+            Screen::Flow(f) => f.click(i),
         }
     }
 
@@ -130,11 +137,7 @@ impl Screen {
             },
             Screen::Details(d) => d.pad(e),
             Screen::MyGames(g) => g.pad(e),
-            Screen::Input(i) => {
-                if e == PadEvent::A {
-                    i.submit();
-                }
-            }
+            Screen::Flow(f) => f.pad(e),
         }
     }
 }

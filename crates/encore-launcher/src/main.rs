@@ -14,10 +14,12 @@ mod chrome;
 mod cli;
 mod dash;
 mod details;
+mod firstrun;
 mod form;
 mod games;
 mod hub;
-mod input;
+mod hud;
+mod keyboard;
 mod livetile;
 #[allow(dead_code)] // the Guide's pad helpers (window placement) come with the launcher Guide
 mod pad;
