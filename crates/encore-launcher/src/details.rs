@@ -557,6 +557,11 @@ impl Details {
         let mut opts = vec![opt(OptKey::Group("azimuth"), "Azimuth".into(), String::new(), false)];
         if game == Game::Fh2 {
             opts.push(opt(OptKey::Group("online"), strings.tr("row-online"), String::new(), false));
+            // Extra Options' own settings, once it has written its file (Play installs it)
+            if encore_fh2::extra::read_ini(&folder(game, &settings, dev)).is_some() {
+                let name = encore_fh2::pins::EXTRA_OPTIONS.name.to_string();
+                opts.push(opt(OptKey::Group("extra"), name, String::new(), false));
+            }
         }
         let saves = read_saves(&folder(game, &settings, dev), game.title_dir(), settings.xuid, gamertag, strings);
         // the board's file_download = ico_32x_Download, file_upload = ico_64x_share, history = ico_64x_clock (the old launcher's save
@@ -1722,19 +1727,32 @@ mod tests {
         assert!(d.mods[0].on);
     }
 
-    /// Options: the game's settings in groups that open as lists (Azimuth's own settings; FH2MP's online ones).
+    /// Options: the game's settings in groups that open as lists (Azimuth's own settings; FH2MP's online ones; Extra Options' once its
+    /// file is in the Azimuth folder, which this PC's settings decide, so either way is checked).
     #[test]
     fn an_options_group_asks_the_dash_for_its_list() {
         let strings = Strings::new("en-US");
         let mut d = Details::new(Game::Fh2, &strings, true, "", 0, Page::Options);
         let groups: Vec<OptKey> = d.opts.iter().map(|o| o.key).collect();
-        assert_eq!(groups, [OptKey::Group("azimuth"), OptKey::Group("online")]);
+        assert_eq!(groups[..2], [OptKey::Group("azimuth"), OptKey::Group("online")]);
+        let extra = encore_fh2::extra::read_ini(&d.folder).is_some();
+        assert_eq!(
+            groups[2..] == [OptKey::Group("extra")],
+            extra,
+            "Extra Options' group exactly when its file is there"
+        );
         d.pad(PadEvent::A);
         assert_eq!(d.open_form.as_deref(), Some("game-azimuth:fh2"));
         d.open_form = None;
         d.pad(PadEvent::Down);
         d.pad(PadEvent::A);
         assert_eq!(d.open_form.as_deref(), Some("game-online"));
+        if extra {
+            d.open_form = None;
+            d.pad(PadEvent::Down);
+            d.pad(PadEvent::A);
+            assert_eq!(d.open_form.as_deref(), Some("game-extra"));
+        }
     }
 
     #[test]

@@ -251,6 +251,55 @@ pub fn toggle_form(c: &Ctx, s: &Settings, key: &str) -> Form {
     f
 }
 
+/// An Extra Options setting's value as its row shows it: On / Off for a switch, the number for the others, "Not set" when the file has
+/// none.
+fn eo_value(c: &Ctx, st: &encore_fh2::extra::Setting, cur: Option<&str>) -> String {
+    match cur {
+        None => c.tr("value-not-set"),
+        Some("1") if st.choices.is_empty() => c.tr("value-on"),
+        Some("0") if st.choices.is_empty() => c.tr("value-off"),
+        Some(v) => v.to_string(),
+    }
+}
+
+/// An Extra Options switch as the dash's pair of radio buttons (as `toggle_form`), on its value in the ini.
+fn eo_toggle_form(c: &Ctx, st: &encore_fh2::extra::Setting, on: bool) -> Form {
+    let rows = vec![
+        Row::new("on", c.tr("value-on")).checked(on),
+        Row::new("off", c.tr("value-off")).checked(!on),
+    ];
+    let tag = format!("eotoggle:{}:{}", st.section, st.key);
+    let mut f = Form::new(tag, st.label, rows, c.tr("current-setting"), 0).kind(Kind::Radio);
+    f.setting = Some(on_off(c, on));
+    f
+}
+
+/// `eo:<section>:<key>` set to `value` in Forza Horizon 2's Extra Options ini: a list of values goes back, a pair (`pair_row`) stays with
+/// the new one dotted; the lists under it are read again.
+fn eo_write(c: &Ctx, s: &Settings, k: &str, value: &str, pair_row: Option<usize>) -> (Outcome, Option<Settings>) {
+    let (section, key) = k["eo:".len()..].split_once(':').unwrap_or_default();
+    let Some(st) = encore_fh2::extra::setting(section, key) else {
+        return (Outcome::Nothing, None);
+    };
+    let folder = crate::details::folder(crate::details::Game::Fh2, s, c.dev);
+    match encore_fh2::extra::set_option(&folder, section, key, value) {
+        Ok(_) => {
+            tracing::info!(target: "settings", setting = %format!("extra_options.{section}.{key}"), value, "settings.changed");
+            match pair_row {
+                Some(row) => {
+                    let mut f = eo_toggle_form(c, st, value == "1");
+                    f.set_focus(row);
+                    f.sounds.clear();
+                    f.snap();
+                    (Outcome::Changed(Box::new(f)), None)
+                }
+                None => (Outcome::Back, None),
+            }
+        }
+        Err(e) => (Outcome::Note(e.to_string()), None),
+    }
+}
+
 /// The screen a settings tile opens, built from the settings as they are now.
 pub fn for_tile(c: &Ctx, tile: &str) -> Option<Form> {
     build(c, &c.settings(), tile)
@@ -261,6 +310,11 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
     let title = match tile {
         t if t.starts_with("game-azimuth:") => "Azimuth".to_string(),
         "game-online" => c.tr("row-online"),
+        "game-extra" => encore_fh2::pins::EXTRA_OPTIONS.name.to_string(),
+        t if t.starts_with("game-extra:") => {
+            let id = &t["game-extra:".len()..];
+            encore_fh2::extra::SETTING_GROUPS.iter().find(|g| g.0 == id)?.1.to_string()
+        }
         t => c.tr(&format!("tile-{t}")),
     };
     // a row that opens a sub-list of this map
@@ -387,6 +441,27 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
                 .collect();
             rows.push(Row::new(format!("az-window:{}", g.id()), c.tr("row-azimuth-window")).icon("ico_32x_app.png"));
             rows
+        }
+        // Forza Horizon 2's Extra Options settings (its FH2_ExtraOptions.ini, the player's own file), in groups as a player looks for them
+        "game-extra" => encore_fh2::extra::SETTING_GROUPS
+            .iter()
+            .map(|(id, name, _)| Row::new(format!("open:game-extra:{id}"), *name).icon("ico_32x_systemSet.png"))
+            .collect(),
+        t if t.starts_with("game-extra:") => {
+            let id = &t["game-extra:".len()..];
+            let group = encore_fh2::extra::SETTING_GROUPS.iter().find(|g| g.0 == id)?;
+            let ini = encore_fh2::extra::read_ini(&crate::details::folder(crate::details::Game::Fh2, s, c.dev));
+            group
+                .2
+                .iter()
+                .map(|st| {
+                    let cur = ini.as_deref().and_then(|d| encore_fh2::extra::get_in(d, st.section, st.key));
+                    Row::new(format!("eo:{}:{}", st.section, st.key), st.label)
+                        .icon("ico_32x_systemSet.png")
+                        .value(eo_value(c, st, cur.as_deref()))
+                        .enabled(ini.is_some())
+                })
+                .collect()
         }
         // a game's online settings (FH2MP's Settings dialog)
         "game-online" => vec![
@@ -629,10 +704,17 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
                     Err(e) => (Outcome::Note(e.to_string()), None),
                 };
             }
+            // an Extra Options setting with values: written into its ini
+            k if k.starts_with("eo:") => return eo_write(c, &s, k, &r.key, None),
             _ => return (Outcome::Nothing, None),
         }
         tracing::info!(target: "settings", setting = key, value = %r.key, "settings.changed");
         return (Outcome::Back, Some(s));
+    }
+    // an Extra Options On / Off: written, and the pair stays with the new one dotted
+    if let Some(k) = form.tag.strip_prefix("eotoggle:") {
+        let value = if r.key == "on" { "1" } else { "0" };
+        return eo_write(c, &s, &format!("eo:{k}"), value, Some(row));
     }
     if let Some(key) = form.tag.strip_prefix("toggle:") {
         let mut s = s;
@@ -701,6 +783,25 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
             }
         }
         k if k.starts_with("az-window:") => Outcome::AzimuthWindow(crate::details::Game::from_id(&k["az-window:".len()..])),
+        k if k.starts_with("eo:") => {
+            let (section, key) = k["eo:".len()..].split_once(':').unwrap_or_default();
+            match encore_fh2::extra::setting(section, key) {
+                Some(st) => {
+                    let ini = encore_fh2::extra::read_ini(&crate::details::folder(crate::details::Game::Fh2, &s, c.dev));
+                    let cur = ini
+                        .as_deref()
+                        .and_then(|d| encore_fh2::extra::get_in(d, section, key))
+                        .unwrap_or_default();
+                    if st.choices.is_empty() {
+                        open(eo_toggle_form(c, st, cur == "1"))
+                    } else {
+                        let o = st.choices.iter().map(|v| (v.to_string(), v.to_string())).collect();
+                        open(choices(c, &format!("eo:{section}:{key}"), st.label, o, &cur))
+                    }
+                }
+                None => Outcome::Nothing,
+            }
+        }
         "language" => {
             let mut o = vec![(String::new(), c.tr("language-system"))];
             o.extend(encore_core::i18n::available().into_iter().map(|l| (l.to_string(), l.to_string())));
@@ -1054,6 +1155,71 @@ mod tests {
         let (o, saved) = decide(&c, Settings::default(), &colours, 0);
         assert!(matches!(o, Outcome::Back));
         assert_eq!(saved.unwrap().theme, "red");
+    }
+
+    /// Game Details > options > Extra Options (the user's list, 2026-11-16): its groups, each setting with its value from the player's
+    /// FH2_ExtraOptions.ini; a switch is a radio pair that writes 1 / 0 and stays, a number is a list of values that writes and goes back.
+    #[test]
+    fn extra_options_shows_its_groups_and_writes_the_players_own_ini() {
+        let strings = Strings::new("en-US");
+        let c = ctx(&strings, false);
+        let d = std::env::temp_dir().join(format!("encore-eo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let ini = d.join(encore_fh2::extra::EXTRA_INI);
+        std::fs::write(
+            &ini,
+            "[Global]\r\nEnabled=1\r\n[Autodrive]\r\nEnabled=1\r\n[Experiments]\r\nMaxDrivatarLiveries=5\r\n",
+        )
+        .unwrap();
+        let s = Settings {
+            azimuth_dir: d.display().to_string(),
+            ..Settings::default()
+        };
+        let labels = |f: &Form| f.rows.iter().map(|r| r.label.clone()).collect::<Vec<_>>();
+        let groups = build(&c, &s, "game-extra").unwrap();
+        assert_eq!(groups.title, "FH2 Extra Options");
+        assert_eq!(labels(&groups), ["Content", "Menus", "Driving & Photo", "Drivatars", "Experimental"]);
+        let Outcome::Open(driving) = decide(&c, s.clone(), &groups, 2).0 else {
+            panic!("a group opens")
+        };
+        let values: Vec<Option<&str>> = driving.rows.iter().map(|r| r.value.as_deref()).collect();
+        assert_eq!(
+            values,
+            [Some("On"), Some("Not set")],
+            "Autodrive's own Enabled, not [Global]'s; Free Camera not in the file"
+        );
+        let Outcome::Open(pair) = decide(&c, s.clone(), &driving, 0).0 else {
+            panic!("a switch opens its pair")
+        };
+        assert_eq!((pair.kind, pair.setting.as_deref()), (Kind::Radio, Some("On")));
+        let Outcome::Changed(pair) = decide(&c, s.clone(), &pair, 1).0 else {
+            panic!("the pair stays")
+        };
+        assert_eq!(pair.setting.as_deref(), Some("Off"));
+        let text = std::fs::read_to_string(&ini).unwrap();
+        assert!(
+            text.contains("[Global]\r\nEnabled=1\r\n[Autodrive]\r\nEnabled=0\r\n"),
+            "only Autodrive's switch changed: {text}"
+        );
+        let Outcome::Open(drivatars) = decide(&c, s.clone(), &groups, 3).0 else {
+            panic!()
+        };
+        let Outcome::Open(list) = decide(&c, s.clone(), &drivatars, 1).0 else {
+            panic!("a number opens its values")
+        };
+        assert_eq!(
+            (list.rows[list.focus].key.as_str(), list.setting.as_deref()),
+            ("5", Some("5")),
+            "opens on the current one"
+        );
+        let twelve = list.rows.iter().position(|r| r.key == "12").unwrap();
+        assert!(matches!(decide(&c, s.clone(), &list, twelve).0, Outcome::Back));
+        assert_eq!(
+            encore_fh2::extra::get_in(&std::fs::read(&ini).unwrap(), "Experiments", "MaxDrivatarLiveries").as_deref(),
+            Some("12")
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -228,6 +228,188 @@ pub fn layout_repair(folder: &Path) -> Result<(Did, String), ShimError> {
     ))
 }
 
+// ---------------------------------------------------------------- the player's settings (Game Details > options > Extra Options)
+
+/// One of Extra Options' settings as Encore shows it: its ini section and key, its name, and its values (none: On / Off, written 1 / 0).
+pub struct Setting {
+    pub section: &'static str,
+    pub key: &'static str,
+    pub label: &'static str,
+    pub choices: &'static [&'static str],
+}
+
+const fn on_off(section: &'static str, key: &'static str, label: &'static str) -> Setting {
+    Setting {
+        section,
+        key,
+        label,
+        choices: &[],
+    }
+}
+
+/// The settings Encore shows, in groups as a player looks for them: (id, name, settings). Left out on purpose (the user, 2026-11-16):
+/// the mod's master switch and the Marketplace / Social / Clubs / Rivals tabs (online play needs them on), UnlockAeroTuning (Play turns it
+/// off for online games), CustomGamerpic (Azimuth shows the account's picture itself), the compatibility switches, the turbo interval
+/// and the button bindings.
+pub const SETTING_GROUPS: &[(&str, &str, &[Setting])] = &[
+    (
+        "content",
+        "Content",
+        &[
+            on_off("Content", "UnlockDLC", "Unlock DLC"),
+            on_off("Content", "OfflineVIP", "Offline VIP"),
+            on_off("Content", "UnlockTreasureMap", "Treasure Map"),
+            on_off("Content", "UnlockStormIslandCars", "Storm Island Cars"),
+        ],
+    ),
+    (
+        "menus",
+        "Menus",
+        &[
+            on_off("Frontend", "SkipIntro", "Skip Intro"),
+            on_off("Frontend", "CarsNextToHome", "Cars Tab Next to Home"),
+            on_off("Frontend", "GetInCarFromPauseMenu", "Get In Car"),
+            on_off("Frontend", "AllRimsCategory", "All Rims"),
+        ],
+    ),
+    (
+        "driving",
+        "Driving & Photo",
+        &[
+            on_off("Autodrive", "Enabled", "Autodrive"),
+            on_off("PhotoMode", "FreeCamera", "Free Camera"),
+        ],
+    ),
+    (
+        "drivatars",
+        "Drivatars",
+        &[
+            on_off("Experiments", "LocalDrivatarLiveries", "Your Designs on Drivatars"),
+            // the ini's range is 0-32, 5 by default
+            Setting {
+                section: "Experiments",
+                key: "MaxDrivatarLiveries",
+                label: "Drivatars with Designs",
+                choices: &["0", "2", "5", "8", "12", "16", "24", "32"],
+            },
+        ],
+    ),
+    (
+        "experimental",
+        "Experimental",
+        &[
+            on_off("Experiments", "AllEngineSwaps", "All Engine Swaps"),
+            on_off("Experiments", "AllTransmissionSwaps", "All Transmission Swaps"),
+        ],
+    ),
+];
+
+pub fn setting(section: &str, key: &str) -> Option<&'static Setting> {
+    SETTING_GROUPS
+        .iter()
+        .flat_map(|g| g.2.iter())
+        .find(|s| s.section == section && s.key == key)
+}
+
+/// A line of the ini: its section (lower case), the line, and for a `key=value` line (its key lower case, value start, value end).
+type IniLine<'a> = (String, &'a [u8], Option<(String, usize, usize)>);
+
+/// The ini's lines, each with its section and where its key's value lies.
+fn ini_lines(data: &[u8]) -> Vec<IniLine<'_>> {
+    let mut section = String::new();
+    let mut out = Vec::new();
+    for line in data.split_inclusive(|b| *b == b'\n') {
+        let t = line.trim_ascii();
+        if t.starts_with(b"[") {
+            section = String::from_utf8_lossy(t[1..].split(|b| *b == b']').next().unwrap_or(b""))
+                .trim()
+                .to_lowercase();
+            out.push((section.clone(), line, None));
+            continue;
+        }
+        let kv = (!t.starts_with(b";")).then(|| line.iter().position(|b| *b == b'=')).flatten().map(|eq| {
+            let key = String::from_utf8_lossy(&line[..eq]).trim().to_lowercase();
+            let start = eq + 1 + line[eq + 1..].iter().take_while(|b| **b == b' ' || **b == b'\t').count();
+            let end = start + line[start..].iter().take_while(|b| !b" \t;\r\n".contains(b)).count();
+            (key, start, end)
+        });
+        out.push((section.clone(), line, kv));
+    }
+    out
+}
+
+/// `key`'s value in `[section]` (both in any letter case; Extra Options has `Enabled` under [Global] and [Autodrive]).
+pub fn get_in(data: &[u8], section: &str, key: &str) -> Option<String> {
+    let (s, k) = (section.to_lowercase(), key.to_lowercase());
+    ini_lines(data).into_iter().find_map(|(sec, line, kv)| match kv {
+        Some((name, a, b)) if sec == s && name == k => Some(String::from_utf8_lossy(&line[a..b]).into_owned()),
+        _ => None,
+    })
+}
+
+/// `key` in `[section]` set to `value`: the line's spacing, comment and ending kept; a key the file lacks goes at the end of its section, a
+/// section it lacks at the end of the file, with the file's line ending.
+pub fn set_in(data: &[u8], section: &str, key: &str, value: &str) -> Vec<u8> {
+    let (s, k) = (section.to_lowercase(), key.to_lowercase());
+    let nl: &[u8] = if data.windows(2).any(|w| w == b"\r\n") { b"\r\n" } else { b"\n" };
+    let lines = ini_lines(data);
+    let mut out = Vec::with_capacity(data.len() + 32);
+    let mut done = false;
+    let mut last_in_section = None;
+    for (i, (sec, line, kv)) in lines.iter().enumerate() {
+        match kv {
+            Some((name, a, b)) if !done && *sec == s && *name == k => {
+                out.extend_from_slice(&line[..*a]);
+                out.extend_from_slice(value.as_bytes());
+                out.extend_from_slice(&line[*b..]);
+                done = true;
+            }
+            _ => out.extend_from_slice(line),
+        }
+        if *sec == s && !line.trim_ascii().is_empty() {
+            last_in_section = Some((i, out.len()));
+        }
+    }
+    if done {
+        return out;
+    }
+    let entry = [key.as_bytes(), b"=", value.as_bytes(), nl].concat();
+    match last_in_section {
+        Some((_, at)) => {
+            // after the section's last line (with an ending of its own if it had none)
+            let mut tail = out.split_off(at);
+            if !out.ends_with(b"\n") {
+                out.extend_from_slice(nl);
+            }
+            out.extend_from_slice(&entry);
+            out.append(&mut tail);
+        }
+        None => {
+            if !out.is_empty() && !out.ends_with(b"\n") {
+                out.extend_from_slice(nl);
+            }
+            out.extend_from_slice(&[b"[", section.as_bytes(), b"]", nl].concat());
+            out.extend_from_slice(&entry);
+        }
+    }
+    out
+}
+
+/// The folder's FH2_ExtraOptions.ini, None when Extra Options has not written one.
+pub fn read_ini(folder: &Path) -> Option<Vec<u8>> {
+    std::fs::read(folder.join(EXTRA_INI)).ok()
+}
+
+/// One setting changed in the player's file (a copy kept as `.before-encore-options` first). -> whether the file changed.
+pub fn set_option(folder: &Path, section: &str, key: &str, value: &str) -> Result<bool, ShimError> {
+    let r = rewrite(folder, ".before-encore-options", |d| {
+        let new = set_in(d, section, key, value);
+        let changed = new != d;
+        (new, changed)
+    })?;
+    r.ok_or_else(|| ShimError("FH2 Extra Options has no settings file in this Azimuth folder yet.".into()))
+}
+
 // ---------------------------------------------------------------- byte edits of FH2_ExtraOptions.ini
 
 fn re(p: &str) -> Regex {
@@ -398,6 +580,60 @@ pub fn dll_version(dll: &[u8]) -> String {
         })
         .find(|v| v.contains('.'))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    // the layout of Extra Options' own file (0.6.1): comments, two `Enabled` keys in two sections, CRLF endings
+    const INI: &[u8] = b"; Forza Horizon 2 Extra Options\r\n\r\n[Global]\r\n; Toggles the entire feature set.\r\nEnabled=1\r\n\r\n[Autodrive]\r\nEnabled = 1 ; on\r\n\r\n[Experiments]\r\nMaxDrivatarLiveries=5\r\n";
+
+    #[test]
+    fn a_setting_is_read_and_written_in_its_own_section_with_the_rest_of_the_file_kept() {
+        assert_eq!(get_in(INI, "Global", "Enabled").as_deref(), Some("1"));
+        assert_eq!(get_in(INI, "autodrive", "ENABLED").as_deref(), Some("1"), "any letter case");
+        assert_eq!(get_in(INI, "Content", "UnlockDLC"), None);
+        let out = set_in(INI, "Autodrive", "Enabled", "0");
+        assert_eq!(
+            out,
+            b"; Forza Horizon 2 Extra Options\r\n\r\n[Global]\r\n; Toggles the entire feature set.\r\nEnabled=1\r\n\r\n[Autodrive]\r\nEnabled = 0 ; on\r\n\r\n[Experiments]\r\nMaxDrivatarLiveries=5\r\n"
+        );
+        assert_eq!(
+            set_in(&out, "Experiments", "MaxDrivatarLiveries", "12"),
+            [&out[..out.len() - 3], b"12\r\n"].concat()
+        );
+    }
+
+    #[test]
+    fn a_key_or_section_the_file_lacks_is_added_with_its_line_endings() {
+        let out = set_in(INI, "Global", "Extra", "1");
+        assert_eq!(get_in(&out, "Global", "Extra").as_deref(), Some("1"));
+        assert!(
+            out.windows(b"Enabled=1\r\nExtra=1\r\n".len()).any(|w| w == b"Enabled=1\r\nExtra=1\r\n"),
+            "after the section's last line: {}",
+            String::from_utf8_lossy(&out)
+        );
+        let out = set_in(b"[A]\nx=1", "Content", "UnlockDLC", "0");
+        assert_eq!(out, b"[A]\nx=1\n[Content]\nUnlockDLC=0\n");
+    }
+
+    #[test]
+    fn every_shown_setting_is_named_once_and_has_values() {
+        let all: Vec<(&str, &str)> = SETTING_GROUPS.iter().flat_map(|g| g.2.iter().map(|s| (s.section, s.key))).collect();
+        let mut seen = all.clone();
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), all.len());
+        assert!(
+            setting("Autodrive", "Enabled").is_some() && setting("Global", "Enabled").is_none(),
+            "the master switch is not shown"
+        );
+        assert!(
+            setting("Profile", "CustomGamerpic").is_none(),
+            "Azimuth shows the account's picture itself"
+        );
+    }
 }
 
 #[cfg(test)]
