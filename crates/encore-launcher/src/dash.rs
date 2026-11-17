@@ -52,6 +52,8 @@ struct Dash {
     play: Arc<Mutex<PlayState>>,
     pad: Receiver<PadEvent>,
     pack: Option<Receiver<Result<Pack, String>>>,
+    /// The art pack being fetched (art_fetch): true once its pictures are in the cache.
+    art_rx: Option<Receiver<bool>>,
     last_pointer: Option<egui::Pos2>,
     /// Wheel movement not yet turned into steps.
     wheel: f32,
@@ -394,6 +396,7 @@ pub fn run(mut o: Options) -> eframe::Result {
                 play,
                 pad: prx,
                 pack: pending,
+                art_rx: art_fetch(dev, cc.egui_ctx.clone()),
                 last_pointer: None,
                 wheel: 0.0,
                 stack,
@@ -500,11 +503,30 @@ fn sample_news(c: &screens::Ctx, id: &str) -> Option<Screen> {
     Some(Screen::Form(Box::new(f)))
 }
 
-/// Where cover and key art are: `ENCORE_ART_DIR`, else `<cache>/art` (filled from the server; the art is never in this repository).
+/// Where cover and key art are: `ENCORE_ART_DIR`, else the art pack's folder in the cache (`<cache>/art/<sha>`, fetched from the mirror
+/// by `art_fetch`; the art is never in this repository).
 fn art_dir(dev: bool) -> PathBuf {
     std::env::var_os("ENCORE_ART_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| encore_core::paths::cache_dir(dev).join("art"))
+        .unwrap_or_else(|| encore_core::x360::ART.dir(&encore_core::paths::cache_dir(dev)))
+}
+
+/// The art pack fetched from the mirror on a thread when the cache does not hold it complete (not with `ENCORE_ART_DIR`). -> its result.
+fn art_fetch(dev: bool, ctx: egui::Context) -> Option<Receiver<bool>> {
+    let cache = encore_core::paths::cache_dir(dev);
+    if std::env::var_os("ENCORE_ART_DIR").is_some() || Pack::open_as(&encore_core::x360::ART.dir(&cache), Some(&encore_core::x360::ART)).is_ok() {
+        return None;
+    }
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let r = Pack::fetch(&encore_core::x360::ART, &cache, &mut |_, _| {}, &|| false);
+        if let Err(e) = &r {
+            tracing::warn!(target: "dash", error = %e, effect = "no game covers or splash screens", "art.unavailable");
+        }
+        let _ = tx.send(r.is_ok());
+        ctx.request_repaint();
+    });
+    Some(rx)
 }
 
 /// The Guide's icon font, as the Guide embeds it (guide/src/assets.cpp).
@@ -1559,6 +1581,17 @@ impl eframe::App for Dash {
                 self.preload = true;
                 let on = self.sounds.on;
                 self.sounds = Sounds::new(Some(p), on);
+            }
+        }
+        // the game art arrived: pictures read again (the ones looked for before were remembered as missing), the carousels refilled
+        if let Some(rx) = &self.art_rx
+            && let Ok(ok) = rx.try_recv()
+        {
+            self.art_rx = None;
+            if ok {
+                self.art = Art::new(self.art.pack.clone(), self.art.segoe).with_art_dir(self.art.art_dir.clone());
+                self.preload = true;
+                self.fill_carousels();
             }
         }
         // the hub's pictures, decoded before they are first drawn (Hub::pictures)

@@ -135,7 +135,7 @@ pub fn player_picture(n: u32) -> String {
 
 /// The pack's pictures as textures, loaded on first use.
 pub struct Art {
-    pack: Option<Pack>,
+    pub pack: Option<Pack>,
     /// lower-case file name -> pack path, dash's first, then xam's, the Guide's and the keyboard's
     names: HashMap<String, String>,
     tex: RefCell<HashMap<String, Option<TextureHandle>>>,

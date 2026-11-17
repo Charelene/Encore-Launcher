@@ -15,8 +15,47 @@ pub const MANIFEST_SHA256: &str = "640429f60bb33147969d35cea3b918b33b886b5e7b33d
 /// Its size in bytes.
 pub const MANIFEST_SIZE: u64 = 77727;
 
+/// A pack of files on the FH2MP mirror, pinned by its manifest: `<mirror>/<name>/<sha>/` there, `<cache>/<cache dir>/<sha>/` here.
+pub struct Pinned {
+    pub mirror: &'static str,
+    pub cache: &'static str,
+    pub sha256: &'static str,
+    pub size: u64,
+    /// What it is, for messages.
+    pub what: &'static str,
+}
+
+/// The 360 dashboard's pictures and sounds.
+pub const DASH: Pinned = Pinned {
+    mirror: "encore-360",
+    cache: "x360",
+    sha256: MANIFEST_SHA256,
+    size: MANIFEST_SIZE,
+    what: "the 360 asset pack",
+};
+
+/// The games' covers, key art and splash screens the dash shows (`cover-<id>.webp`, `keyart-<id>.webp`, `splash-<id>.webp`), the art
+/// the dash reads from `<cache>/art/<sha>` (or `ENCORE_ART_DIR`). Microsoft's pictures: never in this repository, from the mirror only.
+pub const ART: Pinned = Pinned {
+    mirror: "encore-art",
+    cache: "art",
+    sha256: "508e1682c5530f395948836677f4533dcdf3ab02a5ce47bbfc4d7aef22557447",
+    size: 1672,
+    what: "the game art",
+};
+
+impl Pinned {
+    pub fn url(&self) -> String {
+        format!("{}{}/{}/", crate::azimuth_install::MIRROR_BASE, self.mirror, self.sha256)
+    }
+    /// Where it is kept on this PC.
+    pub fn dir(&self, cache: &Path) -> PathBuf {
+        cache.join(self.cache).join(self.sha256)
+    }
+}
+
 pub fn mirror_url() -> String {
-    format!("{}encore-360/{MANIFEST_SHA256}/", crate::azimuth_install::MIRROR_BASE)
+    DASH.url()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -58,9 +97,16 @@ fn parse_manifest(text: &[u8]) -> Result<BTreeMap<String, (u64, String)>, PackEr
 impl Pack {
     /// A pack folder: its manifest.json and every file it lists, each checked (the manifest's own hash too, unless `pinned` is false).
     pub fn open(dir: &Path, pinned: bool) -> Result<Pack, PackError> {
+        Pack::open_as(dir, pinned.then_some(&DASH))
+    }
+
+    /// A pack folder checked as `open` does, against `pinned`'s manifest hash when given.
+    pub fn open_as(dir: &Path, pinned: Option<&Pinned>) -> Result<Pack, PackError> {
         let text = std::fs::read(dir.join("manifest.json")).map_err(|e| PackError(format!("{}: {e}", dir.join("manifest.json").display())))?;
-        if pinned && sha256_bytes(&text) != MANIFEST_SHA256 {
-            return Err(PackError("the 360 asset pack is not the one this launcher was built for".into()));
+        if let Some(p) = pinned
+            && sha256_bytes(&text) != p.sha256
+        {
+            return Err(PackError(format!("{} is not the one this launcher was built for", p.what)));
         }
         let files = parse_manifest(&text)?;
         for (name, (size, sha)) in &files {
@@ -81,17 +127,22 @@ impl Pack {
         if let Some(d) = std::env::var_os("ENCORE_X360_DIR") {
             return Pack::open(Path::new(&d), false);
         }
-        let dir = cache.join("x360").join(MANIFEST_SHA256);
-        if let Ok(p) = Pack::open(&dir, true) {
+        Pack::fetch(&DASH, cache, progress, cancelled)
+    }
+
+    /// `pinned` in the cache, its missing or changed files fetched from the mirror and every file checked.
+    pub fn fetch(pinned: &Pinned, cache: &Path, progress: &mut dyn FnMut(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<Pack, PackError> {
+        let dir = pinned.dir(cache);
+        if let Ok(p) = Pack::open_as(&dir, Some(pinned)) {
             return Ok(p);
         }
-        let base = mirror_url();
+        let base = pinned.url();
         let m = Entry {
             name: "manifest.json".into(),
-            sha256: MANIFEST_SHA256.into(),
-            size: MANIFEST_SIZE,
+            sha256: pinned.sha256.into(),
+            size: pinned.size,
         };
-        let mpath = fetch_one(&base, "manifest.json", &m, &dir, progress, cancelled)?;
+        let mpath = fetch_one(pinned.what, &base, "manifest.json", &m, &dir, progress, cancelled)?;
         let files = parse_manifest(&std::fs::read(&mpath).map_err(|e| PackError(e.to_string()))?)?;
         let total: u64 = files.values().map(|(s, _)| *s).sum();
         let mut done = 0u64;
@@ -102,11 +153,11 @@ impl Pack {
                 sha256: sha.clone(),
                 size: *size,
             };
-            fetch_one(&base, name, &e, &dir.join(sub), &mut |_, _| {}, cancelled)?;
+            fetch_one(pinned.what, &base, name, &e, &dir.join(sub), &mut |_, _| {}, cancelled)?;
             done += size;
             progress(done, total);
         }
-        Pack::open(&dir, true)
+        Pack::open_as(&dir, Some(pinned))
     }
 
     pub fn path(&self, name: &str) -> Option<PathBuf> {
@@ -119,6 +170,7 @@ impl Pack {
 }
 
 fn fetch_one(
+    what: &str,
     base: &str,
     rel: &str,
     e: &Entry,
@@ -126,8 +178,7 @@ fn fetch_one(
     progress: &mut dyn FnMut(u64, u64),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<PathBuf, PackError> {
-    download::fetch(&format!("{base}{rel}"), e, dir, progress, cancelled)
-        .map_err(|x| PackError(format!("the 360 asset pack could not be fetched ({rel}): {x}")))
+    download::fetch(&format!("{base}{rel}"), e, dir, progress, cancelled).map_err(|x| PackError(format!("{what} could not be fetched ({rel}): {x}")))
 }
 
 #[cfg(test)]
@@ -151,6 +202,36 @@ mod tests {
         std::fs::write(d.join("sounds/a.wav"), b"RIFX").unwrap();
         assert!(Pack::open(&d, false).is_err());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The game art is pinned the way the 360 pack is: kept by its manifest's hash, refused when that manifest is another one.
+    #[test]
+    fn a_pinned_pack_is_kept_under_its_hash_and_another_manifest_is_refused() {
+        let cache = std::env::temp_dir().join(format!("encore-pinned-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        let m = format!(
+            r#"{{"files":[{{"name":"cover-fh3.webp","size":4,"sha256":"{}"}}]}}"#,
+            sha256_bytes(b"RIFF")
+        );
+        let sha: &'static str = Box::leak(sha256_bytes(m.as_bytes()).into_boxed_str());
+        let pin = Pinned {
+            mirror: "encore-art",
+            cache: "art",
+            sha256: sha,
+            size: m.len() as u64,
+            what: "the game art",
+        };
+        let dir = pin.dir(&cache);
+        assert_eq!(dir, cache.join("art").join(sha));
+        assert!(pin.url().ends_with(&format!("/encore-art/{sha}/")));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("manifest.json"), &m).unwrap();
+        std::fs::write(dir.join("cover-fh3.webp"), b"RIFF").unwrap();
+        assert!(Pack::open_as(&dir, Some(&pin)).is_ok());
+        let err = Pack::open_as(&dir, Some(&ART)).unwrap_err();
+        assert!(err.0.starts_with("the game art is not the one"), "{err}");
+        assert_eq!((ART.cache, ART.mirror, DASH.sha256), ("art", "encore-art", MANIFEST_SHA256));
+        let _ = std::fs::remove_dir_all(&cache);
     }
 
     #[test]

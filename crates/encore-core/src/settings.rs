@@ -104,7 +104,7 @@ impl Default for Settings {
             setup_revision: 0,
             language: String::new(),
             selected_game: String::new(),
-            theme: "xbox".into(),
+            theme: "fh2mp".into(),
             gamerpic: 0,
             sounds: true,
             fullscreen: false,
@@ -366,7 +366,7 @@ mod tests {
         assert_eq!(Settings::load(&d, None, false).theme, "xbox");
         std::fs::write(d.join("settings.json"), r#"{"theme": "pink-plastic"}"#).unwrap();
         assert_eq!(Settings::load(&d, None, false).theme, "pink-plastic");
-        assert_eq!(Settings::default().theme, "xbox");
+        assert_eq!(Settings::default().theme, "fh2mp", "FH2MP is the theme a new install opens in");
     }
 
     #[test]
