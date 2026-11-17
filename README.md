@@ -72,3 +72,11 @@ group. They are translated on Crowdin (`crowdin.yml`); `.github/workflows/crowdi
 `main` and brings finished translations back daily as a pull request into `locales/<locale>/`. A new locale folder is compiled in by the
 next build, and the language follows the system unless the player picks one. The workflow needs the secrets `CROWDIN_PROJECT_ID` and
 `CROWDIN_PERSONAL_TOKEN`.
+
+Translated by:
+
+- Japanese (`ja-JP`) and Chinese Simplified (`zh-CN`): Eisuke Fujisaki (A9t1tude on Crowdin)
+- Russian (`ru-RU`) and Ukrainian (`uk-UA`): TARDIZ (Tardiz159 on Crowdin) and Andrii Korablin
+
+Characters Segoe UI does not have come from the system's own fonts, chosen for the launcher's language (ja-JP and zh-CN draw the shared
+Han characters differently), through the egui project's `egui_system_font_provider`.

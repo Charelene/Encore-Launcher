@@ -88,7 +88,11 @@ pub fn categories() -> Vec<Category> {
                             set: |s, v| s.language = v,
                             options: || {
                                 let mut o = vec![(String::new(), "setting-language-system".to_string())];
-                                o.extend(encore_core::i18n::available().into_iter().map(|l| (l.to_string(), l.to_string())));
+                                o.extend(
+                                    encore_core::i18n::available()
+                                        .into_iter()
+                                        .map(|l| (l.to_string(), encore_core::i18n::name(l).to_string())),
+                                );
                                 o
                             },
                         },

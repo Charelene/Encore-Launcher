@@ -211,6 +211,8 @@ pub fn run(dev: bool, xb1: bool, screenshot: Option<PathBuf>) -> eframe::Result 
             .with_title(title)
             .with_inner_size([W, H])
             .with_min_inner_size([640.0, 360.0]),
+        // the system's fonts are looked up for the launcher's language instead (system_fonts)
+        system_font_fallback: false,
         ..Default::default()
     };
     let config = encore_core::paths::config_dir(dev);
@@ -223,6 +225,8 @@ pub fn run(dev: bool, xb1: bool, screenshot: Option<PathBuf>) -> eframe::Result 
         options,
         Box::new(move |cc| {
             let fonts = add_fonts(&cc.egui_ctx);
+            let language = settings.language.clone();
+            system_fonts(&cc.egui_ctx, &language);
             let last = settings.dash.clone();
             let shell = if xb1 {
                 // ENCORE_XB1_SCREEN=settings[/<category>[/<page>[/<row>]]] opens on Settings (for screenshots)
@@ -240,7 +244,13 @@ pub fn run(dev: bool, xb1: bool, screenshot: Option<PathBuf>) -> eframe::Result 
                 let tile = std::env::var("ENCORE_360_SCREEN").unwrap_or_default();
                 Shell::X360(Box::new(hub(settings, config.clone(), fonts, screenshot, strings, &tile, "")))
             };
-            Ok(Box::new(Both { shell, config, fonts, last }))
+            Ok(Box::new(Both {
+                shell,
+                config,
+                fonts,
+                last,
+                language,
+            }))
         }),
     )
 }
@@ -295,6 +305,8 @@ struct Both {
     fonts: bool,
     /// The Dashboard setting as last seen: a change to it is what switches (`--xb1` with "360" saved stays until it is changed).
     last: String,
+    /// The Language setting the system's fonts were last looked up for (system_fonts).
+    language: String,
 }
 
 impl Both {
@@ -302,6 +314,14 @@ impl Both {
         match &self.shell {
             Shell::X360(d) => &d.settings,
             Shell::Xb1(d) => d.settings(),
+        }
+    }
+
+    /// The system's fonts again when the Language setting has changed.
+    fn fonts_follow_language(&mut self, ctx: &egui::Context) {
+        if self.settings().language != self.language {
+            self.language = self.settings().language.clone();
+            system_fonts(ctx, &self.language);
         }
     }
 
@@ -341,6 +361,7 @@ impl eframe::App for Both {
             Shell::Xb1(d) => d.logic(ctx, frame),
         }
         self.switch_if_asked();
+        self.fonts_follow_language(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -353,7 +374,18 @@ impl eframe::App for Both {
             self.switch_if_asked();
             ui.ctx().request_repaint();
         }
+        self.fonts_follow_language(ui.ctx());
     }
+}
+
+/// Characters Segoe UI does not have (Japanese, Chinese, Korean, ...) come from the system's own fonts, found as eframe's system font
+/// fallback finds them (egui_system_font_provider, the egui project's, MIT / Apache-2.0) but for the launcher's language rather than
+/// Windows': Japanese and Chinese share the Han characters and draw them differently, so ja-JP gets a Japanese font and zh-CN a Chinese one.
+fn system_fonts(ctx: &egui::Context, language_setting: &str) {
+    let locale = encore_core::i18n::locale_for(language_setting);
+    ctx.set_font_providers(vec![Arc::new(
+        egui_system_font_provider::SystemFontProvider::new().with_locale(Some(locale)),
+    )]);
 }
 
 /// Segoe UI (light, regular, semibold) from Windows and the icon font. -> whether Segoe UI was found.
@@ -900,6 +932,7 @@ mod tests {
             config,
             fonts: false,
             last: saved.into(),
+            language: String::new(),
         }
     }
 

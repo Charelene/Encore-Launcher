@@ -1340,6 +1340,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "eframe",
+ "egui_system_font_provider",
  "encore-core",
  "encore-fh2",
  "fh2mp-mtproto",
