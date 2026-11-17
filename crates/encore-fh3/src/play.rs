@@ -22,6 +22,7 @@ use encore_core::identity::Identity;
 use encore_core::manifest::{entry, refuse_replay};
 use encore_core::relay::UdpRelay;
 use encore_core::settings::Settings;
+use encore_core::steps::{self, Steps};
 use encore_core::{launch, logs};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -39,6 +40,8 @@ pub struct Fh3Settings {
     pub server: String,
     /// {launcher, version, tag}: the pack last installed from a signed manifest.
     pub pack_signed: Value,
+    /// When a game Play started last ended (epoch seconds), for Game Details.
+    pub last_played: f64,
 }
 
 /// Something the player has to fix first; `code` names it for the window (which action to offer).
@@ -79,6 +82,8 @@ pub struct Fh3 {
     pub game_env: BTreeMap<String, String>,
     pub process: Option<Child>,
     pub relay: Option<UdpRelay>,
+    /// Who hears what Play is doing, and whether the player cancelled it.
+    pub steps: Steps,
 }
 
 impl Fh3 {
@@ -98,6 +103,7 @@ impl Fh3 {
             game_env: BTreeMap::new(),
             process: None,
             relay: None,
+            steps: Steps::default(),
         }
     }
 
@@ -308,20 +314,27 @@ impl Fh3 {
 
     /// Everything up to (not including) starting the process. -> notes for the player.
     pub fn prepare_play(&mut self, require_game: bool) -> Result<Vec<String>, Blocked> {
-        let mut notes = self.ensure_azimuth(&mut |_, _| {}, &|| false).map_err(|e| blocked(e, "no_azimuth"))?;
+        self.step(steps::AZIMUTH)?;
+        let (mut progress, cancel) = (self.steps.progress(), self.steps.cancel_check());
+        let mut notes = self
+            .ensure_azimuth(&mut progress, &cancel)
+            .map_err(|e| self.cancelled_or(blocked(e, "no_azimuth")))?;
         let folder = self.folder();
+        self.step(steps::SERVER)?;
         self.refresh_status()?;
         if let Err(e) = self.check_updates() {
             tracing::warn!(target: "api", error = %e, "fh3.update_check_failed");
         }
         self.check_azimuth()?;
+        self.step(steps::SHIM)?;
         notes.extend(pack::retire_old_shim(&folder).map_err(|e| blocked(e, "no_shim"))?);
         match pack::installed(&folder) {
             Installed::Ours(v) if self.pack_current(&v) => {}
             _ => {
+                let (mut progress, cancel) = (self.steps.progress(), self.steps.cancel_check());
                 let did = self
-                    .install_pack(&mut |_, _| {}, &|| false)
-                    .map_err(|e| blocked(format!("The FH3MP files could not be installed: {e}"), "no_shim"))?;
+                    .install_pack(&mut progress, &cancel)
+                    .map_err(|e| self.cancelled_or(blocked(format!("The FH3MP files could not be installed: {e}"), "no_shim")))?;
                 notes.extend(did);
             }
         }
@@ -332,6 +345,8 @@ impl Fh3 {
         if let Some(m) = self.status["maintenance"].as_str().filter(|m| !m.is_empty()) {
             return Err(blocked(m, "maintenance"));
         }
+        // the last point Play can be cancelled at: from the sign-in on, the server holds a session for this Play
+        self.step(steps::SIGN_IN)?;
         let acct = self.sign_in().map_err(|e| blocked(friendly(&e), "sign_in"))?;
         let xuid = acct["xuid"].as_u64().unwrap_or(0);
         if xuid >> 48 != 0x0009 {
@@ -382,6 +397,7 @@ impl Fh3 {
             .prepare_play(!azimuth_window)
             .inspect_err(|b| tracing::warn!(target: "play", code = b.code, error = %b.message, "play.blocked"))?;
         let folder = self.folder();
+        self.steps.begin(steps::STARTING);
         match launch::start(
             &self.settings,
             &folder,
@@ -403,10 +419,73 @@ impl Fh3 {
         Ok(notes)
     }
 
+    /// A Play step begins, unless the player cancelled Play.
+    fn step(&self, id: &'static str) -> Result<(), Blocked> {
+        if self.steps.cancelled() {
+            return Err(blocked("Play was cancelled.", "cancelled"));
+        }
+        self.steps.begin(id);
+        Ok(())
+    }
+
+    /// A download that stopped because the player cancelled Play is the cancel, not a failure.
+    fn cancelled_or(&self, b: Blocked) -> Blocked {
+        if self.steps.cancelled() {
+            blocked("Play was cancelled.", "cancelled")
+        } else {
+            b
+        }
+    }
+
     /// The game of the current Play runs: the process Play started, or once that one ended, any azimuth.exe of this folder.
     pub fn game_running(&mut self) -> bool {
         let Some(p) = self.process.as_mut() else { return false };
         matches!(p.try_wait(), Ok(None)) || !launch::game_processes(&self.folder()).is_empty()
+    }
+
+    /// Keeps the session file fresh while it waits for the game's cloud helper, which takes one older than 30 minutes for a leftover of an
+    /// earlier start (fh3mp-cloud readSession); Azimuth's own window can hold the game back that long.
+    pub fn touch_session(&self) {
+        let p = self.folder().join(pack::SESSION_FILE);
+        if p.is_file() {
+            let _ = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&p)
+                .and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        }
+    }
+
+    /// The exit code of the process Play started, once it has ended.
+    pub fn exit_code(&mut self) -> Option<i32> {
+        self.process.as_mut().and_then(|p| p.try_wait().ok().flatten()).and_then(|s| s.code())
+    }
+
+    /// The game's process ended: the exit code (NTSTATUS in hex) and when (Game Details' Last played), written into the settings file as it
+    /// is now (the dash may have saved other settings while the game ran).
+    pub fn note_game_exit(&mut self, code: Option<i32>) {
+        let code_hex = code.filter(|c| *c != 0).map(|c| format!("{:#x}", c as u32));
+        tracing::info!(target: "game", game = "fh3", code = ?code, code_hex = ?code_hex, "game.exited");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()) as f64;
+        self.fh3.last_played = now;
+        let edited = Settings::edit(&self.config_dir, self.dev, |s| {
+            let mut g = s.game("fh3");
+            if !g.is_object() {
+                g = json!({});
+            }
+            g["last_played"] = json!(now);
+            s.set_game("fh3", g);
+        });
+        match edited {
+            Ok(fresh) => {
+                let api_base = std::mem::take(&mut self.settings.api_base);
+                self.settings = fresh;
+                self.settings.api_base = api_base;
+                self.settings.set_game("fh3", serde_json::to_value(&self.fh3).expect("json"));
+            }
+            Err(e) => tracing::warn!(target: "settings", error = %e, "settings.not_saved"),
+        }
     }
 
     /// After the game: the session file goes (the helper normally took it already) and the relay stops. The sign-in is not ended here:
@@ -515,6 +594,67 @@ mod tests {
         f.fh3.server = "http://127.0.0.1:9".into();
         let b = f.prepare_play(true).unwrap_err();
         assert_eq!(b.code, "unreachable", "{b}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod exit_tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("encore-fh3-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Game Details' Last played comes from here: the end of the game is written down, into the settings file as it is by then.
+    #[test]
+    fn a_game_that_ended_is_last_played_and_settings_saved_meanwhile_stay() {
+        let d = tmp("exit");
+        let mut f = Fh3::new(Settings::default(), false, d.clone(), d.clone());
+        f.save();
+        Settings::edit(&d, false, |s| s.theme = "blue".into()).unwrap();
+        let before = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as f64;
+        f.note_game_exit(Some(-1073741819));
+        let s = Settings::load(&d, None, false);
+        assert!(s.last_played("fh3") >= before, "last played {}", s.last_played("fh3"));
+        assert_eq!(s.theme, "blue");
+        f.save();
+        assert_eq!(
+            Settings::load(&d, None, false).last_played("fh3"),
+            s.last_played("fh3"),
+            "a later save keeps it"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// fh3mp-cloud takes a session file older than 30 minutes for a leftover.
+    #[test]
+    fn touching_the_session_makes_it_fresh() {
+        let d = tmp("touch");
+        let mut s = Settings::default();
+        s.azimuth_dir = d.display().to_string();
+        let f = Fh3::new(s, false, d.clone(), d.clone());
+        let p = d.join(pack::SESSION_FILE);
+        std::fs::write(&p, "xuid=1\n").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 60);
+        std::fs::OpenOptions::new().append(true).open(&p).unwrap().set_modified(old).unwrap();
+        f.touch_session();
+        let age = std::fs::metadata(&p).unwrap().modified().unwrap().elapsed().unwrap_or_default();
+        assert!(age < std::time::Duration::from_secs(60), "{age:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_cancelled_play_stops_before_its_first_step() {
+        let d = tmp("cancel");
+        let mut f = Fh3::new(Settings::default(), false, d.clone(), d.clone());
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        f.steps = Steps::new(|_| panic!("no step begins"), |_, _| {}, cancel);
+        assert_eq!(f.prepare_play(true).unwrap_err().code, "cancelled");
+        assert!(f.settings.azimuth_dir.is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

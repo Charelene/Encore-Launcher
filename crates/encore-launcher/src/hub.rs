@@ -53,6 +53,8 @@ const GAMERPIC: R = r(1158.1, 37.5, 32.6, 32.6);
 const PANEL: R = r(411.0, 180.0, 639.0, 397.2);
 /// The caption band's height (skin.xur HubSlotContainer `_descPromo` `fade`).
 const BAND_H: f32 = 33.0;
+/// The two-line caption's band (`_descHero` `fade`, 57 high at y 93 of its 150-high grid placed at 42 of the 192 slot).
+const HERO_BAND_H: f32 = 57.0;
 /// The panel pops by the edge movement a tile's 1.08 gives a tile (hub_build.py: 1.025 against the tiles' 1.077).
 const PANEL_POP: f32 = 0.025 / 0.08;
 /// Origins of home, social, games and settings along the surface: XB360_DASH's measured gaps for home->social->games; games->settings
@@ -919,16 +921,22 @@ impl Hub {
             }
         }
         // the caption's stripe: 33 units high along the slot's bottom (skin.xur HubSlotContainer `_descPromo` `fade`), flat black at 57 %
-        // as a 360 recording shows it (the user's capture: grey 221 behind it reads 96 inside it, top to bottom)
-        s.fill(r(box_.x, box_.y + box_.h - BAND_H * k, box_.w, BAND_H * k), [0, 0, 0, 145], alpha);
+        // as a 360 recording shows it (the user's capture: grey 221 behind it reads 96 inside it, top to bottom). With a second line the
+        // slot is `_descHero`, whose `fade` is 57 high (the 57 % read from the recording kept for it [reconstruction])
+        let hero = !lines[1].is_empty();
+        let band = if hero { HERO_BAND_H } else { BAND_H };
+        s.fill(r(box_.x, box_.y + box_.h - band * k, box_.w, band * k), [0, 0, 0, 145], alpha);
         s.gradient(box_, th.panel_focus, -45.0, alpha * livetile::lit(v, true));
         if let Some(c) = car.filter(|c| c.items.len() > 1) {
             markers(s, box_, c, alpha);
         }
-        // its caption (`slotDescription`: 10 in, 27 high, 4 above the bottom, 235 with a 127 shadow)
+        // its caption (`slotDescription`: 10 in, 27 high, 4 above the bottom, 235 with a 127 shadow); in `_descHero` the caption is 25
+        // high 55 above the bottom and `slotDescription2` (170, 170, 170) 26 high 30 above it
+        let bottom = box_.y + box_.h;
+        let (y0, h0) = if hero { (55.0, 25.0) } else { (31.0, 27.0) };
         s.text(
             &lines[0],
-            r(box_.x + 10.0 * k, box_.y + box_.h - 31.0 * k, box_.w - 20.0 * k, 27.0 * k),
+            r(box_.x + 10.0 * k, bottom - y0 * k, box_.w - 20.0 * k, h0 * k),
             LABEL_PT * k,
             Face::Regular,
             th.ink,
@@ -937,6 +945,19 @@ impl Hub {
             Al::Center,
             alpha,
         );
+        if hero {
+            s.text(
+                &lines[1],
+                r(box_.x + 10.0 * k, bottom - 30.0 * k, box_.w - 20.0 * k, 26.0 * k),
+                LABEL_PT * k,
+                Face::Regular,
+                rgb(170, 170, 170),
+                [15, 15, 15, 127],
+                Al::Start,
+                Al::Center,
+                alpha,
+            );
+        }
     }
 
     /// The social page's profile: the player's gamertag and the avatar's stand-in on its shadow.

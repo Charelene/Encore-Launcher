@@ -86,6 +86,8 @@ pub struct Settings {
     pub crash_handled: f64,
     /// What the memory watch saw of the last game, for its crash report.
     pub last_game_memory: Value,
+    /// The server notices already shown, by kind (`motd`, `hotfix`): each is shown once per new text.
+    pub notices_seen: BTreeMap<String, String>,
     /// Developer: never replace the installed shim automatically.
     pub pin_shim: bool,
     /// Developer: KEY=VALUE lines added to the game's environment.
@@ -122,6 +124,7 @@ impl Default for Settings {
             crash_report_ask: true,
             crash_handled: 0.0,
             last_game_memory: Value::Object(Map::new()),
+            notices_seen: BTreeMap::new(),
             pin_shim: false,
             extra_env: String::new(),
             games: BTreeMap::new(),
@@ -200,6 +203,25 @@ impl Settings {
     pub fn set_game(&mut self, id: &str, v: Value) {
         self.games.insert(id.to_string(), v);
     }
+
+    /// A server notice of `kind` is to be shown: it has text, and not the text shown last time.
+    pub fn notice_is_new(&self, kind: &str, text: &str) -> bool {
+        !text.trim().is_empty() && self.notices_seen.get(kind).map(String::as_str) != Some(text)
+    }
+
+    /// When the game `id` last ended (epoch seconds; `games.<id>.last_played`), 0 when never.
+    pub fn last_played(&self, id: &str) -> f64 {
+        self.games.get(id).and_then(|g| g["last_played"].as_f64()).unwrap_or(0.0)
+    }
+
+    /// `f` applied to the settings file as it is on disk now and saved: for a part of the launcher that holds settings loaded a while ago
+    /// (a Play that ran for hours) and must not write back what others changed since. -> the settings as saved.
+    pub fn edit(dir: &Path, dev: bool, f: impl FnOnce(&mut Settings)) -> std::io::Result<Settings> {
+        let mut s = Settings::load(dir, None, dev);
+        f(&mut s);
+        s.save(dir)?;
+        Ok(s)
+    }
 }
 
 /// `v` over `base`, field by field: a field of the wrong type keeps its default instead of losing the whole file.
@@ -253,6 +275,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// A server notice shows once per new text; an empty one never.
+    #[test]
+    fn a_notice_is_new_until_its_text_was_seen() {
+        let d = dir("notices");
+        let s = Settings::default();
+        assert!(!s.notice_is_new("motd", "  "));
+        assert!(s.notice_is_new("motd", "Voice chat is here."));
+        Settings::edit(&d, false, |s| {
+            s.notices_seen.insert("motd".into(), "Voice chat is here.".into());
+        })
+        .unwrap();
+        let s = Settings::load(&d, None, false);
+        assert!(!s.notice_is_new("motd", "Voice chat is here."));
+        assert!(s.notice_is_new("motd", "Servers restart at 20:00 UTC."));
+        assert!(s.notice_is_new("hotfix", "Voice chat is here."), "each kind on its own");
     }
 
     #[test]

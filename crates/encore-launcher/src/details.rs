@@ -57,7 +57,7 @@ impl Game {
         }
     }
     /// The part in `status_lines` that is the multiplayer shim.
-    fn shim_part(self) -> &'static str {
+    pub(crate) fn shim_part(self) -> &'static str {
         match self {
             Game::Fh2 => "FH2MP shim",
             Game::Fh3 => "FH3MP shim",
@@ -77,6 +77,16 @@ pub fn folder(g: Game, settings: &Settings, dev: bool) -> PathBuf {
         )
         .folder(),
     }
+}
+
+/// When a game Encore started last ended (epoch seconds, `games.<id>.last_played`); for Forza Horizon 2 the FH2MP launcher's record
+/// counts too (its memory watch's `last_game_memory.ended`). None when never.
+pub fn last_played(settings: &Settings, g: Game) -> Option<f64> {
+    let legacy = match g {
+        Game::Fh2 => settings.last_game_memory["ended"].as_f64().unwrap_or(0.0),
+        Game::Fh3 => 0.0,
+    };
+    Some(settings.last_played(g.id()).max(legacy)).filter(|t| *t > 0.0)
 }
 
 pub fn load_settings(dev: bool) -> Settings {
@@ -442,9 +452,7 @@ impl Details {
             off("tile-export-save", "ico_64x_share.png"),
             off("tile-backups", "ico_64x_clock.png"),
         ];
-        let last = settings.last_game_memory["ended"]
-            .as_f64()
-            .filter(|t| *t > 0.0)
+        let last = last_played(&settings, game)
             .map(|t| chrome::day(std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(t)))
             .unwrap_or_else(|| strings.tr("never-played"));
         let mut d = Details {
@@ -1133,6 +1141,21 @@ mod tests {
 
     fn line(part: &str, need: &str, ok: Option<bool>) -> Line {
         (part.into(), "x".into(), need.into(), ok)
+    }
+
+    /// Last played is each game's own: what Encore's Play wrote for it, and for FH2 also what the FH2MP launcher left.
+    #[test]
+    fn last_played_is_each_games_own() {
+        let mut s = Settings::default();
+        assert_eq!(last_played(&s, Game::Fh2), None);
+        s.set_game("fh3", serde_json::json!({"last_played": 1_800_000_000.0}));
+        assert_eq!(last_played(&s, Game::Fh3), Some(1_800_000_000.0));
+        assert_eq!(last_played(&s, Game::Fh2), None);
+        s.last_game_memory = serde_json::json!({"ended": 1_700_000_000.0});
+        assert_eq!(last_played(&s, Game::Fh2), Some(1_700_000_000.0));
+        s.set_game("fh2", serde_json::json!({"last_played": 1_750_000_000.0}));
+        assert_eq!(last_played(&s, Game::Fh2), Some(1_750_000_000.0));
+        assert_eq!(last_played(&s, Game::Fh3), Some(1_800_000_000.0));
     }
 
     #[test]

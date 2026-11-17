@@ -7,6 +7,7 @@ use crate::form::Form;
 use crate::games::Games;
 use crate::input::Input;
 use crate::pad::PadEvent;
+use crate::progress::Progress;
 use crate::theme::Theme;
 
 pub enum Screen {
@@ -14,6 +15,8 @@ pub enum Screen {
     Details(Box<Details>),
     MyGames(Box<Games>),
     Input(Box<Input>),
+    /// Play preparing (progress.rs).
+    Progress(Box<Progress>),
 }
 
 impl Screen {
@@ -23,6 +26,7 @@ impl Screen {
             Screen::Details(d) => d.tag(),
             Screen::MyGames(_) => "mygames".into(),
             Screen::Input(i) => i.tag.clone(),
+            Screen::Progress(_) => "progress".into(),
         }
     }
 
@@ -53,6 +57,7 @@ impl Screen {
             Screen::Details(d) => d.tick(dt),
             Screen::MyGames(g) => g.tick(dt),
             Screen::Input(i) => i.tick(dt),
+            Screen::Progress(_) => false,
         }
     }
 
@@ -62,6 +67,7 @@ impl Screen {
             Screen::Details(d) => d.draw(s, th, alpha),
             Screen::MyGames(g) => g.draw(s, th, alpha),
             Screen::Input(i) => i.draw(s, th, alpha),
+            Screen::Progress(p) => p.draw(s, th, alpha),
         }
     }
 
@@ -72,6 +78,7 @@ impl Screen {
             Screen::Details(d) => d.legend(),
             Screen::MyGames(g) => g.legend(),
             Screen::Input(i) => i.legend(),
+            Screen::Progress(p) => p.legend(),
         }
     }
 
@@ -82,6 +89,7 @@ impl Screen {
             Screen::Details(d) => &mut d.sounds,
             Screen::MyGames(g) => &mut g.sounds,
             Screen::Input(i) => &mut i.sounds,
+            Screen::Progress(p) => &mut p.sounds,
         })
     }
 
@@ -91,7 +99,7 @@ impl Screen {
             Screen::Form(f) => f.hit(x, y),
             Screen::Details(d) => d.hit(x, y),
             Screen::MyGames(g) => g.hit(x, y),
-            Screen::Input(_) => None,
+            Screen::Input(_) | Screen::Progress(_) => None,
         }
     }
 
@@ -101,7 +109,7 @@ impl Screen {
             Screen::Form(f) => f.set_focus(i),
             Screen::Details(d) => d.hover(i),
             Screen::MyGames(g) => g.set_focus(i),
-            Screen::Input(_) => {}
+            Screen::Input(_) | Screen::Progress(_) => {}
         }
     }
 
@@ -115,7 +123,7 @@ impl Screen {
             }
             Screen::Details(d) => d.click(i),
             Screen::MyGames(g) => g.click(i),
-            Screen::Input(_) => {}
+            Screen::Input(_) | Screen::Progress(_) => {}
         }
     }
 
@@ -135,6 +143,7 @@ impl Screen {
                     i.submit();
                 }
             }
+            Screen::Progress(_) => {}
         }
     }
 }

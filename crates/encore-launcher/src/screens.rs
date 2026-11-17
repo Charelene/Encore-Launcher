@@ -168,11 +168,20 @@ pub fn for_tile(c: &Ctx, tile: &str) -> Option<Form> {
             Row::new("new-account", c.tr("row-new-account")).icon("ico_32x_addfriend.png"),
             Row::new("restore", c.tr("row-restore-account")).icon("ico_32x_lock.png"),
         ],
-        "servers" => vec![
-            Row::new("channel", c.tr("row-server"))
-                .icon("ico_32x_network.png")
-                .value(server_name(c, &s.channel)),
-        ],
+        "servers" => {
+            let mut rows = vec![
+                Row::new("channel", c.tr("row-server"))
+                    .icon("ico_32x_network.png")
+                    .value(server_name(c, &s.channel)),
+            ];
+            // the Website and Patreon links the server names (main_window.py header links): the 360 dash has no place for them
+            rows.extend(
+                crate::notices::links()
+                    .into_iter()
+                    .map(|(name, url)| Row::new(format!("link:{url}"), name).icon("ico_32x_weblink.png").value(url)),
+            );
+            rows
+        }
         "folders" => {
             let has_azimuth = Path::new(&s.azimuth_dir).join("azimuth.exe").is_file();
             let mut rows = vec![
@@ -324,6 +333,10 @@ pub fn act(c: &Ctx, form: &Form, row: usize) -> Outcome {
         },
         "done" if form.tag == "recovery" => Outcome::Back,
         "update" if form.tag == "preferences" => Outcome::SelfUpdate,
+        k if k.starts_with("link:") => {
+            crate::notices::open_link(&k["link:".len()..]);
+            Outcome::Nothing
+        }
         _ => Outcome::Nothing,
     }
 }
