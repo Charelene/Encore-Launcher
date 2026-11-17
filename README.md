@@ -1,5 +1,7 @@
 ![en-core (n), /ˈɑːnkɔːr/: an extra short performance given at the end of a concert or other performance; a request for this made by an audience calling out](assets/encore.webp)
 
+[![Crowdin](https://badges.crowdin.net/encore-launcher/localized.svg)](https://crowdin.com/project/encore-launcher)
+
 # Encore Launcher
 
 One launcher for the Forza games served by the FH2MP service, with the look of the Xbox 360 dashboard. Written in Rust (egui). It also
