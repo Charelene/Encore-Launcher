@@ -126,6 +126,20 @@ fn keep_own_picture(png: Option<&[u8]>) {
     crate::art::PICTURE_VERSION.fetch_add(1, Ordering::Relaxed);
 }
 
+/// A new picture straight into the games' Azimuth folders (Azimuth's data/player.png, which the game and the Guide show), as the FH2MP
+/// launcher's profile dialog wrote it on Save; Play writes it again. A removed one: whatever the server shows now, else Azimuth's own back.
+fn give_azimuth(api: &Api, png: Option<&[u8]>, dev: bool) {
+    use crate::details::{Game, folder};
+    let s = Settings::load(&paths::config_dir(dev), Some(&keystore::config_dir(dev)), dev);
+    let folders = [folder(Game::Fh2, &s, dev), folder(Game::Fh3, &s, dev)];
+    let shown = match png {
+        Some(p) => Some(p.to_vec()),
+        None => api.gamerpic(s.xuid).ok().filter(|p| p.starts_with(b"\x89PNG")),
+    };
+    let did = encore_core::azimuth::give_picture(&folders, shown.as_deref());
+    tracing::info!(target: "auth", folders = ?did, "account.gamerpic_given_to_azimuth");
+}
+
 /// This PC has an account key (Encore's or the FH2MP launcher's: the same entry).
 pub fn has_key(dev: bool) -> bool {
     matches!(keystore::load(dev), Ok(Some(_)))
@@ -247,6 +261,7 @@ pub fn work(job: Job, dev: bool) -> Done {
             match r {
                 Ok(()) => {
                     keep_own_picture(png.as_deref());
+                    give_azimuth(&api, png.as_deref(), dev);
                     Done::GamerpicSet
                 }
                 Err(e) => Done::Failed(friendly(&e)),

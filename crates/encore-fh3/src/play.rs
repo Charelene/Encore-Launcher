@@ -357,7 +357,22 @@ impl Fh3 {
         if let Some(n) = self.start_relay()? {
             notes.push(n);
         }
-        tracing::info!(target: "play", game = "fh3", name = %acct["gamertag"].as_str().unwrap_or(""), azimuth_dir = %folder.display(), "play.prepared");
+        // the account's picture into this Azimuth's picture file, as Forza Horizon 2's Play does: the server's, else the copy on this PC
+        let pic = self
+            .accounts()
+            .ok()
+            .and_then(|a| a.gamerpic(xuid).ok())
+            .or_else(|| azimuth::kept_picture(self.dev));
+        let gamerpic = match pic.map(|p| azimuth::write_gamerpic(&folder, &p)) {
+            None => "no picture".to_string(),
+            Some(Ok(true)) => "picture updated".into(),
+            Some(Ok(false)) => "unchanged".into(),
+            Some(Err(e)) => {
+                tracing::warn!(target: "play", game = "fh3", error = %e, "play.gamerpic_failed");
+                "picture not updated".into()
+            }
+        };
+        tracing::info!(target: "play", game = "fh3", name = %acct["gamertag"].as_str().unwrap_or(""), gamerpic = %gamerpic, azimuth_dir = %folder.display(), "play.prepared");
         Ok(notes)
     }
 

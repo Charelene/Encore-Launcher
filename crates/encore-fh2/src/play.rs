@@ -706,10 +706,14 @@ impl Fh2 {
         Ok((!n.is_empty()).then(|| n.join(", ")))
     }
 
-    /// The account's picture into Azimuth's picture file; the copy kept in the config folder when the server cannot be asked.
+    /// The account's picture into Azimuth's picture file; the copy kept on this PC (Encore's, else the FH2MP launcher's) when the server
+    /// cannot be asked.
     fn sync_gamerpic(&self, xuid: u64) -> String {
-        let mine = encore_core::keystore::config_dir(self.dev).join("gamerpic.png");
-        let png = self.api().ok().and_then(|a| a.gamerpic(xuid).ok()).or_else(|| std::fs::read(&mine).ok());
+        let png = self
+            .api()
+            .ok()
+            .and_then(|a| a.gamerpic(xuid).ok())
+            .or_else(|| azimuth::kept_picture(self.dev));
         match png {
             None => "no picture".into(),
             Some(p) => match azimuth::write_gamerpic(&self.folder(), &p) {

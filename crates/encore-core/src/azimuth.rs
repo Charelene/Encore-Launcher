@@ -563,9 +563,87 @@ pub fn write_gamerpic(folder: &Path, png: &[u8]) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Azimuth's own picture back (the copy `write_gamerpic` kept before it first wrote one), for an account that no longer has a picture.
+/// -> whether it was put back.
+pub fn restore_gamerpic(folder: &Path) -> Result<bool, String> {
+    let target = folder.join("data").join("player.png");
+    let backup = folder.join("data").join("player.png.before-fh2mp");
+    match std::fs::read(&backup) {
+        Ok(prev) if std::fs::read(&target).ok().as_deref() == Some(prev.as_slice()) => Ok(false),
+        Ok(prev) => atomic_write(&target, &prev, 0o644, false).map(|_| true).map_err(|e| e.to_string()),
+        Err(_) => Ok(false),
+    }
+}
+
+/// The account's picture as this PC keeps it, for when the server cannot be asked: Encore's copy (`<config>/gamerpic.png`), else the
+/// FH2MP launcher's.
+pub fn kept_picture(dev: bool) -> Option<Vec<u8>> {
+    [crate::paths::config_dir(dev), crate::keystore::config_dir(dev)]
+        .iter()
+        .find_map(|d| std::fs::read(d.join("gamerpic.png")).ok())
+}
+
+/// The account's picture into each Azimuth folder the games use (each once; a folder without azimuth.exe is skipped), so the game and the
+/// Guide show the picture the others see: `png`, or with None (the account has none) Azimuth's own put back. -> what changed, for the
+/// log.
+pub fn give_picture(folders: &[PathBuf], png: Option<&[u8]>) -> Vec<String> {
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut did = Vec::new();
+    for f in folders {
+        let key = f.canonicalize().unwrap_or_else(|_| f.clone());
+        if seen.contains(&key) || !f.join(EXE).is_file() {
+            continue;
+        }
+        seen.push(key);
+        let r = match png {
+            Some(p) => write_gamerpic(f, p),
+            None => restore_gamerpic(f),
+        };
+        match r {
+            Ok(true) => did.push(format!("picture written in {}", f.display())),
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(target: "azimuth", folder = %f.display(), error = %e, "azimuth.gamerpic_not_written");
+                did.push(format!("picture not written in {}: {e}", f.display()));
+            }
+        }
+    }
+    did
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_picture_goes_into_each_azimuth_folder_once_and_removing_it_puts_azimuths_back() {
+        let root = std::env::temp_dir().join(format!("encore-pic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (a, b, none) = (root.join("a"), root.join("b"), root.join("none"));
+        for d in [&a, &b, &none] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(a.join(EXE), b"MZ").unwrap();
+        std::fs::write(b.join(EXE), b"MZ").unwrap();
+        // an exe that names no version is an Azimuth before 1.0: Gamerpic.png beside it, the picture as it is
+        let did = give_picture(&[a.clone(), b.clone(), a.clone(), none.clone()], Some(b"\x89PNG one"));
+        assert_eq!(did.len(), 2, "a and b once each, the folder without Azimuth skipped: {did:?}");
+        assert_eq!(std::fs::read(a.join("Gamerpic.png")).unwrap(), b"\x89PNG one");
+        assert!(!none.join("Gamerpic.png").exists());
+        assert!(
+            give_picture(std::slice::from_ref(&a), Some(b"\x89PNG one")).is_empty(),
+            "the same picture again changes nothing"
+        );
+        // Azimuth 1.0's file, with the copy of Azimuth's own kept before the first write
+        std::fs::create_dir_all(a.join("data")).unwrap();
+        std::fs::write(a.join("data").join("player.png"), b"mine").unwrap();
+        std::fs::write(a.join("data").join("player.png.before-fh2mp"), b"azimuth's").unwrap();
+        assert_eq!(restore_gamerpic(&a), Ok(true));
+        assert_eq!(std::fs::read(a.join("data").join("player.png")).unwrap(), b"azimuth's");
+        assert_eq!(restore_gamerpic(&a), Ok(false), "already Azimuth's");
+        assert_eq!(restore_gamerpic(&b), Ok(false), "nothing kept, nothing put back");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     const FH2: Title = Title {
         id: "1a96545b",
