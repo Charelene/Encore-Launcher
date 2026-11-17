@@ -49,6 +49,11 @@ tile-sounds = Sounds
 # Closes the launcher
 tile-exit = Exit
 
+## The Xbox One-style dash's Home (the other words come from the tiles above)
+
+# Opens the launcher's settings
+tile-settings = Settings
+
 ## Button legend at the bottom: what a controller button does on this screen
 
 button-select = Select

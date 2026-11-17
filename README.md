@@ -46,7 +46,12 @@ encore-launcher --cli chat           signs in to the chat server and lists the f
 encore-launcher --cli setup          the Forza Horizon 2 setup, as a support request starts with it
 encore-launcher --cli session        every Play step up to starting the game (`--folder`, `--key-file` for a rig)
 encore-launcher --screenshot a.png   draws the dash once and saves it
+encore-launcher --xb1               the Xbox One-style dash (or "dash": "xb1" in settings.json)
 ```
+
+The Xbox One-style dash plays the console's UI sounds (Focus, Invoke, DashLoad) when they are in `xb1-sounds/` in the settings folder, as
+DashXB1Native's `tools/sounds_build.py` writes them (`<name>.raw`, 16-bit mono 48 kHz). They come from a console dump and are not shipped;
+without them the dash is silent.
 
 Encore keeps its settings in `%APPDATA%\Encore` (`~/.config/encore`); `ENCORE_HOME` puts everything in one folder. The account key stays
 where the FH2MP launcher keeps it (the system keyring, service `fh2mp-launcher`), so both launchers use the same account.

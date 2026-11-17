@@ -191,8 +191,9 @@ struct Dash {
     strings: encore_core::i18n::Strings,
 }
 
-/// Opens the dash. `screenshot`: draw it once, save the picture there and close.
-pub fn run(dev: bool, screenshot: Option<PathBuf>) -> eframe::Result {
+/// Opens the dash: the 360 one, or the Xbox One one (xb1.rs) when `xb1` or the `dash` setting asks for it. `screenshot`: draw it once, save
+/// the picture there and close.
+pub fn run(dev: bool, xb1: bool, screenshot: Option<PathBuf>) -> eframe::Result {
     let title = if dev { "Encore (dev)" } else { "Encore" };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -204,6 +205,8 @@ pub fn run(dev: bool, screenshot: Option<PathBuf>) -> eframe::Result {
     let config = encore_core::paths::config_dir(dev);
     let settings = encore_core::settings::Settings::load(&config, Some(&encore_core::keystore::config_dir(dev)), dev);
     let gamertag = settings.gamertag.clone();
+    let xb1 = xb1 || settings.dash == "xb1";
+    let sounds_dir = config.join("xb1-sounds");
     let strings = encore_core::i18n::Strings::new(&settings.language);
     tracing::info!(target: "i18n", locale = strings.locale, setting = %settings.language, "i18n.locale");
     eframe::run_native(
@@ -211,6 +214,9 @@ pub fn run(dev: bool, screenshot: Option<PathBuf>) -> eframe::Result {
         options,
         Box::new(move |cc| {
             let fonts = add_fonts(&cc.egui_ctx);
+            if xb1 {
+                return Ok(Box::new(crate::xb1::Home::new(gamertag, fonts, screenshot, strings, &sounds_dir)));
+            }
             let pages = pages(encore_fh2::NAME);
             let focus = vec![0; pages.len()];
             Ok(Box::new(Dash {
@@ -228,7 +234,7 @@ pub fn run(dev: bool, screenshot: Option<PathBuf>) -> eframe::Result {
 }
 
 /// Segoe UI (light, regular, semibold) from Windows and the icon font. -> whether Segoe UI was found.
-fn add_fonts(ctx: &egui::Context) -> bool {
+pub(crate) fn add_fonts(ctx: &egui::Context) -> bool {
     let insert = |name: &str, bytes: Vec<u8>, family: &str| {
         ctx.add_font(FontInsert::new(
             name,
@@ -253,12 +259,7 @@ fn add_fonts(ctx: &egui::Context) -> bool {
 
 impl Dash {
     fn font(&self, family: &str, px: f32, s: f32) -> FontId {
-        let fam = if self.fonts || family == "icons" {
-            FontFamily::Name(family.into())
-        } else {
-            FontFamily::Proportional
-        };
-        FontId::new(px * s, fam)
+        font(self.fonts, family, px, s)
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
@@ -277,6 +278,32 @@ impl Dash {
     }
 }
 
+/// `family` at `px` design pixels on a surface scaled by `s`; egui's own font when Segoe UI was not `found`.
+pub(crate) fn font(found: bool, family: &str, px: f32, s: f32) -> FontId {
+    let fam = if found || family == "icons" {
+        FontFamily::Name(family.into())
+    } else {
+        FontFamily::Proportional
+    };
+    FontId::new(px * s, fam)
+}
+
+/// `--screenshot`: on the third frame, save the picture to `path` and close.
+pub(crate) fn screenshot_tick(ctx: &egui::Context, frames: &mut u32, path: Option<&PathBuf>) {
+    let Some(path) = path.cloned() else { return };
+    *frames += 1;
+    if *frames == 3 {
+        let c = ctx.clone();
+        ctx.request_screenshot(move |image| {
+            save_png(&path, &image);
+            c.send_viewport_cmd(egui::ViewportCommand::Close);
+            c.request_repaint();
+        });
+    } else if *frames < 3 {
+        ctx.request_repaint();
+    }
+}
+
 impl eframe::App for Dash {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         LETTERBOX.to_normalized_gamma_f32()
@@ -284,19 +311,7 @@ impl eframe::App for Dash {
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.keys(ctx);
-        if let Some(path) = self.screenshot.clone() {
-            self.frames += 1;
-            if self.frames == 3 {
-                let c = ctx.clone();
-                ctx.request_screenshot(move |image| {
-                    save_png(&path, &image);
-                    c.send_viewport_cmd(egui::ViewportCommand::Close);
-                    c.request_repaint();
-                });
-            } else if self.frames < 3 {
-                ctx.request_repaint();
-            }
-        }
+        screenshot_tick(ctx, &mut self.frames, self.screenshot.as_ref());
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -532,21 +547,7 @@ impl Dash {
 }
 
 fn panel(p: &egui::Painter, r: Rect, s: f32, art: &str, caption: &str, op: f32, d: &Dash) {
-    p.rect_filled(r, 0.0, Color32::from_rgb(0x1d, 0x1d, 0x1d).gamma_multiply(op));
-    // the hatched placeholder for missing art: 135deg stripes, 14 px each
-    let hatch = p.with_clip_rect(r.intersect(p.clip_rect()));
-    let step = 28.0 * s * std::f32::consts::SQRT_2;
-    let mut x = r.left() - r.height();
-    while x < r.right() {
-        let a = Pos2::new(x, r.bottom());
-        let b = Pos2::new(x + r.height(), r.top());
-        hatch.line_segment([a, b], Stroke::new(14.0 * s, Color32::from_rgb(0x26, 0x26, 0x26).gamma_multiply(op)));
-        x += step;
-    }
-    let label = p.layout_no_wrap(art.to_string(), d.font("regular", 13.0, s), TEXT.gamma_multiply(op));
-    let lr = Rect::from_min_size(r.min + Vec2::new(9.0, 9.0) * s, label.size() + Vec2::new(16.0, 8.0) * s);
-    p.rect_filled(lr, 0.0, Color32::from_black_alpha(128).gamma_multiply(op));
-    p.galley(lr.min + Vec2::new(8.0, 4.0) * s, label, TEXT);
+    hatch(p, r, s, art, d.font("regular", 13.0, s), op);
     // the caption's shade: transparent to 62 %, black .62 at the bottom
     let shade_top = r.top() + r.height() * 0.62;
     let mut m = Mesh::default();
@@ -562,6 +563,24 @@ fn panel(p: &egui::Painter, r: Rect, s: f32, art: &str, caption: &str, op: f32, 
         d.font("regular", 18.67, s),
         TEXT.gamma_multiply(op),
     );
+}
+
+/// The hatched placeholder for missing art (135deg stripes, 14 px each), tagged with what belongs there.
+pub(crate) fn hatch(p: &egui::Painter, r: Rect, s: f32, art: &str, tag: FontId, op: f32) {
+    p.rect_filled(r, 0.0, Color32::from_rgb(0x1d, 0x1d, 0x1d).gamma_multiply(op));
+    let hatch = p.with_clip_rect(r.intersect(p.clip_rect()));
+    let step = 28.0 * s * std::f32::consts::SQRT_2;
+    let mut x = r.left() - r.height();
+    while x < r.right() {
+        let a = Pos2::new(x, r.bottom());
+        let b = Pos2::new(x + r.height(), r.top());
+        hatch.line_segment([a, b], Stroke::new(14.0 * s, Color32::from_rgb(0x26, 0x26, 0x26).gamma_multiply(op)));
+        x += step;
+    }
+    let label = p.layout_no_wrap(art.to_string(), tag, TEXT.gamma_multiply(op));
+    let lr = Rect::from_min_size(r.min + Vec2::new(9.0, 9.0) * s, label.size() + Vec2::new(16.0, 8.0) * s);
+    p.rect_filled(lr, 0.0, Color32::from_black_alpha(128).gamma_multiply(op));
+    p.galley(lr.min + Vec2::new(8.0, 4.0) * s, label, TEXT);
 }
 
 fn backdrop(p: &egui::Painter, r: Rect) {
@@ -605,7 +624,7 @@ fn vignette(p: &egui::Painter, r: Rect) {
 }
 
 /// A rectangle with corner colours [top-left, top-right, bottom-left, bottom-right].
-fn quad(m: &mut Mesh, r: Rect, c: [Color32; 4]) {
+pub(crate) fn quad(m: &mut Mesh, r: Rect, c: [Color32; 4]) {
     let i = m.vertices.len() as u32;
     m.colored_vertex(r.left_top(), c[0]);
     m.colored_vertex(r.right_top(), c[1]);
@@ -630,7 +649,7 @@ fn gradient_rect(p: &egui::Painter, r: Rect, a: [u8; 3], b: [u8; 3], diagonal: b
     p.add(m);
 }
 
-fn shadow(p: &egui::Painter, r: Rect, blur: f32, alpha: f32) {
+pub(crate) fn shadow(p: &egui::Painter, r: Rect, blur: f32, alpha: f32) {
     p.add(
         egui::epaint::Shadow {
             offset: [0, 0],
@@ -643,7 +662,7 @@ fn shadow(p: &egui::Painter, r: Rect, blur: f32, alpha: f32) {
 }
 
 /// Text with the canvas's `text-shadow: 1px 1px 1px rgba(15,15,15,.5)`.
-fn shadowed(p: &egui::Painter, pos: Pos2, align: Align2, text: &str, font: FontId, colour: Color32) {
+pub(crate) fn shadowed(p: &egui::Painter, pos: Pos2, align: Align2, text: &str, font: FontId, colour: Color32) {
     let shade = Color32::from_rgba_unmultiplied(15, 15, 15, (127.0 * colour.a() as f32 / 255.0) as u8);
     p.text(pos + Vec2::splat(1.0), align, text, font.clone(), shade);
     p.text(pos, align, text, font, colour);
