@@ -229,6 +229,8 @@ pub fn run(mut o: Options) -> eframe::Result {
         ..Default::default()
     };
     let dev = o.dev;
+    // Forza Horizon 2 only in developer runs for now (details::FH2_ON)
+    details::FH2_ON.store(dev, std::sync::atomic::Ordering::Relaxed);
     let config = encore_core::paths::config_dir(dev);
     // the player's own picture, as last downloaded or uploaded (account.rs keeps it)
     let own = config.join("gamerpic.png");
@@ -319,7 +321,7 @@ pub fn run(mut o: Options) -> eframe::Result {
                     strings: &strings,
                     update: None,
                 };
-                let g = Game::from_id(&settings.selected_game);
+                let g = Game::chosen(&settings.selected_game);
                 let load = |g: Game| {
                     let wake = cc.egui_ctx.clone();
                     details::load(g, dev, dtx.clone(), move || wake.request_repaint());
@@ -388,7 +390,7 @@ pub fn run(mut o: Options) -> eframe::Result {
                 frames: 0,
                 strings,
                 dev,
-                selected: Game::from_id(&settings.selected_game),
+                selected: Game::chosen(&settings.selected_game),
                 play,
                 pad: prx,
                 pack: pending,
@@ -731,7 +733,8 @@ impl Dash {
     }
 
     /// The installed games (Home's carousel) and every title with a splash (the games page's): Forza Horizon 2 and 3 run from the one
-    /// Azimuth folder, so both are installed when it is there; with none, Forza Horizon 2 stands alone.
+    /// Azimuth folder, so both are installed when it is there; with none, Forza Horizon 2 stands alone. Without Forza Horizon 2
+    /// (details::FH2_ON), Forza Horizon 3 is always there: its Play sets up Azimuth when there is none.
     fn fill_carousels(&mut self) {
         let c = screens::Ctx {
             dev: self.dev,
@@ -740,7 +743,11 @@ impl Dash {
         };
         let folder = c.settings().azimuth_dir;
         let installed = !folder.is_empty() && std::path::Path::new(&folder).join("azimuth.exe").is_file();
-        self.home_games = if installed { vec![Game::Fh2, Game::Fh3] } else { vec![Game::Fh2] };
+        self.home_games = match (details::fh2_on(), installed) {
+            (false, _) => vec![Game::Fh3],
+            (true, true) => vec![Game::Fh2, Game::Fh3],
+            (true, false) => vec![Game::Fh2],
+        };
         let splash = |id: &str| format!("art:splash-{id}");
         let has = |id: &str| {
             self.art

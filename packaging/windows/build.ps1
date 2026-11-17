@@ -4,9 +4,11 @@
 # Needs: cargo with the stable-x86_64-pc-windows-gnu toolchain, MSYS2's windres (C:\msys64\mingw64\bin is put on PATH when it exists;
 # build.rs compiles the icon and version resource with it), Inno Setup 6 (winget install JRSoftware.InnoSetup).
 # CARGO_TARGET_DIR is used when set, else <repo>\target.
+# -ReplaceOldLauncher: Setup also removes the FH2MP Launcher (off for now: Encore ships with FH3MP and runs Forza Horizon 3 only).
 # -OldAppId/-OldName/-OldExe replace the FH2MP Launcher's identity in the build, for testing the replacement against a fake install only.
 param(
     [switch]$SkipBuild,
+    [switch]$ReplaceOldLauncher,
     [string]$OldAppId,
     [string]$OldName,
     [string]$OldExe
@@ -51,6 +53,7 @@ if (-not $iscc) {
 }
 
 $defines = @("/DAppVersion=$version", "/DNumericVersion=$numeric", "/DAppExe=$exe")
+if ($ReplaceOldLauncher) { $defines += "/DReplaceOldLauncher" }
 if ($OldAppId) { $defines += "/DOldAppId=$OldAppId" }
 if ($OldName) { $defines += "/DOldName=$OldName" }
 if ($OldExe) { $defines += "/DOldExe=$OldExe" }

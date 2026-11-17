@@ -412,12 +412,18 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
                     .icon("ico_32x_Folder.png")
                     .value(folder_value(c, &s.azimuth_dir)),
             ];
-            rows.extend(GAMES.iter().map(|(key, t)| {
-                Row::new(*key, t.name)
-                    .icon("ico_32x_Folder.png")
-                    .value(folder_value(c, &game_folder(&s.azimuth_dir, t)))
-                    .enabled(has_azimuth)
-            }));
+            // Forza Horizon 2's folder only while this Encore runs it (details::FH2_ON)
+            rows.extend(
+                GAMES
+                    .iter()
+                    .filter(|(key, _)| *key != "game-fh2" || crate::details::fh2_on())
+                    .map(|(key, t)| {
+                        Row::new(*key, t.name)
+                            .icon("ico_32x_Folder.png")
+                            .value(folder_value(c, &game_folder(&s.azimuth_dir, t)))
+                            .enabled(has_azimuth)
+                    }),
+            );
             rows
         }
         // a game's Azimuth settings (Game Details > options): Azimuth's own [launcher] keys in its azimuth.ini, as Azimuth's window

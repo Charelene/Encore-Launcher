@@ -40,11 +40,11 @@ pub struct Title {
     pub splash_x: f32,
 }
 
-/// The six titles, in the board's order.
+/// The six titles, in the board's order (Forza Horizon 2 one Encore runs only while details::FH2_ON).
 pub fn titles() -> Vec<Title> {
     let t = |name, game, art, splash_x| Title { name, game, art, splash_x };
     vec![
-        t(encore_fh2::NAME, Some(Game::Fh2), "fh2", 0.5),
+        t(encore_fh2::NAME, crate::details::fh2_on().then_some(Game::Fh2), "fh2", 0.5),
         t(encore_fh3::NAME, Some(Game::Fh3), "fh3", 0.5),
         t("Forza Horizon", None, "fh", 0.5),
         t("Forza Motorsport 4", None, "fm4", 0.5),

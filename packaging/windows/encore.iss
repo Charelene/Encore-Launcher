@@ -16,7 +16,9 @@
 ; on purpose: %APPDATA%\Encore (settings, logs, chat), %LOCALAPPDATA%\Encore (the cache and the Azimuth folder with the player's saves),
 ; %APPDATA%\FH2MP and the account key in the Windows Credential Manager (fh2mp-launcher / identity-v1) all stay.
 ;
-; The FH2MP Launcher (the Python launcher, FH2MP launcher/packaging/fh2mp.iss) is replaced: see RemoveOldLauncher in [Code].
+; The FH2MP Launcher (the Python launcher, FH2MP launcher/packaging/fh2mp.iss) is replaced only by a build with /DReplaceOldLauncher
+; (build.ps1 -ReplaceOldLauncher): see RemoveOldLauncher in [Code]. Off for now: Encore ships with FH3MP and runs Forza Horizon 3 only,
+; FH2MP players keep their launcher (the user, 2026-11-17).
 
 #ifndef AppVersion
   #error Pass /DAppVersion=<version> (build.ps1 reads it from Cargo.toml)
@@ -210,6 +212,8 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+#ifdef ReplaceOldLauncher
   RemoveOldLauncher;
+#endif
   Result := '';
 end;

@@ -65,6 +65,26 @@ impl Game {
     }
 }
 
+/// Whether this Encore runs Forza Horizon 2. Off in builds for players, on in developer runs (`--dev`) and tests: the user, 2026-11-17:
+/// "forget about FH2 for now, Encore is testing grounds with FH3". The FH2MP launcher keeps Forza Horizon 2, so the two never manage one
+/// FH2 setup (their pinned add-ons could differ). Set once at start.
+pub static FH2_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn fh2_on() -> bool {
+    FH2_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+impl Game {
+    /// The game a saved `selected_game` stands for: Forza Horizon 3 whenever this Encore does not run Forza Horizon 2.
+    pub fn chosen(id: &str) -> Game {
+        Game::pick(id, fh2_on())
+    }
+
+    fn pick(id: &str, fh2: bool) -> Game {
+        if fh2 { Game::from_id(id) } else { Game::Fh3 }
+    }
+}
+
 /// The game's Azimuth folder (FH3 may have its own).
 pub fn folder(g: Game, settings: &Settings, dev: bool) -> PathBuf {
     match g {
@@ -1645,6 +1665,16 @@ mod tests {
         assert_eq!((d.pages[d.page], d.current()), (Page::Setup, Target::Repair));
         d.pad(PadEvent::Lb);
         assert_eq!(d.sounds.last().map(String::as_str), Some("cue/snd_channeldown"));
+    }
+
+    /// The user, 2026-11-17: Encore runs Forza Horizon 3 only for now; a saved Forza Horizon 2 (or nothing saved) opens on Forza Horizon 3
+    /// then, and as before in a developer run.
+    #[test]
+    fn without_forza_horizon_2_every_saved_choice_is_forza_horizon_3() {
+        for id in ["", "fh2", "fh3"] {
+            assert_eq!(Game::pick(id, false), Game::Fh3, "saved {id:?}");
+        }
+        assert_eq!((Game::pick("", true), Game::pick("fh3", true)), (Game::Fh2, Game::Fh3));
     }
 
     /// The user's map (2026-11-16): a game's pages are overview, achievements, mods, options, saves, setup; Forza Horizon 3 has no add-ons
