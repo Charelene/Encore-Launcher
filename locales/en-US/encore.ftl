@@ -204,6 +204,13 @@ saves-none = No saves
 tile-import-save = Import Save
 tile-export-save = Export Save
 tile-backups = Backups
+# $name: the save's name (a gamertag, or Azimuth)
+save-import-question = Copy { $name } into your profile? Your profile is backed up first.
+save-export-question = Copy your profile to Azimuth's own, for playing offline? Azimuth's is backed up first.
+save-copied = Save copied
+save-refused-title = Save Not Copied
+save-admin-question = Windows refused the copy. Try again as administrator?
+button-try-admin = Try as Administrator
 # Setup page: the table's columns (a part, its version here, the version needed)
 column-component = Component
 column-installed = Installed

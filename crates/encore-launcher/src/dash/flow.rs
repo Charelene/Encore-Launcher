@@ -346,6 +346,9 @@ impl Dash {
                     tracing::warn!(target: "settings", error = %e, "settings.not_saved");
                 }
             }
+            ("save-copy", Answer::Button(0)) => self.run_save_copy(false, ctx),
+            ("save-admin", Answer::Button(0)) => self.run_save_copy(true, ctx),
+            ("save-copy" | "save-admin", _) => self.save_copy = None,
             ("crash" | "crash-failed", Answer::Button(0)) => self.send_crash(ctx),
             ("crash" | "crash-failed", _) => self.crash_handled(),
             ("update", Answer::Button(0)) => self.update_from_box(ctx),
@@ -424,6 +427,7 @@ impl Dash {
                 self.hub.news_on();
             }
         }
+        self.save_results();
         let crash: Vec<CrashMsg> = self.flow.crash_rx.try_iter().collect();
         for m in crash {
             match m {
@@ -475,6 +479,77 @@ impl Dash {
             ctx.request_repaint();
         }
         moving
+    }
+}
+
+impl Dash {
+    /// Game Details' save tiles: Backups opens the backups' folder; Import and Export ask first (the copy replaces a profile; both sides
+    /// are backed up before it). Nothing to copy (no account, the account's own save in focus): the inactive sound.
+    pub(super) fn save_tile(&mut self, g: Game, a: crate::details::Act) {
+        use crate::details::Act;
+        let Some(Screen::Details(d)) = self.stack.last() else { return };
+        if a == Act::Backups {
+            super::reveal(&d.backups_dir());
+            return;
+        }
+        let Some((from, to, name)) = d.save_copy(a) else {
+            self.sounds.play("xam/btn_InactiveSelect");
+            return;
+        };
+        let (title, text) = if a == Act::ImportSave {
+            (
+                self.tr("tile-import-save"),
+                self.strings.tr_args("save-import-question", &[("name", FluentValue::from(name))]),
+            )
+        } else {
+            (self.tr("tile-export-save"), self.tr("save-export-question"))
+        };
+        self.save_copy = Some((from, to, g));
+        let b = self.message("save-copy", title, text, &["button-yes", "button-no"]);
+        self.flow.raise(b);
+    }
+
+    /// The copy the box asked about, on a thread (as administrator after Windows refused it).
+    fn run_save_copy(&mut self, elevated: bool, ctx: &egui::Context) {
+        let Some((from, to, _)) = self.save_copy.clone() else { return };
+        let (tx, rx) = channel();
+        let wake = ctx.clone();
+        crate::savecopy::start(from, to, elevated, tx, move || wake.request_repaint());
+        self.save_rx = Some(rx);
+    }
+
+    /// A copy came back: a notification and the saves read again; a refusal Windows would let an administrator past offers that.
+    fn save_results(&mut self) {
+        let Some(done) = self.save_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+            return;
+        };
+        self.save_rx = None;
+        match done {
+            crate::savecopy::Done::Copied => {
+                if let Some((_, _, g)) = self.save_copy.take() {
+                    let strings = &self.strings;
+                    for sc in self.stack.iter_mut() {
+                        if let Screen::Details(d) = sc
+                            && d.game == g
+                        {
+                            d.reload_saves(strings);
+                        }
+                    }
+                }
+                let title = self.tr("save-copied");
+                self.flow.toasts.push(ToastKind::Saving, title, "", gui::I_SETTINGS);
+            }
+            crate::savecopy::Done::Refused { cause, admin: true } => {
+                let text = format!("{}\n{cause}", self.tr("save-admin-question"));
+                let b = self.message("save-admin", self.tr("save-refused-title"), text, &["button-try-admin", "button-cancel"]);
+                self.flow.raise(b);
+            }
+            crate::savecopy::Done::Refused { cause, admin: false } => {
+                self.save_copy = None;
+                let b = self.message("save-failed", self.tr("save-refused-title"), cause, &["button-ok"]);
+                self.flow.raise(b);
+            }
+        }
     }
 }
 

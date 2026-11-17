@@ -28,6 +28,7 @@ mod notices;
 mod pad;
 mod play;
 mod progress;
+mod savecopy;
 mod screen;
 mod screens;
 mod sfx;

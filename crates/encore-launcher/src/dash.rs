@@ -90,6 +90,9 @@ struct Dash {
     /// row's value (Settings > Preferences).
     update: Option<Update>,
     updating: bool,
+    /// The save manager: the copy a box asks about (from, to, the game), and the copy running.
+    save_copy: Option<(std::path::PathBuf, std::path::PathBuf, Game)>,
+    save_rx: Option<Receiver<crate::savecopy::Done>>,
     update_row: Option<String>,
     update_tx: Sender<UpdateMsg>,
     update_rx: Receiver<UpdateMsg>,
@@ -385,6 +388,8 @@ pub fn run(mut o: Options) -> eframe::Result {
                 fullscreen: None,
                 update: None,
                 updating: false,
+                save_copy: None,
+                save_rx: None,
                 update_row: None,
                 update_tx: utx,
                 update_rx: urx,
@@ -997,6 +1002,7 @@ impl Dash {
             }
             // a link tile is opened by Game Details itself
             details::Act::Link(_) => {}
+            details::Act::ImportSave | details::Act::ExportSave | details::Act::Backups => self.save_tile(g, a),
         }
     }
 

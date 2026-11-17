@@ -44,6 +44,7 @@ pub fn run(dev: bool, args: &[String]) -> ExitCode {
         "fh3-play" => fh3_session(dev, args, true),
         "account-new" | "account-restore" | "account-rename" => account_cli(dev, cmd, args),
         "self-update" => self_update(dev, args),
+        "save-copy" => crate::savecopy::cli(args),
         _ => Err("commands: status, key, chat, manifest, pins, mods, home, setup, session, fh3-manifest, fh3-setup, fh3-session, fh3-play, account-new, account-restore, account-rename, self-update".to_string()),
     };
     match result {

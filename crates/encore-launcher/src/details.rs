@@ -238,6 +238,12 @@ pub enum Act {
     Repair,
     /// One of the server's links (Website, Patreon), by its place in `Details::links`.
     Link(usize),
+    /// The save the focus is on, copied into the account's profile.
+    ImportSave,
+    /// The account's profile copied to plain Azimuth's (for playing offline).
+    ExportSave,
+    /// The folder the copies keep their backups in.
+    Backups,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -308,6 +314,7 @@ struct Save {
     name: String,
     sub: String,
     mine: bool,
+    path: PathBuf,
 }
 
 // --- the board's layout (GameDetails.dc.html) ------------------------------------------------------------------------------------------
@@ -384,6 +391,9 @@ pub struct Details {
     links: Vec<String>,
     /// "Required", for the add-ons FH2MP needs.
     required: String,
+    /// The game's Azimuth folder and the account, for the save manager.
+    folder: PathBuf,
+    xuid: u64,
     /// A settings list an options row asked for (screens.rs builds it; the dash opens it over this screen).
     pub open_form: Option<String>,
     saves: Vec<Save>,
@@ -470,17 +480,12 @@ impl Details {
             opts.push(opt(OptKey::Group("online"), strings.tr("row-online"), String::new(), false));
         }
         let saves = read_saves(&folder(game, &settings, dev), game.title_dir(), settings.xuid, gamertag, strings);
-        // the board's file_download = ico_32x_Download, file_upload = ico_64x_share, history = ico_64x_clock; none of them works yet
-        let off = |label: &str, icon: &'static str| Tile {
-            act: None,
-            label: strings.tr(label),
-            icon,
-            enabled: false,
-        };
+        // the board's file_download = ico_32x_Download, file_upload = ico_64x_share, history = ico_64x_clock (the old launcher's save
+        // manager: import a save into the account's profile, export it to plain Azimuth's, the backups)
         let save_tiles = vec![
-            off("tile-import-save", "ico_32x_Download.png"),
-            off("tile-export-save", "ico_64x_share.png"),
-            off("tile-backups", "ico_64x_clock.png"),
+            tile(Act::ImportSave, "tile-import-save", "ico_32x_Download.png"),
+            tile(Act::ExportSave, "tile-export-save", "ico_64x_share.png"),
+            tile(Act::Backups, "tile-backups", "ico_64x_clock.png"),
         ];
         let last = last_played(&settings, game)
             .map(|t| chrome::day(std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(t)))
@@ -502,6 +507,8 @@ impl Details {
             links,
             open_form: None,
             required: strings.tr("mod-required"),
+            folder: folder(game, &settings, dev),
+            xuid: settings.xuid,
             saves,
             save_f: 0,
             save_tiles,
@@ -531,6 +538,40 @@ impl Details {
         // a screen arrives settled on its focus (XB360_DASH SetScene)
         d.weights.snap(d.current());
         d
+    }
+
+    /// What a save tile copies: (from, to, the save's name). Import: the save the focus last rested on into the account's profile (not
+    /// the account's own); Export: the account's profile to plain Azimuth's. None when there is nothing to copy (no account, no such
+    /// save).
+    pub fn save_copy(&self, a: Act) -> Option<(PathBuf, PathBuf, String)> {
+        use encore_core::saves;
+        if self.xuid == 0 {
+            return None;
+        }
+        let account = saves::account_save_path(&self.folder, self.game.title_dir(), self.xuid);
+        match a {
+            Act::ImportSave => {
+                let s = self.saves.get(self.save_f).filter(|s| !s.mine)?;
+                Some((s.path.clone(), account, s.name.clone()))
+            }
+            Act::ExportSave => {
+                let plain = account.parent()?.join(saves::LEGACY_SAVE_DIR);
+                account.is_dir().then(|| (account, plain, self.gamertag.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Where the save copies keep their backups (saves::copy_profile: `fh2mp-save-backups` beside the account's profile).
+    pub fn backups_dir(&self) -> PathBuf {
+        let account = encore_core::saves::account_save_path(&self.folder, self.game.title_dir(), self.xuid.max(1));
+        account.parent().map_or(account.clone(), |p| p.join("fh2mp-save-backups"))
+    }
+
+    /// The saves again, after a copy.
+    pub fn reload_saves(&mut self, strings: &Strings) {
+        self.saves = read_saves(&self.folder, self.game.title_dir(), self.xuid, &self.gamertag, strings);
+        self.save_f = self.save_f.min(self.saves.len().saturating_sub(1));
     }
 
     /// The server's link a link tile opens (`Act::Link`).
@@ -760,7 +801,8 @@ impl Details {
             }
             Target::Mod(i) => self.toggle(i),
             Target::Repair => self.activated = Some(Act::Repair),
-            Target::Save(_) | Target::SaveTile(_) => {}
+            Target::SaveTile(i) => self.activated = self.save_tiles[i].act,
+            Target::Save(_) => {}
         }
     }
 
@@ -1214,6 +1256,7 @@ fn read_saves(folder: &Path, title_dir: &str, xuid: u64, gamertag: &str, strings
                 name,
                 sub: strings.tr_args(if m { "saved-on-mine" } else { "saved-on" }, &date),
                 mine: m,
+                path: p,
             }
         })
         .collect()
