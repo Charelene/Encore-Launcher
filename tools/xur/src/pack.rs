@@ -33,6 +33,8 @@ fn wanted_picture(name: &str) -> bool {
             .contains(&n.as_str())
             || ["lb.png", "lt.png", "rb.png", "rt.png", "caps.png", "done.png"].contains(&n.as_str())
             || ["avatarsilhouette.png", "emptyicon.png", "livelogo.png"].contains(&n.as_str())
+            // the notification's logo (notify.xur scr_Notification xenonLogo1: xam://xenonLogo.png)
+            || n == "xenonlogo.png"
             // the hub tile's skin (skin.xur btn_LiveTile) and the page selector's glow
             || ["postcard_placeholder_glass.png", "hubslotshadow.png", "focus_state_white.png", "twist_glow.png"].contains(&n.as_str()))
 }
@@ -121,6 +123,12 @@ pub fn build(dump: &Path, out: &Path, ffmpeg: &Path) -> Result<(), String> {
                 .map(|p| (short, p)),
         );
         std::fs::create_dir_all(snds.join(short)).map_err(|e| e.to_string())?;
+    }
+    // the 360 Guide's focus sound (the FH2MP Guide's Xbox 360 theme, b3e32d1: btn_focusG when the focus moves), which 17559 carries only
+    // in the account-recovery guide's pack (snd/Guide.AccountRecovery); it is the HUD's, so it goes with xam's
+    let focus_g = dump.join("snd/Guide.AccountRecovery/btn_focusG.xma");
+    if focus_g.is_file() {
+        sounds.push(("xam", focus_g));
     }
     let tmp = out.join(".tmp");
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;

@@ -28,6 +28,7 @@ pub mod relay;
 pub mod saves;
 pub mod selfupdate;
 pub mod settings;
+pub mod steps;
 pub mod tunnel;
 pub mod version;
 pub mod x360;

@@ -319,6 +319,12 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
             rows.push(Row::new("setup", c.tr("row-check-setup")).icon("ico_32x_systemSet.png"));
             // the save manager is Game Details > saves, which only shows the saves so far (wave 2)
             rows.push(Row::new("saves", c.tr("row-save-manager")).icon("ico_32x_MU.png").enabled(false));
+            // the Website and Patreon links the server names (main_window.py header links): the 360 dash has no place for them
+            rows.extend(
+                crate::notices::links()
+                    .into_iter()
+                    .map(|(name, url)| Row::new(format!("link:{url}"), name).icon("ico_32x_weblink.png").value(url)),
+            );
             rows
         }
         "folders" => {
@@ -496,6 +502,10 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
         },
         "done" if form.tag == "recovery" => Outcome::Back,
         "update" if form.tag == "preferences" => Outcome::SelfUpdate,
+        k if k.starts_with("link:") => {
+            crate::notices::open_link(&k["link:".len()..]);
+            Outcome::Nothing
+        }
         _ => Outcome::Nothing,
     };
     (o, None)
@@ -678,6 +688,14 @@ mod tests {
         let strings = Strings::new("en-US");
         let c = ctx(&strings, false);
         let f = build(&c, &Settings::default(), "fh2").unwrap();
+        // the old header's links (Website, and Patreon when the server names one) close the list; which ones depends on the server
+        let links = f.rows.iter().filter(|r| r.key.starts_with("link:https://")).count();
+        assert!(
+            links >= 1 && f.rows[f.rows.len() - links..].iter().all(|r| r.key.starts_with("link:")),
+            "links last: {:?}",
+            keys(&f)
+        );
+        let f = Form::new(f.tag.clone(), f.title.clone(), f.rows[..f.rows.len() - links].to_vec(), "", 0);
         assert_eq!(
             keys(&f),
             [

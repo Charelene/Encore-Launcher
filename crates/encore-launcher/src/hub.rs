@@ -62,6 +62,8 @@ const CAROUSEL_SHADE: &[(f32, Rgba)] = &[
     (0.238, [0, 0, 0, 70]),
     (0.366, [0, 0, 0, 0]),
 ];
+/// The two-line caption's band (`_descHero` `fade`, 57 high at y 93 of its 150-high grid placed at 42 of the 192 slot).
+const HERO_BAND_H: f32 = 57.0;
 /// The panel pops by the edge movement a tile's 1.08 gives a tile (hub_build.py: 1.025 against the tiles' 1.077).
 const PANEL_POP: f32 = 0.025 / 0.08;
 /// Origins of home, social, games and settings along the surface: XB360_DASH's measured gaps for home->social->games; games->settings
@@ -940,6 +942,7 @@ impl Hub {
                 );
             }
         }
+        let hero = !lines[1].is_empty();
         // the shade under the caption. A panel showing a carousel has CarouselSlotScene's: `_Gradient1` / `_Gradient2` over its pictures, the
         // whole slot high, black from the bottom at 255 / 145 / 70 / 0 at 0 / 13.9 / 23.8 / 36.6 % (Rotation 90), at opacity 0.85. A panel
         // without pictures has HubSlotContainer's `_descPromo` `fade`: 33 units along the bottom, the same blacks at 0 / 45 / 70 / 100 %,
@@ -947,16 +950,21 @@ impl Hub {
         if car.is_some_and(|c| !c.items.is_empty()) {
             s.gradient(box_, CAROUSEL_SHADE, 90.0, 0.85 * alpha);
         } else {
-            s.gradient(r(box_.x, box_.y + box_.h - BAND_H * k, box_.w, BAND_H * k), PROMO_FADE, 90.0, 0.7 * alpha);
+            // with a second line the slot is `_descHero`, whose `fade` is 57 high
+            let band = if hero { HERO_BAND_H } else { BAND_H };
+            s.gradient(r(box_.x, box_.y + box_.h - band * k, box_.w, band * k), PROMO_FADE, 90.0, 0.7 * alpha);
         }
         s.gradient(box_, th.panel_focus, -45.0, alpha * livetile::lit(v, true));
         if let Some(c) = car.filter(|c| c.items.len() > 1) {
             markers(s, box_, c, alpha);
         }
-        // its caption (`slotDescription`: 10 in, 27 high, 4 above the bottom, 235 with a 127 shadow)
+        // its caption (`slotDescription`: 10 in, 27 high, 4 above the bottom, 235 with a 127 shadow); in `_descHero` the caption is 25
+        // high 55 above the bottom and `slotDescription2` (170, 170, 170) 26 high 30 above it
+        let bottom = box_.y + box_.h;
+        let (y0, h0) = if hero { (55.0, 25.0) } else { (31.0, 27.0) };
         s.text(
             &lines[0],
-            r(box_.x + 10.0 * k, box_.y + box_.h - 31.0 * k, box_.w - 20.0 * k, 27.0 * k),
+            r(box_.x + 10.0 * k, bottom - y0 * k, box_.w - 20.0 * k, h0 * k),
             LABEL_PT * k,
             Face::Regular,
             th.ink,
@@ -965,6 +973,19 @@ impl Hub {
             Al::Center,
             alpha,
         );
+        if hero {
+            s.text(
+                &lines[1],
+                r(box_.x + 10.0 * k, bottom - 30.0 * k, box_.w - 20.0 * k, 26.0 * k),
+                LABEL_PT * k,
+                Face::Regular,
+                rgb(170, 170, 170),
+                [15, 15, 15, 127],
+                Al::Start,
+                Al::Center,
+                alpha,
+            );
+        }
     }
 
     /// The social page's profile: the player's gamertag and the avatar's stand-in on its shadow.

@@ -16,17 +16,23 @@ mod dash;
 mod details;
 mod form;
 mod games;
+mod guideui;
 mod hub;
 mod input;
 mod livetile;
+mod msgbox;
+mod notices;
 #[allow(dead_code)] // the Guide's pad helpers (window placement) come with the launcher Guide
 mod pad;
+mod play;
+mod progress;
 mod screen;
 mod screens;
 mod sfx;
 mod sound;
 mod theme;
 mod timeline;
+mod toast;
 mod window;
 
 use std::process::ExitCode;

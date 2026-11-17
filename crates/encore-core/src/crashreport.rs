@@ -307,6 +307,33 @@ pub fn find_crash(folder: &Path, since: f64, mod_crashes: &str) -> Option<Crash>
     })
 }
 
+/// The crash to offer a report for (crashreport.py check), or None. The first call only notes the time (crashes from before the launcher
+/// knew about reports are not offered); with the question turned off (`crash_report_ask`) nothing is offered and the time moves on, so
+/// turning it on later does not bring old ones. Only the last session in azimuth.log counts: a later launch supersedes old dump files.
+/// Saves the settings when it moved the time (`dir`, `dev`: Settings::edit).
+pub fn check(settings: &mut crate::settings::Settings, dir: &Path, dev: bool, now: f64, mod_crashes: &str) -> Option<Crash> {
+    if settings.crash_handled <= 0.0 || !settings.crash_report_ask {
+        settings.crash_handled = now;
+        if let Err(e) = crate::settings::Settings::edit(dir, dev, |s| s.crash_handled = now) {
+            tracing::warn!(target: "settings", error = %e, "settings.not_saved");
+        }
+        return None;
+    }
+    let folder = PathBuf::from(&settings.azimuth_dir);
+    let text = read_tail(&logs_dir(&folder).join("azimuth.log"), MAX_FILE);
+    let start = session_start(&last_session(&text)).unwrap_or(0.0);
+    find_crash(&folder, settings.crash_handled.max(start), mod_crashes)
+}
+
+/// The player answered the offer for `crash` (sent it or not): nothing up to its evidence is offered again.
+pub fn handled(settings: &mut crate::settings::Settings, dir: &Path, dev: bool, crash: &Crash) {
+    let t = settings.crash_handled.max(crash.seen);
+    settings.crash_handled = t;
+    if let Err(e) = crate::settings::Settings::edit(dir, dev, |s| s.crash_handled = s.crash_handled.max(t)) {
+        tracing::warn!(target: "settings", error = %e, "settings.not_saved");
+    }
+}
+
 /// (system, GPU, driver) from the last session in azimuth.log.
 pub fn session_info(log_text: &str) -> (String, String, String) {
     let (mut system, mut gpu, mut driver) = Default::default();
@@ -917,5 +944,40 @@ mod tests {
     fn cut_keeps_whole_lines_at_the_end() {
         assert_eq!(cut("one\ntwo\nthree\n", 9), "three\n");
         assert_eq!(cut("short", 10), "short");
+    }
+
+    /// crashreport.py check/handled: the first look only notes the time, a crash of the last session is offered once, and with the
+    /// question off nothing is offered and the time moves on.
+    #[test]
+    fn a_crash_is_offered_once_and_never_from_before_the_first_look() {
+        let root = std::env::temp_dir().join(format!("encore-crashcheck-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (az_dir, config) = (root.join("az"), root.join("config"));
+        az(
+            &az_dir,
+            "session 2 began 2026-11-15 11:00:00 UTC: Azimuth 1.0.4 (x) on Windows 11\n[+12.3] CRASHED access violation\n",
+        );
+        let mut s = crate::settings::Settings {
+            azimuth_dir: az_dir.display().to_string(),
+            ..Default::default()
+        };
+        let now = 2_000_000_000.0;
+        // the first look: the crash already in the log is from before the launcher knew about reports
+        assert!(check(&mut s, &config, false, now, "fh2-mods/crashes").is_none());
+        assert_eq!(s.crash_handled, now);
+        assert_eq!(crate::settings::Settings::load(&config, None, false).crash_handled, now, "saved");
+        // a crash after that time is offered, once
+        s.crash_handled = 1.0;
+        let c = check(&mut s, &config, false, now, "fh2-mods/crashes").expect("the last session crashed");
+        assert!(c.line.contains("CRASHED"));
+        handled(&mut s, &config, false, &c);
+        assert_eq!(s.crash_handled, c.seen);
+        assert!(check(&mut s, &config, false, now, "fh2-mods/crashes").is_none(), "answered");
+        // with the question off nothing is offered and the time moves on
+        s.crash_handled = 1.0;
+        s.crash_report_ask = false;
+        assert!(check(&mut s, &config, false, now + 5.0, "fh2-mods/crashes").is_none());
+        assert_eq!(s.crash_handled, now + 5.0);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

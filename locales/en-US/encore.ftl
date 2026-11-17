@@ -63,6 +63,42 @@ button-launch = Launch
 
 play-starting = Starting { $game }
 play-running = { $game } is running
+# Under the game's name on Home while the game Encore started runs
+state-running = Running
+# Under the game's name on Home: $count (number) players on the game's server now
+players-online = { $count } online
+
+## While Play Game prepares the game (one line at a time under the game's name)
+
+play-step-azimuth = Checking Azimuth
+play-step-server = Connecting to the server
+# $part: "FH2MP shim" or "FH3MP shim"
+play-step-shim = Checking the { $part }
+play-step-addons = Checking add-ons
+play-step-signin = Signing in
+play-step-cars = Getting the car database
+play-step-starting = Starting { $game }
+# Legend: stops Play Game
+button-cancel = Cancel
+
+## Message boxes (the 360's system boxes): their titles and buttons
+
+button-ok = OK
+button-yes = Yes
+button-no = No
+button-try-again = Try Again
+# Title of the box that asks to send a report after the game crashed
+crash-title = Crash Report
+crash-question = The game crashed. Send a report to FH2MP?
+# $error: why sending failed
+crash-not-sent = The report wasn't sent: { $error }
+crash-sent = Crash report sent.
+# Title of a box with a message from the FH2MP server's operators
+notice-title = FH2MP
+maintenance-title = Server Maintenance
+update-title = Encore Update
+# A button: downloads and installs the newer Encore
+button-update = Update Encore
 
 ## A game's state under its cover in My Games
 
