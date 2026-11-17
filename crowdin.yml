@@ -7,3 +7,5 @@ preserve_hierarchy: true
 files:
   - source: /locales/en-US/*.ftl
     translation: /locales/%locale%/%original_file_name%
+    # en-US is the source; exporting it as a "translation" would overwrite it with the untranslated skeleton
+    excluded_target_languages: [en-US]

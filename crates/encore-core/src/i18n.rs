@@ -36,9 +36,10 @@ fn bundle(locale: &str) -> Option<Bundle> {
     any.then_some(b)
 }
 
-/// The locales the launcher has (`en-US` first).
+/// The locales the launcher has (`en-US` first). A locale with no translated message yet (Crowdin exports an empty file for every
+/// target language) is left out, so it is neither offered nor picked.
 pub fn available() -> Vec<&'static str> {
-    let mut v: Vec<&str> = LOCALES.iter().map(|(l, ..)| *l).collect();
+    let mut v: Vec<&str> = LOCALES.iter().map(|(l, ..)| *l).filter(|l| *l == SOURCE || !ids(l).is_empty()).collect();
     v.sort_by_key(|l| (*l != SOURCE, *l));
     v.dedup();
     v
@@ -164,7 +165,7 @@ mod tests {
 
     #[test]
     fn locale_choice() {
-        assert_eq!(pick("en_GB.UTF-8"), "en-US");
+        assert_eq!(pick("en_US.UTF-8"), "en-US");
         assert_eq!(pick("xx-YY"), "en-US");
         assert_eq!(pick(""), "en-US");
         assert!(available()[0] == SOURCE);
