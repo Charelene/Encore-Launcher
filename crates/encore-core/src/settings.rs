@@ -159,11 +159,16 @@ impl Settings {
         let mut s = match std::fs::read(&path) {
             Ok(raw) => match merge(&base, serde_json::from_slice::<Value>(&raw).ok()) {
                 Some(mut s) => {
-                    if (s.azimuth_dir.is_empty() || (s.gamertag.is_empty() && s.xuid == 0))
+                    // Encore's own default folder (azimuth_install::default_folder) only stands in when the player had no Azimuth: with
+                    // the folder empty, Play installed a fresh one there (2026-11-16); the FH2MP launcher's folder, holding the player's
+                    // Azimuth, mods and saves, wins over it
+                    let stand_in = s.azimuth_dir == crate::azimuth_install::default_folder(dev).display().to_string();
+                    if (s.azimuth_dir.is_empty() || stand_in || (s.gamertag.is_empty() && s.xuid == 0))
                         && let Some(old) = legacy_dir.and_then(|d| import_legacy(d, &base))
                     {
                         let mut took = Vec::new();
-                        if s.azimuth_dir.is_empty() && !old.azimuth_dir.is_empty() {
+                        let real = !old.azimuth_dir.is_empty() && Path::new(&old.azimuth_dir).join(crate::azimuth::EXE).is_file();
+                        if (s.azimuth_dir.is_empty() && !old.azimuth_dir.is_empty()) || (stand_in && real) {
                             s.azimuth_dir = old.azimuth_dir;
                             took.push("azimuth_dir");
                         }
@@ -403,5 +408,25 @@ mod tests {
         std::fs::write(old.join("settings.json"), r#"{"azimuth_dir": "C:/Old", "gamertag": "Old", "xuid": 3}"#).unwrap();
         let s = Settings::load(&enc, Some(&old), false);
         assert_eq!((s.azimuth_dir.as_str(), s.gamertag.as_str(), s.xuid), ("D:/Mine", "New", 7));
+    }
+
+    /// 2026-11-16: with the folder lost, Play installed a fresh Azimuth into Encore's default folder and saved that; the player's own
+    /// Azimuth (the FH2MP launcher's folder, with its mods and saves) is the one to play from.
+    #[test]
+    fn encores_stand_in_folder_gives_way_to_the_players_azimuth() {
+        let (enc, old, real) = (dir("standin-encore"), dir("standin-fh2mp"), dir("standin-azimuth"));
+        std::fs::write(real.join("azimuth.exe"), b"MZ").unwrap();
+        let stand_in = crate::azimuth_install::default_folder(false).display().to_string();
+        let encore = serde_json::json!({"azimuth_dir": stand_in, "gamertag": "Charelene", "xuid": 3});
+        std::fs::write(enc.join("settings.json"), encore.to_string()).unwrap();
+        std::fs::write(
+            old.join("settings.json"),
+            serde_json::json!({"azimuth_dir": real.display().to_string()}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(Settings::load(&enc, Some(&old), false).azimuth_dir, real.display().to_string());
+        // without Azimuth in the FH2MP launcher's folder, the stand-in stays
+        std::fs::remove_file(real.join("azimuth.exe")).unwrap();
+        assert_eq!(Settings::load(&enc, Some(&old), false).azimuth_dir, stand_in);
     }
 }
