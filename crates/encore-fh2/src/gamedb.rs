@@ -96,7 +96,7 @@ pub fn ensure_media_overrides(folder: &Path) -> Result<bool, GameDbError> {
     let path = folder.join(EXTRA_INI);
     let raw = std::fs::read(&path).map_err(|_| {
         GameDbError(format!(
-            "FH2 Extra Options {} is not installed in your Azimuth folder (its FH2_ExtraOptions.ini is missing). Turn on \"Install FH2 Extra Options\" in Settings and press Play, or copy the files from the Azimuth folder of its release into yours.",
+            "FH2 Extra Options {} is not installed in your Azimuth folder (its FH2_ExtraOptions.ini is missing). Turn on FH2 Extra Options in Settings > Forza Horizon 2 and press Play, or copy the files from the Azimuth folder of its release into yours.",
             crate::pins::EXTRA_OPTIONS.version
         ))
     })?;
@@ -269,6 +269,14 @@ fn read_json(p: &Path) -> Option<Value> {
     serde_json::from_slice(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw)).ok()
 }
 
+/// Whether an Extra Options package changes the game's database (its mod.json names a database): a car pack, or a pack of parts. Play
+/// then keeps the player's own database and the packs in it.
+pub fn has_database_packs(folder: &Path) -> bool {
+    pack_dirs(folder)
+        .iter()
+        .any(|pack| read_json(&pack.join("mod.json")).is_some_and(|m| m.get("database").and_then(Value::as_str).is_some_and(|s| !s.is_empty())))
+}
+
 /// The cars the car packs add (mod.json naming a database.json with Data_Car rows) -> car id -> (bucket, class, PI).
 /// A car a pack adds: (its category, class, performance index) as the pack wrote them.
 pub type PackCar = (Option<Value>, Option<Value>, Option<Value>);
@@ -417,6 +425,21 @@ mod tests {
             std::fs::read_to_string(d.join(DATA_DIR).join(BASE_PARTS)).unwrap(),
             "fh2mp-base-parts 1\np Engine 1\np Engine 2\np MotorParts 5\nc 100 3 512250000\nc 101 3 600000000\nc 102 4 700500000\nc 103 5 950000000\n"
         );
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn a_package_naming_a_database_is_a_car_pack_and_other_packages_are_not() {
+        let d = tmp("packs");
+        assert!(!has_database_packs(&d), "no packages");
+        let skin = d.join(EXTRA_MODS_DIR).join("Livery");
+        std::fs::create_dir_all(&skin).unwrap();
+        std::fs::write(skin.join("mod.json"), r#"{"name": "Livery"}"#).unwrap();
+        assert!(!has_database_packs(&d), "a package without a database");
+        let pack = d.join("mods").join("Cars");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(pack.join("mod.json"), "\u{feff}{\"database\": \"db.json\"}").unwrap();
+        assert!(has_database_packs(&d), "an old-layout car pack in mods/");
         std::fs::remove_dir_all(&d).ok();
     }
 

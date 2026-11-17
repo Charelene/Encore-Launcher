@@ -27,8 +27,6 @@ use crate::{TITLE, TITLE_DIR, addons, extra, gamedb, pins, upstream};
 pub struct Fh2Settings {
     /// {launcher, version, tag}: the shim last installed from a signed manifest.
     pub shim_signed: Value,
-    /// Play online with the player's own car database (custom cars stay out of events, scores off the boards).
-    pub keep_car_packs: bool,
     pub extra_options: bool,
     pub achievements: bool,
     pub nitro_system: bool,
@@ -44,7 +42,6 @@ impl Default for Fh2Settings {
     fn default() -> Self {
         Fh2Settings {
             shim_signed: json!({}),
-            keep_car_packs: false,
             extra_options: true,
             achievements: true,
             nitro_system: false,
@@ -420,7 +417,7 @@ impl Fh2 {
         if !extra::supported(&folder) {
             return Err(blocked(
                 format!(
-                    "FH2MP needs FH2 Extra Options {} (winmm.dll next to azimuth.exe) and yours is another version. Turn on \"Install FH2 Extra Options\" in Settings and press Play: the launcher installs it and keeps your old winmm.dll in the fh2extra folder.",
+                    "FH2MP needs FH2 Extra Options {} (winmm.dll next to azimuth.exe) and yours is another version. Turn on FH2 Extra Options in Settings > Forza Horizon 2 and press Play: the launcher installs it and keeps your old winmm.dll in the fh2extra folder.",
                     pins::EXTRA_OPTIONS.version
                 ),
                 "extra_options",
@@ -646,12 +643,14 @@ impl Fh2 {
         Ok(notes.into_iter().filter(|n| !n.is_empty()).collect())
     }
 
-    /// Every start: the server's car database goes in place, unless the player keeps their own car packs. -> a note.
+    /// Every start: car packs are always kept. A player with a package that changes the game's database keeps their own database and the
+    /// packs in it (the server's is only downloaded beside it, for the parts list and the stand-ins); everyone else gets the server's
+    /// database put in place. -> a note.
     fn car_database(&mut self) -> Result<Option<String>, Blocked> {
         let folder = self.folder();
         let api = self.api()?;
         self.gamedb_synced = false;
-        if self.fh2.keep_car_packs {
+        if gamedb::has_database_packs(&folder) {
             let mut note =
                 "your own car packs are kept: custom cars stay out of online events and Road Trip, scores stay off the leaderboards".to_string();
             let r = (|| -> Result<(), String> {
@@ -1038,7 +1037,7 @@ impl Fh2 {
         ));
         out.push(l(
             "Car database",
-            if self.fh2.keep_car_packs {
+            if gamedb::has_database_packs(&self.folder()) {
                 "your own car packs kept: custom cars stay out of online events".into()
             } else {
                 "the server's, put in place at Play".into()
@@ -1174,8 +1173,10 @@ mod tests {
 
     #[test]
     fn fh2_settings_from_the_imported_fh2mp_settings() {
+        // the old launcher's keep_car_packs is gone: car packs are always kept (car_database), so the key is read past
         let s: Fh2Settings = serde_json::from_value(json!({"keep_car_packs": true, "nitro_system": true, "unknown": 1})).unwrap();
-        assert!(s.keep_car_packs && s.nitro_system && s.extra_options && s.achievements && !s.underglow);
+        assert!(s.nitro_system && s.extra_options && s.achievements && !s.underglow);
+        assert!(serde_json::to_value(&s).unwrap().get("keep_car_packs").is_none());
     }
 
     #[test]

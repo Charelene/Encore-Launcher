@@ -40,6 +40,8 @@ tile-search-games = Search Games
 tile-profile = Profile
 tile-preferences = Preferences
 tile-account = Account
+# Forza Horizon 2's own settings: offline mode, add-ons, connection, crash reports, setup
+tile-fh2 = Forza Horizon 2
 # The FH2MP servers this launcher talks to
 tile-servers = Servers
 # Where the game and Azimuth are on this PC
@@ -91,6 +93,23 @@ server-dev = FH2MP test servers
 # A folder setting that has not been chosen yet
 value-not-set = Not set
 row-controller = Controller
+# The header of the gamer picture grid (the 360's own words)
+row-change-gamer-picture = Change Gamer Picture
+# Settings > Forza Horizon 2: solo play without signing in to FH2MP, on the same save as online play
+row-offline-mode = Offline Mode
+# Carries the game's network traffic over TCP always, for networks that block UDP
+row-tcp = Connect over TCP
+# Offers to send a report to FH2MP after the game crashed
+row-crash-reports = Offer Crash Reports
+# Opens Forza Horizon 2's Game Details on its setup page
+row-check-setup = Check My Setup
+row-save-manager = Save Manager
+# Settings > Game folders: Encore's own settings folder, opened in the file manager
+row-data-folder = Data Folder
+# Under FH2 Extra Options: online play does not start without it
+note-needed-online = Needed for online play
+# Under Connect over TCP
+note-experimental = Experimental
 pad-connected = Connected
 pad-not-connected = Not connected
 # Settings > Preferences, when a newer Encore is released; its value is the new version
@@ -123,8 +142,6 @@ server-online-plain = Online
 server-unreachable = Unreachable
 fact-last-played = Last played
 never-played = Never
-# Plays online with the player's own car database
-option-keep-car-packs = Keep my car packs
 # $date: the day the profile last saved
 saved-on = Saved { $date }
 saved-on-mine = Saved { $date } · this account

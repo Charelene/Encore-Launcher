@@ -125,6 +125,8 @@ impl Screen {
             Screen::Form(f) => match e {
                 PadEvent::Up => f.step(false),
                 PadEvent::Down => f.step(true),
+                PadEvent::Left => f.side(false),
+                PadEvent::Right => f.side(true),
                 PadEvent::A => f.press(),
                 _ => {}
             },

@@ -63,6 +63,8 @@ struct Dash {
     details_rx: Receiver<details::Msg>,
     /// The server's news headlines for the social page: (title, link).
     news_rx: Receiver<Vec<(String, String)>>,
+    /// Every headline the server gave, for Home > News.
+    news: Vec<(String, String)>,
     /// Home's carousel: the installed games; the games page's: (name, art id) of every title with a splash.
     /// The input clock at the last frame (seconds), for the carousels' real time.
     clock: Option<f64>,
@@ -344,7 +346,7 @@ pub fn run(mut o: Options) -> eframe::Result {
             let (ptx, prx) = channel();
             let wake = cc.egui_ctx.clone();
             crate::pad::start(ptx, move || wake.request_repaint(), move || crate::pad::in_front(title));
-            let mut hub = Hub::new(crate::hub::pages());
+            let mut hub = Hub::new(crate::hub::pages(dev));
             if let Some(p) = o.page.filter(|p| *p < hub.pages.len()) {
                 hub.start_at(Item::Tile(p, 0));
             }
@@ -376,6 +378,10 @@ pub fn run(mut o: Options) -> eframe::Result {
                     ))))
                 } else if id == "theme" {
                     Some(Screen::Form(Box::new(screens::theme_list(&c))))
+                } else if id == "gamerpic" {
+                    Some(Screen::Form(Box::new(screens::gamerpic_grid(&c, &settings))))
+                } else if let Some(key) = id.strip_prefix("toggle:") {
+                    Some(Screen::Form(Box::new(screens::toggle_form(&c, &settings, key))))
                 } else {
                     screens::for_tile(&c, id).map(|f| Screen::Form(Box::new(f)))
                 };
@@ -431,6 +437,7 @@ pub fn run(mut o: Options) -> eframe::Result {
                 details_tx: dtx,
                 details_rx: drx,
                 news_rx: nrx,
+                news: Vec::new(),
                 clock: None,
                 home_games: Vec::new(),
                 all_titles: Vec::new(),
@@ -745,6 +752,15 @@ impl Dash {
                 self.open(Screen::MyGames(Box::new(g)));
             }
             Some("exit") => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Some("news") if it.page() == 0 => {
+                let c = screens::Ctx {
+                    dev: self.dev,
+                    strings: &self.strings,
+                    update: self.update_row.clone(),
+                };
+                let f = screens::news_form(&c, &self.news);
+                self.open(Screen::Form(Box::new(f)));
+            }
             Some("mygames") => {
                 let g = self.my_games(None);
                 self.open(Screen::MyGames(Box::new(g)));
@@ -855,6 +871,28 @@ impl Dash {
                 if let Some(last) = self.stack.last_mut() {
                     *last = Screen::Form(Box::new(f));
                 }
+            }
+        }
+    }
+
+    /// A setting changed on the top screen, which stays: every settings screen under it is rebuilt from the settings, its focus kept, so
+    /// going back shows the new value.
+    fn rebuild_below(&mut self) {
+        let c = screens::Ctx {
+            dev: self.dev,
+            strings: &self.strings,
+            update: self.update_row.clone(),
+        };
+        let n = self.stack.len();
+        for sc in self.stack.iter_mut().take(n.saturating_sub(1)) {
+            let Some((tag, focus)) = sc.form().map(|f| (f.tag.clone(), f.focus)) else {
+                continue;
+            };
+            if let Some(mut f) = screens::for_tile(&c, &tag) {
+                f.set_focus(focus);
+                f.sounds.clear();
+                f.snap();
+                *sc = Screen::Form(Box::new(f));
             }
         }
     }
@@ -1236,6 +1274,22 @@ enum Layer<'a> {
     Screen(&'a Screen),
 }
 
+/// Opens a folder in the system's file manager.
+fn reveal(dir: &std::path::Path) {
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        tracing::warn!(target: "dash", error = %e, folder = %dir.display(), "dash.folder_not_opened");
+        return;
+    }
+    let r = if cfg!(windows) {
+        std::process::Command::new("explorer").arg(dir).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(dir).spawn()
+    };
+    if let Err(e) = r {
+        tracing::warn!(target: "dash", error = %e, folder = %dir.display(), "dash.folder_not_opened");
+    }
+}
+
 /// Opens a news link in the browser (https only, as the server's cards carry).
 fn open_link(url: &str) {
     if !url.starts_with("https://") {
@@ -1409,6 +1463,21 @@ impl eframe::App for Dash {
                     self.chosen();
                 }
                 screens::Outcome::SelfUpdate => self.self_update(row, ctx),
+                screens::Outcome::Changed(f) => {
+                    if let Some(top) = self.stack.last_mut() {
+                        *top = Screen::Form(f);
+                    }
+                    self.apply_settings();
+                    self.rebuild_below();
+                }
+                screens::Outcome::Setup => {
+                    let g = Game::Fh2;
+                    let d = details::Details::new(g, &self.strings, self.dev, &self.gamertag, self.gamerpic, details::Page::Setup);
+                    self.open(Screen::Details(Box::new(d)));
+                    self.load(g, ctx);
+                }
+                screens::Outcome::Reveal(dir) => reveal(&dir),
+                screens::Outcome::Link(url) => open_link(&url),
                 screens::Outcome::Nothing => {}
             }
         }
@@ -1418,6 +1487,7 @@ impl eframe::App for Dash {
         self.details_messages();
         self.update_messages(ctx);
         if let Ok(news) = self.news_rx.try_recv() {
+            self.news = news.clone();
             self.hub.set_news(news);
         }
         if let Some(fd) = &mut self.fade {
@@ -1556,7 +1626,7 @@ mod tests {
             "row-update-encore",
             "update-game-running",
         ];
-        for p in crate::hub::pages() {
+        for p in crate::hub::pages(true) {
             used.push(p.name);
             used.extend(p.tiles.iter().map(|t| t.label));
         }
