@@ -284,6 +284,12 @@ impl Keyboard {
         }
     }
 
+    /// At most `n` characters (a profile text's limit on the server); never less than the text already in the line.
+    pub fn with_max(mut self, n: usize) -> Keyboard {
+        self.max = n.max(self.text.len());
+        self
+    }
+
     /// The line starts with `t` (Guide::open_keyboard: the caret after it; a longer text raises the limit to its length).
     pub fn with_text(mut self, t: &str) -> Keyboard {
         self.text = t.chars().collect();

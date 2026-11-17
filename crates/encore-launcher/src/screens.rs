@@ -19,6 +19,8 @@ use crate::form::{Form, Kind, Row};
 /// An account flow on the HUD (firstrun.rs) a row starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountFlow {
+    /// One of the profile's texts (account::PROFILE_FIELDS), typed on the keyboard.
+    ProfileText(&'static str),
     /// No account: straight to the keyboard for a new gamertag, or for a recovery code.
     Create,
     Restore,
@@ -269,6 +271,12 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
                         .value(s.gamertag.clone())
                         .enabled(!s.gamertag.is_empty()),
                 );
+                // the gamercard's texts (the server's /v1/community/profile), as the 360's Edit Profile has them
+                rows.extend(account::PROFILE_FIELDS.iter().map(|(field, id, _)| {
+                    Row::new(format!("profile:{field}"), c.tr(id))
+                        .icon("ico_32x_Friend.png")
+                        .value(account::cached(field))
+                }));
             }
             rows.push(sub("account", "ico_32x_lock.png"));
             rows
@@ -597,6 +605,10 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
         "new-account" => Outcome::Account(AccountFlow::Create),
         "restore" => Outcome::Account(AccountFlow::Restore),
         "gamertag" => Outcome::Account(AccountFlow::Rename),
+        k if k.starts_with("profile:") => match account::PROFILE_FIELDS.iter().find(|(f, _, _)| *f == &k["profile:".len()..]) {
+            Some((field, _, _)) => Outcome::Account(AccountFlow::ProfileText(field)),
+            None => Outcome::Nothing,
+        },
         "recovery" => Outcome::Account(AccountFlow::AskCode),
         "xuid" => Outcome::Copy(r.value.clone().unwrap_or_default()),
         "update" if form.tag == "system" => Outcome::SelfUpdate,

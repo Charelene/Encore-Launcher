@@ -127,6 +127,11 @@ row-gamer-picture = Gamer Picture
 # $n (number): which of the stock gamer pictures
 gamer-picture-n = Picture { $n }
 row-gamertag = Gamertag
+# The gamercard's texts
+row-motto = Motto
+row-real-name = Name
+row-location = Location
+row-bio = Bio
 # Which FH2MP servers the launcher uses
 row-server = Server
 server-stable = FH2MP
@@ -245,6 +250,7 @@ saved-to = Saved to { $path }
 account-creating = Creating account…
 account-restoring = Signing in…
 account-renaming = Updating profile…
+account-saving = Saving…
 invite-needed = This server takes new accounts with an invite code.
 # The first screen when this PC has no account (the 360's sign-in list)
 signin-title = Sign In

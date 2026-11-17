@@ -52,6 +52,8 @@ pub enum Field {
     Recovery,
     Invite,
     Rename,
+    /// One of the profile's texts (account::PROFILE_FIELDS).
+    Profile(&'static str),
 }
 
 enum Scene {
@@ -119,6 +121,7 @@ struct Words {
     creating: String,
     restoring: String,
     renaming: String,
+    saving: String,
     explain: String,
     copy: String,
     save: String,
@@ -146,6 +149,7 @@ impl Words {
             creating: t("account-creating"),
             restoring: t("account-restoring"),
             renaming: t("account-renaming"),
+            saving: t("account-saving"),
             explain: t("recovery-explain"),
             copy: t("row-copy"),
             save: t("row-save-code"),
@@ -163,7 +167,7 @@ impl Words {
 
 /// The ids the flow reads, for the strings test.
 #[cfg(test)]
-pub const IDS: [&str; 27] = [
+pub const IDS: [&str; 28] = [
     "signin-title",
     "row-create-profile",
     "row-recover-profile",
@@ -174,6 +178,7 @@ pub const IDS: [&str; 27] = [
     "account-creating",
     "account-restoring",
     "account-renaming",
+    "account-saving",
     "recovery-explain",
     "row-copy",
     "row-save-code",
@@ -255,6 +260,15 @@ impl Flow {
         f
     }
 
+    /// One of the profile's texts (motto, name, location, bio), the current one in the line, at most as long as the server takes.
+    pub fn profile_text(dev: bool, strings: &Strings, field: &'static str) -> Flow {
+        let mut f = Flow::new(Mode::Rename, dev, strings, Scene::Choose, Blade::Full);
+        let kb = f.keyboard(Field::Profile(field)).with_text(&account::cached(field));
+        f.scene = Scene::Keys(Box::new(kb), Field::Profile(field));
+        f.from_keys = true;
+        f
+    }
+
     /// The recovery code with Copy, Save to Documents and Done.
     pub fn show_code(dev: bool, strings: &Strings, code: String) -> Flow {
         let mut f = Flow::new(Mode::ShowCode, dev, strings, Scene::Code, Blade::Full);
@@ -312,6 +326,16 @@ impl Flow {
             Field::Gamertag | Field::Rename => (&self.words.gamertag, Purpose::Gamertag, false),
             Field::Recovery => (&self.words.recovery_code, Purpose::Text, true),
             Field::Invite => (&self.words.invite_code, Purpose::Text, false),
+            Field::Profile(name) => {
+                let (_, id, max) = account::PROFILE_FIELDS
+                    .iter()
+                    .find(|(f, _, _)| *f == name)
+                    .copied()
+                    .unwrap_or((name, "row-motto", 21));
+                let mut k = Keyboard::new(self.words.strings.tr(id), Purpose::Text, false, self.names.clone()).with_max(max);
+                k.gamerpic = self.gamerpic;
+                return k;
+            }
         };
         let mut k = Keyboard::new(title.clone(), purpose, upper, self.names.clone());
         k.gamerpic = self.gamerpic;
@@ -506,6 +530,7 @@ impl Flow {
                 }
             }
             Field::Rename => Job::Rename { gamertag: text },
+            Field::Profile(field) => Job::Profile { field, text },
         };
         account::start(job, self.dev, self.account_tx.clone(), || {});
     }
@@ -533,6 +558,11 @@ impl Flow {
             AccountDone::Renamed { gamertag } => {
                 self.changed = true;
                 self.gamertag = gamertag;
+                self.scene = Scene::Keys(kb, field);
+                self.close();
+            }
+            AccountDone::ProfileSet { .. } => {
+                self.changed = true;
                 self.scene = Scene::Keys(kb, field);
                 self.close();
             }
@@ -588,6 +618,7 @@ impl Flow {
             let words = match field {
                 Field::Recovery => self.words.restoring.clone(),
                 Field::Rename => self.words.renaming.clone(),
+                Field::Profile(_) => self.words.saving.clone(),
                 _ => self.words.creating.clone(),
             };
             if let Scene::Keys(k, f) = std::mem::replace(&mut self.scene, Scene::Choose) {

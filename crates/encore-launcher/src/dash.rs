@@ -396,6 +396,10 @@ pub fn run(mut o: Options) -> eframe::Result {
                 flow: flow::Flow::new(),
             };
             dash.fill_carousels();
+            // the gamercard's texts for Settings > Profile
+            if dash.screenshot.is_none() && crate::account::has_key(dev) {
+                crate::account::load_profile(dev);
+            }
             if let Some(n) = o.carousel {
                 dash.hub.carousels.values_mut().for_each(|c| c.show(n));
             }
@@ -893,6 +897,7 @@ impl Dash {
             A::Create => Flow::first_run_at(self.dev, &self.strings, Field::Gamertag),
             A::Restore => Flow::first_run_at(self.dev, &self.strings, Field::Recovery),
             A::Rename => Flow::rename(self.dev, &self.strings),
+            A::ProfileText(field) => Flow::profile_text(self.dev, &self.strings, field),
             A::AskCode => {
                 let b = self.message(
                     "recovery-code",

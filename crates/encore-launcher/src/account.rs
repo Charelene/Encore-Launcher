@@ -23,6 +23,11 @@ pub enum Job {
     Rename {
         gamertag: String,
     },
+    /// One of the profile's texts (`motto`, `name`, `location`, `bio`): a sign-in, then POST /v1/community/profile.
+    Profile {
+        field: &'static str,
+        text: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -38,11 +43,58 @@ pub enum Done {
     Renamed {
         gamertag: String,
     },
+    ProfileSet {
+        field: &'static str,
+        text: String,
+    },
     /// The server takes new accounts with an invite code only.
     NeedsInvite {
         gamertag: String,
     },
     Failed(String),
+}
+
+/// The profile's texts as the server takes them (profile_text.go profileFields): (field, row label id, longest).
+pub const PROFILE_FIELDS: [(&str, &str, usize); 4] = [
+    ("motto", "row-motto", 21),
+    ("name", "row-real-name", 40),
+    ("location", "row-location", 40),
+    ("bio", "row-bio", 500),
+];
+
+/// The profile's texts as last read from or written to the server (`load_profile`), for Settings > Profile.
+static PROFILE: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+
+/// One of the profile's texts, as last read ("" before the first read).
+pub fn cached(field: &str) -> String {
+    PROFILE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|p| p[field].as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn set_cached(field: &str, text: &str) {
+    let mut p = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+    let v = p.get_or_insert_with(|| serde_json::json!({}));
+    v[field] = Value::String(text.to_string());
+}
+
+/// Reads the profile's texts on a thread (a sign-in, then GET /v1/community/profile).
+pub fn load_profile(dev: bool) {
+    std::thread::spawn(move || {
+        let Ok(Some((k, _))) = keystore::load(dev) else { return };
+        let mut api = Api::for_channel(dev);
+        let r = api
+            .login(&Identity::from_key(k), &client())
+            .and_then(|r| api.community(r["token"].as_str().unwrap_or(""), "/profile", "GET", None));
+        match r {
+            Ok(v) => *PROFILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(v),
+            Err(e) => tracing::warn!(target: "auth", error = %e, "account.profile_unread"),
+        }
+    });
 }
 
 /// This PC has an account key (Encore's or the FH2MP launcher's: the same entry).
@@ -66,6 +118,7 @@ pub fn start(job: Job, dev: bool, tx: Sender<Done>, wake: impl Fn() + Send + 'st
             Done::Registered { gamertag, .. } => tracing::info!(target: "auth", gamertag = %gamertag, "account.registered"),
             Done::Restored { gamertag } => tracing::info!(target: "auth", gamertag = %gamertag, "account.restored"),
             Done::Renamed { gamertag } => tracing::info!(target: "auth", gamertag = %gamertag, "account.renamed"),
+            Done::ProfileSet { field, .. } => tracing::info!(target: "auth", field = %field, "account.profile_set"),
         }
         let _ = tx.send(done);
         wake();
@@ -149,6 +202,23 @@ pub fn keep_new_key(err: &ApiError, login_after: Option<&ApiError>) -> bool {
 pub fn work(job: Job, dev: bool) -> Done {
     let mut api = Api::for_channel(dev);
     match job {
+        Job::Profile { field, text } => {
+            let Ok(Some((k, _))) = keystore::load(dev) else {
+                return Done::Failed("No account key on this PC.".into());
+            };
+            let token = match api.login(&Identity::from_key(k), &client()) {
+                Ok(r) => r["token"].as_str().unwrap_or("").to_string(),
+                Err(e) => return Done::Failed(friendly(&e)),
+            };
+            let body = serde_json::json!({ field: text });
+            match api.community(&token, "/profile", "POST", Some(&body)) {
+                Ok(_) => {
+                    set_cached(field, &text);
+                    Done::ProfileSet { field, text }
+                }
+                Err(e) => Done::Failed(friendly(&e)),
+            }
+        }
         Job::Rename { gamertag } => {
             let Ok(Some((k, _))) = keystore::load(dev) else {
                 return Done::Failed("No account key on this PC.".into());

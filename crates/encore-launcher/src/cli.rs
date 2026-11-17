@@ -42,7 +42,7 @@ pub fn run(dev: bool, args: &[String]) -> ExitCode {
         "fh3-setup" => fh3_setup(dev, args),
         "fh3-session" => fh3_session(dev, args, false),
         "fh3-play" => fh3_session(dev, args, true),
-        "account-new" | "account-restore" | "account-rename" => account_cli(dev, cmd, args),
+        "account-new" | "account-restore" | "account-rename" | "account-profile" => account_cli(dev, cmd, args),
         "self-update" => self_update(dev, args),
         "save-copy" => crate::savecopy::cli(args),
         _ => Err("commands: status, key, chat, manifest, pins, mods, home, setup, session, fh3-manifest, fh3-setup, fh3-session, fh3-play, account-new, account-restore, account-rename, self-update".to_string()),
@@ -413,6 +413,16 @@ fn account_cli(dev: bool, cmd: &str, args: &[String]) -> Result<(), String> {
         }
     } else if cmd == "account-rename" {
         crate::account::Job::Rename { gamertag: first }
+    } else if cmd == "account-profile" {
+        let field = crate::account::PROFILE_FIELDS
+            .iter()
+            .map(|(f, _, _)| *f)
+            .find(|f| *f == first)
+            .ok_or("a field: motto, name, location or bio")?;
+        crate::account::Job::Profile {
+            field,
+            text: rest.get(1).map(|s| s.to_string()).unwrap_or_default(),
+        }
     } else {
         crate::account::Job::Restore { code: first }
     };
@@ -433,6 +443,10 @@ recovery code: {code}"
             Ok(())
         }
         crate::account::Done::NeedsInvite { .. } => Err("the server wants an invite code".into()),
+        crate::account::Done::ProfileSet { field, .. } => {
+            println!("{field} saved");
+            Ok(())
+        }
         crate::account::Done::Failed(e) => Err(e),
     }
 }
