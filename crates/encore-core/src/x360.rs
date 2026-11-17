@@ -23,6 +23,16 @@ pub struct Pinned {
     pub size: u64,
     /// What it is, for messages.
     pub what: &'static str,
+    /// Every file of the pack in one zip beside the manifest, fetched instead of the files one by one (the 360 pack is 467 files: one
+    /// request each took minutes on a first start). The files still come out checked against the manifest.
+    pub archive: Option<Archive>,
+}
+
+/// A zip of a pack's files, pinned by its own hash.
+pub struct Archive {
+    pub name: &'static str,
+    pub sha256: &'static str,
+    pub size: u64,
 }
 
 /// The 360 dashboard's pictures and sounds.
@@ -32,6 +42,11 @@ pub const DASH: Pinned = Pinned {
     sha256: MANIFEST_SHA256,
     size: MANIFEST_SIZE,
     what: "the 360 asset pack",
+    archive: Some(Archive {
+        name: "pack.zip",
+        sha256: "21148e4848a4108cd20b0595733659efa6c5c626caf2f87496495460418f3318",
+        size: 5_238_543,
+    }),
 };
 
 /// The games' covers, key art and splash screens the dash shows (`cover-<id>.webp`, `keyart-<id>.webp`, `splash-<id>.webp`), the art
@@ -42,6 +57,7 @@ pub const ART: Pinned = Pinned {
     sha256: "508e1682c5530f395948836677f4533dcdf3ab02a5ce47bbfc4d7aef22557447",
     size: 1672,
     what: "the game art",
+    archive: None,
 };
 
 impl Pinned {
@@ -144,6 +160,17 @@ impl Pack {
         };
         let mpath = fetch_one(pinned.what, &base, "manifest.json", &m, &dir, progress, cancelled)?;
         let files = parse_manifest(&std::fs::read(&mpath).map_err(|e| PackError(e.to_string()))?)?;
+        // the zip first; what it lacks (or all of it, when it cannot be had) file by file below
+        if let Some(a) = &pinned.archive {
+            match unpack(pinned.what, &base, a, &dir, &files, progress, cancelled) {
+                Ok(()) => {
+                    if let Ok(p) = Pack::open_as(&dir, Some(pinned)) {
+                        return Ok(p);
+                    }
+                }
+                Err(e) => tracing::warn!(target: "x360", pack = pinned.what, error = %e, effect = "fetched file by file", "pack.archive_failed"),
+            }
+        }
         let total: u64 = files.values().map(|(s, _)| *s).sum();
         let mut done = 0u64;
         for (name, (size, sha)) in &files {
@@ -167,6 +194,48 @@ impl Pack {
     pub fn bytes(&self, name: &str) -> Option<Vec<u8>> {
         std::fs::read(self.path(name)?).ok()
     }
+}
+
+/// The pack's zip fetched (pinned by its hash) and the files the manifest lists taken out of it into `dir`; nothing else in it is
+/// written. The zip is removed afterwards. The caller checks every file against the manifest.
+fn unpack(
+    what: &str,
+    base: &str,
+    a: &Archive,
+    dir: &Path,
+    files: &BTreeMap<String, (u64, String)>,
+    progress: &mut dyn FnMut(u64, u64),
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), PackError> {
+    let e = Entry {
+        name: a.name.into(),
+        sha256: a.sha256.into(),
+        size: a.size,
+    };
+    let zpath = fetch_one(what, base, a.name, &e, dir, progress, cancelled)?;
+    let r = extract(what, &zpath, dir, files);
+    let _ = std::fs::remove_file(&zpath);
+    r
+}
+
+/// The files the manifest lists, out of the zip at `zpath` into `dir` (their names were checked safe by parse_manifest); anything else in
+/// the zip is left in it.
+fn extract(what: &str, zpath: &Path, dir: &Path, files: &BTreeMap<String, (u64, String)>) -> Result<(), PackError> {
+    let f = std::fs::File::open(zpath).map_err(|e| PackError(e.to_string()))?;
+    let mut z = zip::ZipArchive::new(f).map_err(|e| PackError(format!("{what}'s zip does not read: {e}")))?;
+    for i in 0..z.len() {
+        let mut ent = z.by_index(i).map_err(|e| PackError(e.to_string()))?;
+        let name = ent.name().map_err(|e| PackError(e.to_string()))?.replace('\\', "/");
+        let Some((size, _)) = files.get(&name) else { continue };
+        let mut data = Vec::with_capacity(*size as usize);
+        std::io::Read::read_to_end(&mut ent, &mut data).map_err(|e| PackError(e.to_string()))?;
+        let out = dir.join(&name);
+        if let Some(p) = out.parent() {
+            std::fs::create_dir_all(p).map_err(|e| PackError(e.to_string()))?;
+        }
+        std::fs::write(&out, &data).map_err(|e| PackError(format!("{}: {e}", out.display())))?;
+    }
+    Ok(())
 }
 
 fn fetch_one(
@@ -220,6 +289,7 @@ mod tests {
             sha256: sha,
             size: m.len() as u64,
             what: "the game art",
+            archive: None,
         };
         let dir = pin.dir(&cache);
         assert_eq!(dir, cache.join("art").join(sha));
@@ -232,6 +302,35 @@ mod tests {
         assert!(err.0.starts_with("the game art is not the one"), "{err}");
         assert_eq!((ART.cache, ART.mirror, DASH.sha256), ("art", "encore-art", MANIFEST_SHA256));
         let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// The 360 pack comes as one zip (one request, not 467): only the files the manifest lists come out of it, and they open as the pack.
+    #[test]
+    fn a_packs_zip_gives_only_the_files_its_manifest_lists() {
+        use std::io::Write;
+        let d = std::env::temp_dir().join(format!("encore-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let zpath = d.join("pack.zip");
+        {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&zpath).unwrap());
+            let o = zip::write::SimpleFileOptions::default();
+            z.add_directory("sounds/", o).unwrap();
+            z.start_file("sounds/a.wav", o).unwrap();
+            z.write_all(b"RIFF").unwrap();
+            z.start_file("extra.txt", o).unwrap();
+            z.write_all(b"not listed").unwrap();
+            z.finish().unwrap();
+        }
+        let m = format!(r#"{{"files":[{{"name":"sounds/a.wav","size":4,"sha256":"{}"}}]}}"#, sha256_bytes(b"RIFF"));
+        std::fs::write(d.join("manifest.json"), &m).unwrap();
+        let files = parse_manifest(m.as_bytes()).unwrap();
+        extract("the test pack", &zpath, &d, &files).unwrap();
+        assert_eq!(std::fs::read(d.join("sounds/a.wav")).unwrap(), b"RIFF");
+        assert!(!d.join("extra.txt").exists(), "a file the manifest does not list stays in the zip");
+        assert!(Pack::open(&d, false).is_ok());
+        assert!(DASH.archive.is_some() && ART.archive.is_none());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
