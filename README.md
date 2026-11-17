@@ -22,8 +22,9 @@ Forza Motorsport 4, 5 and 6 are listed as not available.
 - `proto/fh2mp.tl`, `testdata/`: copies of FH2MP's chat schema and cross-language vectors at the commit in `proto/FH2MP_COMMIT`. FH2MP's
   copies are the masters (the server owns the schema); `release/ci.sh interop` checks that the copies match.
   `testdata/fh3mp-encore-update/` is a manifest made by FH3MP's release tool (`fh3mp-release manifest -encore`, a test key).
-- `guide/`: the in-game Guide (C++, Dear ImGui), carried from FH2MP's `guide/` with its history; `guide/build.sh` builds it. Branch
-  `guide-xbox-one` holds FH2MP develop's Xbox One layout line of the Guide.
+- `guide/`: the in-game Guide (C++, Dear ImGui), carried from FH2MP's `guide/` with its history; `guide/build.sh` builds it. It holds
+  Trinculo54's line (the 360 Guide's skin, geometry and pages, Settings > Notifications, the Xbox One layout; FH2MP #471 #473 #484),
+  merged from branch `guide-xbox-one`.
 - `release/ci.sh`: the checks, by lane (`rust`, `guide`, `interop`).
 - `packaging/windows/`: the Windows installer (Inno Setup 6, `encore.iss`) and its build script (`build.ps1`).
 - `assets/`: the logo (`fh2mp-color-E.svg`, `.png`) and the exe's icon `encore.ico`, made from the SVG by `tools/icon`
@@ -68,6 +69,11 @@ Encore updates itself from the `encore` entry of the signed FH3MP release manife
 
 Encore keeps its settings in `%APPDATA%\Encore` (`~/.config/encore`); `ENCORE_HOME` puts everything in one folder. The account key stays
 where the FH2MP launcher keeps it (the system keyring, service `fh2mp-launcher`), so both launchers use the same account.
+
+## Credits
+
+- Trinculo54: the Guide's Xbox 360 and Xbox One layouts, its notifications, message box and on-screen keyboard. The dash's message box,
+  notification and keyboard are ports of his Guide code (`msgbox.rs`, `toast.rs`, `keyboard.rs`, `guideui.rs`).
 
 ## Licence
 
