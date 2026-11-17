@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-/// The sounds the dash plays: Focus on a move that lands, Invoke on A, DashLoad as Home first appears.
-pub const NAMES: [&str; 3] = ["Focus", "Invoke", "DashLoad"];
+/// The sounds the dash plays: Focus on a move that lands, Invoke on A, GoBack on B, DashLoad as Home first appears.
+pub const NAMES: [&str; 4] = ["Focus", "Invoke", "GoBack", "DashLoad"];
 
 pub struct Sounds {
     /// Name -> a whole WAV file; PlaySound reads it while it plays (SND_ASYNC), so it lives as long as the dash.

@@ -2,7 +2,8 @@
 //! design surface at the canvas's own coordinates and scaled to the window; the numbers below are the canvas's.
 //!
 //! Pages slide sideways (home, social, games, settings); the neighbours of the current page show at 52 %. Left and Right (LB and RB) change
-//! the page, Up and Down move the focus, hovering a tile focuses it.
+//! the page, Up and Down move the focus, hovering a tile focuses it. Enter / Space / a click is A: on the settings page a tile opens its
+//! settings (dash_settings.rs), Exit closes the launcher.
 //!
 //! Stand-ins until the real assets are chosen: Segoe UI comes from Windows when present (the canvas's own stand-in), the icons are Material
 //! Icons (filled; the canvas uses the outlined set), the key art is the canvas's hatched placeholder.
@@ -10,9 +11,14 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use encore_core::settings::Settings;
+
 use eframe::egui::{
     self, Align2, Color32, FontFamily, FontId, Key, Mesh, Pos2, Rect, Shape, Stroke, Vec2, epaint::text::FontInsert, epaint::text::InsertFontFamily,
 };
+
+use crate::dash_settings;
+use crate::xb1_settings::Category;
 
 const W: f32 = 1280.0;
 const H: f32 = 720.0;
@@ -183,7 +189,12 @@ struct Dash {
     pages: Vec<Page>,
     cur: usize,
     focus: Vec<usize>,
-    gamertag: String,
+    settings: Settings,
+    /// Where settings.json is saved.
+    config: PathBuf,
+    cats: Vec<Category>,
+    /// The settings screen a settings tile opened (dash_settings.rs), over the hub.
+    open: Option<dash_settings::Screen>,
     fonts: bool,
     screenshot: Option<PathBuf>,
     frames: u32,
@@ -204,9 +215,7 @@ pub fn run(dev: bool, xb1: bool, screenshot: Option<PathBuf>) -> eframe::Result 
     };
     let config = encore_core::paths::config_dir(dev);
     let settings = encore_core::settings::Settings::load(&config, Some(&encore_core::keystore::config_dir(dev)), dev);
-    let gamertag = settings.gamertag.clone();
     let xb1 = xb1 || settings.dash == "xb1";
-    let sounds_dir = config.join("xb1-sounds");
     let strings = encore_core::i18n::Strings::new(&settings.language);
     tracing::info!(target: "i18n", locale = strings.locale, setting = %settings.language, "i18n.locale");
     eframe::run_native(
@@ -214,23 +223,137 @@ pub fn run(dev: bool, xb1: bool, screenshot: Option<PathBuf>) -> eframe::Result 
         options,
         Box::new(move |cc| {
             let fonts = add_fonts(&cc.egui_ctx);
-            if xb1 {
-                return Ok(Box::new(crate::xb1::Home::new(gamertag, fonts, screenshot, strings, &sounds_dir)));
-            }
-            let pages = pages(encore_fh2::NAME);
-            let focus = vec![0; pages.len()];
-            Ok(Box::new(Dash {
-                pages,
-                cur: 0,
-                focus,
-                gamertag,
-                fonts,
-                screenshot,
-                frames: 0,
-                strings,
-            }))
+            let last = settings.dash.clone();
+            let shell = if xb1 {
+                // ENCORE_XB1_SCREEN=settings[/<category>[/<page>[/<row>]]] opens on Settings (for screenshots)
+                let open = std::env::var("ENCORE_XB1_SCREEN").unwrap_or_default();
+                Shell::Xb1(Box::new(crate::xb1::Dash::new(
+                    settings,
+                    config.clone(),
+                    fonts,
+                    screenshot,
+                    strings,
+                    &open,
+                )))
+            } else {
+                // ENCORE_360_SCREEN=<a settings tile's id> opens on that tile's settings (for screenshots)
+                let tile = std::env::var("ENCORE_360_SCREEN").unwrap_or_default();
+                Shell::X360(Box::new(hub(settings, config.clone(), fonts, screenshot, strings, &tile, "")))
+            };
+            Ok(Box::new(Both { shell, config, fonts, last }))
         }),
     )
+}
+
+/// The 360 hub. `tile`: a settings tile whose settings open at once ("" for none), on the row named `row` when it has one.
+fn hub(
+    settings: Settings,
+    config: PathBuf,
+    fonts: bool,
+    screenshot: Option<PathBuf>,
+    strings: encore_core::i18n::Strings,
+    tile: &str,
+    row: &str,
+) -> Dash {
+    let pages = pages(encore_fh2::NAME);
+    let mut focus = vec![0; pages.len()];
+    let cats = crate::xb1_settings::categories();
+    let (mut cur, mut open) = (0, None);
+    if let Some(cat) = dash_settings::opens(tile, &cats)
+        && let Some(pi) = pages.iter().position(|p| p.tiles.iter().any(|t| t.label == tile))
+    {
+        cur = pi;
+        focus[pi] = pages[pi].tiles.iter().position(|t| t.label == tile).unwrap_or(0);
+        open = Some(dash_settings::Screen::new(pages[pi].tiles[focus[pi]].label, cat).on_row(&cats, row));
+    }
+    Dash {
+        pages,
+        cur,
+        focus,
+        settings,
+        config,
+        cats,
+        open,
+        fonts,
+        screenshot,
+        frames: 0,
+        strings,
+    }
+}
+
+/// The dash on screen, 360 or Xbox One.
+enum Shell {
+    X360(Box<Dash>),
+    Xb1(Box<crate::xb1::Dash>),
+}
+
+/// Holds whichever dash is showing. When the Dashboard setting is changed to the other one (in either dash's settings), that dash takes
+/// over at once, opened on its own Dashboard row, with the settings as they are.
+struct Both {
+    shell: Shell,
+    config: PathBuf,
+    fonts: bool,
+    /// The Dashboard setting as last seen: a change to it is what switches (`--xb1` with "360" saved stays until it is changed).
+    last: String,
+}
+
+impl Both {
+    fn settings(&self) -> &Settings {
+        match &self.shell {
+            Shell::X360(d) => &d.settings,
+            Shell::Xb1(d) => d.settings(),
+        }
+    }
+
+    fn switch_if_asked(&mut self) {
+        let settings = self.settings().clone();
+        if settings.dash == self.last {
+            return;
+        }
+        self.last = settings.dash.clone();
+        let want_xb1 = settings.dash == "xb1";
+        if want_xb1 == matches!(self.shell, Shell::Xb1(_)) {
+            return;
+        }
+        let strings = encore_core::i18n::Strings::new(&settings.language);
+        let (config, fonts) = (self.config.clone(), self.fonts);
+        self.shell = if want_xb1 {
+            let cats = crate::xb1_settings::categories();
+            let open = crate::xb1_settings::find(&cats, "setting-dash").map_or("settings".into(), |(c, p, r)| format!("settings/{c}/{p}/{r}"));
+            Shell::Xb1(Box::new(crate::xb1::Dash::new(settings, config, fonts, None, strings, &open)))
+        } else {
+            Shell::X360(Box::new(hub(settings, config, fonts, None, strings, "tile-preferences", "setting-dash")))
+        };
+    }
+}
+
+impl eframe::App for Both {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        match &self.shell {
+            Shell::X360(d) => d.clear_color(visuals),
+            Shell::Xb1(d) => d.clear_color(visuals),
+        }
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        match &mut self.shell {
+            Shell::X360(d) => d.logic(ctx, frame),
+            Shell::Xb1(d) => d.logic(ctx, frame),
+        }
+        self.switch_if_asked();
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        match &mut self.shell {
+            Shell::X360(d) => d.ui(ui, frame),
+            Shell::Xb1(d) => d.ui(ui, frame),
+        }
+        // a click or typed text can change it too
+        if self.settings().dash != self.last {
+            self.switch_if_asked();
+            ui.ctx().request_repaint();
+        }
+    }
 }
 
 /// Segoe UI (light, regular, semibold) from Windows and the icon font. -> whether Segoe UI was found.
@@ -264,6 +387,21 @@ impl Dash {
 
     fn keys(&mut self, ctx: &egui::Context) {
         let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
+        if let Some(screen) = &mut self.open {
+            // while a row is being typed into, the keys are the text box's
+            if screen.typing() {
+                return;
+            }
+            for k in [Key::ArrowUp, Key::ArrowDown, Key::Enter, Key::Space, Key::Escape, Key::Backspace] {
+                if pressed(k) {
+                    self.settings_key(k);
+                }
+            }
+            return;
+        }
+        if pressed(Key::Enter) || pressed(Key::Space) {
+            self.activate(ctx);
+        }
         if (pressed(Key::ArrowRight) || pressed(Key::PageDown)) && self.cur + 1 < self.pages.len() {
             self.cur += 1;
         }
@@ -276,7 +414,63 @@ impl Dash {
             }
         }
     }
+
+    /// A on the hub's focused tile: a settings tile opens its settings, Exit closes the launcher; the rest do nothing yet.
+    fn activate(&mut self, ctx: &egui::Context) {
+        let tile = self.pages[self.cur].tiles[self.focus[self.cur]].label;
+        if tile == "tile-exit" {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if let Some(cat) = dash_settings::opens(tile, &self.cats) {
+            self.open = Some(dash_settings::Screen::new(tile, cat));
+        }
+    }
+
+    /// A key on the open settings screen.
+    fn settings_key(&mut self, k: Key) {
+        let Some(screen) = &mut self.open else { return };
+        let (leave, changed) = screen.key(&self.cats, k, &mut self.settings);
+        if leave {
+            self.open = None;
+        }
+        if changed {
+            self.save();
+        }
+    }
+
+    /// settings.json, and the words again in case the language changed.
+    fn save(&mut self) {
+        if let Err(e) = self.settings.save(&self.config) {
+            tracing::warn!(error = %e, "settings: settings.json could not be saved");
+        }
+        self.strings = encore_core::i18n::Strings::new(&self.settings.language);
+    }
+
+    /// The button legend at the bottom left.
+    fn legend(&self, p: &egui::Painter, at: &dyn Fn(f32, f32) -> Pos2, s: f32, legend: &[(&str, &str, Color32)]) {
+        let mut x = 90.0;
+        for (k, id, c) in legend {
+            let t = &self.strings.tr(id);
+            let centre = at(x + 16.0, 655.0);
+            p.circle_filled(centre + Vec2::new(0.0, 1.0) * s, 16.0 * s, Color32::from_black_alpha(128));
+            p.circle_filled(centre, 16.0 * s, *c);
+            p.text(centre, Align2::CENTER_CENTER, *k, self.font("semibold", 19.0, s), Color32::WHITE);
+            let g = p.layout_no_wrap(t.to_string(), self.font("regular", 18.67, s), Color32::WHITE);
+            let w = g.size().x / s;
+            shadowed(
+                p,
+                at(x + 40.0, 655.0),
+                Align2::LEFT_CENTER,
+                t,
+                self.font("regular", 18.67, s),
+                Color32::WHITE,
+            );
+            x += 40.0 + w + 20.0;
+        }
+    }
 }
+
+const BUTTON_A: (&str, &str, Color32) = ("A", "button-select", Color32::from_rgb(0x4e, 0x9a, 0x1e));
+const BUTTON_B: (&str, &str, Color32) = ("B", "button-back", Color32::from_rgb(0xb8, 0x26, 0x26));
 
 /// `family` at `px` design pixels on a surface scaled by `s`; egui's own font when Segoe UI was not `found`.
 pub(crate) fn font(found: bool, family: &str, px: f32, s: f32) -> FontId {
@@ -324,10 +518,38 @@ impl eframe::App for Dash {
         let ctx = ui.ctx().clone();
 
         backdrop(&p, surface);
+        let clicked = ui.input(|i| i.pointer.primary_clicked());
+
+        if let Some(screen) = &mut self.open {
+            // the pointer focuses what it moves over (only as it moves, so a still mouse does not hold the focus against the keys)
+            let moving = ui.input(|i| i.pointer.hover_pos().filter(|_| i.pointer.is_moving()));
+            let click = ui.input(|i| i.pointer.interact_pos()).filter(|_| clicked);
+            let (on_row, committed) = screen.draw(
+                ui,
+                &p,
+                origin,
+                s,
+                self.fonts,
+                &self.cats,
+                &mut self.settings,
+                &self.strings,
+                moving,
+                click,
+            );
+            if committed {
+                self.save();
+            }
+            if on_row {
+                self.settings_key(Key::Enter);
+            }
+            self.legend(&p, &at, s, &[BUTTON_A, BUTTON_B]);
+            return;
+        }
 
         // the strip of pages, sliding to the current one (0.5 s); the neighbours at 52 %
         let shift = ctx.animate_value_with_time(egui::Id::unique("dash-strip"), self.pages[self.cur].ox, 0.5);
         let hover = ui.input(|i| i.pointer.hover_pos());
+        let mut activate = false;
         for pi in 0..self.pages.len() {
             if pi.abs_diff(self.cur) > 1 {
                 continue;
@@ -353,6 +575,7 @@ impl eframe::App for Dash {
             }
             if let Some(ti) = picked {
                 self.focus[pi] = ti;
+                activate = clicked;
             }
             if page.layout == Layout::Me {
                 self.me_card(&p, &at, left, s, op);
@@ -374,19 +597,17 @@ impl eframe::App for Dash {
             x += w + 44.0;
         }
 
+        if activate {
+            self.activate(&ctx);
+        }
+
         // the player, top right
-        if !self.gamertag.is_empty() {
-            shadowed(
-                &p,
-                at(1147.0, 36.0),
-                Align2::RIGHT_TOP,
-                &self.gamertag,
-                self.font("regular", 24.0, s),
-                TEXT,
-            );
+        let gamertag = &self.settings.gamertag;
+        if !gamertag.is_empty() {
+            shadowed(&p, at(1147.0, 36.0), Align2::RIGHT_TOP, gamertag, self.font("regular", 24.0, s), TEXT);
             let a = Rect::from_min_size(at(1158.0, 37.0), Vec2::splat(33.0 * s));
             p.rect_filled(a, 0.0, Color32::from_rgb(0xff, 0x9f, 0x6e));
-            let initial = self.gamertag.chars().next().unwrap_or(' ').to_uppercase().to_string();
+            let initial = gamertag.chars().next().unwrap_or(' ').to_uppercase().to_string();
             p.text(
                 a.center(),
                 Align2::CENTER_CENTER,
@@ -397,33 +618,12 @@ impl eframe::App for Dash {
         }
 
         // the button legend
-        let legend: &[(&str, &str, Color32)] = if self.cur == 0 {
-            &[
-                ("A", "button-select", Color32::from_rgb(0x4e, 0x9a, 0x1e)),
-                ("X", "button-game-details", Color32::from_rgb(0x2f, 0x6f, 0xdc)),
-                ("Y", "button-switch-game", Color32::from_rgb(0xd4, 0x9a, 0x0c)),
-            ]
+        if self.cur == 0 {
+            let x = ("X", "button-game-details", Color32::from_rgb(0x2f, 0x6f, 0xdc));
+            let y = ("Y", "button-switch-game", Color32::from_rgb(0xd4, 0x9a, 0x0c));
+            self.legend(&p, &at, s, &[BUTTON_A, x, y]);
         } else {
-            &[("A", "button-select", Color32::from_rgb(0x4e, 0x9a, 0x1e))]
-        };
-        let mut x = 90.0;
-        for (k, id, c) in legend {
-            let t = &self.strings.tr(id);
-            let centre = at(x + 16.0, 655.0);
-            p.circle_filled(centre + Vec2::new(0.0, 1.0) * s, 16.0 * s, Color32::from_black_alpha(128));
-            p.circle_filled(centre, 16.0 * s, *c);
-            p.text(centre, Align2::CENTER_CENTER, *k, self.font("semibold", 19.0, s), Color32::WHITE);
-            let g = p.layout_no_wrap(t.to_string(), self.font("regular", 18.67, s), Color32::WHITE);
-            let w = g.size().x / s;
-            shadowed(
-                &p,
-                at(x + 40.0, 655.0),
-                Align2::LEFT_CENTER,
-                t,
-                self.font("regular", 18.67, s),
-                Color32::WHITE,
-            );
-            x += 40.0 + w + 20.0;
+            self.legend(&p, &at, s, &[BUTTON_A]);
         }
     }
 }
@@ -480,7 +680,8 @@ impl Dash {
     }
 
     fn me_card(&self, p: &egui::Painter, at: &dyn Fn(f32, f32) -> Pos2, left: f32, s: f32, op: f32) {
-        let name = if self.gamertag.is_empty() { "[Gamertag]" } else { &self.gamertag };
+        let gamertag = &self.settings.gamertag;
+        let name = if gamertag.is_empty() { "[Gamertag]" } else { gamertag };
         p.text(
             at(left + 423.0, 211.0 + 6.0),
             Align2::LEFT_TOP,
@@ -681,6 +882,66 @@ fn save_png(path: &std::path::Path, image: &Arc<egui::ColorImage>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn both(xb1: bool, saved: &str) -> Both {
+        let config = std::env::temp_dir().join(format!("encore-both-{}", std::process::id()));
+        let settings = Settings {
+            dash: saved.into(),
+            ..Settings::default()
+        };
+        let strings = encore_core::i18n::Strings::new("");
+        let shell = if xb1 {
+            Shell::Xb1(Box::new(crate::xb1::Dash::new(settings, config.clone(), false, None, strings, "")))
+        } else {
+            Shell::X360(Box::new(hub(settings, config.clone(), false, None, strings, "", "")))
+        };
+        Both {
+            shell,
+            config,
+            fonts: false,
+            last: saved.into(),
+        }
+    }
+
+    #[test]
+    fn picking_the_other_dashboard_switches_at_once_onto_its_dashboard_row() {
+        let mut b = both(false, "360");
+        b.switch_if_asked();
+        assert!(matches!(b.shell, Shell::X360(_)), "nothing changed");
+        if let Shell::X360(d) = &mut b.shell {
+            d.settings.dash = "xb1".into();
+        }
+        b.switch_if_asked();
+        assert!(matches!(b.shell, Shell::Xb1(_)));
+        assert_eq!(b.settings().dash, "xb1", "the settings come along");
+
+        // the 360 dash opens on Preferences, on the Dashboard row
+        let d = hub(
+            Settings::default(),
+            b.config.clone(),
+            false,
+            None,
+            encore_core::i18n::Strings::new(""),
+            "tile-preferences",
+            "setting-dash",
+        );
+        assert!(d.open.is_some());
+        assert_eq!(d.pages[d.cur].tiles[d.focus[d.cur]].label, "tile-preferences");
+    }
+
+    #[test]
+    fn xb1_from_the_flag_stays_until_the_setting_changes() {
+        let mut b = both(true, "360");
+        b.switch_if_asked();
+        assert!(matches!(b.shell, Shell::Xb1(_)), "--xb1 with 360 saved");
+    }
+
+    #[test]
+    fn the_dashboard_row_is_found_for_the_xbox_one_settings() {
+        let cats = crate::xb1_settings::categories();
+        let (c, p, r) = crate::xb1_settings::find(&cats, "setting-dash").unwrap();
+        assert_eq!(cats[c].pages[p].rows[r].label(), "setting-dash");
+    }
 
     #[test]
     fn every_word_on_the_dash_is_in_the_english_strings() {
