@@ -85,10 +85,6 @@ pub fn at(stops: &[(f32, Rgba)], t: f32) -> Rgba {
 
 /// Segoe UI Bold was found (dash.rs add_fonts); without it Bold is drawn Regular.
 pub static BOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The family the embedded Material Icons font is registered under.
-pub const ICONS_FAMILY: &str = "material-icons";
-/// Material Icons (filled), Apache-2.0, the copy the FH2MP Guide embeds.
-pub const ICONS_TTF: &[u8] = include_bytes!("../../../guide/third_party/material-icons/MaterialIcons-Regular.ttf");
 
 /// Typefaces. The 360 sets the dash in Xbox TC (Regular here) and the page selector's unselected entries in Segoe Xbox Light; neither is
 /// in the asset pack, so Segoe UI and Segoe UI Light from Windows stand in for them (egui's own font elsewhere).
@@ -98,8 +94,6 @@ pub enum Face {
     Light,
     /// Segoe UI Bold: the FH2MP Guide's bold face (its pad-key badges).
     Bold,
-    /// Material Icons (filled), as the FH2MP Guide embeds it (guide/third_party/material-icons): a glyph by its code point.
-    Icons,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -463,9 +457,7 @@ impl<'a> Surface<'a> {
 
     pub fn font(&self, pt: f32, face: Face) -> FontId {
         let bold = BOLD.load(std::sync::atomic::Ordering::Relaxed);
-        let fam = if face == Face::Icons {
-            FontFamily::Name(ICONS_FAMILY.into())
-        } else if self.art.segoe {
+        let fam = if self.art.segoe {
             FontFamily::Name(match face {
                 Face::Light => "light".into(),
                 Face::Bold if bold => "bold".into(),

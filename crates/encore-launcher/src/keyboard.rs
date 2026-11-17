@@ -15,8 +15,9 @@
 //!   the clock 14.7 high in 217 ending at x 693), `Guide::sounds_for` (from the sounds commit b3e32d1: the focus moving plays vk_Focus,
 //!   A / X / Y / Start that change the text vk_Select, an A that changes nothing btn_InactiveSelect, a shoulder that does something
 //!   btn_selectG, Done btn_selectG).
-//! - ui.h: `ux` / `uy` / `uu` and `View` (the 360's units at 1.5, drawn 4.5 higher around (640, 355.5)), `badge` (a pad key's box or,
-//!   in the Xbox 360 theme, the 360 legend's disc), `hint_bar`, `panel_fill`, `blade_shadow`, `text_mid` / `text_fit`.
+//! - ui.h: through guideui.rs (the port the message box shares): `ux` / `uy` / `uu`, `View`, `css_bezier` / `ease_guide`,
+//!   `blade_shadow`, `text_fit`, `icon_mid`, the 360 legend's `disc` and `hint_bar`; here: `badge`'s rounded boxes (LB, RB, LT, RT, L)
+//!   and the dark themes' ringed circles, `panel_fill`.
 //! - theme.cpp: the Xbox 360 theme's colours (`XBOX360` neutrals, accent 008A00, dark 0A4F0A, ink EBEBEB; the keys stay dark: KEY
 //!   2F3034, KEY_LINE 48494E; the legend's discs 91,169,41 / 183,51,51 / 35,105,160 / 227,148,2).
 //! - overlay.cpp: a physical keyboard on the keyboard screen: Escape is B, Enter Done, Backspace, Left / Right the caret, and the rest
@@ -26,7 +27,10 @@
 //! prompt (cut with an ellipsis so it never overflows, as the Guide's `text_fit`); the mouse focuses and presses keys. On the other
 //! Encore themes the surfaces take the theme's list colours.
 
+use eframe::egui::Pos2;
+
 use crate::art::{Al, Face, R, Rgba, Surface, r, rgb};
+use crate::guideui::{self as gui, View, ease_guide, uu, ux, uy};
 use crate::hud::{self, VK_FOCUS, VK_SELECT};
 use crate::pad::PadEvent;
 use crate::theme::Theme;
@@ -164,70 +168,6 @@ const PAGE_W: f32 = 862.0;
 const PAGE_B: f32 = 621.0;
 const HINT_X: f32 = 231.9;
 const HINT_Y: f32 = 642.0;
-
-/// guide.cpp css_bezier: CSS cubic-bezier(x1, y1, x2, y2) at t.
-pub fn css_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
-    if t <= 0.0 {
-        return 0.0;
-    }
-    if t >= 1.0 {
-        return 1.0;
-    }
-    let bx = |u: f32| 3.0 * (1.0 - u) * (1.0 - u) * u * x1 + 3.0 * (1.0 - u) * u * u * x2 + u * u * u;
-    let by = |u: f32| 3.0 * (1.0 - u) * (1.0 - u) * u * y1 + 3.0 * (1.0 - u) * u * u * y2 + u * u * u;
-    let (mut lo, mut hi, mut u) = (0.0f32, 1.0f32, t);
-    for _ in 0..30 {
-        u = (lo + hi) * 0.5;
-        if bx(u) < t {
-            lo = u;
-        } else {
-            hi = u;
-        }
-    }
-    by(u)
-}
-
-/// ui.h ease_guide: the Guide's motion curve.
-pub fn ease_guide(t: f32) -> f32 {
-    css_bezier(0.1, 0.9, 0.2, 1.0, t)
-}
-
-/// ui.h View: canvas units to the dash's (both 1280 x 720; the Guide draws 4.5 higher, zooming around (640, 355.5)).
-#[derive(Clone, Copy)]
-pub struct View {
-    pub zoom: f32,
-}
-
-impl View {
-    pub fn x(&self, x: f32) -> f32 {
-        640.0 + (x - 640.0) * self.zoom
-    }
-    pub fn y(&self, y: f32) -> f32 {
-        355.5 + (y - 360.0) * self.zoom
-    }
-    pub fn sz(&self, v: f32) -> f32 {
-        v * self.zoom
-    }
-    pub fn rect(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> R {
-        r(self.x(x0), self.y(y0), self.sz(x1 - x0), self.sz(y1 - y0))
-    }
-}
-
-/// ui.h ux / uy / uu: the 360's units on the canvas.
-pub fn ux(x: f32) -> f32 {
-    x * 1.5
-}
-pub fn uy(y: f32) -> f32 {
-    360.0 + (y * 1.5 - 355.5)
-}
-pub fn uu(n: f32) -> f32 {
-    n * 1.5
-}
-
-/// A Guide font size (its em in canvas units; assets.cpp sizes fonts so) as a Surface point size (a point is 4/3 of a unit).
-pub fn em(n: f32) -> f32 {
-    n * 0.75
-}
 
 pub struct Keyboard {
     /// The page's title (the header).
@@ -630,7 +570,8 @@ impl Keyboard {
         let slide = self.motion().0;
         self.keys().iter().position(|k| {
             let (kx, ky, kw, kh) = Keyboard::key_box(k, slide);
-            v.rect(kx, ky, kx + kw, ky + kh).contains(x, y)
+            let (p0, p1) = (v.pt(kx, ky), v.pt(kx + kw, ky + kh));
+            x >= p0.x && x < p1.x && y >= p0.y && y < p1.y
         })
     }
 
@@ -664,40 +605,69 @@ impl Keyboard {
         let (slide, pe, title_op) = self.motion();
         let pop = op * pe;
         // guide.cpp draw: the page's blade, the 360's full frame (137 to 712, 60 to 411), its shadow and the panel's gradient
-        let blade = v.rect(ux(137.0) + slide, uy(60.0), ux(712.0) + slide, uy(411.0));
-        blade_shadow(s, blade, v.sz(uu(1.0)), pop);
-        let span = (blade.y, blade.y + blade.h);
-        panel_fill(s, &c, blade, span, pop);
+        let (b0, b1) = (v.pt(ux(137.0) + slide, uy(60.0)), v.pt(ux(712.0) + slide, uy(411.0)));
+        gui::blade_shadow(s, b0, b1, v.sz(uu(1.0)), pop);
+        let span = (b0.y, b1.y);
+        panel_fill(s, &c, b0, b1, span, pop);
         draw_header(s, &v, &self.title, self.gamerpic, op, title_op);
         let (x, w) = (PAGE_L + slide, PAGE_W);
         // the pane: the prompt and the count, 22 high, 26 in, on the line 132
-        s.fill(v.rect(x, 96.0, x + w, 264.0), c.pane, pop);
+        rect(s, v.pt(x, 96.0), v.pt(x + w, 264.0), c.pane, pop);
         let count = format!("{} / {}", self.text.len(), self.max);
-        let cw = s.measure(&count, em(v.sz(22.0)), Face::Regular) / v.zoom;
+        let cw = gui::measure(s, &count, 22.0);
         line(s, &v, &count, x + w - 26.0, 132.0, 22.0, c.muted, Al::End, f32::MAX, pop);
         if let Some(p) = &self.prompt {
             line(s, &v, p, x + 26.0, 132.0, 22.0, c.muted, Al::Start, w - 52.0 - cw - 26.0, pop);
         }
         // the field: 52 high at the pane's foot in LINE, the text 16 in, the caret a 3 x 30 accent bar; a long text keeps the caret in view
         let (fy, fx, fw) = (264.0 - 22.0 - 52.0, x + 26.0, w - 52.0);
-        s.fill(v.rect(fx, fy, fx + fw, fy + 52.0), c.line, pop);
+        rect(s, v.pt(fx, fy), v.pt(fx + fw, fy + 52.0), c.line, pop);
         let before: String = self.text[..self.caret].iter().collect();
         let after: String = self.text[self.caret..].iter().collect();
-        let bw = s.measure(&before, em(v.sz(22.0)), Face::Regular) / v.zoom;
+        let bw = gui::measure(s, &before, 22.0);
         let room = fw - 32.0 - 3.0;
         let shift = if bw > room { bw - room } else { 0.0 };
-        let clip = s.clipped(v.rect(fx + 16.0, fy, fx + fw - 16.0, fy + 52.0));
+        let (c0, c1) = (v.pt(fx + 16.0, fy), v.pt(fx + fw - 16.0, fy + 52.0));
+        let clip = s.clipped(r(c0.x, c0.y, c1.x - c0.x, c1.y - c0.y));
         let tx = fx + 16.0 - shift;
         line(&clip, &v, &before, tx, fy + 26.0, 22.0, c.text, Al::Start, f32::MAX, pop);
-        clip.fill(v.rect(tx + bw, fy + 11.0, tx + bw + 3.0, fy + 41.0), c.accent, pop);
+        rect(&clip, v.pt(tx + bw, fy + 11.0), v.pt(tx + bw + 3.0, fy + 41.0), c.accent, pop);
         line(&clip, &v, &after, tx + bw + 3.0, fy + 26.0, 22.0, c.text, Al::Start, f32::MAX, pop);
         // the keys, on the panel from the pane's foot to the page's
-        panel_fill(s, &c, v.rect(x, 264.0, x + w, PAGE_B), span, pop);
+        panel_fill(s, &c, v.pt(x, 264.0), v.pt(x + w, PAGE_B), span, pop);
         for (i, k) in self.keys().iter().enumerate() {
             draw_key(s, &v, &c, k, i == self.focus, slide, pop);
         }
-        hint_bar(s, &v, &c, &[('A', self.names.select.as_str()), ('B', self.names.back.as_str())], op);
+        let hints = [("A", self.names.select.as_str(), c.ring[0]), ("B", self.names.back.as_str(), c.ring[1])];
+        if c.discs {
+            gui::hint_bar(s, &v, HINT_X, HINT_Y, &hints, op);
+        } else {
+            // the dark themes' ringed circles (ui.h hint_bar without KEY_DISCS)
+            let mut hx = HINT_X;
+            for (key, label, ring) in hints {
+                badge(s, &v, &c, key, ring, hx + uu(0.8), HINT_Y, uu(16.4) / 20.0, op, 0.0, -1.0);
+                let lw = gui::measure(s, label, uu(13.333));
+                line(
+                    s,
+                    &v,
+                    label,
+                    hx + uu(18.0) + uu(6.4),
+                    HINT_Y,
+                    uu(13.333),
+                    rgb(235, 235, 235),
+                    Al::Start,
+                    f32::MAX,
+                    op,
+                );
+                hx += uu(87.6).max(uu(18.0) + uu(6.4) + lw + uu(12.0));
+            }
+        }
     }
+}
+
+/// A rectangle between two points of the surface, filled.
+fn rect(s: &Surface, p0: Pos2, p1: Pos2, c: Rgba, op: f32) {
+    s.fill(r(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y), c, op);
 }
 
 /// messages.cpp draw_keyboard, one key: ACCENT focused, DARK lit (Caps on, the set showing), KEY otherwise, a 1-unit edge (ACCENT or
@@ -712,12 +682,13 @@ fn draw_key(s: &Surface, v: &View, c: &Colours, k: &Key, on: bool, slide: f32, p
     } else {
         c.key
     };
-    let a = v.rect(kx, ky, kx + kw, ky + kh);
-    s.fill(a, fill, pop);
+    let (k0, k1) = (v.pt(kx, ky), v.pt(kx + kw, ky + kh));
+    rect(s, k0, k1, fill, pop);
     let edge = if on || k.lit { c.accent } else { c.key_line };
+    let half = v.sz(0.5);
     stroke(
         s,
-        r(a.x + v.sz(0.5), a.y + v.sz(0.5), a.w - v.sz(1.0), a.h - v.sz(1.0)),
+        r(k0.x + half, k0.y + half, k1.x - k0.x - 2.0 * half, k1.y - k0.y - 2.0 * half),
         v.sz(1.0),
         0.0,
         edge,
@@ -731,18 +702,8 @@ fn draw_key(s: &Surface, v: &View, c: &Colours, k: &Key, on: bool, slide: f32, p
         let total = top_h + 6.0 + k.size * 1.2;
         let ty = cy - total / 2.0;
         if let Some(ic) = k.icon {
-            let box_ = v.rect(cx - 30.0, ty, cx + 30.0, ty + 28.0);
-            s.text(
-                &ic.to_string(),
-                box_,
-                em(v.sz(28.0)),
-                Face::Icons,
-                white,
-                [0; 4],
-                Al::Center,
-                Al::Center,
-                pop,
-            );
+            let p = v.pt(cx, ty + 14.0);
+            gui::icon_mid(s, v.sz(28.0), p.x, p.y, gui::alpha(white, pop), ic as u32);
         } else {
             badge(
                 s,
@@ -781,31 +742,23 @@ fn draw_key(s: &Surface, v: &View, c: &Colours, k: &Key, on: bool, slide: f32, p
 }
 
 /// One line of text `size` high (the Guide's em, canvas units) centred on the line `cy`, from `x` (Start), around it (Center) or ending
-/// at it (End), cut with "..." to `max_w` (ui.h text_mid / text_fit).
+/// at it (End), cut with "..." to `max_w` (ui.h text_mid / text_fit, guideui.rs).
 #[allow(clippy::too_many_arguments)]
 fn line(s: &Surface, v: &View, text: &str, x: f32, cy: f32, size: f32, c: Rgba, h: Al, max_w: f32, op: f32) {
     if text.is_empty() || op <= 0.0 {
         return;
     }
-    let pt = em(v.sz(size));
-    let mut t = text.to_string();
-    let room = v.sz(max_w);
-    if s.measure(&t, pt, Face::Regular) > room {
-        while !t.is_empty() && s.measure(&format!("{t}..."), pt, Face::Regular) > room {
-            t.pop();
-        }
-        t.push_str("...");
-    }
-    let (px, py) = (v.x(x), v.y(cy));
-    let a = match h {
-        Al::Start => r(px, py - 50.0, 4000.0, 100.0),
-        Al::Center => r(px - 2000.0, py - 50.0, 4000.0, 100.0),
-        Al::End => r(px - 4000.0, py - 50.0, 4000.0, 100.0),
+    let w = gui::measure(s, text, size).min(max_w);
+    let left = match h {
+        Al::Start => x,
+        Al::Center => x - w / 2.0,
+        Al::End => x - w,
     };
-    s.text(&t, a, pt, Face::Regular, c, [0; 4], h, Al::Center, op);
+    let p = v.pt(left, cy);
+    gui::text_fit(s, v.sz(size), p.x, p.y, v.sz(max_w), gui::alpha(c, op), text);
 }
 
-/// A rectangle's outline `w` thick with corners rounded by `round` (dash units).
+/// A rectangle's outline `w` thick with corners rounded by `round` (surface units).
 fn stroke(s: &Surface, a: R, w: f32, round: f32, c: Rgba, op: f32) {
     s.p.rect_stroke(
         s.rect(a),
@@ -817,8 +770,7 @@ fn stroke(s: &Surface, a: R, w: f32, round: f32, c: Rgba, op: f32) {
 
 /// ui.h badge: a pad key's mark centred on the line `cy` from `x`: a circle 20 across (A, B, X, Y) or a rounded box `w` x 22 (LB, RB,
 /// LT, RT, L) in black with a 2-unit ring inside its edge and its letters in the ring's colour, bold; in the Xbox 360 theme a circle is
-/// the 360 legend's disc (18 units, the disc 16.4 across in the button's colour, the letter 10.7 high in 245 over a faint black copy two
-/// thirds of a unit down and right). `k`: the badge's scale. -> its width.
+/// the 360 legend's disc (guideui.rs disc). `k`: the badge's scale. -> its width.
 #[allow(clippy::too_many_arguments)]
 fn badge(s: &Surface, v: &View, c: &Colours, key: &str, ring: Rgba, x: f32, cy: f32, k: f32, op: f32, w: f32, rr: f32) -> f32 {
     let wide = key.chars().count() > 1;
@@ -838,68 +790,19 @@ fn badge(s: &Surface, v: &View, c: &Colours, key: &str, ring: Rgba, x: f32, cy: 
         10.0
     }) * k;
     if !wide && w <= 0.0 && c.discs {
-        let u = kw / 18.0;
-        let size = 10.667 * u;
-        let (dx, dy) = (v.x(x + kw / 2.0), v.y(cy));
-        s.p.circle_filled(s.pos(dx, dy), v.sz(8.2 * u) * s.s, crate::art::colour(ring, op));
-        let box_ = r(dx - 20.0, dy - 20.0, 40.0, 40.0);
-        let off = v.sz(0.667 * u);
-        s.text(
-            key,
-            box_.moved(off, off),
-            em(v.sz(size)),
-            Face::Regular,
-            [0, 0, 0, 30],
-            [0; 4],
-            Al::Center,
-            Al::Center,
-            op,
-        );
-        s.text(
-            key,
-            box_,
-            em(v.sz(size)),
-            Face::Regular,
-            rgb(245, 245, 245),
-            [0; 4],
-            Al::Center,
-            Al::Center,
-            op,
-        );
+        let p = v.pt(x, cy);
+        gui::disc(s, key, ring, p.x, p.y, v.sz(kw), op);
         return kw;
     }
-    let a = v.rect(x, cy - kh / 2.0, x + kw, cy + kh / 2.0);
+    let (p0, p1) = (v.pt(x, cy - kh / 2.0), v.pt(x + kw, cy + kh / 2.0));
+    let a = r(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y);
     s.p.rect_filled(s.rect(a), v.sz(round) * s.s, crate::art::colour(rgb(0, 0, 0), op));
     let inner = r(a.x + v.sz(k), a.y + v.sz(k), a.w - v.sz(2.0 * k), a.h - v.sz(2.0 * k));
     stroke(s, inner, v.sz(2.0 * k), v.sz((round - k).max(0.0)), ring, op);
     let size = (if wide || w > 0.0 { 11.0 } else { 12.0 }) * k;
-    s.text(key, a, em(v.sz(size)), Face::Bold, ring, [0; 4], Al::Center, Al::Center, op);
+    // the Guide's bold face (assets.cpp segoeuib.ttf) for the letters; a point is 4/3 of a unit
+    s.text(key, a, v.sz(size) * 0.75, Face::Bold, ring, [0; 4], Al::Center, Al::Center, op);
     kw
-}
-
-/// ui.h hint_bar: the legend from (HINT_X, HINT_Y): each disc 18 (360 units) with its word 6.4 after it, 13.3 high in 235, the next 87.6
-/// after (a long word pushes the rest along).
-fn hint_bar(s: &Surface, v: &View, c: &Colours, hints: &[(char, &str)], op: f32) {
-    let size = uu(13.333);
-    let mut x = HINT_X;
-    for (key, label) in hints {
-        let ring = match key {
-            'A' => c.ring[0],
-            'B' => c.ring[1],
-            'X' => c.ring[2],
-            _ => c.ring[3],
-        };
-        let k = key.to_string();
-        let kw = if c.discs {
-            badge(s, v, c, &k, ring, x, HINT_Y, uu(18.0) / 20.0, op, 0.0, -1.0)
-        } else {
-            badge(s, v, c, &k, ring, x + uu(0.8), HINT_Y, uu(16.4) / 20.0, op, 0.0, -1.0);
-            uu(18.0)
-        };
-        let lw = s.measure(label, em(v.sz(size)), Face::Regular) / v.zoom;
-        line(s, v, label, x + kw + uu(6.4), HINT_Y, size, rgb(235, 235, 235), Al::Start, f32::MAX, op);
-        x += uu(87.6).max(kw + uu(6.4) + lw + uu(12.0));
-    }
 }
 
 /// guide.cpp draw_header: the title 16 high (360 units) from (156, 36), white at 235, up to the picture; the player's picture 32 square
@@ -917,61 +820,21 @@ fn draw_header(s: &Surface, v: &View, title: &str, gamerpic: u32, op: f32, title
         uu(410.0 - 8.0 - 156.0),
         op * title_op,
     );
-    let pic = v.rect(ux(410.0), uy(24.0), ux(442.0), uy(56.0));
-    s.image(&crate::screens::gamerpic(gamerpic), pic, rgb(255, 255, 255), op);
+    let (p0, p1) = (v.pt(ux(410.0), uy(24.0)), v.pt(ux(442.0), uy(56.0)));
+    s.image(
+        &crate::screens::gamerpic(gamerpic),
+        r(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y),
+        rgb(255, 255, 255),
+        op,
+    );
     let clock = chrono::Local::now().format("%-I:%M  %p").to_string();
     line(s, v, &clock, ux(693.0), uy(48.0), uu(14.667), rgb(217, 217, 217), Al::End, f32::MAX, op);
 }
 
-/// ui.h panel_fill: the panel's gradient from PANEL_HI at the blade's top to PANEL_LO at its foot; `a` a part of it.
-fn panel_fill(s: &Surface, c: &Colours, a: R, span: (f32, f32), op: f32) {
+/// ui.h panel_fill: the panel's gradient from PANEL_HI at the blade's top to PANEL_LO at its foot (`span`, surface y); p0 -> p1 a part.
+fn panel_fill(s: &Surface, c: &Colours, p0: Pos2, p1: Pos2, span: (f32, f32), op: f32) {
     let at = |y: f32| crate::art::at(&[(0.0, c.panel_hi), (1.0, c.panel_lo)], (y - span.0) / (span.1 - span.0).max(1.0));
-    s.gradient(a, &[(0.0, at(a.y)), (1.0, at(a.y + a.h))], -90.0, op);
-}
-
-/// ui.h blade_shadow: the blade's rectangle in black, 4 units (360 units, `u` each) lower, soft over about 6 units each way: 56 of 255
-/// at its strongest, along a side by SA over the offsets SX and under the foot by FA over FY; only what shows around the blade.
-fn blade_shadow(s: &Surface, b: R, u: f32, op: f32) {
-    const SX: [f32; 7] = [-5.5, -3.5, -1.5, 0.0, 2.5, 4.5, 6.5];
-    const SA: [f32; 7] = [0.0, 0.14, 0.36, 0.525, 0.79, 0.93, 1.0];
-    const FY: [f32; 8] = [0.5, 1.5, 2.5, 3.5, 4.5, 6.5, 8.5, 9.5];
-    const FA: [f32; 8] = [1.0, 0.91, 0.79, 0.64, 0.48, 0.23, 0.07, 0.0];
-    let (x0, y0, x1, y1) = (b.x, b.y, b.x + b.w, b.y + b.h);
-    let (mut xs, mut ax, mut ys, mut ay) = ([0.0f32; 14], [0.0f32; 14], [0.0f32; 16], [0.0f32; 16]);
-    for i in 0..7 {
-        xs[i] = x0 + SX[i] * u;
-        ax[i] = SA[i];
-        xs[13 - i] = x1 - SX[i] * u;
-        ax[13 - i] = SA[i];
-        ys[i] = y0 + (SX[i] + 4.0) * u;
-        ay[i] = SA[i];
-    }
-    ys[7] = y1;
-    ay[7] = 1.0;
-    for i in 0..8 {
-        ys[8 + i] = y1 + FY[i] * u;
-        ay[8 + i] = FA[i];
-    }
-    if ys[6] >= ys[7] || xs[6] >= xs[7] {
-        return;
-    }
-    let col = |i: usize, j: usize| crate::art::colour([0, 0, 0, (56.0 * ax[i] * ay[j] * op + 0.5) as u8], 1.0);
-    let mut m = eframe::egui::Mesh::default();
-    for j in 0..15 {
-        for i in 0..13 {
-            if (3..=9).contains(&i) && j <= 6 {
-                continue; // under the blade
-            }
-            let base = m.vertices.len() as u32;
-            m.colored_vertex(s.pos(xs[i], ys[j]), col(i, j));
-            m.colored_vertex(s.pos(xs[i + 1], ys[j]), col(i + 1, j));
-            m.colored_vertex(s.pos(xs[i + 1], ys[j + 1]), col(i + 1, j + 1));
-            m.colored_vertex(s.pos(xs[i], ys[j + 1]), col(i, j + 1));
-            m.add_triangle(base, base + 1, base + 2);
-            m.add_triangle(base, base + 2, base + 3);
-        }
-    }
-    s.p.add(m);
+    gui::vertical(s, p0, p1, gui::alpha(at(p0.y), op), gui::alpha(at(p1.y), op));
 }
 
 #[cfg(test)]
@@ -1131,12 +994,5 @@ mod tests {
         assert_eq!(k.hit(360.0, 284.0 - 4.5 + 10.0), Some(1));
         assert_eq!(k.hit(240.0, 300.0), Some(0), "Left");
         assert_eq!(k.hit(10.0, 10.0), None);
-    }
-
-    #[test]
-    fn the_guides_curve_eases_out() {
-        assert_eq!(ease_guide(0.0), 0.0);
-        assert_eq!(ease_guide(1.0), 1.0);
-        assert!(ease_guide(0.5) > 0.9, "cubic-bezier(.1,.9,.2,1) is nearly there half way");
     }
 }

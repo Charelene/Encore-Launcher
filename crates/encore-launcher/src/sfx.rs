@@ -192,15 +192,17 @@ mod hub_tests {
 
     #[test]
     fn the_hub_plays_xb360_dash_s_sounds() {
-        let mut h = Hub::new(pages());
+        let mut h = Hub::new(pages(false));
         assert_eq!(h.sounds, vec!["cue/control_kinect"], "FirstStart as the hub arrives");
         // the hub takes no input while it arrives (XB360_DASH): past it
         h.skip_intro();
-        // a tile on the same page: the focus sound
-        assert_eq!(after(&mut h, |h| h.go(Dir::Down)), vec!["cue/slot_roll_on"]);
-        // off the page's edge: the focus sound and the page sound
+        // an item on the same page (Play Game to its panel): the focus sound; onto a tile that does nothing yet: InactiveFocus
+        assert_eq!(after(&mut h, |h| h.go(Dir::Right)), vec!["cue/slot_roll_on"]);
+        h.set_focus(Item::Tile(0, 0));
+        assert_eq!(after(&mut h, |h| h.go(Dir::Down)), vec!["cue/btn_InactiveFocus"]);
+        // off the page's edge: the focus sound and the page sound (Friends does nothing yet: its focus sound is InactiveFocus)
         h.set_focus(Item::Panel(0));
-        assert_eq!(after(&mut h, |h| h.go(Dir::Right)), vec!["cue/slot_roll_on", "cue/snd_channelup"]);
+        assert_eq!(after(&mut h, |h| h.go(Dir::Right)), vec!["cue/btn_InactiveFocus", "cue/snd_channelup"]);
         assert_eq!(h.focus.page(), 1);
         // LB / RB: the page sound alone
         assert_eq!(after(&mut h, |h| h.shoulder(true)), vec!["cue/snd_channelup"]);

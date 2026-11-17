@@ -40,6 +40,8 @@ tile-search-games = Search Games
 tile-profile = Profile
 tile-preferences = Preferences
 tile-account = Account
+# Forza Horizon 2's own settings: offline mode, add-ons, connection, crash reports, setup
+tile-fh2 = Forza Horizon 2
 # The FH2MP servers this launcher talks to
 tile-servers = Servers
 # Where the game and Azimuth are on this PC
@@ -61,6 +63,42 @@ button-launch = Launch
 
 play-starting = Starting { $game }
 play-running = { $game } is running
+# Under the game's name on Home while the game Encore started runs
+state-running = Running
+# Under the game's name on Home: $count (number) players on the game's server now
+players-online = { $count } online
+
+## While Play Game prepares the game (one line at a time under the game's name)
+
+play-step-azimuth = Checking Azimuth
+play-step-server = Connecting to the server
+# $part: "FH2MP shim" or "FH3MP shim"
+play-step-shim = Checking the { $part }
+play-step-addons = Checking add-ons
+play-step-signin = Signing in
+play-step-cars = Getting the car database
+play-step-starting = Starting { $game }
+# Legend: stops Play Game
+button-cancel = Cancel
+
+## Message boxes (the 360's system boxes): their titles and buttons
+
+button-ok = OK
+button-yes = Yes
+button-no = No
+button-try-again = Try Again
+# Title of the box that asks to send a report after the game crashed
+crash-title = Crash Report
+crash-question = The game crashed. Send a report to FH2MP?
+# $error: why sending failed
+crash-not-sent = The report wasn't sent: { $error }
+crash-sent = Crash report sent.
+# Title of a box with a message from the FH2MP server's operators
+notice-title = FH2MP
+maintenance-title = Server Maintenance
+update-title = Encore Update
+# A button: downloads and installs the newer Encore
+button-update = Update Encore
 
 ## A game's state under its cover in My Games
 
@@ -91,6 +129,23 @@ server-dev = FH2MP test servers
 # A folder setting that has not been chosen yet
 value-not-set = Not set
 row-controller = Controller
+# The header of the gamer picture grid (the 360's own words)
+row-change-gamer-picture = Change Gamer Picture
+# Settings > Forza Horizon 2: solo play without signing in to FH2MP, on the same save as online play
+row-offline-mode = Offline Mode
+# Carries the game's network traffic over TCP always, for networks that block UDP
+row-tcp = Connect over TCP
+# Offers to send a report to FH2MP after the game crashed
+row-crash-reports = Offer Crash Reports
+# Opens Forza Horizon 2's Game Details on its setup page
+row-check-setup = Check My Setup
+row-save-manager = Save Manager
+# Settings > Game folders: Encore's own settings folder, opened in the file manager
+row-data-folder = Data Folder
+# Under FH2 Extra Options: online play does not start without it
+note-needed-online = Needed for online play
+# Under Connect over TCP
+note-experimental = Experimental
 pad-connected = Connected
 pad-not-connected = Not connected
 # Settings > Preferences, when a newer Encore is released; its value is the new version
@@ -123,8 +178,6 @@ server-online-plain = Online
 server-unreachable = Unreachable
 fact-last-played = Last played
 never-played = Never
-# Plays online with the player's own car database
-option-keep-car-packs = Keep my car packs
 # $date: the day the profile last saved
 saved-on = Saved { $date }
 saved-on-mine = Saved { $date } · this account
@@ -183,8 +236,6 @@ name-available = { $gamertag } is available.
 row-account-id = Account ID
 # Asked before Settings > Account shows the recovery code
 recovery-question = Your recovery code signs in to your account on any PC. Show it now?
-button-yes = Yes
-button-no = No
 # $game: the game's name
 folder-not-game = This folder doesn't hold { $game }.
 

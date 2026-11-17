@@ -53,6 +53,17 @@ const GAMERPIC: R = r(1158.1, 37.5, 32.6, 32.6);
 const PANEL: R = r(411.0, 180.0, 639.0, 397.2);
 /// The caption band's height (skin.xur HubSlotContainer `_descPromo` `fade`).
 const BAND_H: f32 = 33.0;
+/// `_descPromo` `fade`'s stops, from the bottom (Rotation 90).
+const PROMO_FADE: &[(f32, Rgba)] = &[(0.0, [0, 0, 0, 255]), (0.45, [0, 0, 0, 145]), (0.7, [0, 0, 0, 70]), (1.0, [0, 0, 0, 0])];
+/// CarouselSlotScene.xur (dash xzp10) `_Gradient1` / `_Gradient2`'s stops, from the bottom (FillType 2, Rotation 90).
+const CAROUSEL_SHADE: &[(f32, Rgba)] = &[
+    (0.0, [0, 0, 0, 255]),
+    (0.139, [0, 0, 0, 145]),
+    (0.238, [0, 0, 0, 70]),
+    (0.366, [0, 0, 0, 0]),
+];
+/// The two-line caption's band (`_descHero` `fade`, 57 high at y 93 of its 150-high grid placed at 42 of the 192 slot).
+const HERO_BAND_H: f32 = 57.0;
 /// The panel pops by the edge movement a tile's 1.08 gives a tile (hub_build.py: 1.025 against the tiles' 1.077).
 const PANEL_POP: f32 = 0.025 / 0.08;
 /// Origins of home, social, games and settings along the surface: XB360_DASH's measured gaps for home->social->games; games->settings
@@ -111,8 +122,27 @@ pub struct PageDef {
     pub tiles: Vec<TileDef>,
 }
 
-/// Encore's hub (the canvas's pages and tiles).
-pub fn pages() -> Vec<PageDef> {
+/// A tile that does nothing yet: the skin's disabled look and its InactiveFocus / InactiveSelect sounds.
+const fn off(d: TileDef) -> TileDef {
+    TileDef { enabled: false, ..d }
+}
+
+/// Encore's hub (the canvas's pages and tiles). Tiles with nothing behind them yet are disabled; Home's News is enabled once the server's
+/// headlines have come (`Hub::set_news`). `dev`: the developer build, whose settings page also has the test servers.
+pub fn pages(dev: bool) -> Vec<PageDef> {
+    let mut settings = vec![
+        t("profile", "tile-profile", "ico_64x_pic.png"),
+        t("preferences", "tile-preferences", "ico_64x_SettingsPreferences.png"),
+        t("account", "tile-account", "ico_64x_AccountManagement.png"),
+        t("fh2", "tile-fh2", "ico_64x_gameAddOn.png"),
+        t("folders", "tile-game-folders", "ico_64x_HD.png"),
+        t("controller", "tile-controller", "ico_64x_controller.png"),
+        t("sounds", "tile-sounds", "ico_64x_music.png"),
+        t("exit", "tile-exit", "ico_64x_TurnOff.png"),
+    ];
+    if dev {
+        settings.insert(4, t("servers", "tile-servers", "ico_64x_network.png"));
+    }
     vec![
         PageDef {
             name: "page-home",
@@ -121,8 +151,8 @@ pub fn pages() -> Vec<PageDef> {
             panel: true,
             tiles: vec![
                 t("play", "tile-play-game", "ico_64x_controller.png"),
-                t("lobbies", "tile-lobbies", "ico_32x_lobby.png"),
-                t("news", "tile-news", "ico_64x_ActivityFeed.png"),
+                off(t("lobbies", "tile-lobbies", "ico_32x_lobby.png")),
+                off(t("news", "tile-news", "ico_64x_ActivityFeed.png")),
             ],
         },
         PageDef {
@@ -131,13 +161,10 @@ pub fn pages() -> Vec<PageDef> {
             column_x: 207.0,
             panel: false,
             tiles: vec![
-                t("friends", "tile-friends", "ico_64x_friend.png"),
-                TileDef {
-                    enabled: false,
-                    ..t("party", "tile-party", "ico_64x_StartParty.png")
-                },
-                t("messages", "tile-messages", "ico_64x_Messages.png"),
-                t("lobbies", "tile-lobbies", "ico_32x_lobby.png"),
+                off(t("friends", "tile-friends", "ico_64x_friend.png")),
+                off(t("party", "tile-party", "ico_64x_StartParty.png")),
+                off(t("messages", "tile-messages", "ico_64x_Messages.png")),
+                off(t("lobbies", "tile-lobbies", "ico_32x_lobby.png")),
             ],
         },
         PageDef {
@@ -147,14 +174,8 @@ pub fn pages() -> Vec<PageDef> {
             panel: true,
             tiles: vec![
                 t("mygames", "tile-my-games", "ico_64x_controller.png"),
-                TileDef {
-                    enabled: false,
-                    ..t("browse", "tile-browse-games", "ico_64x_Marketplace.png")
-                },
-                TileDef {
-                    enabled: false,
-                    ..t("search", "tile-search-games", "ico_64x_Search.png")
-                },
+                off(t("browse", "tile-browse-games", "ico_64x_Marketplace.png")),
+                off(t("search", "tile-search-games", "ico_64x_Search.png")),
             ],
         },
         PageDef {
@@ -162,16 +183,7 @@ pub fn pages() -> Vec<PageDef> {
             kind: Kind::Grid,
             column_x: GRID.0,
             panel: false,
-            tiles: vec![
-                t("profile", "tile-profile", "ico_64x_pic.png"),
-                t("preferences", "tile-preferences", "ico_64x_SettingsPreferences.png"),
-                t("account", "tile-account", "ico_64x_AccountManagement.png"),
-                t("servers", "tile-servers", "ico_64x_network.png"),
-                t("folders", "tile-game-folders", "ico_64x_HD.png"),
-                t("controller", "tile-controller", "ico_64x_controller.png"),
-                t("sounds", "tile-sounds", "ico_64x_music.png"),
-                t("exit", "tile-exit", "ico_64x_TurnOff.png"),
-            ],
+            tiles: settings,
         },
     ]
 }
@@ -180,10 +192,16 @@ impl PageDef {
     fn rects(&self) -> Vec<R> {
         let n = self.tiles.len();
         if self.kind == Kind::Grid {
+            // two rows of four fill the tile block as the canvas draws them; a third row (the developer build's ninth tile) shares the same
+            // block, the rows sharing it as a column's tiles share theirs (my extension of the canvas)
+            let rows = n.div_ceil(4).max(2) as f32;
+            let gap = GRID_PITCH.1 - GRID.3;
+            let block = 2.0 * GRID.3 + gap;
+            let h = (block - gap * (rows - 1.0)) / rows;
             return (0..n)
                 .map(|i| {
                     let (c, rr) = ((i % 4) as f32, (i / 4) as f32);
-                    r(GRID.0 + c * GRID_PITCH.0, GRID.1 + rr * GRID_PITCH.1, GRID.2, GRID.3)
+                    r(GRID.0 + c * GRID_PITCH.0, GRID.1 + rr * (h + gap), GRID.2, h)
                 })
                 .collect();
         }
@@ -329,8 +347,14 @@ impl Hub {
         v
     }
 
-    /// The headlines arrived (at most three are shown).
+    /// The headlines arrived (at most three are shown on the social page); Home's News tile opens them all once there are any.
     pub fn set_news(&mut self, news: Vec<(String, String)>) {
+        let any = !news.is_empty();
+        for tile in self.pages.iter_mut().take(1).flat_map(|p| p.tiles.iter_mut()) {
+            if tile.id == "news" {
+                tile.enabled = any;
+            }
+        }
         self.news = news.into_iter().take(NEWS_ROWS).collect();
         if let Item::Side(_, i) = self.focus
             && i >= self.news.len()
@@ -918,17 +942,29 @@ impl Hub {
                 );
             }
         }
-        // the caption's stripe: 33 units high along the slot's bottom (skin.xur HubSlotContainer `_descPromo` `fade`), flat black at 57 %
-        // as a 360 recording shows it (the user's capture: grey 221 behind it reads 96 inside it, top to bottom)
-        s.fill(r(box_.x, box_.y + box_.h - BAND_H * k, box_.w, BAND_H * k), [0, 0, 0, 145], alpha);
+        let hero = !lines[1].is_empty();
+        // the shade under the caption. A panel showing a carousel has CarouselSlotScene's: `_Gradient1` / `_Gradient2` over its pictures, the
+        // whole slot high, black from the bottom at 255 / 145 / 70 / 0 at 0 / 13.9 / 23.8 / 36.6 % (Rotation 90), at opacity 0.85. A panel
+        // without pictures has HubSlotContainer's `_descPromo` `fade`: 33 units along the bottom, the same blacks at 0 / 45 / 70 / 100 %,
+        // at opacity 0.7. Which of the two a carousel slot shows when the hub slot hosts it is my reading: the scene's own, over its images.
+        if car.is_some_and(|c| !c.items.is_empty()) {
+            s.gradient(box_, CAROUSEL_SHADE, 90.0, 0.85 * alpha);
+        } else {
+            // with a second line the slot is `_descHero`, whose `fade` is 57 high
+            let band = if hero { HERO_BAND_H } else { BAND_H };
+            s.gradient(r(box_.x, box_.y + box_.h - band * k, box_.w, band * k), PROMO_FADE, 90.0, 0.7 * alpha);
+        }
         s.gradient(box_, th.panel_focus, -45.0, alpha * livetile::lit(v, true));
         if let Some(c) = car.filter(|c| c.items.len() > 1) {
             markers(s, box_, c, alpha);
         }
-        // its caption (`slotDescription`: 10 in, 27 high, 4 above the bottom, 235 with a 127 shadow)
+        // its caption (`slotDescription`: 10 in, 27 high, 4 above the bottom, 235 with a 127 shadow); in `_descHero` the caption is 25
+        // high 55 above the bottom and `slotDescription2` (170, 170, 170) 26 high 30 above it
+        let bottom = box_.y + box_.h;
+        let (y0, h0) = if hero { (55.0, 25.0) } else { (31.0, 27.0) };
         s.text(
             &lines[0],
-            r(box_.x + 10.0 * k, box_.y + box_.h - 31.0 * k, box_.w - 20.0 * k, 27.0 * k),
+            r(box_.x + 10.0 * k, bottom - y0 * k, box_.w - 20.0 * k, h0 * k),
             LABEL_PT * k,
             Face::Regular,
             th.ink,
@@ -937,6 +973,19 @@ impl Hub {
             Al::Center,
             alpha,
         );
+        if hero {
+            s.text(
+                &lines[1],
+                r(box_.x + 10.0 * k, bottom - 30.0 * k, box_.w - 20.0 * k, 26.0 * k),
+                LABEL_PT * k,
+                Face::Regular,
+                rgb(170, 170, 170),
+                [15, 15, 15, 127],
+                Al::Start,
+                Al::Center,
+                alpha,
+            );
+        }
     }
 
     /// The social page's profile: the player's gamertag and the avatar's stand-in on its shadow.
@@ -1002,7 +1051,7 @@ mod tests {
     use super::*;
 
     fn hub() -> Hub {
-        let mut h = Hub::new(pages());
+        let mut h = Hub::new(pages(false));
         h.skip_intro();
         h
     }
@@ -1015,7 +1064,7 @@ mod tests {
 
     #[test]
     fn the_hub_takes_no_input_while_it_arrives() {
-        let mut h = Hub::new(pages());
+        let mut h = Hub::new(pages(false));
         assert_eq!(h.intro_now(), (0.0, 90.0));
         h.go(Dir::Down);
         h.press();
@@ -1046,13 +1095,16 @@ mod tests {
 
     #[test]
     fn focus_morphs_both_tiles_at_once_and_the_camera_slides() {
+        // two enabled tiles side by side: Profile and Preferences
         let mut h = hub();
-        h.go(Dir::Down);
+        h.start_at(Item::Tile(3, 0));
+        h.go(Dir::Right);
         h.tick(1.0 / 60.0);
-        let (a, b) = (h.look(Item::Tile(0, 0))[lt::I_SCALE], h.look(Item::Tile(0, 1))[lt::I_SCALE]);
+        let (a, b) = (h.look(Item::Tile(3, 0))[lt::I_SCALE], h.look(Item::Tile(3, 1))[lt::I_SCALE]);
         assert!(a < 1.08 && a > 1.0 && b > 1.0 && b < 1.08, "{a} {b}");
         settle(&mut h);
-        assert_eq!(h.look(Item::Tile(0, 1))[lt::I_SCALE], 1.08);
+        assert_eq!(h.look(Item::Tile(3, 1))[lt::I_SCALE], 1.08);
+        let mut h = hub();
         h.shoulder(true);
         h.tick(1.0 / 60.0);
         let cam = h.cam;
@@ -1063,11 +1115,40 @@ mod tests {
 
     #[test]
     fn three_tiles_fill_the_block_to_its_bottom() {
-        let p = &pages()[0];
+        let p = &pages(false)[0];
         let rs = p.rects();
         assert_eq!(rs.len(), 3);
         assert!((rs[2].y + rs[2].h - 578.0).abs() < 0.01);
         assert!((rs[0].h - 130.666).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_players_settings_page_is_two_rows_of_four_and_the_developers_third_row_shares_the_block() {
+        let ids = |dev: bool| pages(dev)[3].tiles.iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(false),
+            ["profile", "preferences", "account", "fh2", "folders", "controller", "sounds", "exit"]
+        );
+        let rs = pages(false)[3].rects();
+        assert_eq!((rs[4].y, rs[4].h), (GRID.1 + GRID_PITCH.1, GRID.3), "the canvas's two rows, unchanged");
+        assert_eq!(ids(true)[4], "servers");
+        let rs = pages(true)[3].rects();
+        let bottom = GRID.1 + GRID_PITCH.1 + GRID.3;
+        assert!((rs[8].y + rs[8].h - bottom).abs() < 1e-3, "three rows end where two did");
+        assert!((rs[4].y - rs[0].y - (rs[0].h + GRID_PITCH.1 - GRID.3)).abs() < 1e-3, "the same grout");
+    }
+
+    #[test]
+    fn tiles_with_nothing_behind_them_are_disabled_and_news_opens_once_there_are_headlines() {
+        let mut h = hub();
+        let off: Vec<&str> = h.pages.iter().flat_map(|p| p.tiles.iter().filter(|t| !t.enabled).map(|t| t.id)).collect();
+        assert_eq!(off, ["lobbies", "news", "friends", "party", "messages", "lobbies", "browse", "search"]);
+        h.set_focus(Item::Tile(0, 2));
+        assert_eq!(h.sounds.last().map(String::as_str), Some("cue/btn_InactiveFocus"));
+        h.set_news(vec![("FH2MP v1.4.4".into(), "https://forza.scuffed.af/news".into())]);
+        assert!(h.pages[0].tiles[2].enabled);
+        h.set_news(vec![]);
+        assert!(!h.pages[0].tiles[2].enabled, "no headlines, nothing to open");
     }
 
     #[test]

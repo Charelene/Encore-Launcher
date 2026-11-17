@@ -8,11 +8,13 @@ use std::process::Child;
 
 use encore_core::api::{Api, ApiError, friendly};
 use encore_core::azimuth::{self, Ini, title_folder};
+use encore_core::crashreport;
 use encore_core::hotfix::{self, Outcome};
 use encore_core::identity::Identity;
 use encore_core::manifest::{Releases, entry};
 use encore_core::memguard::{self, Guard};
 use encore_core::settings::Settings;
+use encore_core::steps::{self, Steps};
 use encore_core::tunnel::{self, UdpOverTcp};
 use encore_core::{launch, logs, saves, version};
 use serde::{Deserialize, Serialize};
@@ -27,8 +29,6 @@ use crate::{TITLE, TITLE_DIR, addons, extra, gamedb, pins, upstream};
 pub struct Fh2Settings {
     /// {launcher, version, tag}: the shim last installed from a signed manifest.
     pub shim_signed: Value,
-    /// Play online with the player's own car database (custom cars stay out of events, scores off the boards).
-    pub keep_car_packs: bool,
     pub extra_options: bool,
     pub achievements: bool,
     pub nitro_system: bool,
@@ -38,13 +38,14 @@ pub struct Fh2Settings {
     pub eo_aero_restore: String,
     pub controls_swapped: bool,
     pub nitro_online_written: String,
+    /// When a game Play started last ended (epoch seconds), for Game Details.
+    pub last_played: f64,
 }
 
 impl Default for Fh2Settings {
     fn default() -> Self {
         Fh2Settings {
             shim_signed: json!({}),
-            keep_car_packs: false,
             extra_options: true,
             achievements: true,
             nitro_system: false,
@@ -53,6 +54,7 @@ impl Default for Fh2Settings {
             eo_aero_restore: String::new(),
             controls_swapped: false,
             nitro_online_written: String::new(),
+            last_played: 0.0,
         }
     }
 }
@@ -114,6 +116,8 @@ pub struct Fh2 {
     pub offline_run: Option<(bool, bool)>,
     pub gamedb_synced: bool,
     pub warnings: Vec<String>,
+    /// Who hears what Play is doing, and whether the player cancelled it.
+    pub steps: Steps,
 }
 
 impl Fh2 {
@@ -140,6 +144,7 @@ impl Fh2 {
             offline_run: None,
             gamedb_synced: false,
             warnings: vec![],
+            steps: Steps::default(),
         }
     }
 
@@ -420,7 +425,7 @@ impl Fh2 {
         if !extra::supported(&folder) {
             return Err(blocked(
                 format!(
-                    "FH2MP needs FH2 Extra Options {} (winmm.dll next to azimuth.exe) and yours is another version. Turn on \"Install FH2 Extra Options\" in Settings and press Play: the launcher installs it and keeps your old winmm.dll in the fh2extra folder.",
+                    "FH2MP needs FH2 Extra Options {} (winmm.dll next to azimuth.exe) and yours is another version. Turn on FH2 Extra Options in Settings > Forza Horizon 2 and press Play: the launcher installs it and keeps your old winmm.dll in the fh2extra folder.",
                     pins::EXTRA_OPTIONS.version
                 ),
                 "extra_options",
@@ -552,8 +557,13 @@ impl Fh2 {
 
     /// Everything up to (not including) starting the process. -> notes for the player.
     pub fn prepare_play(&mut self, require_game: bool) -> Result<Vec<String>, Blocked> {
-        let installed = self.ensure_azimuth(&mut |_, _| {}, &|| false).map_err(|e| blocked(e, "no_azimuth"))?;
+        self.step(steps::AZIMUTH)?;
+        let (mut progress, cancel) = (self.steps.progress(), self.steps.cancel_check());
+        let installed = self
+            .ensure_azimuth(&mut progress, &cancel)
+            .map_err(|e| self.cancelled_or(blocked(e, "no_azimuth")))?;
         let folder = self.folder();
+        self.step(steps::SERVER)?;
         self.refresh_server()?;
         if self.manifest.is_none()
             && let Err(e) = self.check_updates()
@@ -571,6 +581,7 @@ impl Fh2 {
         }
         self.check_azimuth()?;
         let mut notes = installed;
+        self.step(steps::SHIM)?;
         let state = shim::installed(&folder);
         let shim_ver = if let Installed::Ours(v) = &state { v.clone() } else { String::new() };
         self.apply_hotfix(&shim_ver)?;
@@ -578,9 +589,10 @@ impl Fh2 {
             Installed::Foreign => return Err(blocked("fh2-mods\\FH2MP.dll is not FH2MP's. Move it away, then press Play.", "no_shim")),
             Installed::Ours(v) if self.shim_current(v) => {}
             _ => {
+                let (mut progress, cancel) = (self.steps.progress(), self.steps.cancel_check());
                 let did = self
-                    .install_shim(&mut |_, _| {}, &|| false)
-                    .map_err(|e| blocked(format!("The FH2MP shim could not be installed: {e}"), "no_shim"))?;
+                    .install_shim(&mut progress, &cancel)
+                    .map_err(|e| self.cancelled_or(blocked(format!("The FH2MP shim could not be installed: {e}"), "no_shim")))?;
                 notes.push(did.last().cloned().unwrap_or_default());
             }
         }
@@ -588,6 +600,7 @@ impl Fh2 {
             notes.push("turned FH2MP back on in the MODS tab".into());
         }
         shim::restore_tls_helper(&folder).map_err(|e| blocked(e.0, "tls_helper"))?;
+        self.step(steps::ADDONS)?;
         notes.extend(self.ensure_mods()?);
         self.ensure_game();
         if require_game && !azimuth::has_game_configured(&folder, &TITLE) {
@@ -596,6 +609,8 @@ impl Fh2 {
         if let Some(m) = self.server["maintenance"].as_str().filter(|m| !m.is_empty()) {
             return Err(blocked(m, "maintenance"));
         }
+        // the last point Play can be cancelled at: from the sign-in on, the server holds a session for this Play
+        self.step(steps::SIGN_IN)?;
         tracing::info!(target: "auth", why = "play", "auth.sign_in_needed");
         let acct = self.sign_in().map_err(|e| blocked(friendly(&e), "sign_in"))?;
         let xuid = acct["xuid"].as_u64().unwrap_or(0);
@@ -604,6 +619,7 @@ impl Fh2 {
             .filter(|c| std::fs::canonicalize(c).ok() != std::fs::canonicalize(&folder).ok())
             .collect();
         let adopted = saves::adopt_saves(&folder, TITLE_DIR, xuid, &others, &saves::copy_profile).map_err(|e| blocked(e.to_string(), "saves"))?;
+        self.steps.begin(steps::CARS);
         if let Some(n) = self.car_database()? {
             notes.push(n);
         }
@@ -646,12 +662,14 @@ impl Fh2 {
         Ok(notes.into_iter().filter(|n| !n.is_empty()).collect())
     }
 
-    /// Every start: the server's car database goes in place, unless the player keeps their own car packs. -> a note.
+    /// Every start: car packs are always kept. A player with a package that changes the game's database keeps their own database and the
+    /// packs in it (the server's is only downloaded beside it, for the parts list and the stand-ins); everyone else gets the server's
+    /// database put in place. -> a note.
     fn car_database(&mut self) -> Result<Option<String>, Blocked> {
         let folder = self.folder();
         let api = self.api()?;
         self.gamedb_synced = false;
-        if self.fh2.keep_car_packs {
+        if gamedb::has_database_packs(&folder) {
             let mut note =
                 "your own car packs are kept: custom cars stay out of online events and Road Trip, scores stay off the leaderboards".to_string();
             let r = (|| -> Result<(), String> {
@@ -801,6 +819,7 @@ impl Fh2 {
     }
 
     fn start(&mut self, azimuth_window: bool) -> Result<(), Blocked> {
+        self.steps.begin(steps::STARTING);
         let folder = self.folder();
         match launch::start(
             &self.settings,
@@ -921,18 +940,64 @@ impl Fh2 {
         }
     }
 
-    /// The game's process ended: the exit code (NTSTATUS in hex), what the memory watch saw.
+    /// The game's process ended: the exit code (NTSTATUS in hex), what the memory watch saw, and when (Game Details' Last played). Written
+    /// into the settings file as it is now: the dash may have saved other settings while the game ran.
     pub fn note_game_exit(&mut self, code: Option<i32>) {
         let code_hex = code.filter(|c| *c != 0).map(|c| format!("{:#x}", c as u32));
         tracing::info!(target: "game", code = ?code, code_hex = ?code_hex, offline = self.offline_run.is_some(), "game.exited");
+        let now = chrono::Utc::now().timestamp() as f64;
+        let mut memory = None;
         if let Some(mut g) = self.guard.take()
             && let Some(s) = g.close()
         {
             tracing::info!(target: "game", summary = %serde_json::to_string(&s).unwrap_or_default(), "game.memory_peak");
             let mut v = serde_json::to_value(&s).unwrap_or(Value::Null);
-            v["ended"] = json!(chrono::Utc::now().timestamp() as f64);
-            self.settings.last_game_memory = v;
-            self.save();
+            v["ended"] = json!(now);
+            memory = Some(v);
+        }
+        self.fh2.last_played = now;
+        let edited = Settings::edit(&self.config_dir, self.dev, |s| {
+            let mut g = s.game("fh2");
+            if !g.is_object() {
+                g = json!({});
+            }
+            g["last_played"] = json!(now);
+            s.set_game("fh2", g);
+            if let Some(v) = memory {
+                s.last_game_memory = v;
+            }
+        });
+        match edited {
+            Ok(fresh) => {
+                let api_base = std::mem::take(&mut self.settings.api_base);
+                self.settings = fresh;
+                self.settings.api_base = api_base;
+                self.settings.set_game("fh2", serde_json::to_value(&self.fh2).expect("json"));
+            }
+            Err(e) => tracing::warn!(target: "settings", error = %e, "settings.not_saved"),
+        }
+    }
+
+    /// The exit code of the process Play started, once it has ended (a game that restarted itself: its first process's).
+    pub fn exit_code(&mut self) -> Option<i32> {
+        self.process.as_mut().and_then(|p| p.try_wait().ok().flatten()).and_then(|s| s.code())
+    }
+
+    /// A Play step begins, unless the player cancelled Play.
+    fn step(&self, id: &'static str) -> Result<(), Blocked> {
+        if self.steps.cancelled() {
+            return Err(blocked("Play was cancelled.", "cancelled"));
+        }
+        self.steps.begin(id);
+        Ok(())
+    }
+
+    /// A download that stopped because the player cancelled Play is the cancel, not a failure.
+    fn cancelled_or(&self, b: Blocked) -> Blocked {
+        if self.steps.cancelled() {
+            blocked("Play was cancelled.", "cancelled")
+        } else {
+            b
         }
     }
 
@@ -954,6 +1019,87 @@ impl Fh2 {
             }
             self.token.clear();
         }
+    }
+
+    /// Between Plays (core.py refresh_hotfix, hotfix_notice): the signed hotfix document's notice when one of its rules applies to this
+    /// setup, else "". Nothing is turned off until Play. Wants `refresh_server` first (the document is per server environment).
+    pub fn hotfix_notice(&mut self) -> String {
+        if self.settings.azimuth_dir.is_empty() {
+            return String::new();
+        }
+        let folder = self.folder();
+        let shim_ver = match shim::installed(&folder) {
+            Installed::Ours(v) => v,
+            _ => String::new(),
+        };
+        let signed = self.api().ok().and_then(|a| {
+            a.hotfix()
+                .map_err(|e| tracing::info!(target: "hotfix", error = %e, "hotfix.fetch_failed"))
+                .ok()
+        });
+        let doc = hotfix::Store::new(&self.cache_dir).update(signed.as_ref());
+        self.hotfix = hotfix::evaluate(
+            doc.as_ref(),
+            &encore_core::version(),
+            &shim_ver,
+            &mod_hashes(&folder),
+            hotfix::this_os(),
+            chrono::Utc::now().timestamp(),
+            self.server["env"].as_str(),
+        );
+        self.hotfix.notice().to_string()
+    }
+
+    /// A crash of Forza Horizon 2 to offer a report for (crashreport.py check + build), or None; a crash of another game the same Azimuth
+    /// started is not FH2MP's (#470) and counts as answered.
+    pub fn crash_offer(&mut self, now: f64) -> Option<(crashreport::Crash, crashreport::Report)> {
+        let mut crash = crashreport::check(&mut self.settings, &self.config_dir, self.dev, now, MOD_CRASHES)?;
+        let other = if crash.game.is_empty() {
+            String::new()
+        } else {
+            azimuth::other_game_name(&TITLE, Path::new(&crash.game))
+        };
+        if !other.is_empty() {
+            tracing::info!(target: "crash", game = %other, line = %crash.line.chars().take(160).collect::<String>(), then = "not offered", "crash.other_game");
+            crashreport::handled(&mut self.settings, &self.config_dir, self.dev, &crash);
+            return None;
+        }
+        tracing::info!(target: "crash", line = %crash.line.chars().take(160).collect::<String>(), dump = crash.dump.is_some(), "crash.found");
+        let report = self.crash_report(&mut crash);
+        Some((crash, report))
+    }
+
+    /// The report for `crash` exactly as it will be sent (crashreport.py build): the common fields, Extra Options' version, FH2's logs.
+    pub fn crash_report(&self, crash: &mut crashreport::Crash) -> crashreport::Report {
+        let folder = self.folder();
+        let (eo, eo_ver, _) = extra::installed(&folder);
+        let launcher = format!("{}{}", encore_core::version(), if self.dev { " (dev)" } else { "" });
+        let player = self.account["gamertag"]
+            .as_str()
+            .filter(|g| !g.is_empty())
+            .unwrap_or(&self.settings.gamertag)
+            .to_string();
+        let eo_text = match (eo, eo_ver.is_empty()) {
+            (false, _) => "not installed".to_string(),
+            (true, true) => "unknown".to_string(),
+            (true, false) => eo_ver,
+        };
+        crashreport::build(
+            crash,
+            &self.cache_dir.join("launcher.log"),
+            &self.settings.last_game_memory,
+            &launcher,
+            &player,
+            crashreport::GameParts {
+                fields: vec![("FH2 Extra Options version".into(), "extraOptions".into(), eo_text)],
+                logs: vec![
+                    ("fh2mp.log".into(), shim::bin_dir(&folder).join("fh2mp.log")),
+                    ("platform.log".into(), folder.join(shim::MODS_DIR).join("platform.log")),
+                ],
+                log_dirs: &CRASH_LOG_DIRS,
+                causes: &CRASH_CAUSES,
+            },
+        )
     }
 
     /// The player's setup as (component, installed, needed, ok: Some(true/false) or None for nothing to judge): what a support request
@@ -1038,7 +1184,7 @@ impl Fh2 {
         ));
         out.push(l(
             "Car database",
-            if self.fh2.keep_car_packs {
+            if gamedb::has_database_packs(&self.folder()) {
                 "your own car packs kept: custom cars stay out of online events".into()
             } else {
                 "the server's, put in place at Play".into()
@@ -1122,6 +1268,12 @@ fn disk_free(p: &Path) -> Option<u64> {
     }
 }
 
+/// The FH2 Mod Platform's own crash reports (fh2-mods/crashes/crash-*.txt), relative to the Azimuth folder.
+pub const MOD_CRASHES: &str = "fh2-mods/crashes";
+
+/// FH2's log folders a crash report takes logs from (crashreport.py diagnostic_logs: fh2-mods/*.log, fh2-mods/*/*.log, fh2extra/*.log).
+const CRASH_LOG_DIRS: [&str; 3] = ["fh2-mods", "fh2-mods/*", "fh2extra"];
+
 /// The FH2 known causes a crash report names, in the order the FH2MP launcher checked them (Azimuth-level ones included).
 pub const CRASH_CAUSES: [encore_core::crashreport::Cause; 7] = [
     encore_core::crashreport::RTSS,
@@ -1174,8 +1326,10 @@ mod tests {
 
     #[test]
     fn fh2_settings_from_the_imported_fh2mp_settings() {
+        // the old launcher's keep_car_packs is gone: car packs are always kept (car_database), so the key is read past
         let s: Fh2Settings = serde_json::from_value(json!({"keep_car_packs": true, "nitro_system": true, "unknown": 1})).unwrap();
-        assert!(s.keep_car_packs && s.nitro_system && s.extra_options && s.achievements && !s.underglow);
+        assert!(s.nitro_system && s.extra_options && s.achievements && !s.underglow);
+        assert!(serde_json::to_value(&s).unwrap().get("keep_car_packs").is_none());
     }
 
     #[test]
@@ -1192,5 +1346,68 @@ mod tests {
             "without a manifest only the server's minimum counts"
         );
         assert!(f.check_azimuth().is_err());
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("encore-fh2-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Game Details' Last played comes from here: the end of the game is written down, into the settings file as it is by then (the dash
+    /// saved the theme while the game ran; the Play's own copy of the settings is from before).
+    #[test]
+    fn a_game_that_ended_is_last_played_and_settings_saved_meanwhile_stay() {
+        let d = tmp("exit");
+        let mut f = Fh2::new(Settings::default(), false, d.clone(), d.clone());
+        f.save();
+        Settings::edit(&d, false, |s| s.theme = "red".into()).unwrap();
+        let before = chrono::Utc::now().timestamp() as f64;
+        f.note_game_exit(Some(0));
+        let s = Settings::load(&d, None, false);
+        assert!(s.last_played("fh2") >= before, "last played {}", s.last_played("fh2"));
+        assert_eq!(s.theme, "red");
+        assert_eq!(f.settings.last_played("fh2"), s.last_played("fh2"));
+        // a later save of the Play's settings keeps it
+        f.save();
+        assert_eq!(Settings::load(&d, None, false).last_played("fh2"), s.last_played("fh2"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The shim takes a session file older than 30 minutes for a leftover (core.py touch_session).
+    #[test]
+    fn touching_the_session_makes_it_fresh() {
+        let d = tmp("touch");
+        let s = Settings {
+            azimuth_dir: d.display().to_string(),
+            ..Settings::default()
+        };
+        let f = Fh2::new(s, false, d.clone(), d.clone());
+        let p = shim::bin_dir(&d).join(shim::SESSION_FILE);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "xuid=1\n").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 60);
+        std::fs::OpenOptions::new().append(true).open(&p).unwrap().set_modified(old).unwrap();
+        f.touch_session();
+        let age = std::fs::metadata(&p).unwrap().modified().unwrap().elapsed().unwrap_or_default();
+        assert!(age < std::time::Duration::from_secs(60), "{age:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// B on the progress scene: Play stops before its first step and downloads nothing (no Azimuth folder is even chosen).
+    #[test]
+    fn a_cancelled_play_stops_before_its_first_step() {
+        let d = tmp("cancel");
+        let mut f = Fh2::new(Settings::default(), false, d.clone(), d.clone());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let s2 = seen.clone();
+        f.steps = Steps::new(move |id| s2.lock().unwrap().push(id), |_, _| {}, cancel);
+        let e = f.prepare_play(true).unwrap_err();
+        assert_eq!(e.code, "cancelled");
+        assert!(seen.lock().unwrap().is_empty());
+        assert!(f.settings.azimuth_dir.is_empty());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

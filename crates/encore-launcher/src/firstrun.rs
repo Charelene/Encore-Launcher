@@ -31,8 +31,9 @@ use encore_core::i18n::{FluentValue, Strings};
 
 use crate::account::{self, Done as AccountDone, Job, NameCheck};
 use crate::art::{Al, Face, R, Surface, r, rgb};
+use crate::guideui::{DIM, ease_guide};
 use crate::hud::{self, Blade, Hud, RowVisual};
-use crate::keyboard::{Keyboard, Names, Purpose, ease_guide};
+use crate::keyboard::{Keyboard, Names, Purpose};
 use crate::pad::PadEvent;
 use crate::theme::Theme;
 
@@ -101,9 +102,8 @@ pub struct Flow {
     closing_t: Option<f32>,
 }
 
-/// guide.cpp Guide::draw: what is behind the Guide is dimmed with black at 178 of 255 as it opens (0.26 s, eased), and it zooms from
-/// 0.92 to 1 over the same time.
-const DIM: u8 = 178;
+/// guide.cpp Guide::draw: what is behind the Guide is dimmed (guideui DIM) as it opens (0.26 s, eased), and it zooms from 0.92 to 1
+/// over the same time.
 const OPEN_SECONDS: f32 = 0.26;
 const OPEN_ZOOM: f32 = 0.92;
 

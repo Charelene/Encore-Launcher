@@ -1,6 +1,6 @@
 //! Game Details (X on Home, or a game in My Games), drawn as Encore's canvas board "GameDetails": the game's cover box and state on the
 //! left, and four pages switched with LB / RB: overview (Play Game, Play Offline, Azimuth Settings, Mods as live tiles; the server, the
-//! versions, when it was last played), options (the optional mods and the car packs, ticked on and off), saves (the profiles in the Azimuth
+//! versions, when it was last played), options (the optional mods, ticked on and off), saves (the profiles in the Azimuth
 //! folder), setup (each part with what is installed and what is needed, and Repair). Positions, sizes and colours are the board's; the
 //! tiles are skin.xur's btn_LiveTile and the rows btn_1line_icon_1text's frames and sounds (timeline.rs) in the board's colours; tiles
 //! move as the hub's, rows as a settings list's.
@@ -57,7 +57,7 @@ impl Game {
         }
     }
     /// The part in `status_lines` that is the multiplayer shim.
-    fn shim_part(self) -> &'static str {
+    pub(crate) fn shim_part(self) -> &'static str {
         match self {
             Game::Fh2 => "FH2MP shim",
             Game::Fh3 => "FH3MP shim",
@@ -77,6 +77,16 @@ pub fn folder(g: Game, settings: &Settings, dev: bool) -> PathBuf {
         )
         .folder(),
     }
+}
+
+/// When a game Encore started last ended (epoch seconds, `games.<id>.last_played`); for Forza Horizon 2 the FH2MP launcher's record
+/// counts too (its memory watch's `last_game_memory.ended`). None when never.
+pub fn last_played(settings: &Settings, g: Game) -> Option<f64> {
+    let legacy = match g {
+        Game::Fh2 => settings.last_game_memory["ended"].as_f64().unwrap_or(0.0),
+        Game::Fh3 => 0.0,
+    };
+    Some(settings.last_played(g.id()).max(legacy)).filter(|t| *t > 0.0)
 }
 
 pub fn load_settings(dev: bool) -> Settings {
@@ -272,7 +282,6 @@ enum OptKey {
     Achievements,
     NitroSystem,
     Underglow,
-    KeepCarPacks,
 }
 
 struct Opt {
@@ -404,7 +413,11 @@ impl Details {
             tiles.push(tile(Act::Offline, "tile-play-offline", "ico_64x_SkipSignIn.png"));
         }
         tiles.push(tile(Act::AzimuthWindow, "tile-azimuth-settings", "ico_64x_SettingsPreferences.png"));
-        tiles.push(tile(Act::Mods, "tile-mods", "ico_64x_gameAddOn.png"));
+        // Mods has no screen yet: the skin's disabled tile
+        tiles.push(Tile {
+            enabled: false,
+            ..tile(Act::Mods, "tile-mods", "ico_64x_gameAddOn.png")
+        });
         let opts = if game == Game::Fh2 {
             use encore_fh2::pins;
             let fh2: encore_fh2::play::Fh2Settings = serde_json::from_value(settings.game("fh2")).unwrap_or_default();
@@ -419,12 +432,6 @@ impl Details {
                 pin(OptKey::Achievements, &pins::ACHIEVEMENTS, fh2.achievements),
                 pin(OptKey::NitroSystem, &pins::NITRO_SYSTEM, fh2.nitro_system),
                 pin(OptKey::Underglow, &pins::UNDERGLOW, fh2.underglow),
-                Opt {
-                    key: OptKey::KeepCarPacks,
-                    label: strings.tr("option-keep-car-packs"),
-                    by: String::new(),
-                    on: fh2.keep_car_packs,
-                },
             ]
         } else {
             vec![]
@@ -442,9 +449,7 @@ impl Details {
             off("tile-export-save", "ico_64x_share.png"),
             off("tile-backups", "ico_64x_clock.png"),
         ];
-        let last = settings.last_game_memory["ended"]
-            .as_f64()
-            .filter(|t| *t > 0.0)
+        let last = last_played(&settings, game)
             .map(|t| chrome::day(std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(t)))
             .unwrap_or_else(|| strings.tr("never-played"));
         let mut d = Details {
@@ -725,7 +730,6 @@ impl Details {
             OptKey::Achievements => fh2.achievements = on,
             OptKey::NitroSystem => fh2.nitro_system = on,
             OptKey::Underglow => fh2.underglow = on,
-            OptKey::KeepCarPacks => fh2.keep_car_packs = on,
         }
         match serde_json::to_value(&fh2) {
             Ok(v) => s.set_game("fh2", v),
@@ -1135,6 +1139,21 @@ mod tests {
         (part.into(), "x".into(), need.into(), ok)
     }
 
+    /// Last played is each game's own: what Encore's Play wrote for it, and for FH2 also what the FH2MP launcher left.
+    #[test]
+    fn last_played_is_each_games_own() {
+        let mut s = Settings::default();
+        assert_eq!(last_played(&s, Game::Fh2), None);
+        s.set_game("fh3", serde_json::json!({"last_played": 1_800_000_000.0}));
+        assert_eq!(last_played(&s, Game::Fh3), Some(1_800_000_000.0));
+        assert_eq!(last_played(&s, Game::Fh2), None);
+        s.last_game_memory = serde_json::json!({"ended": 1_700_000_000.0});
+        assert_eq!(last_played(&s, Game::Fh2), Some(1_700_000_000.0));
+        s.set_game("fh2", serde_json::json!({"last_played": 1_750_000_000.0}));
+        assert_eq!(last_played(&s, Game::Fh2), Some(1_750_000_000.0));
+        assert_eq!(last_played(&s, Game::Fh3), Some(1_800_000_000.0));
+    }
+
     #[test]
     fn the_setup_table_keeps_parts_with_a_version_or_a_verdict() {
         let lines = vec![
@@ -1185,7 +1204,6 @@ mod tests {
             "server-unreachable",
             "fact-last-played",
             "never-played",
-            "option-keep-car-packs",
             "saved-on",
             "saved-on-mine",
             "saves-none",
@@ -1214,7 +1232,7 @@ mod tests {
         assert_eq!((d.pages[d.page], d.current()), (Page::Options, Target::Opt(0)));
         assert_eq!(d.sounds.last().map(String::as_str), Some("cue/snd_channelup"));
         d.pad(PadEvent::Up);
-        assert_eq!(d.current(), Target::Opt(4), "the list wraps");
+        assert_eq!(d.current(), Target::Opt(3), "the list wraps");
         assert_eq!(d.sounds.last().map(String::as_str), Some("xam/btn_Focus"));
         for _ in 0..3 {
             d.pad(PadEvent::Rb);
@@ -1236,5 +1254,23 @@ mod tests {
             d.tick(1.0 / 60.0);
         }
         assert_eq!(d.activated, Some(Act::AzimuthWindow), "Forza Horizon 3 has no Play Offline");
+    }
+
+    #[test]
+    fn mods_is_a_disabled_tile_that_answers_with_the_inactive_sounds_and_options_have_no_car_packs() {
+        let strings = Strings::new("en-US");
+        let mut d = Details::new(Game::Fh2, &strings, true, "", 0, Page::Overview);
+        for _ in 0..3 {
+            d.pad(PadEvent::Down);
+        }
+        assert_eq!(d.sounds.last().map(String::as_str), Some("cue/btn_InactiveFocus"));
+        d.pad(PadEvent::A);
+        assert_eq!(d.sounds.last().map(String::as_str), Some("cue/btn_InactiveSelect"));
+        for _ in 0..30 {
+            d.tick(1.0 / 60.0);
+        }
+        assert_eq!(d.activated, None);
+        let opts: Vec<OptKey> = d.opts.iter().map(|o| o.key).collect();
+        assert_eq!(opts, [OptKey::ExtraOptions, OptKey::Achievements, OptKey::NitroSystem, OptKey::Underglow]);
     }
 }

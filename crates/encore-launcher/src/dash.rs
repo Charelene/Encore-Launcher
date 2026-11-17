@@ -14,9 +14,11 @@ use encore_core::x360::Pack;
 
 use crate::art::{Al, Art, Face, H, R, Surface, W, r, rgb};
 use crate::details;
+use crate::details::Game;
 use crate::games::Games;
 use crate::hub::{Dir, Hub, Item};
 use crate::pad::PadEvent;
+use crate::play::PlayState;
 use crate::screen::Screen;
 use crate::screens;
 use crate::sound::Sounds;
@@ -63,6 +65,8 @@ struct Dash {
     details_rx: Receiver<details::Msg>,
     /// The server's news headlines for the social page: (title, link).
     news_rx: Receiver<Vec<(String, String)>>,
+    /// Every headline the server gave, for Home > News.
+    news: Vec<(String, String)>,
     /// Home's carousel: the installed games; the games page's: (name, art id) of every title with a splash.
     /// The input clock at the last frame (seconds), for the carousels' real time.
     clock: Option<f64>,
@@ -87,7 +91,11 @@ struct Dash {
     update_row: Option<String>,
     update_tx: Sender<UpdateMsg>,
     update_rx: Receiver<UpdateMsg>,
+    /// The 360's system boxes and notifications over everything, Play's progress, what the servers say (dash/flow.rs).
+    flow: flow::Flow,
 }
+
+mod flow;
 
 /// What the update threads report.
 enum UpdateMsg {
@@ -156,79 +164,6 @@ impl FrameStats {
     }
 }
 
-use crate::details::Game;
-
-/// What Play Game is doing, shared with its thread.
-#[derive(Clone, PartialEq)]
-enum PlayState {
-    Idle,
-    Starting,
-    Running,
-    /// Play stopped before the game ran: the reason, for the caption.
-    Failed(String),
-}
-
-/// Every Play step, then the game; the thread stays while the game runs (FH3's UDP relay lives in it) and cleans up after it.
-macro_rules! play_through {
-    ($f:expr, $set:expr, $offline:expr, $window:expr) => {{
-        let mut f = $f;
-        if $offline {
-            f.play_offline($window).map_err(|b| b.message)?;
-        } else {
-            if f.identity.is_none() {
-                return Err("No account key on this PC.".to_string());
-            }
-            for n in f.play($window).map_err(|b| b.message)? {
-                tracing::info!(target: "play", note = %n, "note");
-            }
-        }
-        $set(PlayState::Running);
-        while f.game_running() {
-            std::thread::sleep(std::time::Duration::from_secs(2));
-        }
-        f.after_game();
-        Ok(())
-    }};
-}
-
-/// Play (online, or offline for Forza Horizon 2; `window`: Azimuth's own window first) on a thread of its own.
-fn start_play(game: Game, offline: bool, window: bool, dev: bool, state: Arc<Mutex<PlayState>>, ctx: egui::Context) {
-    let set = move |s: PlayState| {
-        *state.lock().unwrap_or_else(|e| e.into_inner()) = s;
-        ctx.request_repaint();
-    };
-    set(PlayState::Starting);
-    std::thread::spawn(move || {
-        let r = (|| -> Result<(), String> {
-            match game {
-                Game::Fh3 => {
-                    let mut f = crate::cli::fh3(dev, &[])?;
-                    if f.identity.is_none() {
-                        return Err("No account key on this PC.".to_string());
-                    }
-                    for n in f.play(window).map_err(|b| b.message)? {
-                        tracing::info!(target: "play", note = %n, "note");
-                    }
-                    set(PlayState::Running);
-                    while f.game_running() {
-                        std::thread::sleep(std::time::Duration::from_secs(2));
-                    }
-                    f.after_game();
-                    Ok(())
-                }
-                Game::Fh2 => play_through!(crate::cli::fh2(dev, &[])?, set, offline, window),
-            }
-        })();
-        set(match r {
-            Ok(()) => PlayState::Idle,
-            Err(e) => {
-                tracing::warn!(target: "play", game = game.id(), offline, window, error = %e, "play.blocked");
-                PlayState::Failed(e)
-            }
-        });
-    });
-}
-
 /// Options of a run: `--screenshot <file>` draws the dash, saves it and closes; `--theme`, `--page` pick what it shows.
 pub struct Options {
     pub dev: bool,
@@ -236,7 +171,8 @@ pub struct Options {
     pub theme: Option<String>,
     pub page: Option<usize>,
     /// `--screen <tile>`: a settings screen open from the start; `theme` (Preferences > Theme's list), `mygames`, `details`,
-    /// `details:<page>` (options, saves, setup).
+    /// `details:<page>` (options, saves, setup); `msgbox`, `msgbox:<1-3 buttons>`, `toast`, `progress`, `running`, `online` (dash/flow.rs, for
+    /// screenshots).
     pub screen: Option<String>,
     /// `--size <w>x<h>`: the window's size in points (1280 x 720 otherwise).
     pub size: Option<[f32; 2]>,
@@ -339,7 +275,7 @@ pub fn run(mut o: Options) -> eframe::Result {
             let (ptx, prx) = channel();
             let wake = cc.egui_ctx.clone();
             crate::pad::start(ptx, move || wake.request_repaint(), move || crate::pad::in_front(title));
-            let mut hub = Hub::new(crate::hub::pages());
+            let mut hub = Hub::new(crate::hub::pages(dev));
             if let Some(p) = o.page.filter(|p| *p < hub.pages.len()) {
                 hub.start_at(Item::Tile(p, 0));
             }
@@ -379,7 +315,11 @@ pub fn run(mut o: Options) -> eframe::Result {
                     Some(flow)
                 } else if id == "recovery-question" {
                     stack.extend(screens::for_tile(&c, "account").map(|f| Screen::Form(Box::new(f))));
-                    Some(Screen::Form(Box::new(screens::recovery_question(&c))))
+                    None
+                } else if id == "gamerpic" {
+                    Some(Screen::Form(Box::new(screens::gamerpic_grid(&c, &settings))))
+                } else if let Some(key) = id.strip_prefix("toggle:") {
+                    Some(Screen::Form(Box::new(screens::toggle_form(&c, &settings, key))))
                 } else {
                     screens::for_tile(&c, id).map(|f| Screen::Form(Box::new(f)))
                 };
@@ -426,6 +366,7 @@ pub fn run(mut o: Options) -> eframe::Result {
                 details_tx: dtx,
                 details_rx: drx,
                 news_rx: nrx,
+                news: Vec::new(),
                 clock: None,
                 home_games: Vec::new(),
                 all_titles: Vec::new(),
@@ -441,6 +382,7 @@ pub fn run(mut o: Options) -> eframe::Result {
                 update_row: None,
                 update_tx: utx,
                 update_rx: urx,
+                flow: flow::Flow::new(),
             };
             dash.fill_carousels();
             if let Some(n) = o.carousel {
@@ -450,6 +392,11 @@ pub fn run(mut o: Options) -> eframe::Result {
                 let g = dash.my_games(None);
                 dash.hub.skip_intro();
                 dash.stack.push(Screen::MyGames(Box::new(g)));
+            }
+            if dash.screenshot.is_none() {
+                dash.start_flow(&cc.egui_ctx);
+            } else if let Some(name) = o.screen.as_deref() {
+                dash.demo(name);
             }
             Ok(Box::new(dash))
         }),
@@ -477,6 +424,9 @@ fn art_dir(dev: bool) -> PathBuf {
         .unwrap_or_else(|| encore_core::paths::cache_dir(dev).join("art"))
 }
 
+/// The Guide's icon font, as the Guide embeds it (guide/src/assets.cpp).
+const MATERIAL_ICONS: &[u8] = include_bytes!("../../../guide/third_party/material-icons/MaterialIcons-Regular.ttf");
+
 /// Segoe UI and Segoe UI Light from Windows, the stand-ins for the 360's Xbox TC and Segoe Xbox Light. -> whether they were found.
 fn add_fonts(ctx: &egui::Context) -> bool {
     let dir = std::env::var("WINDIR").map(|w| PathBuf::from(w).join("Fonts")).unwrap_or_default();
@@ -494,6 +444,15 @@ fn add_fonts(ctx: &egui::Context) -> bool {
             Err(_) => found = false,
         }
     }
+    // the Guide's icons (Material Icons, filled; guide/third_party/material-icons, Apache-2.0): the notification's pictures (toast.rs)
+    ctx.add_font(FontInsert::new(
+        crate::guideui::ICONS,
+        egui::FontData::from_static(MATERIAL_ICONS),
+        vec![InsertFontFamily {
+            family: FontFamily::Name(crate::guideui::ICONS.into()),
+            priority: egui::epaint::text::FontPriority::Highest,
+        }],
+    ));
     // Windows' caption glyphs, for the window's buttons (window.rs)
     if let Some(bytes) = window::icon_font() {
         ctx.add_font(FontInsert::new(
@@ -506,7 +465,7 @@ fn add_fonts(ctx: &egui::Context) -> bool {
         ));
         window::ICONS.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    // the FH2MP Guide's faces for its keyboard (art.rs Face::Bold, Face::Icons): Segoe UI Bold, and Material Icons embedded
+    // the FH2MP Guide's bold face (assets.cpp segoeuib.ttf; art.rs Face::Bold), for the keyboard's key badges
     if let Ok(bytes) = std::fs::read(dir.join("segoeuib.ttf")) {
         ctx.add_font(FontInsert::new(
             "segoeuib.ttf",
@@ -518,14 +477,6 @@ fn add_fonts(ctx: &egui::Context) -> bool {
         ));
         crate::art::BOLD.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    ctx.add_font(FontInsert::new(
-        crate::art::ICONS_FAMILY,
-        egui::FontData::from_static(crate::art::ICONS_TTF),
-        vec![InsertFontFamily {
-            family: FontFamily::Name(crate::art::ICONS_FAMILY.into()),
-            priority: egui::epaint::text::FontPriority::Highest,
-        }],
-    ));
     found
 }
 
@@ -734,7 +685,7 @@ impl Dash {
         }
         let g = self.home_game();
         self.select(g);
-        start_play(g, false, false, self.dev, self.play.clone(), ctx.clone());
+        self.begin_play(g, false, false, ctx);
     }
 
     /// The game Home's carousel shows: what Play Game starts and X details.
@@ -743,21 +694,15 @@ impl Dash {
         self.home_games.get(i).copied().unwrap_or(self.selected)
     }
 
-    /// The caption of page `p`'s panel: the shown game's name (and on Home what Play Game is doing).
+    /// The caption of page `p`'s panel: the shown game's name, always; on Home a second line under it (dash/flow.rs: the game running,
+    /// or its players online).
     fn panel_caption(&self, p: usize) -> [String; 2] {
         if p == 2 {
             let i = self.hub.carousels.get(&2).map_or(0, |c| c.shown());
             return [self.all_titles.get(i).map(|t| t.0).unwrap_or_default().to_string(), String::new()];
         }
-        let name = self.home_game().name();
-        let game = [("game", encore_core::i18n::FluentValue::from(name))];
-        let line = match &*self.play.lock().unwrap_or_else(|e| e.into_inner()) {
-            PlayState::Idle => name.to_string(),
-            PlayState::Starting => self.strings.tr_args("play-starting", &game),
-            PlayState::Running => self.strings.tr_args("play-running", &game),
-            PlayState::Failed(why) => why.clone(),
-        };
-        [line, String::new()]
+        let g = self.home_game();
+        [g.name().to_string(), self.caption_second_line(g)]
     }
 
     fn act(&mut self, it: Item, ctx: &egui::Context) {
@@ -771,6 +716,15 @@ impl Dash {
                 self.open(Screen::MyGames(Box::new(g)));
             }
             Some("exit") => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Some("news") if it.page() == 0 => {
+                let c = screens::Ctx {
+                    dev: self.dev,
+                    strings: &self.strings,
+                    update: self.update_row.clone(),
+                };
+                let f = screens::news_form(&c, &self.news);
+                self.open(Screen::Form(Box::new(f)));
+            }
             Some("mygames") => {
                 let g = self.my_games(None);
                 self.open(Screen::MyGames(Box::new(g)));
@@ -787,7 +741,7 @@ impl Dash {
             }
             None if self.hub.news_link(it).is_some() => {
                 let url = self.hub.news_link(it).unwrap_or_default().to_string();
-                open_link(&url);
+                crate::notices::open_link(&url);
             }
             other => tracing::info!(target: "dash", item = ?it, tile = other.unwrap_or("panel"), "dash.no_screen_yet"),
         }
@@ -860,7 +814,7 @@ impl Dash {
         let mut leaving = None;
         while self.stack.last().is_some_and(|f| {
             let tag = f.tag();
-            tag.starts_with("folder:") || tag.starts_with("choice:") || tag.starts_with("confirm:")
+            tag.starts_with("folder:") || tag.starts_with("choice:")
         }) {
             let f = self.stack.pop();
             if leaving.is_none() {
@@ -896,7 +850,30 @@ impl Dash {
         }
     }
 
-    /// An account flow a row asked for, over the screen it is on (a question answered Yes goes away first).
+    /// A setting changed on the top screen, which stays: every settings screen under it is rebuilt from the settings, its focus kept, so
+    /// going back shows the new value.
+    fn rebuild_below(&mut self) {
+        let c = screens::Ctx {
+            dev: self.dev,
+            strings: &self.strings,
+            update: self.update_row.clone(),
+        };
+        let n = self.stack.len();
+        for sc in self.stack.iter_mut().take(n.saturating_sub(1)) {
+            let Some((tag, focus)) = sc.form().map(|f| (f.tag.clone(), f.focus)) else {
+                continue;
+            };
+            if let Some(mut f) = screens::for_tile(&c, &tag) {
+                f.set_focus(focus);
+                f.sounds.clear();
+                f.snap();
+                *sc = Screen::Form(Box::new(f));
+            }
+        }
+    }
+
+    /// An account flow a row asked for, over the screen it is on; the recovery code is asked about first in the Guide's message box
+    /// (msgbox.rs), and shown when that is answered Yes (dash/flow.rs answered).
     fn account_flow(&mut self, which: screens::AccountFlow) {
         use crate::firstrun::{Field, Flow};
         use screens::AccountFlow as A;
@@ -904,6 +881,16 @@ impl Dash {
             A::Create => Flow::first_run_at(self.dev, &self.strings, Field::Gamertag),
             A::Restore => Flow::first_run_at(self.dev, &self.strings, Field::Recovery),
             A::Rename => Flow::rename(self.dev, &self.strings),
+            A::AskCode => {
+                let b = self.message(
+                    "recovery-code",
+                    self.strings.tr("row-recovery-code"),
+                    self.strings.tr("recovery-question"),
+                    &["button-yes", "button-no"],
+                );
+                self.flow.raise(b);
+                return;
+            }
             A::ShowCode => match crate::account::recovery_code(self.dev) {
                 Some(code) => Flow::show_code(self.dev, &self.strings, code),
                 None => {
@@ -912,9 +899,6 @@ impl Dash {
                 }
             },
         };
-        if self.stack.last().is_some_and(|s| s.tag().starts_with("confirm:")) {
-            self.stack.pop();
-        }
         self.open(Screen::Flow(Box::new(flow)));
     }
 
@@ -989,7 +973,7 @@ impl Dash {
                 if !self.busy() {
                     self.select(g);
                     let (offline, window) = (a == details::Act::Offline, a == details::Act::AzimuthWindow);
-                    start_play(g, offline, window, self.dev, self.play.clone(), ctx.clone());
+                    self.begin_play(g, offline, window, ctx);
                 }
             }
             details::Act::Repair => {
@@ -1036,6 +1020,14 @@ impl Dash {
                     }
                 }
                 details::Msg::Installed(g, r) => {
+                    // what Repair installed is news: a toast each (FH2MP shim installed, Azimuth installed)
+                    if let Ok(notes) = &r {
+                        for n in notes {
+                            self.flow
+                                .toasts
+                                .push(crate::toast::ToastKind::Info, g.name(), n.clone(), crate::guideui::I_SETTINGS);
+                        }
+                    }
                     let text = match r {
                         Ok(notes) if notes.is_empty() => None,
                         Ok(notes) => Some(notes.join(" ")),
@@ -1052,21 +1044,27 @@ impl Dash {
                 }
             }
         }
-        let caption = self.panel_caption(0)[0].clone();
-        let idle = matches!(*self.play.lock().unwrap_or_else(|e| e.into_inner()), PlayState::Idle);
         let selected = self.selected;
+        let game = [("game", FluentValue::from(selected.name()))];
+        let caption = match *self.play.lock().unwrap_or_else(|e| e.into_inner()) {
+            PlayState::Idle => None,
+            PlayState::Starting => Some(self.strings.tr_args("play-starting", &game)),
+            PlayState::Running => Some(self.strings.tr_args("play-running", &game)),
+        };
         for sc in self.stack.iter_mut() {
             if let Screen::Details(d) = sc {
-                d.busy = (!idle && d.game == selected).then(|| caption.clone());
+                d.busy = caption.clone().filter(|_| d.game == selected);
             }
         }
     }
 
     fn input(&mut self, ctx: &egui::Context, pointer: Option<egui::Pos2>, hit: Hit, clicked: bool) {
         let mut events: Vec<PadEvent> = self.pad.try_iter().collect();
+        // a message box over everything takes the pad, the keys and the mouse (dash/flow.rs)
+        let boxed = self.flow.box_up();
         // the on-screen keyboard takes the physical one: what is typed or pasted goes into its line, Backspace deletes, Enter is Done,
-        // Escape is B; the arrows still move between its keys
-        let typing = self.stack.last_mut().and_then(Screen::flow_mut).is_some_and(|f| f.typing());
+        // Escape is B
+        let typing = !boxed && self.stack.last_mut().and_then(Screen::flow_mut).is_some_and(|f| f.typing());
         if typing && let Some(flow) = self.stack.last_mut().and_then(Screen::flow_mut) {
             ctx.input(|i| {
                 for ev in &i.events {
@@ -1139,7 +1137,7 @@ impl Dash {
         while self.wheel.abs() >= WHEEL_NOTCH {
             let fwd = self.wheel > 0.0;
             self.wheel -= WHEEL_NOTCH.copysign(self.wheel);
-            events.push(match (self.stack.is_empty(), fwd) {
+            events.push(match (self.stack.is_empty() && !boxed, fwd) {
                 (true, true) => PadEvent::Rb,
                 (true, false) => PadEvent::Lb,
                 (false, true) => PadEvent::Down,
@@ -1147,6 +1145,14 @@ impl Dash {
             });
         }
         for e in events {
+            if self.flow_pad(e) {
+                continue;
+            }
+            // B on Play's progress cancels Play (while it can be)
+            if e == PadEvent::B && matches!(self.stack.last(), Some(Screen::Progress(_))) {
+                self.cancel_play();
+                continue;
+            }
             if let Some(sc) = self.stack.last_mut() {
                 match e {
                     PadEvent::B => self.back(),
@@ -1203,6 +1209,8 @@ impl Dash {
             let moved = self.last_pointer.is_some_and(|l| l != pos);
             self.last_pointer = Some(pos);
             match (hit, self.stack.last_mut()) {
+                (Hit::Box(i), _) => self.flow_mouse(i, moved, clicked),
+                _ if boxed => {}
                 (Hit::Row(i), Some(sc)) => {
                     if moved {
                         sc.hover(i);
@@ -1268,6 +1276,8 @@ enum Hit {
     None,
     Hub(Item),
     Row(usize),
+    /// A button of the message box over everything.
+    Box(usize),
 }
 
 /// A screen change in flight, as XB360_DASH's Navigator plays one: `t` 0 -> 1 over 0.28 s, smoothstepped; the shallower of the two
@@ -1287,6 +1297,22 @@ const TRANSITION_ZOOM: f32 = 1.12;
 enum Layer<'a> {
     Hub,
     Screen(&'a Screen),
+}
+
+/// Opens a folder in the system's file manager.
+fn reveal(dir: &std::path::Path) {
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        tracing::warn!(target: "dash", error = %e, folder = %dir.display(), "dash.folder_not_opened");
+        return;
+    }
+    let r = if cfg!(windows) {
+        std::process::Command::new("explorer").arg(dir).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(dir).spawn()
+    };
+    if let Err(e) = r {
+        tracing::warn!(target: "dash", error = %e, folder = %dir.display(), "dash.folder_not_opened");
+    }
 }
 
 /// Opens a news link in the browser (https only, as the server's cards carry).
@@ -1383,13 +1409,14 @@ impl eframe::App for Dash {
                     details_of = g.details.take().and_then(|i| g.titles[i].game);
                 }
                 Screen::Flow(_) => {}
+                Screen::Progress(_) => {}
             }
         }
         self.flow_requests(ctx);
         if let Some(g) = launch {
             self.select(g);
             if !self.busy() {
-                start_play(g, false, false, self.dev, self.play.clone(), ctx.clone());
+                self.begin_play(g, false, false, ctx);
             }
         }
         if let Some(g) = details_of {
@@ -1431,6 +1458,21 @@ impl eframe::App for Dash {
                     self.chosen();
                 }
                 screens::Outcome::SelfUpdate => self.self_update(row, ctx),
+                screens::Outcome::Changed(f) => {
+                    if let Some(top) = self.stack.last_mut() {
+                        *top = Screen::Form(f);
+                    }
+                    self.apply_settings();
+                    self.rebuild_below();
+                }
+                screens::Outcome::Setup => {
+                    let g = Game::Fh2;
+                    let d = details::Details::new(g, &self.strings, self.dev, &self.gamertag, self.gamerpic, details::Page::Setup);
+                    self.open(Screen::Details(Box::new(d)));
+                    self.load(g, ctx);
+                }
+                screens::Outcome::Reveal(dir) => reveal(&dir),
+                screens::Outcome::Link(url) => open_link(&url),
                 screens::Outcome::Nothing => {}
             }
         }
@@ -1439,7 +1481,9 @@ impl eframe::App for Dash {
         }
         self.details_messages();
         self.update_messages(ctx);
+        moving |= self.flow_logic(ctx);
         if let Ok(news) = self.news_rx.try_recv() {
+            self.news = news.clone();
             self.hub.set_news(news);
         }
         if let Some(fd) = &mut self.fade {
@@ -1547,8 +1591,11 @@ impl eframe::App for Dash {
                 None => draw(current, 1.0, 1.0),
             }
             self.legend(&s);
+            // the HUD's boxes and notifications over everything (dash/flow.rs)
+            self.flow_draw(&s);
             let on_window = window::draw(&s, &self.theme, &ctx, full, pointer.filter(|_| self.screenshot.is_none()), self.hover);
             let hit = match pointer.filter(|_| on_window == window::Spot::Dash).map(|p| s.design(p)) {
+                Some((x, y)) if self.flow.box_up() => self.flow.box_hit(x, y).map(Hit::Box).unwrap_or(Hit::None),
                 Some((x, y)) => match self.stack.last() {
                     Some(sc) => sc.hit(x, y).map(Hit::Row).unwrap_or(Hit::None),
                     None => self.hub.hit(&s, &tr, x, y).map(Hit::Hub).unwrap_or(Hit::None),
@@ -1588,7 +1635,7 @@ mod tests {
             "row-update-encore",
             "update-game-running",
         ];
-        for p in crate::hub::pages() {
+        for p in crate::hub::pages(true) {
             used.push(p.name);
             used.extend(p.tiles.iter().map(|t| t.label));
         }
