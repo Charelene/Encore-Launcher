@@ -1338,6 +1338,7 @@ name = "encore-launcher"
 version = "2.0.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "eframe",
  "encore-core",
  "encore-fh2",

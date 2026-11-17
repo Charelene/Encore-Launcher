@@ -1,5 +1,6 @@
 //! Encore Launcher. Without arguments it opens the dash (dash.rs). `--cli <command>` works without a window (cli.rs). `--dev` is the dev
 //! launcher: its own settings, the test server and the dev account key. `--screenshot <file.png>` draws the dash once, saves it and quits.
+//! `--xb1` opens the Xbox One-style dash (xb1.rs) whatever the `dash` setting says.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -7,6 +8,8 @@ mod cli;
 mod dash;
 #[allow(dead_code)] // the dash's pad focus comes with the screens (P2)
 mod pad;
+mod sounds;
+mod xb1;
 
 use std::process::ExitCode;
 
@@ -23,7 +26,7 @@ fn main() -> ExitCode {
         .position(|a| a == "--screenshot")
         .and_then(|i| args.get(i + 1))
         .map(std::path::PathBuf::from);
-    match dash::run(dev, screenshot) {
+    match dash::run(dev, args.iter().any(|a| a == "--xb1"), screenshot) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("the window could not open: {e}");
