@@ -1599,6 +1599,9 @@ impl eframe::App for Dash {
             self.preload = false;
             for name in self.hub.pictures(self.gamerpic) {
                 self.art.tex(ctx, &name);
+                if let Some(big) = crate::art::larger(&name) {
+                    self.art.tex(ctx, big);
+                }
             }
         }
         let dt = ctx.input(|i| i.stable_dt).min(0.1);

@@ -133,6 +133,29 @@ pub fn player_picture(n: u32) -> String {
     }
 }
 
+/// The pack's own larger drawings of some icons: the same drawing as the file named on the left, at a bigger size, drawn instead once the
+/// icon is shown bigger than its file's pixels (a window above 720p), so the 360's pixels are not stretched. The pack's 32x, 64x and
+/// 96x files of one name are drawn apart and are not always the same picture (ico_32x_network is a node graph, ico_64x_network a plug;
+/// the arrow of ico_64x_Back sits smaller in its square), so only the pairs compared by eye and by alpha against the small file
+/// (2026-11-17). ico_32x_lobby is the party glyph, whose 64 px drawing is ico_64x_StartParty. Lower case.
+const LARGER: &[(&str, &str)] = &[
+    ("ico_32x_changetheme.png", "ico_96x_changeTheme.png"),
+    ("ico_32x_folder.png", "ico_96x_folder.png"),
+    ("ico_32x_friend.png", "ico_64x_friend.png"),
+    ("ico_32x_gamerpics.png", "ico_64x_gamerpics.png"),
+    ("ico_32x_lobby.png", "ico_64x_StartParty.png"),
+    ("ico_32x_mu.png", "ico_64x_MU.png"),
+    ("ico_32x_pc.png", "ico_96x_PC.png"),
+    ("ico_64x_apps.png", "ico_96x_Apps.png"),
+    ("ico_64x_controller.png", "ico_96x_controller.png"),
+];
+
+/// The larger drawing of picture `name` (LARGER), looked up by its file name.
+pub fn larger(name: &str) -> Option<&'static str> {
+    let file = name.rsplit('/').next()?.to_ascii_lowercase();
+    LARGER.iter().find(|(small, _)| *small == file).map(|(_, big)| *big)
+}
+
 /// The pack's pictures as textures, loaded on first use.
 pub struct Art {
     pub pack: Option<Pack>,
@@ -449,12 +472,21 @@ impl<'a> Surface<'a> {
         self.p.add(m);
     }
 
-    /// A picture stretched over `a`, multiplied by `tint` (XUI's ColorFactor) and `alpha`.
+    /// A picture stretched over `a`, multiplied by `tint` (XUI's ColorFactor) and `alpha`; its larger drawing (LARGER) once `a` covers
+    /// more pixels than its file has.
     pub fn image(&self, name: &str, a: R, tint: Rgba, alpha: f32) {
         if alpha <= 0.0 {
             return;
         }
-        if let Some(t) = self.art.tex(&self.ctx, name) {
+        let px = a.w.max(a.h) * self.s * self.ctx.pixels_per_point();
+        let t = self.art.tex(&self.ctx, name).map(|t| {
+            let stretched = px > t.size()[0].max(t.size()[1]) as f32;
+            match larger(name).filter(|_| stretched) {
+                Some(big) => self.art.tex(&self.ctx, big).unwrap_or(t),
+                None => t,
+            }
+        });
+        if let Some(t) = t {
             self.p.image(
                 t.id(),
                 self.rect(a),
@@ -605,6 +637,22 @@ pub const FPS: f32 = 60.0;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_icon_finds_its_larger_drawing_by_file_name() {
+        assert_eq!(larger("ico_64x_controller.png"), Some("ico_96x_controller.png"));
+        assert_eq!(larger("ico_32x_Lobby.png"), Some("ico_64x_StartParty.png"));
+        assert_eq!(larger("dash/ico_32x_PC.png"), Some("ico_96x_PC.png"));
+        // a different picture at 64 px: kept as it is
+        assert_eq!(larger("ico_32x_network.png"), None);
+        assert_eq!(larger("ico_96x_controller.png"), None);
+        // every larger drawing is a bigger file of the 360's naming
+        for (small, big) in LARGER {
+            let size = |n: &str| n[4..n.find("x_").unwrap()].parse::<u32>().unwrap();
+            assert!(size(big) > size(small), "{small} -> {big}");
+            assert_eq!(*small, small.to_ascii_lowercase());
+        }
+    }
 
     #[test]
     fn gradient_stops_hold_their_ends() {
