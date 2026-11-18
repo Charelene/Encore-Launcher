@@ -355,3 +355,35 @@ chats-none = No conversations.
 lobbies-none = No lobbies open.
 chat-empty = No messages this week.
 social-loading = Signing in…
+
+## A player's card (the Guide's Profile)
+
+card-gamer-profile = Gamer Profile
+card-personal-profile = Personal Profile
+row-send-message = Send Message
+row-invite-to-club = Invite to Club
+# Copies the player's ID (like 0x9000000000001) for adding them as a friend
+row-copy-player-id = Copy Player ID
+row-remove-friend = Remove Friend
+row-accept-request = Accept Friend Request
+row-decline-request = Decline Friend Request
+row-cancel-request = Cancel Friend Request
+row-send-request = Send Friend Request
+row-view-bio = View Bio
+# The gamer card's facts
+fact-club = Club
+fact-gamerscore = Gamerscore
+# Presence under the card: this player asked you to be friends
+wants-to-be-friend = Wants to be your friend
+# $ago: how long ago, like "3 h ago"
+presence-last-online = Last online { $ago }
+# The 360's words for a profile text the player has not set
+profile-no-motto = (No motto)
+profile-no-name = (No name)
+profile-no-location = (No location)
+profile-no-bio = (No bio)
+# $gamertag: the friend to remove
+remove-friend-question = Remove { $gamertag } from your friends?
+# $gamertag: the player invited
+club-invite-sent = Club invite sent to { $gamertag }.
+player-id-copied = Player ID copied.

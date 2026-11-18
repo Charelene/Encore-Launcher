@@ -67,6 +67,10 @@ const CHAT_LIST: R = r(206.5, 105.0, 861.0, 483.0);
 /// A row is 69 high and lies 1.5 over the one before it (its top rule on the other's bottom rule).
 const ROW_H: f32 = 69.0;
 const ROW_STEP: f32 = 67.5;
+/// A card (board 13): its rows from the tabs' foot, 430.5 wide, 42 high (the Guide's option_list), and its panes down to 597.
+const CARD_OPTS: R = r(208.0, 138.0, 430.5, 459.0);
+const OPT_H: f32 = 42.0;
+const PANE_B: f32 = 597.0;
 /// The blade: hudbkgnd's Blade_Center on the Full state (hud.rs), as the canvas places it.
 const OPEN_SECONDS: f32 = 0.26;
 /// Sub-page tabs: tab_Switch (the canvas's sounds note).
@@ -80,6 +84,61 @@ pub enum Kind {
     Friend,
     /// This player asked them.
     Outgoing,
+    /// Neither: someone met in a conversation (community.cpp Relation::Stranger).
+    Player,
+}
+
+/// A row of a player's card (community.cpp profile_options, without the game's Invite and Join: the launcher has no game to invite
+/// into; with the FH2MP launcher's Copy ID and club invite, ui/community.py 507-596, 603-713).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opt {
+    Message,
+    ClubInvite,
+    CopyId,
+    Remove,
+    Accept,
+    Decline,
+    Cancel,
+    Request,
+    Bio,
+}
+
+impl Opt {
+    fn word(self) -> &'static str {
+        match self {
+            Opt::Message => "row-send-message",
+            Opt::ClubInvite => "row-invite-to-club",
+            Opt::CopyId => "row-copy-player-id",
+            Opt::Remove => "row-remove-friend",
+            Opt::Accept => "row-accept-request",
+            Opt::Decline => "row-decline-request",
+            Opt::Cancel => "row-cancel-request",
+            Opt::Request => "row-send-request",
+            Opt::Bio => "row-view-bio",
+        }
+    }
+}
+
+/// The card's rows for a player who is `kind` to this one, on its Gamer Profile (0) or Personal Profile (1) tab: (row, it can be
+/// chosen now). A row that does not apply is left out, one that cannot work now is greyed (community.cpp profile_options).
+pub fn card_opts(c: &Card, kind: Kind, tab: usize, me: &Card) -> Vec<(Opt, bool)> {
+    if tab == 1 {
+        return vec![(Opt::Bio, !c.bio.is_empty())];
+    }
+    let club = encore_core::community::can_invite_to_club(me) && c.club.is_none();
+    match kind {
+        Kind::Friend => {
+            let mut o = vec![(Opt::Message, true)];
+            if club {
+                o.push((Opt::ClubInvite, true));
+            }
+            o.extend([(Opt::CopyId, true), (Opt::Remove, true)]);
+            o
+        }
+        Kind::Incoming => vec![(Opt::Accept, true), (Opt::Decline, true), (Opt::CopyId, true)],
+        Kind::Outgoing => vec![(Opt::Cancel, true), (Opt::CopyId, true)],
+        Kind::Player => vec![(Opt::Request, true), (Opt::Message, false), (Opt::CopyId, true)],
+    }
 }
 
 /// The Friends tab's players (community.cpp friend_rows): who asked to be a friend, friends in a game, friends online, requests this
@@ -127,6 +186,14 @@ struct Words {
     no_lobbies: String,
     no_messages: String,
     loading: String,
+    switch: String,
+    card_tabs: [String; 2],
+    club: String,
+    gamerscore: String,
+    name: String,
+    wants: String,
+    texts: [String; 4],
+    none: [String; 4],
     strings: Strings,
 }
 
@@ -152,6 +219,14 @@ impl Words {
             no_lobbies: t("lobbies-none"),
             no_messages: t("chat-empty"),
             loading: t("social-loading"),
+            switch: t("button-switch"),
+            card_tabs: [t("card-gamer-profile"), t("card-personal-profile")],
+            club: t("fact-club"),
+            gamerscore: t("fact-gamerscore"),
+            name: t("row-real-name"),
+            wants: t("wants-to-be-friend"),
+            texts: [t("row-motto"), t("row-real-name"), t("row-location"), t("row-bio")],
+            none: [t("profile-no-motto"), t("profile-no-name"), t("profile-no-location"), t("profile-no-bio")],
             strings: Strings::new(s.locale),
         }
     }
@@ -175,6 +250,14 @@ struct ChatView {
     top: usize,
 }
 
+/// A player's card open on the screen (canvas board 13; community.cpp draw_profile): the player as first seen (the server's lists
+/// update them while the card is open), the tab, the focus on each tab.
+struct CardView {
+    first: Card,
+    tab: usize,
+    focus: [usize; 2],
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Typing {
     AddFriend,
@@ -191,7 +274,10 @@ pub struct Social {
     /// Why there is nothing to show (no account, the server's words).
     why: Option<String>,
     chat: Option<ChatView>,
+    card: Option<CardView>,
     keys: Option<(Box<Keyboard>, Typing)>,
+    /// Text for the clipboard (Copy Player ID).
+    pub copy: Option<String>,
     words: Words,
     names: Names,
     gamerpic: u32,
@@ -220,7 +306,9 @@ impl Social {
             data,
             why,
             chat: None,
+            card: None,
             keys: None,
+            copy: None,
             words: Words::new(strings),
             names: Names::translated(&|id: &str| strings.tr(id)),
             gamerpic,
@@ -278,14 +366,20 @@ impl Social {
     }
 
     /// An action the screen asked for came back.
-    pub fn done(&mut self, act: &Act, r: &Result<(), String>) {
+    /// -> whether the page answered it itself (its keyboard's actions, and a club invite's note); else a refusal is the dash's box.
+    pub fn done(&mut self, act: &Act, r: &Result<(), String>) -> bool {
+        if let (Act::ClubInvite(x), Ok(())) = (act, r) {
+            let name = self.known(x.parse().unwrap_or(0)).map(|c| c.gamertag).unwrap_or_else(|| x.clone());
+            self.note = Some(self.words.strings.tr_args("club-invite-sent", &[("gamertag", FluentValue::from(name))]));
+            return true;
+        }
         let ours = match (&self.keys, act) {
             (Some((_, Typing::AddFriend)), Act::AddFriend(_)) => true,
             (Some((_, Typing::Reply(c))), Act::Send(s)) => c == s,
             _ => false,
         };
         if !ours {
-            return;
+            return false;
         }
         match r {
             Ok(()) => {
@@ -305,6 +399,54 @@ impl Social {
                     self.sounds.push(hud::INACTIVE_SELECT.into());
                 }
             }
+        }
+        true
+    }
+
+    /// A player as the server's lists have them now, and what they are to this player (Player when they are in none of the lists).
+    fn relation(&self, xuid: u64) -> Option<(Card, Kind)> {
+        let d = self.data.as_ref()?;
+        let find = |l: &[Card]| l.iter().find(|c| c.xuid == xuid).cloned();
+        find(&d.friends)
+            .map(|c| (c, Kind::Friend))
+            .or_else(|| find(&d.incoming).map(|c| (c, Kind::Incoming)))
+            .or_else(|| find(&d.outgoing).map(|c| (c, Kind::Outgoing)))
+    }
+
+    fn known(&self, xuid: u64) -> Option<Card> {
+        self.relation(xuid)
+            .map(|r| r.0)
+            .or_else(|| self.card.as_ref().filter(|c| c.first.xuid == xuid).map(|c| c.first.clone()))
+    }
+
+    /// The open card's player, as they are now, with what they are to this player.
+    fn card_now(&self) -> Option<(Card, Kind)> {
+        let cv = self.card.as_ref()?;
+        Some(self.relation(cv.first.xuid).unwrap_or((cv.first.clone(), Kind::Player)))
+    }
+
+    fn card_rows(&self) -> Vec<(Opt, bool)> {
+        let (Some(cv), Some((c, k))) = (self.card.as_ref(), self.card_now()) else {
+            return vec![];
+        };
+        let me = self.data.as_ref().map(|d| d.me.clone()).unwrap_or_default();
+        card_opts(&c, k, cv.tab, &me)
+    }
+
+    /// Opens `c`'s card on its Gamer Profile, the focus on the first row that can be chosen.
+    fn open_card(&mut self, c: Card) {
+        self.card = Some(CardView {
+            first: c,
+            tab: 0,
+            focus: [0; 2],
+        });
+        self.card_focus_first();
+    }
+
+    fn card_focus_first(&mut self) {
+        let first = self.card_rows().iter().position(|o| o.1).unwrap_or(0);
+        if let Some(cv) = &mut self.card {
+            cv.focus[cv.tab] = first;
         }
     }
 
@@ -374,7 +516,7 @@ impl Social {
         }
     }
 
-    /// B: the keyboard goes, else the conversation, else the page closes.
+    /// B: the keyboard goes, else the conversation, else the card, else the page closes.
     pub fn back(&mut self) {
         if self.hud.target() == Blade::Closed {
             return;
@@ -384,6 +526,8 @@ impl Social {
             self.keys = None;
         } else if self.chat.is_some() {
             self.chat = None;
+        } else if self.card.is_some() {
+            self.card = None;
         } else {
             self.close();
         }
@@ -454,6 +598,9 @@ impl Social {
             }
             return;
         }
+        if self.card.is_some() {
+            return self.card_pad(e);
+        }
         match e {
             PadEvent::Lb | PadEvent::Left if self.tab > 0 => self.switch(self.tab - 1),
             PadEvent::Rb | PadEvent::Right if self.tab < LOBBIES => self.switch(self.tab + 1),
@@ -488,44 +635,106 @@ impl Social {
         self.sounds.push(TAB_SOUND.into());
     }
 
-    /// A on the focused row (community.cpp handle_community; the player's card comes with canvas board 13): a request asks what to do
-    /// with it, a friend opens your conversation, a conversation opens.
+    /// The card's pad (community.cpp handle_profile): LB / RB (and left / right) between its two tabs, up and down over the rows that
+    /// can be chosen, A on one.
+    fn card_pad(&mut self, e: PadEvent) {
+        let rows = self.card_rows();
+        let Some(cv) = &mut self.card else { return };
+        match e {
+            PadEvent::Lb | PadEvent::Left | PadEvent::Rb | PadEvent::Right => {
+                let t = if matches!(e, PadEvent::Lb | PadEvent::Left) { 0 } else { 1 };
+                if t != cv.tab {
+                    cv.tab = t;
+                    self.sounds.push(TAB_SOUND.into());
+                    // the row kept when it can still be chosen, else the first that can (handle_profile)
+                    let now = self.card_rows();
+                    if let Some(cv) = &mut self.card
+                        && now.get(cv.focus[t]).is_none_or(|o| !o.1)
+                    {
+                        cv.focus[t] = now.iter().position(|o| o.1).unwrap_or(0);
+                    }
+                }
+            }
+            PadEvent::Up | PadEvent::Down => {
+                let f = cv.focus[cv.tab];
+                let next = if e == PadEvent::Up {
+                    (0..f).rev().find(|&i| rows[i].1)
+                } else {
+                    (f + 1..rows.len()).find(|&i| rows[i].1)
+                };
+                if let Some(i) = next {
+                    cv.focus[cv.tab] = i;
+                    self.sounds.push(hud::FOCUS.into());
+                }
+            }
+            PadEvent::A => {
+                let Some(&(opt, on)) = rows.get(cv.focus[cv.tab]) else { return };
+                if !on {
+                    self.sounds.push(hud::INACTIVE_SELECT.into());
+                    return;
+                }
+                self.sounds.push(hud::SELECT.into());
+                self.card_act(opt);
+            }
+            _ => {}
+        }
+    }
+
+    /// A row of the card chosen (community.cpp handle_profile; the FH2MP launcher's Copy ID and club invite).
+    fn card_act(&mut self, opt: Opt) {
+        let Some((c, _)) = self.card_now() else { return };
+        let x = c.xuid;
+        match opt {
+            Opt::Message => {
+                let id = x.to_string();
+                let chat = self.chats().into_iter().find(|ch| ch.id == id).unwrap_or(Chat {
+                    id,
+                    title: c.gamertag.clone(),
+                    ..Default::default()
+                });
+                self.open_chat(chat);
+            }
+            Opt::ClubInvite => self.cmds.push(Cmd::ClubInvite(x.to_string())),
+            Opt::CopyId => {
+                self.copy = Some(crate::account::xuid_hex(x));
+                self.note = Some(self.words.strings.tr("player-id-copied"));
+            }
+            // removing a friend asks first (ui/community.py 716-741)
+            Opt::Remove => {
+                self.ask = Some(Ask {
+                    tag: format!("remove-friend:{x}"),
+                    title: c.gamertag.clone(),
+                    text: self
+                        .words
+                        .strings
+                        .tr_args("remove-friend-question", &[("gamertag", FluentValue::from(c.gamertag.clone()))]),
+                    buttons: vec!["button-yes", "button-no"],
+                })
+            }
+            Opt::Accept => self.cmds.push(Cmd::Accept(x)),
+            Opt::Decline | Opt::Cancel => self.cmds.push(Cmd::Decline(x)),
+            Opt::Request => self.cmds.push(Cmd::AddFriend(x.to_string())),
+            Opt::Bio => {
+                self.ask = Some(Ask {
+                    tag: "message".into(),
+                    title: c.gamertag.clone(),
+                    text: c.bio.clone(),
+                    buttons: vec!["button-back"],
+                })
+            }
+        }
+    }
+
+    /// A on the focused row (community.cpp handle_community): a player opens their card, a conversation opens.
     fn press(&mut self) {
         let t = self.tab;
         match t {
             FRIENDS => {
-                let Some((c, kind)) = self.friends().get(self.focus[t]).cloned() else {
+                let Some((c, _)) = self.friends().get(self.focus[t]).cloned() else {
                     return;
                 };
                 self.sounds.push(hud::SELECT.into());
-                let tr = |id: &str| self.words.strings.tr_args(id, &[("gamertag", FluentValue::from(c.gamertag.clone()))]);
-                match kind {
-                    Kind::Incoming => {
-                        self.ask = Some(Ask {
-                            tag: format!("friend-request:{}", c.xuid),
-                            title: c.gamertag.clone(),
-                            text: tr("friend-request-from"),
-                            buttons: vec!["button-accept", "button-decline", "button-cancel"],
-                        })
-                    }
-                    Kind::Outgoing => {
-                        self.ask = Some(Ask {
-                            tag: format!("friend-sent:{}", c.xuid),
-                            title: c.gamertag.clone(),
-                            text: tr("friend-request-sent-to"),
-                            buttons: vec!["button-cancel-request", "button-back"],
-                        })
-                    }
-                    Kind::Friend => {
-                        let id = c.xuid.to_string();
-                        let chat = self.chats().into_iter().find(|x| x.id == id).unwrap_or(Chat {
-                            id,
-                            title: c.gamertag.clone(),
-                            ..Default::default()
-                        });
-                        self.open_chat(chat);
-                    }
-                }
+                self.open_card(c);
             }
             MESSAGES => {
                 let Some(chat) = self.chats().get(self.focus[t]).cloned() else { return };
@@ -572,16 +781,20 @@ impl Social {
         let mut l = vec![('A', w.select.clone()), ('B', w.back.clone())];
         if self.chat.is_some() {
             l.push(('Y', w.reply.clone()));
-        } else if self.tab == FRIENDS {
+        } else if self.card.is_none() && self.tab == FRIENDS {
             l.push(('Y', w.add_friend.clone()));
         }
         l
     }
 
-    /// The row under (x, y): its index in the list in view.
+    /// The row under (x, y): its index in the list in view, or among the card's rows.
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
         if let Some((k, _)) = &self.keys {
             return k.hit(x, y);
+        }
+        if self.chat.is_none() && self.card.is_some() {
+            let n = self.card_rows().len();
+            return (CARD_OPTS.contains(x, y) && y < CARD_OPTS.y + OPT_H * n as f32).then(|| ((y - CARD_OPTS.y) / OPT_H) as usize);
         }
         let (list, top, n) = match &self.chat {
             Some(c) => (CHAT_LIST, c.top, c.msgs.len()),
@@ -598,9 +811,13 @@ impl Social {
         if let Some((k, _)) = &mut self.keys {
             return k.hover(i);
         }
-        let changed = match &mut self.chat {
-            Some(c) => std::mem::replace(&mut c.focus, i) != i,
-            None => std::mem::replace(&mut self.focus[self.tab], i) != i,
+        let on_card = self.chat.is_none() && self.card.is_some();
+        let enabled = on_card && self.card_rows().get(i).is_some_and(|o| o.1);
+        let changed = match (&mut self.chat, &mut self.card) {
+            (Some(c), _) => std::mem::replace(&mut c.focus, i) != i,
+            (None, Some(cv)) if enabled => std::mem::replace(&mut cv.focus[cv.tab], i) != i,
+            (None, Some(_)) => false,
+            (None, None) => std::mem::replace(&mut self.focus[self.tab], i) != i,
         };
         if changed {
             self.sounds.push(hud::FOCUS.into());
@@ -611,7 +828,11 @@ impl Social {
         if let Some((k, _)) = &mut self.keys {
             return k.click(i);
         }
-        let focus = self.chat.as_ref().map_or(self.focus[self.tab], |c| c.focus);
+        let focus = match (&self.chat, &self.card) {
+            (Some(c), _) => c.focus,
+            (None, Some(cv)) => cv.focus[cv.tab],
+            (None, None) => self.focus[self.tab],
+        };
         if i == focus {
             self.pad(PadEvent::A);
         }
@@ -631,9 +852,10 @@ impl Social {
         if a <= 0.0 {
             return;
         }
-        let title = match &self.chat {
-            Some(c) => c.chat.title.clone(),
-            None => self.words.tabs[self.tab].clone(),
+        let title = match (&self.chat, self.card_now()) {
+            (Some(c), _) => c.chat.title.clone(),
+            (None, Some((c, _))) => c.gamertag,
+            (None, None) => self.words.tabs[self.tab].clone(),
         };
         // the header over the blade: the page's name, the player's picture, the time
         s.text(
@@ -664,14 +886,302 @@ impl Social {
             Al::Center,
             a,
         );
-        match &self.chat {
-            Some(c) => self.draw_chat(s, th, c, a),
-            None => {
+        match (&self.chat, &self.card) {
+            (Some(c), _) => self.draw_chat(s, th, c, a),
+            (None, Some(cv)) => self.draw_card(s, th, cv, a),
+            (None, None) => {
                 self.draw_tabs(s, th, a);
                 self.draw_list(s, th, a);
             }
         }
         hud::legend_packed(&hud::surface(s), self.hud.legend_at(), &self.legend(), a);
+        if self.chat.is_none() && self.card.is_some() {
+            switch_keys(s, &self.words.switch, a);
+        }
+    }
+
+    /// A player's card (canvas board 13; community.cpp draw_profile and profile_side, in the Guide's page frame): two tabs, the rows on
+    /// the left, and on the right the gamer card on its band (gamercard.xur at 1.5) over the pane with what they play and their presence,
+    /// or their personal texts.
+    fn draw_card(&self, s: &Surface, th: &Theme, cv: &CardView, a: f32) {
+        let Some((c, kind)) = self.card_now() else { return };
+        let white = rgb(255, 255, 255);
+        let x360 = th.x360;
+        // the tabs: 430.5 each; the chosen one the panel, its neighbour under its shadow (draw_profile, tab_shadow)
+        for t in 0..2 {
+            let on = t == cv.tab;
+            let box_ = r(208.0 + 430.5 * t as f32, TAB_Y, 430.5, TAB_H);
+            match (x360, on) {
+                (true, true) => s.nine_scaled("xam/TabOn.png", box_, [5.0, 6.0, 5.0, 6.0], 1.5, true, white, a),
+                (true, false) => s.nine_scaled("xam/TabOff8.png", box_, [5.0, 5.0, 5.0, 8.0], 1.5, true, white, a),
+                (false, true) => s.gradient(box_, th.form_panel, -90.0, a),
+                (false, false) => s.gradient(box_, th.form_shader, -90.0, a),
+            }
+            let (ink, h, tx, tw) = if on {
+                (tab_ink(th), Al::Start, box_.x + 19.5, 380.0)
+            } else {
+                (white, Al::Center, box_.x, 415.5)
+            };
+            s.text(
+                &self.words.card_tabs[t],
+                r(tx, TAB_Y, tw, 28.5 + 6.0),
+                18.0,
+                Face::Regular,
+                ink,
+                [0; 4],
+                h,
+                Al::Center,
+                a,
+            );
+        }
+        let (d, t) = ([15, 15, 15, 120], [15, 15, 15, 0]);
+        if cv.tab == 0 {
+            s.gradient(r(638.5, TAB_Y, 25.5, 43.5), &[(0.0, d), (0.482, d), (0.909, t), (1.0, t)], 0.0, 0.8 * a);
+        } else {
+            s.gradient(r(613.0, TAB_Y, 25.5, 43.5), &[(0.0, t), (0.091, t), (0.518, d), (1.0, d)], 0.0, 0.8 * a);
+        }
+        // the rows: 42 high from the tabs' foot, their text 18 pt 27 in (option_list)
+        let panel = r(CARD_OPTS.x, CARD_OPTS.y, CARD_OPTS.w, PANE_B - CARD_OPTS.y);
+        if x360 {
+            s.gradient(panel, &[(0.0, rgb(232, 235, 235)), (1.0, rgb(201, 207, 209))], -90.0, a);
+        } else {
+            s.gradient(panel, th.form_panel, -90.0, a);
+        }
+        let me = self.data.as_ref().map(|d| d.me.clone()).unwrap_or_default();
+        let rows = card_opts(&c, kind, cv.tab, &me);
+        let rule = rule_of(th);
+        for (i, (opt, on)) in rows.iter().enumerate() {
+            let y = CARD_OPTS.y + OPT_H * i as f32;
+            let focused = *on && i == cv.focus[cv.tab];
+            if focused {
+                s.fill(r(CARD_OPTS.x, y, CARD_OPTS.w, OPT_H), th.form_bar, a);
+            } else {
+                s.fill(r(CARD_OPTS.x, y + OPT_H - 1.0, CARD_OPTS.w, 1.0), rule, a);
+            }
+            let ink = match (*on, focused) {
+                (_, true) => th.form_ink_focus,
+                (true, false) => tab_ink(th),
+                (false, false) => {
+                    if x360 {
+                        rgb(150, 156, 160)
+                    } else {
+                        th.form_ink_dim
+                    }
+                }
+            };
+            let label = self.words.strings.tr(opt.word());
+            s.text(
+                &label,
+                r(CARD_OPTS.x + 27.0, y, CARD_OPTS.w - 40.0, OPT_H),
+                18.0,
+                Face::Regular,
+                ink,
+                [0; 4],
+                Al::Start,
+                Al::Center,
+                a,
+            );
+        }
+        // the pane, its band, and the gamer card on the band (gamercard.xur: 270 x 85, its title bar 24, the picture 61, facts from 70 in,
+        // 18 apart, all at 1.5)
+        let pane = r(638.5, CARD_OPTS.y, 430.5, PANE_B - CARD_OPTS.y);
+        let band = r(638.5, CARD_OPTS.y, 430.5, 154.5);
+        let card = r(652.0, 151.5, 405.0, 127.5);
+        if x360 {
+            s.gradient(pane, &[(0.0, rgb(151, 157, 161)), (1.0, rgb(105, 110, 115))], -90.0, a);
+            s.gradient(band, &[(0.0, rgb(215, 218, 221)), (1.0, rgb(175, 179, 184))], -90.0, a);
+            s.fill(card, rgb(240, 242, 243), a);
+        } else {
+            s.gradient(pane, th.form_shader, -90.0, a);
+            s.gradient(band, th.form_panel, -90.0, a);
+            s.gradient(card, th.form_shader, -90.0, a);
+        }
+        s.fill(r(card.x, card.y, card.w, 36.0), th.form_bar, a);
+        let bar_ink = th.form_ink_focus;
+        let mut name_w = card.w - 27.0;
+        if c.level > 0 {
+            let lv = c.level.to_string();
+            let lw = s.measure(&lv, 20.0, Face::Bold);
+            let right = card.x + card.w - 13.5;
+            s.text(
+                &lv,
+                r(right - lw, card.y, lw, 36.0),
+                20.0,
+                Face::Bold,
+                bar_ink,
+                [0; 4],
+                Al::End,
+                Al::Center,
+                a,
+            );
+            let tw = s.measure("LVL", 9.0, Face::Bold);
+            s.text(
+                "LVL",
+                r(right - lw - 10.0 - tw, card.y, tw, 36.0),
+                9.0,
+                Face::Bold,
+                bar_ink,
+                [0; 4],
+                Al::End,
+                Al::Center,
+                0.85 * a,
+            );
+            name_w -= lw + 10.0 + tw + 12.0;
+        }
+        s.text(
+            &c.gamertag,
+            r(card.x + 13.5, card.y, name_w, 36.0),
+            18.0,
+            Face::Regular,
+            bar_ink,
+            [0; 4],
+            Al::Start,
+            Al::Center,
+            a,
+        );
+        let pic = r(card.x, card.y + 36.0, 91.5, 91.5);
+        let name = socialnet::picture_name(self.dev, &c).unwrap_or_else(|| crate::art::stock_picture((c.xuid % 13) as u32));
+        s.fill(pic, rgb(154, 160, 166), a);
+        s.photo(&name, pic, a);
+        let fact_ink = tab_ink(th);
+        let club = match c.club_tag() {
+            "" => "-".to_string(),
+            t => t.to_string(),
+        };
+        let mut facts = vec![(self.words.club.clone(), club)];
+        if let Some(g) = c.gamerscore {
+            facts.push((self.words.gamerscore.clone(), g.to_string()));
+        }
+        if cv.tab == 0 && !c.name.is_empty() {
+            facts.push((self.words.name.clone(), c.name.clone()));
+        }
+        for (i, (k, v)) in facts.iter().enumerate() {
+            let fr = r(card.x + 105.0, card.y + 36.0 + 27.0 * i as f32, 286.5, 27.0);
+            s.text(k, fr, 18.0, Face::Regular, fact_ink, [0; 4], Al::Start, Al::Center, a);
+            s.text(v, fr, 18.0, Face::Regular, fact_ink, [0; 4], Al::End, Al::Center, a);
+        }
+        // under the band: what they play and their presence, or the personal texts (profile_side)
+        let (side, muted) = if x360 {
+            (rgb(235, 235, 235), rgb(205, 210, 214))
+        } else {
+            (th.form_meta, th.form_ink_dim)
+        };
+        let area = r(662.5, band.y + band.h, 382.5, PANE_B - band.y - band.h);
+        let clip = s.clipped(area);
+        if cv.tab == 0 {
+            if c.state == Presence::Playing {
+                let y = area.y + 16.0;
+                dot(&clip, area.x + 26.0, y + 26.0, 26.0, th.form_bar, a);
+                crate::guideui::icon_mid(
+                    &clip,
+                    30.0 * s.s,
+                    area.x + 26.0,
+                    y + 26.0,
+                    crate::art::colour(bar_ink, a),
+                    crate::guideui::I_CAR,
+                );
+                let (game, place) = match c.lobby.as_ref().map(|l| l.kind.as_str()) {
+                    Some("freeroam") => (encore_fh2::NAME.to_string(), self.words.freeroam.clone()),
+                    Some("roadtrip") => (encore_fh2::NAME.to_string(), self.words.roadtrip.clone()),
+                    _ => (self.words.playing.clone(), String::new()),
+                };
+                clip.text(
+                    &game,
+                    r(area.x + 66.0, y, area.w - 66.0, 28.0),
+                    15.75,
+                    Face::Regular,
+                    side,
+                    [0; 4],
+                    Al::Start,
+                    Al::Center,
+                    a,
+                );
+                clip.text(
+                    &place,
+                    r(area.x + 66.0, y + 28.0, area.w - 66.0, 24.0),
+                    12.75,
+                    Face::Regular,
+                    muted,
+                    [0; 4],
+                    Al::Start,
+                    Al::Center,
+                    a,
+                );
+            }
+            // presence, at the pane's foot
+            let mut pres = match (c.state, c.last_seen_ago) {
+                (Presence::Offline, Some(secs)) => self.words.strings.tr_args(
+                    "presence-last-online",
+                    &[(
+                        "ago",
+                        FluentValue::from(encore_core::home::ago(&serde_json::json!(1_000_000.0 - secs as f64), 1_000_000.0)),
+                    )],
+                ),
+                (Presence::Offline, None) => self.words.offline.clone(),
+                _ => self.words.online.clone(),
+            };
+            match kind {
+                Kind::Incoming => pres = format!("{pres} · {}", self.words.wants),
+                Kind::Outgoing => pres = format!("{pres} · {}", self.words.request_sent),
+                _ => {}
+            }
+            let py = area.y + area.h - 13.5 - 30.0;
+            let pcol = if c.state == Presence::Offline { muted } else { side };
+            crate::guideui::icon_mid(
+                &clip,
+                24.0 * s.s,
+                area.x + 12.0,
+                py + 15.0,
+                crate::art::colour(pcol, a),
+                crate::guideui::I_PERSON,
+            );
+            clip.text(
+                &pres,
+                r(area.x + 32.0, py, area.w - 32.0, 30.0),
+                16.5,
+                Face::Regular,
+                side,
+                [0; 4],
+                Al::Start,
+                Al::Center,
+                a,
+            );
+        } else {
+            // a 15-unit label over 19-unit text, the 360's words when there is none (profile_side)
+            let vals = [&c.motto, &c.name, &c.location, &c.bio];
+            let mut y = area.y + 14.0;
+            for (i, val) in vals.into_iter().enumerate() {
+                clip.text(
+                    &self.words.texts[i],
+                    r(area.x, y, area.w, 20.0),
+                    11.25,
+                    Face::Regular,
+                    muted,
+                    [0; 4],
+                    Al::Start,
+                    Al::Center,
+                    a,
+                );
+                y += 20.0;
+                let (text, col) = if val.is_empty() { (&self.words.none[i], muted) } else { (val, side) };
+                let lines = hud::wrap(text, area.w, &|t| s.measure(t, 14.25, Face::Regular));
+                for l in &lines {
+                    clip.text(
+                        l,
+                        r(area.x, y, area.w, 23.75),
+                        14.25,
+                        Face::Regular,
+                        col,
+                        [0; 4],
+                        Al::Start,
+                        Al::Center,
+                        a,
+                    );
+                    y += 23.75;
+                }
+                y += 8.0;
+            }
+        }
     }
 
     fn draw_tabs(&self, s: &Surface, th: &Theme, a: f32) {
@@ -920,6 +1430,33 @@ enum Pic {
     Glyph(&'static str),
 }
 
+/// A filled circle (the card's playing mark: profile_side's accent circle).
+fn dot(s: &Surface, cx: f32, cy: f32, rad: f32, c: Rgba, a: f32) {
+    s.p.circle_filled(s.pos(cx, cy), rad * s.s, crate::art::colour(c, a));
+}
+
+/// The card's LB and RB keys and Switch after the HUD legend (canvas board 13: hudbkgnd's legend has no shoulder buttons; the Guide's
+/// hint_bar draws them as keys).
+fn switch_keys(s: &Surface, switch: &str, a: f32) {
+    let (x0, y) = (233.5, 622.5);
+    for (k, x) in [("LB", 262.5), ("RB", 309.5)] {
+        let key = r(x0 + x, y + 1.5, 40.0, 27.0);
+        s.fill(key, rgb(110, 116, 122), a);
+        s.text(k, key, 12.0, Face::Bold, rgb(245, 245, 245), [0; 4], Al::Center, Al::Center, a);
+    }
+    s.text(
+        switch,
+        r(x0 + 309.5 + 40.0 + 9.0, y, 200.0, 27.0),
+        15.0,
+        Face::Regular,
+        rgb(235, 235, 235),
+        [15, 15, 15, 128],
+        Al::Start,
+        Al::Center,
+        a,
+    );
+}
+
 /// Rows that fit in `list`.
 fn visible(list: R) -> usize {
     ((list.h - 1.5) / ROW_STEP) as usize
@@ -1065,6 +1602,29 @@ mod tests {
             "button-accept",
             "button-decline",
             "button-cancel-request",
+            "card-gamer-profile",
+            "card-personal-profile",
+            "row-send-message",
+            "row-invite-to-club",
+            "row-copy-player-id",
+            "row-remove-friend",
+            "row-accept-request",
+            "row-decline-request",
+            "row-cancel-request",
+            "row-send-request",
+            "row-view-bio",
+            "fact-club",
+            "fact-gamerscore",
+            "wants-to-be-friend",
+            "presence-last-online",
+            "profile-no-motto",
+            "profile-no-name",
+            "profile-no-location",
+            "profile-no-bio",
+            "remove-friend-question",
+            "club-invite-sent",
+            "player-id-copied",
+            "button-switch",
         ] {
             assert!(english.contains_key(id), "{id} is not in locales/en-US");
         }
@@ -1126,12 +1686,12 @@ mod tests {
     fn a_friend_opens_your_conversation_and_a_reply_goes_to_it() {
         let mut s = Social::new(false, &strings(), FRIENDS, 0, Some(snapshot()), None);
         s.cmds.clear();
-        s.pad(PadEvent::A);
-        assert_eq!(s.ask.as_ref().map(|a| a.tag.as_str()), Some("friend-request:5"));
         s.pad(PadEvent::Down);
         s.pad(PadEvent::Down);
         s.pad(PadEvent::A);
-        assert_eq!(s.cmds, [Cmd::LoadChat("3".into())], "Amy's conversation");
+        assert_eq!(s.card_now().map(|c| c.0.gamertag), Some("Amy".into()), "A opens Amy's card");
+        s.pad(PadEvent::A);
+        assert_eq!(s.cmds, [Cmd::LoadChat("3".into())], "Send Message: Amy's conversation");
         s.cmds.clear();
         let m = |id, sender| Message {
             id,
@@ -1149,7 +1709,73 @@ mod tests {
         assert_eq!(s.cmds, [Cmd::Send("3".into(), "on my way".into())]);
         s.back();
         s.back();
-        assert!(s.chat.is_none() && !s.closed());
+        assert!(s.chat.is_none() && s.card.is_some(), "B from the conversation comes back to the card");
+        s.back();
+        assert!(s.card.is_none() && !s.closed());
+    }
+
+    fn club(role: &str) -> Option<encore_core::community::Club> {
+        Some(encore_core::community::Club {
+            tag: "FOX".into(),
+            role: role.into(),
+            ..Default::default()
+        })
+    }
+
+    /// community.cpp profile_options in the launcher: a row per what the player is to you; Invite to Club only for a leader or co-leader
+    /// asking someone in no club; the Personal Profile's View Bio greyed without a bio.
+    #[test]
+    fn a_cards_rows_follow_what_the_player_is_to_you() {
+        let words = |o: Vec<(Opt, bool)>| o;
+        let (mut me, them) = (card(1, "Me", Presence::Online), card(2, "Them", Presence::Online));
+        assert_eq!(
+            words(card_opts(&them, Kind::Friend, 0, &me)),
+            [(Opt::Message, true), (Opt::CopyId, true), (Opt::Remove, true)]
+        );
+        me.club = club("coleader");
+        assert_eq!(card_opts(&them, Kind::Friend, 0, &me)[1], (Opt::ClubInvite, true));
+        let mut clubbed = them.clone();
+        clubbed.club = club("member");
+        assert!(
+            !card_opts(&clubbed, Kind::Friend, 0, &me).iter().any(|o| o.0 == Opt::ClubInvite),
+            "already in a club"
+        );
+        me.club = club("member");
+        assert!(
+            !card_opts(&them, Kind::Friend, 0, &me).iter().any(|o| o.0 == Opt::ClubInvite),
+            "a member invites no one"
+        );
+        assert_eq!(card_opts(&them, Kind::Incoming, 0, &me)[..2], [(Opt::Accept, true), (Opt::Decline, true)]);
+        assert_eq!(card_opts(&them, Kind::Outgoing, 0, &me)[0], (Opt::Cancel, true));
+        assert_eq!(card_opts(&them, Kind::Player, 0, &me)[..2], [(Opt::Request, true), (Opt::Message, false)]);
+        assert_eq!(card_opts(&them, Kind::Friend, 1, &me), [(Opt::Bio, false)]);
+    }
+
+    /// Accept on a request's card asks the server; once its lists say they are a friend, the same card shows a friend's rows. Copy
+    /// Player ID copies 0x...; Remove Friend asks first; RB goes to the Personal Profile.
+    #[test]
+    fn a_card_acts_and_follows_the_servers_lists() {
+        let mut s = Social::new(false, &strings(), FRIENDS, 0, Some(snapshot()), None);
+        s.pad(PadEvent::A);
+        assert_eq!(s.card_now().map(|c| c.1), Some(Kind::Incoming), "Asker's request");
+        s.cmds.clear();
+        s.pad(PadEvent::A);
+        assert_eq!(s.cmds, [Cmd::Accept(5)]);
+        let mut now = snapshot();
+        let asker = now.incoming.remove(0);
+        now.friends.push(asker);
+        s.set_data(Some(now), None);
+        assert_eq!(s.card_now().map(|c| c.1), Some(Kind::Friend));
+        assert_eq!(s.card_rows()[0].0, Opt::Message);
+        s.pad(PadEvent::Down);
+        s.pad(PadEvent::A);
+        assert_eq!(s.copy.as_deref(), Some("0x5"));
+        s.pad(PadEvent::Down);
+        s.pad(PadEvent::A);
+        assert_eq!(s.ask.as_ref().map(|a| a.tag.as_str()), Some("remove-friend:5"));
+        s.pad(PadEvent::Rb);
+        assert_eq!(s.card.as_ref().map(|c| c.tab), Some(1));
+        assert!(s.sounds.contains(&TAB_SOUND.to_string()));
     }
 
     /// Opening the club's conversation marks it read up to the newest message someone else wrote.

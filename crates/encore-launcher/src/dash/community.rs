@@ -58,7 +58,7 @@ impl Dash {
     }
 
     /// One frame: what the thread reported, what the page asked. -> whether something is on its way (the page waits for it).
-    pub(super) fn community_logic(&mut self) -> bool {
+    pub(super) fn community_logic(&mut self, ctx: &egui::Context) -> bool {
         let events: Vec<Event> = self.community.net.as_ref().map(|n| n.rx.try_iter().collect()).unwrap_or_default();
         for e in events {
             match e {
@@ -85,12 +85,8 @@ impl Dash {
                     }
                 }
                 Event::Done(act, r) => {
-                    let mut taken = false;
-                    if let Some(p) = self.social_page() {
-                        p.done(&act, &r);
-                        taken = matches!(act, socialnet::Act::AddFriend(_) | socialnet::Act::Send(_));
-                    }
-                    // an answer from a box (accept, decline, cancel): only a refusal is worth a word
+                    let taken = self.social_page().is_some_and(|p| p.done(&act, &r));
+                    // an action from the card (accept, decline, remove): only a refusal is worth a word
                     if !taken && let Err(why) = r {
                         let b = self.message("refused", self.strings.tr("tile-friends"), why, &["button-ok"]);
                         self.flow.raise(b);
@@ -107,6 +103,9 @@ impl Dash {
             ask = p.ask.take();
             note = p.note.take();
             closed = p.closed();
+            if let Some(t) = p.copy.take() {
+                ctx.copy_text(t);
+            }
         }
         if let Some(net) = &self.community.net {
             for c in cmds {
@@ -129,24 +128,14 @@ impl Dash {
         false
     }
 
-    /// A box the page raised was answered (dash/flow.rs answered): a friend request accepted or declined, a request of this player's
-    /// cancelled.
-    pub(super) fn community_answer(&mut self, tag: &str, button: usize) -> bool {
-        let cmd = if let Some(x) = tag.strip_prefix("friend-request:").and_then(|x| x.parse().ok()) {
-            match button {
-                0 => Some(Cmd::Accept(x)),
-                1 => Some(Cmd::Decline(x)),
-                _ => None,
-            }
-        } else if let Some(x) = tag.strip_prefix("friend-sent:").and_then(|x| x.parse().ok()) {
-            (button == 0).then_some(Cmd::Decline(x))
-        } else {
-            return tag == "message";
-        };
-        if let (Some(c), Some(net)) = (cmd, &self.community.net) {
-            net.send(c);
+    /// A box the card raised was answered (dash/flow.rs answered): Yes to removing a friend (ui/community.py 716-741).
+    pub(super) fn community_answer(&mut self, tag: &str, button: usize) {
+        if let Some(x) = tag.strip_prefix("remove-friend:").and_then(|x| x.parse().ok())
+            && button == 0
+            && let Some(net) = &self.community.net
+        {
+            net.send(Cmd::Remove(x));
         }
-        true
     }
 
     /// The Guide's notifications for what is new since the last read (net.cpp: GotRequest, GotText; nothing on the first read).
@@ -195,6 +184,16 @@ impl Dash {
             ..Default::default()
         };
         let mut wolf = card(2, "Pixelwolf21378", Presence::Playing);
+        wolf.level = 31;
+        wolf.gamerscore = Some(450);
+        wolf.motto = "Sunset runs only".into();
+        wolf.location = "Byron Bay".into();
+        wolf.club = Some(encore_core::community::Club {
+            tag: "FOX".into(),
+            name: "Fox Racing".into(),
+            role: "member".into(),
+            ..Default::default()
+        });
         wolf.lobby = Some(Lobby {
             kind: "freeroam".into(),
             ..Default::default()
@@ -224,11 +223,20 @@ impl Dash {
             ..Default::default()
         };
         self.community.data = Some(s);
-        self.open_social(if name == "friends" { social::FRIENDS } else { social::MESSAGES });
+        let friends = name == "friends" || name.starts_with("card");
+        self.open_social(if friends { social::FRIENDS } else { social::MESSAGES });
         let now = crate::screens::unix_now();
         if let Some(p) = self.social_page() {
             p.settle();
             p.clock = chrono::Local::now().format("%-I:%M %p").to_string();
+            if name.starts_with("card") {
+                p.pad(crate::pad::PadEvent::Down);
+                p.pad(crate::pad::PadEvent::A);
+                if name == "card-personal" {
+                    p.pad(crate::pad::PadEvent::Rb);
+                }
+                p.sounds.clear();
+            }
             if name == "chat" {
                 p.pad(crate::pad::PadEvent::Down);
                 p.pad(crate::pad::PadEvent::A);

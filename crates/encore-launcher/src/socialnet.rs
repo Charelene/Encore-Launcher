@@ -26,6 +26,9 @@ pub enum Cmd {
     Accept(u64),
     /// Declines their request, or cancels this player's own.
     Decline(u64),
+    Remove(u64),
+    /// Invites a player (an xuid in decimal) into this player's club.
+    ClubInvite(String),
     /// Reads conversation `chat` (a friend's xuid, or "club").
     LoadChat(String),
     Send(String, String),
@@ -38,6 +41,9 @@ pub enum Act {
     AddFriend(String),
     Accept(u64),
     Decline(u64),
+    Remove(u64),
+    /// Invites a player (an xuid in decimal) into this player's club.
+    ClubInvite(String),
     Send(String),
 }
 
@@ -191,6 +197,8 @@ impl Worker {
             Cmd::AddFriend(p) => (Act::AddFriend(p.clone()), self.with(|com| com.add_friend(&p))),
             Cmd::Accept(x) => (Act::Accept(x), self.with(|com| com.accept_friend(x))),
             Cmd::Decline(x) => (Act::Decline(x), self.with(|com| com.decline_friend(x))),
+            Cmd::Remove(x) => (Act::Remove(x), self.with(|com| com.remove_friend(x))),
+            Cmd::ClubInvite(p) => (Act::ClubInvite(p.clone()), self.with(|com| com.club_invite(&p))),
         };
         match &r {
             Ok(()) => tracing::info!(target: "social", act = ?act, "social.done"),

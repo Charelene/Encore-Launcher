@@ -178,7 +178,7 @@ impl Dash {
                 self.closing(true);
             }
             "new-server" => self.play_refused(g, "unknown_account", String::new()),
-            "friends" | "messages" | "chat" => self.demo_social(name),
+            "friends" | "messages" | "chat" | "card" | "card-personal" => self.demo_social(name),
             "toast" => self
                 .flow
                 .toasts
@@ -435,8 +435,8 @@ impl Dash {
                 let settings = crate::details::load_settings(self.dev);
                 super::reveal(&encore_core::crashreport::logs_dir(&crate::details::folder(g, &settings, self.dev)));
             }
-            // Friends: a request accepted, declined or cancelled from its box (dash/community.rs)
-            (t, Answer::Button(b)) if t.starts_with("friend-") => {
+            // a player's card: Yes to removing a friend (dash/community.rs)
+            (t, Answer::Button(b)) if t.starts_with("remove-friend:") => {
                 self.community_answer(t, b);
             }
             ("update", Answer::Button(0)) => self.update_from_box(ctx),

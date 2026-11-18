@@ -1772,7 +1772,7 @@ impl eframe::App for Dash {
         self.details_messages();
         self.update_messages(ctx);
         moving |= self.flow_logic(ctx);
-        moving |= self.community_logic();
+        moving |= self.community_logic(ctx);
         if let Ok(news) = self.news_rx.try_recv() {
             self.news = news;
             self.refresh_news();
