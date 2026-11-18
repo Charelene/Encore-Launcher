@@ -337,7 +337,7 @@ pub fn for_tile(c: &Ctx, tile: &str) -> Option<Form> {
 pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
     let title = match tile {
         t if t.starts_with("game-azimuth:") => "Azimuth".to_string(),
-        "game-online" => c.tr("row-online"),
+        t if t.starts_with("game-online:") => c.tr("row-online"),
         "game-extra" => encore_fh2::pins::EXTRA_OPTIONS.name.to_string(),
         t if t.starts_with("game-extra:") => {
             let id = &t["game-extra:".len()..];
@@ -500,12 +500,14 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
                 })
                 .collect()
         }
-        // a game's online settings (FH2MP's Settings dialog)
-        "game-online" => vec![
+        // a game's online settings (FH2MP's Settings dialog). Forza Horizon 3 has the crash reports only: nothing it plays offline goes
+        // online, and its relay stands in for TCP (encore-fh3 play.rs)
+        "game-online:fh2" => vec![
             toggle_row(c, s, "offline", toggle_label(c, "offline"), "ico_32x_OfflineCapability.png"),
             toggle_row(c, s, "tcp", toggle_label(c, "tcp"), "ico_32x_network.png"),
             toggle_row(c, s, "crash-reports", toggle_label(c, "crash-reports"), "ico_32x_info.png"),
         ],
+        "game-online:fh3" => vec![toggle_row(c, s, "crash-reports", toggle_label(c, "crash-reports"), "ico_32x_info.png")],
         // the gamer picture: the 360's stock ones, one from this PC, or none (the server keeps the one the others see)
         "gamerpic" => vec![
             Row::new("stock", c.tr("row-stock-pictures")).icon("ico_32x_GamerPics.png"),

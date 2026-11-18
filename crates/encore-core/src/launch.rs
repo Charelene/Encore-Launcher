@@ -499,6 +499,72 @@ pub fn gpu_check_failure(folder: &Path, since: std::time::SystemTime) -> bool {
     lines[start..].iter().any(|l| l.contains("STOPPED CreateDXGIFactory2"))
 }
 
+/// Under this much free space Azimuth's saves and caches fail with error 112 (#463, #464).
+pub const DISK_LOW_BYTES: u64 = 2 << 30;
+
+/// Free bytes on the drive of `p` (a folder that exists), None when it cannot be read.
+pub fn disk_free(p: &Path) -> Option<u64> {
+    if !p.is_dir() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        let s = p.to_string_lossy();
+        let root: Vec<u16> = format!("{}\\", s.get(..2)?).encode_utf16().chain(std::iter::once(0)).collect();
+        let mut free = 0u64;
+        // SAFETY: NUL-terminated root, one output.
+        (unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(root.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut())
+        } != 0)
+            .then_some(free)
+    }
+    #[cfg(not(windows))]
+    {
+        let out = Command::new("df").arg("-Pk").arg(p).output().ok()?;
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .nth(1)?
+            .split_whitespace()
+            .nth(3)?
+            .parse::<u64>()
+            .ok()
+            .map(|k| k * 1024)
+    }
+}
+
+/// What Play tells the player before the game starts (core.py play's start notes): a drive of the Azimuth folder or the game folder
+/// with under 2 GB free (the game may fail to save), and on Windows too little room to commit what the game takes to load. Never blocks.
+pub fn start_warnings(folder: &Path, title: &Title) -> Vec<String> {
+    let mut out = Vec::new();
+    let game = Ini::read(folder).map(|i| title_folder(&i, title)).unwrap_or_default();
+    for d in [folder.display().to_string(), game] {
+        if let Some(free) = disk_free(Path::new(&d))
+            && free < DISK_LOW_BYTES
+        {
+            let drive = d.get(..2).unwrap_or(&d).to_string();
+            tracing::warn!(target: "play", drive = %drive, free_mb = free >> 20, floor_mb = DISK_LOW_BYTES >> 20, "game.disk_low");
+            out.push(format!(
+                "Drive {drive} has only {:.1} GB free, so the game may fail to save.",
+                free as f64 / (1u64 << 30) as f64
+            ));
+            break;
+        }
+    }
+    use crate::memguard;
+    if let Some(r) = memguard::commit_room() {
+        let need = memguard::BOOT_NEED / memguard::MB;
+        if r.room_mb < need {
+            tracing::warn!(target: "play", room_mb = r.room_mb, limit_mb = r.limit_mb, used_mb = r.used_mb, grow_mb = r.grow_mb, need_mb = need, "game.commit_room");
+            out.push(format!(
+                "Windows can give the game only {:.1} GB more memory and it needs about {} GB to load. Close other programs, or make the page file larger.",
+                r.room_mb as f64 / 1024.0,
+                memguard::BOOT_NEED / memguard::GB
+            ));
+        }
+    }
+    out
+}
+
 /// What to tell the player when the game stopped at the graphics check: on some AMD systems the game only starts from Steam (GitHub #10).
 pub fn gpu_check_advice() -> &'static str {
     if cfg!(windows) {

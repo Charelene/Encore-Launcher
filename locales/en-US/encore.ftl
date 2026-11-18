@@ -98,6 +98,8 @@ button-try-again = Try Again
 # Title of the box that asks to send a report after the game crashed
 crash-title = Crash Report
 crash-question = The game crashed. Send a report to FH2MP?
+# The same question after Forza Horizon 3 crashed (FH3MP is its online service)
+crash-question-fh3 = The game crashed. Send a report to FH3MP?
 # $error: why sending failed
 crash-not-sent = The report wasn't sent: { $error }
 crash-sent = Crash report sent.
@@ -109,6 +111,21 @@ maintenance-title = Server Maintenance
 update-title = Encore Update
 # A button: downloads and installs the newer Encore
 button-update = Update Encore
+# Play was refused: the server has no account for the key on this PC (a new server). The button opens the keyboard for a gamertag.
+new-server-title = New Server
+new-server-text = This server doesn't know you yet. Pick a gamertag.
+button-pick-gamertag = Pick a Gamertag
+# After a game: Encore's memory watch ended it. $grew and $free are in GB, $seconds in seconds.
+exit-memory-stop = Encore stopped the game: its memory grew by { $grew } GB in { $seconds } s and your PC had only { $free } GB of RAM left. Please send the crash report or your logs.
+# After a game that ended within seconds of its start. $code: its exit code, like 0xc0000005
+exit-closed-at-once = The game closed right away (exit code { $code }).
+# While the game runs: it did not reach its online services this time. The quoted text is the game's own error.
+online-not-started = Online didn't start in this game run ("Unable to connect to the Live configuration servers"). The game keeps running offline; to play online, close the game and press Play.
+# A button: opens the folder with the game's logs
+button-open-logs = Open Logs Folder
+# Closing Encore while a game it started runs
+close-title = Game Is Running
+close-text = The game keeps running. Close Encore?
 
 ## A game's state under its cover in My Games
 

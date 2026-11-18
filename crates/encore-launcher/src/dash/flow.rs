@@ -38,7 +38,7 @@ use crate::toast::{ToastKind, Toasts};
 
 /// What the crash threads report.
 enum CrashMsg {
-    Found(Box<Option<(Crash, Report)>>),
+    Found(Box<Option<(Game, Crash, Report)>>),
     Sent(Result<(), String>),
 }
 
@@ -53,8 +53,10 @@ pub struct Flow {
     pub info: Info,
     info_tx: Sender<Info>,
     info_rx: Receiver<Info>,
-    /// The crash whose report is offered, with the report as it will be sent.
-    crash: Option<(Crash, Report)>,
+    /// The crash whose report is offered: its game, and the report as it will be sent.
+    crash: Option<(Game, Crash, Report)>,
+    /// The player said yes to closing Encore while a game runs.
+    pub close_ok: bool,
     crash_tx: Sender<CrashMsg>,
     crash_rx: Receiver<CrashMsg>,
     /// The dash's clock at the last frame (seconds): the box's and the toast's motion run on it.
@@ -76,6 +78,7 @@ impl Flow {
             info_tx,
             info_rx,
             crash: None,
+            close_ok: false,
             crash_tx,
             crash_rx,
             clock: 0.0,
@@ -125,14 +128,18 @@ impl Dash {
         MessageBox::new(tag, title, text, buttons.iter().map(|b| self.tr(b)).collect(), self.legend_words())
     }
 
-    /// The threads that run beside the dash: the servers' word every 30 s, and a crash from while Encore was closed.
+    /// The threads that run beside the dash: the servers' word every 30 s, a crash from while Encore was closed, and the session files an
+    /// earlier Play left (main_window.py __init__: clear_leftover_session).
     pub(super) fn start_flow(&mut self, ctx: &egui::Context) {
         let wake = ctx.clone();
         notices::start(self.dev, self.flow.info_tx.clone(), move || wake.request_repaint());
+        let dev = self.dev;
+        std::thread::spawn(move || play::clear_leftover_sessions(dev));
         self.check_crash(ctx);
     }
 
-    /// `--screen msgbox[:n]`, `toast`, `progress`, `running`, `online` (screenshots): the box, the toast, Play's progress, the running
+    /// `--screen msgbox[:n]`, `exit-memory`, `exit-quick`, `online-note`, `close`, `new-server`, `toast`, `progress`, `running`, `online`
+    /// (screenshots): the boxes, the toast, Play's progress, the running
     /// state, or Home with its players online.
     pub(super) fn demo(&mut self, name: &str) {
         let g = self.home_game();
@@ -147,6 +154,29 @@ impl Dash {
             }
             // Settings > Account's question before the recovery code
             "recovery-question" => self.account_flow(crate::screens::AccountFlow::AskCode),
+            // the boxes about a game: its memory stopped (the longest text), online not started, the close question, a new server
+            "exit-memory" => self.ended_badly(
+                g,
+                play::Exit::MemoryStop {
+                    grew_gb: 3.5,
+                    seconds: 9.0,
+                    free_gb: 0.4,
+                },
+            ),
+            "exit-quick" => self.ended_badly(g, play::Exit::ClosedAtOnce(-1073741819)),
+            "online-note" => {
+                let b = self.message(
+                    &format!("logs:{}", g.id()),
+                    g.name().to_string(),
+                    self.tr("online-not-started"),
+                    &["button-open-logs", "button-ok"],
+                );
+                self.flow.raise(b);
+            }
+            "close" => {
+                self.closing(true);
+            }
+            "new-server" => self.play_refused(g, "unknown_account", String::new()),
             "toast" => self
                 .flow
                 .toasts
@@ -276,34 +306,29 @@ impl Dash {
         self.flow.toasts.draw(s, self.flow.clock);
     }
 
-    /// Looks for a crash of Forza Horizon 2 to offer a report for, on a thread (not in offline mode, not while a game runs).
+    /// Looks for a crash of Encore's games to offer a report for, on a thread (not in offline mode, not while a game runs).
     fn check_crash(&mut self, ctx: &egui::Context) {
         if self.busy() {
             return;
         }
         let (dev, tx, wake) = (self.dev, self.flow.crash_tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let found = crate::cli::fh2(dev, &[]).ok().and_then(|mut f| {
-                if f.settings.offline_mode {
-                    return None;
-                }
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0.0, |d| d.as_secs_f64());
-                f.crash_offer(now)
-            });
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64());
+            let found = play::crash_offer(dev, now);
             let _ = tx.send(CrashMsg::Found(Box::new(found)));
             wake.request_repaint();
         });
     }
 
-    /// Sends the offered report on a thread.
+    /// Sends the offered report on a thread, to the FH2MP server (it takes every game's reports).
     fn send_crash(&mut self, ctx: &egui::Context) {
-        let Some((_, report)) = &self.flow.crash else { return };
+        let Some((_, _, report)) = &self.flow.crash else { return };
         let (payload, dev, tx, wake) = (report.payload(), self.dev, self.flow.crash_tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let r = crate::cli::fh2(dev, &[])
-                .and_then(|f| f.api().map_err(|b| b.message))
+            let r = crate::cli::fh3(dev, &[])
+                .and_then(|f| f.accounts().map_err(|b| b.message))
                 .and_then(|api| api.crash_report(&payload).map_err(|e| encore_core::api::friendly(&e)));
             match &r {
                 Ok(v) => tracing::info!(target: "crash", id = %v["id"], "crash.report_sent"),
@@ -316,7 +341,7 @@ impl Dash {
 
     /// The offered crash was answered (sent, or not): nothing up to it is offered again.
     fn crash_handled(&mut self) {
-        if let Some((c, _)) = self.flow.crash.take() {
+        if let Some((_, c, _)) = self.flow.crash.take() {
             let dir = encore_core::paths::config_dir(self.dev);
             let mut s = Settings::load(&dir, None, self.dev);
             crashreport::handled(&mut s, &dir, self.dev, &c);
@@ -330,9 +355,55 @@ impl Dash {
             "launcher_outdated" if self.update.is_some() => self.message("update", self.tr("update-title"), message, &["button-update", "button-ok"]),
             "launcher_outdated" => self.message("refused", self.tr("update-title"), message, &["button-ok"]),
             "maintenance" => self.message("refused", self.tr("maintenance-title"), message, &["button-ok"]),
+            // the key is this PC's, the server has no account for it (a new server, a reset realm): a gamertag for the same key
+            // (main_window.py _signup_existing)
+            "unknown_account" => self.message(
+                "new-server",
+                self.tr("new-server-title"),
+                self.tr("new-server-text"),
+                &["button-pick-gamertag", "button-cancel"],
+            ),
             _ => self.message("refused", g.name().to_string(), message, &["button-ok"]),
         };
         self.flow.raise(b);
+    }
+
+    /// How the game ended, when that is worth a box (main_window.py _tick): with the button to its logs.
+    fn ended_badly(&mut self, g: Game, exit: play::Exit) {
+        let n = |v: f64| FluentValue::from(format!("{v:.1}"));
+        let text = match exit {
+            play::Exit::MemoryStop { grew_gb, seconds, free_gb } => self.strings.tr_args(
+                "exit-memory-stop",
+                &[
+                    ("grew", n(grew_gb)),
+                    ("seconds", FluentValue::from(format!("{seconds:.0}"))),
+                    ("free", n(free_gb)),
+                ],
+            ),
+            play::Exit::GpuCheck(advice) => advice,
+            play::Exit::ClosedAtOnce(code) => self
+                .strings
+                .tr_args("exit-closed-at-once", &[("code", FluentValue::from(format!("{:#x}", code as u32)))]),
+        };
+        let b = self.message(
+            &format!("logs:{}", g.id()),
+            g.name().to_string(),
+            text,
+            &["button-open-logs", "button-ok"],
+        );
+        self.flow.raise(b);
+    }
+
+    /// The window is to close (the Exit tile, the window's X, Alt+F4): while a game Encore started runs, only after the player said yes
+    /// (main_window.py closeEvent); then the session files an earlier Play left go. -> whether it closes now.
+    pub(super) fn closing(&mut self, running: bool) -> bool {
+        if running && !self.flow.close_ok {
+            let b = self.message("close", self.tr("close-title"), self.tr("close-text"), &["button-yes", "button-no"]);
+            self.flow.raise(b);
+            return false;
+        }
+        play::clear_leftover_sessions(self.dev);
+        true
     }
 
     /// A box was answered.
@@ -352,6 +423,16 @@ impl Dash {
             ("save-copy" | "save-admin", _) => self.save_copy = None,
             ("crash" | "crash-failed", Answer::Button(0)) => self.send_crash(ctx),
             ("crash" | "crash-failed", _) => self.crash_handled(),
+            ("new-server", Answer::Button(0)) => self.account_flow(crate::screens::AccountFlow::Create),
+            ("close", Answer::Button(0)) => {
+                self.flow.close_ok = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            (t, Answer::Button(0)) if t.starts_with("logs:") => {
+                let g = Game::from_id(&t["logs:".len()..]);
+                let settings = crate::details::load_settings(self.dev);
+                super::reveal(&encore_core::crashreport::logs_dir(&crate::details::folder(g, &settings, self.dev)));
+            }
             ("update", Answer::Button(0)) => self.update_from_box(ctx),
             // Settings > Account > Recovery Code: Yes shows the code
             ("recovery-code", Answer::Button(0)) => self.account_flow(crate::screens::AccountFlow::ShowCode),
@@ -404,10 +485,20 @@ impl Dash {
                     self.close_progress();
                     self.play_refused(g, code, message);
                 }
-                PlayMsg::Ended(g) => {
-                    if g == Game::Fh2 {
-                        self.check_crash(ctx);
+                PlayMsg::OnlineNote(g, _) => {
+                    let b = self.message(
+                        &format!("logs:{}", g.id()),
+                        g.name().to_string(),
+                        self.tr("online-not-started"),
+                        &["button-open-logs", "button-ok"],
+                    );
+                    self.flow.raise(b);
+                }
+                PlayMsg::Ended(g, exit) => {
+                    if let Some(x) = exit {
+                        self.ended_badly(g, x);
                     }
+                    self.check_crash(ctx);
                 }
             }
         }
@@ -431,14 +522,14 @@ impl Dash {
         for m in crash {
             match m {
                 CrashMsg::Found(found) => {
-                    if let Some((c, r)) = *found
+                    if let Some((g, c, r)) = *found
                         && self.flow.crash.is_none()
                     {
-                        let mut text = self.tr("crash-question");
+                        let mut text = self.tr(if g == Game::Fh3 { "crash-question-fh3" } else { "crash-question" });
                         if !r.hint.is_empty() {
                             text = format!("{text}\n\n{}", r.hint);
                         }
-                        self.flow.crash = Some((c, r));
+                        self.flow.crash = Some((g, c, r));
                         let b = self.message("crash", self.tr("crash-title"), text, &["button-yes", "button-no"]);
                         self.flow.raise(b);
                     }
@@ -579,11 +670,21 @@ mod tests {
             "button-update",
             "crash-title",
             "crash-question",
+            "crash-question-fh3",
             "crash-not-sent",
             "crash-sent",
             "notice-title",
             "maintenance-title",
             "update-title",
+            "new-server-title",
+            "new-server-text",
+            "button-pick-gamertag",
+            "exit-memory-stop",
+            "exit-closed-at-once",
+            "online-not-started",
+            "button-open-logs",
+            "close-title",
+            "close-text",
         ] {
             assert!(english.contains_key(id), "{id} is not in locales/en-US");
         }

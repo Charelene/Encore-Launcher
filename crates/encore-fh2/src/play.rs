@@ -6,13 +6,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Child;
 
-use encore_core::api::{Api, ApiError, friendly};
+use encore_core::api::{Api, ApiError, friendly, sign_in_code};
 use encore_core::azimuth::{self, Ini, title_folder};
 use encore_core::crashreport;
 use encore_core::hotfix::{self, Outcome};
 use encore_core::identity::Identity;
 use encore_core::manifest::{Releases, entry};
-use encore_core::memguard::{self, Guard};
+use encore_core::memguard::Guard;
 use encore_core::settings::Settings;
 use encore_core::steps::{self, Steps};
 use encore_core::tunnel::{self, UdpOverTcp};
@@ -80,7 +80,7 @@ impl std::fmt::Display for Blocked {
 }
 
 /// Under this much free space Azimuth's saves and caches fail with error 112 (#463, #464).
-pub const DISK_LOW_BYTES: u64 = 2 << 30;
+pub use encore_core::launch::DISK_LOW_BYTES;
 
 /// The game server's UDP port as the shim wants it (exactly four digits) and the networked-traffic switch of a server that says so.
 pub fn game_port_env(game: &Value) -> BTreeMap<String, String> {
@@ -613,7 +613,7 @@ impl Fh2 {
         // the last point Play can be cancelled at: from the sign-in on, the server holds a session for this Play
         self.step(steps::SIGN_IN)?;
         tracing::info!(target: "auth", why = "play", "auth.sign_in_needed");
-        let acct = self.sign_in().map_err(|e| blocked(friendly(&e), "sign_in"))?;
+        let acct = self.sign_in().map_err(|e| blocked(friendly(&e), sign_in_code(&e)))?;
         let xuid = acct["xuid"].as_u64().unwrap_or(0);
         let others: Vec<PathBuf> = azimuth::find_candidates(&[])
             .into_iter()
@@ -770,40 +770,6 @@ impl Fh2 {
         }
     }
 
-    /// Free space of the drives with Azimuth and the game. -> the warning, "" when fine. Never blocks.
-    pub fn check_disk(&self) -> String {
-        let folder = self.folder();
-        let game = Ini::read(&folder).map(|i| title_folder(&i, &TITLE)).unwrap_or_default();
-        for d in [folder.display().to_string(), game] {
-            if let Some(free) = disk_free(Path::new(&d))
-                && free < DISK_LOW_BYTES
-            {
-                let drive = d.get(..2).unwrap_or(&d).to_string();
-                tracing::warn!(target: "play", drive = %drive, free_mb = free >> 20, floor_mb = DISK_LOW_BYTES >> 20, "game.disk_low");
-                return format!(
-                    "Drive {drive} has only {:.1} GB free, so the game may fail to save.",
-                    free as f64 / (1u64 << 30) as f64
-                );
-            }
-        }
-        String::new()
-    }
-
-    /// Windows: whether the system can still commit what a game takes to load. -> the warning, "" when fine. Never blocks.
-    pub fn check_memory(&self) -> String {
-        let Some(r) = memguard::commit_room() else { return String::new() };
-        let need = memguard::BOOT_NEED / memguard::MB;
-        if r.room_mb < need {
-            tracing::warn!(target: "play", room_mb = r.room_mb, limit_mb = r.limit_mb, used_mb = r.used_mb, grow_mb = r.grow_mb, need_mb = need, "game.commit_room");
-            return format!(
-                "Windows can give the game only {:.1} GB more memory and it needs about {} GB to load. Close other programs, or make the page file larger.",
-                r.room_mb as f64 / 1024.0,
-                memguard::BOOT_NEED / memguard::GB
-            );
-        }
-        String::new()
-    }
-
     /// Play online. `azimuth_window`: Azimuth's own window first (its settings) instead of straight into the game. -> notes.
     pub fn play(&mut self, azimuth_window: bool) -> Result<Vec<String>, Blocked> {
         logs::new_run();
@@ -817,7 +783,7 @@ impl Fh2 {
         let mut notes = self
             .prepare_play(!azimuth_window)
             .inspect_err(|b| tracing::warn!(target: "play", code = b.code, error = %b.message, "play.blocked"))?;
-        notes.extend([self.check_disk(), self.check_memory()].into_iter().filter(|w| !w.is_empty()));
+        notes.extend(launch::start_warnings(&self.folder(), &TITLE));
         self.start(azimuth_window)?;
         tracing::info!(target: "play", "play.done");
         Ok(notes)
@@ -946,19 +912,22 @@ impl Fh2 {
     }
 
     /// The game's process ended: the exit code (NTSTATUS in hex), what the memory watch saw, and when (Game Details' Last played). Written
-    /// into the settings file as it is now: the dash may have saved other settings while the game ran.
-    pub fn note_game_exit(&mut self, code: Option<i32>) {
+    /// into the settings file as it is now: the dash may have saved other settings while the game ran. -> the memory watch's stop when it
+    /// ended the game (core.py note_game_exit's `stopped`; its opt-in kill mode only).
+    pub fn note_game_exit(&mut self, code: Option<i32>) -> Option<Value> {
         let code_hex = code.filter(|c| *c != 0).map(|c| format!("{:#x}", c as u32));
         tracing::info!(target: "game", code = ?code, code_hex = ?code_hex, offline = self.offline_run.is_some(), "game.exited");
         let now = chrono::Utc::now().timestamp() as f64;
-        let mut memory = None;
-        if let Some(mut g) = self.guard.take()
-            && let Some(s) = g.close()
-        {
-            tracing::info!(target: "game", summary = %serde_json::to_string(&s).unwrap_or_default(), "game.memory_peak");
-            let mut v = serde_json::to_value(&s).unwrap_or(Value::Null);
-            v["ended"] = json!(now);
-            memory = Some(v);
+        let (mut memory, mut stopped) = (None, None);
+        if let Some(mut g) = self.guard.take() {
+            stopped = g.stopped.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(s) = g.close() {
+                tracing::info!(target: "game", summary = %serde_json::to_string(&s).unwrap_or_default(), "game.memory_peak");
+                let mut v = serde_json::to_value(&s).unwrap_or(Value::Null);
+                v["ended"] = json!(now);
+                v["game"] = json!("fh2");
+                memory = Some(v);
+            }
         }
         self.fh2.last_played = now;
         let edited = Settings::edit(&self.config_dir, self.dev, |s| {
@@ -981,6 +950,41 @@ impl Fh2 {
             }
             Err(e) => tracing::warn!(target: "settings", error = %e, "settings.not_saved"),
         }
+        stopped
+    }
+
+    /// When Encore starts and when it closes (core.py clear_leftover_session): an online game that ended while Encore was closed gets its
+    /// aero unlock back, and the session file an earlier Play left goes, unless a game of this Azimuth folder runs (one the FH2MP
+    /// launcher started, say). A leftover lets the game go online without Play, on the old shim and car database, for as long as its token
+    /// lives. -> whether one was removed.
+    pub fn clear_leftover_session(&mut self) -> bool {
+        let folder = self.folder();
+        if self.settings.azimuth_dir.is_empty() || !folder.is_dir() || self.game_running() || !launch::game_processes(&folder).is_empty() {
+            return false;
+        }
+        self.aero_unlock_restore();
+        let p = shim::bin_dir(&folder).join(shim::SESSION_FILE);
+        if !p.is_file() {
+            return false;
+        }
+        shim::clear_session(&folder);
+        tracing::info!(target: "play", game = "fh2", "play.leftover_session_cleared");
+        true
+    }
+
+    /// While the game runs (core.py online_setup_note): the shim's note that this online run never started its online setup ("Unable to
+    /// connect to the Live configuration servers"), read once. -> its text, "" when there is none. Diagnosis only: nothing restarts the
+    /// game (the user's decision of 2026-11-01).
+    pub fn online_setup_note(&mut self) -> String {
+        let folder = self.folder();
+        if self.offline_run.is_some() || !shim::online_setup_note_present(&folder) || !self.game_running() {
+            return String::new();
+        }
+        let text = shim::take_online_setup_note(&folder);
+        if !text.is_empty() {
+            tracing::warn!(target: "game", note = %text, "game.online_setup_missing");
+        }
+        text
     }
 
     /// The exit code of the process Play started, once it has ended (a game that restarted itself: its first process's).
@@ -1072,25 +1076,6 @@ impl Fh2 {
             self.server["env"].as_str(),
         );
         self.hotfix.notice().to_string()
-    }
-
-    /// A crash of Forza Horizon 2 to offer a report for (crashreport.py check + build), or None; a crash of another game the same Azimuth
-    /// started is not FH2MP's (#470) and counts as answered.
-    pub fn crash_offer(&mut self, now: f64) -> Option<(crashreport::Crash, crashreport::Report)> {
-        let mut crash = crashreport::check(&mut self.settings, &self.config_dir, self.dev, now, MOD_CRASHES)?;
-        let other = if crash.game.is_empty() {
-            String::new()
-        } else {
-            azimuth::other_game_name(&TITLE, Path::new(&crash.game))
-        };
-        if !other.is_empty() {
-            tracing::info!(target: "crash", game = %other, line = %crash.line.chars().take(160).collect::<String>(), then = "not offered", "crash.other_game");
-            crashreport::handled(&mut self.settings, &self.config_dir, self.dev, &crash);
-            return None;
-        }
-        tracing::info!(target: "crash", line = %crash.line.chars().take(160).collect::<String>(), dump = crash.dump.is_some(), "crash.found");
-        let report = self.crash_report(&mut crash);
-        Some((crash, report))
     }
 
     /// The report for `crash` exactly as it will be sent (crashreport.py build): the common fields, Extra Options' version, FH2's logs.
@@ -1261,35 +1246,6 @@ pub fn mod_hashes(folder: &Path) -> HashMap<String, String> {
         }
     }
     out
-}
-
-fn disk_free(p: &Path) -> Option<u64> {
-    if !p.is_dir() {
-        return None;
-    }
-    #[cfg(windows)]
-    {
-        let s = p.to_string_lossy();
-        let root: Vec<u16> = format!("{}\\", s.get(..2)?).encode_utf16().chain(std::iter::once(0)).collect();
-        let mut free = 0u64;
-        // SAFETY: NUL-terminated root, one output.
-        (unsafe {
-            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(root.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut())
-        } != 0)
-            .then_some(free)
-    }
-    #[cfg(not(windows))]
-    {
-        let out = std::process::Command::new("df").arg("-Pk").arg(p).output().ok()?;
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .nth(1)?
-            .split_whitespace()
-            .nth(3)?
-            .parse::<u64>()
-            .ok()
-            .map(|k| k * 1024)
-    }
 }
 
 /// The FH2 Mod Platform's own crash reports (fh2-mods/crashes/crash-*.txt), relative to the Azimuth folder.

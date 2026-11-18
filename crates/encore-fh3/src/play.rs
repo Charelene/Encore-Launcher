@@ -16,10 +16,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 
-use encore_core::api::{Api, ApiError, friendly};
+use encore_core::api::{Api, ApiError, friendly, sign_in_code};
 use encore_core::azimuth::{self, Ini, title_folder};
+use encore_core::crashreport;
 use encore_core::identity::Identity;
 use encore_core::manifest::{entry, refuse_replay};
+use encore_core::memguard::Guard;
 use encore_core::relay::UdpRelay;
 use encore_core::settings::Settings;
 use encore_core::steps::{self, Steps};
@@ -64,6 +66,16 @@ impl std::fmt::Display for Blocked {
     }
 }
 
+/// The known causes a Forza Horizon 3 crash report names: the ones of every game under Azimuth (FH3 has no causes of its own yet), in
+/// Forza Horizon 2's order (encore-fh2 CRASH_CAUSES).
+pub const CRASH_CAUSES: [crashreport::Cause; 5] = [
+    crashreport::RTSS,
+    crashreport::MIXED_AZIMUTH,
+    crashreport::BINDING_TIER,
+    crashreport::DEVICE_REMOVED,
+    crashreport::DISK_FULL,
+];
+
 /// The section the FH3 expansions installer adds to azimuth.exe (FH3MP tools/azimuth-dlc).
 const EXPANSIONS_SECTION: &[u8] = b".fh3dlc\0";
 
@@ -82,6 +94,8 @@ pub struct Fh3 {
     pub game_env: BTreeMap<String, String>,
     pub process: Option<Child>,
     pub relay: Option<UdpRelay>,
+    /// The memory watch on the game Play started (encore_core::memguard: it only measures unless asked).
+    pub guard: Option<Guard>,
     /// Who hears what Play is doing, and whether the player cancelled it.
     pub steps: Steps,
 }
@@ -103,6 +117,7 @@ impl Fh3 {
             game_env: BTreeMap::new(),
             process: None,
             relay: None,
+            guard: None,
             steps: Steps::default(),
         }
     }
@@ -138,8 +153,8 @@ impl Fh3 {
         Api::new(&self.server_base(), self.settings.allow_insecure).map_err(|e| blocked(e, "server"))
     }
 
-    /// The account server (FH2MP's: the accounts are shared).
-    fn accounts(&self) -> Result<Api, Blocked> {
+    /// The account server (FH2MP's: the accounts are shared), which also takes the crash reports.
+    pub fn accounts(&self) -> Result<Api, Blocked> {
         Api::from_settings(&self.settings.api_base, &self.settings.channel, self.settings.allow_insecure)
             .map(|a| a.with_run(logs::run()))
             .map_err(|e| blocked(e, "server"))
@@ -348,7 +363,7 @@ impl Fh3 {
         notes.extend(self.ensure_proton()?);
         // the last point Play can be cancelled at: from the sign-in on, the server holds a session for this Play
         self.step(steps::SIGN_IN)?;
-        let acct = self.sign_in().map_err(|e| blocked(friendly(&e), "sign_in"))?;
+        let acct = self.sign_in().map_err(|e| blocked(friendly(&e), sign_in_code(&e)))?;
         let xuid = acct["xuid"].as_u64().unwrap_or(0);
         if xuid >> 48 != 0x0009 {
             return Err(blocked(format!("The account id {xuid:#x} cannot be given to the game."), "sign_in"));
@@ -409,10 +424,11 @@ impl Fh3 {
     pub fn play(&mut self, azimuth_window: bool) -> Result<Vec<String>, Blocked> {
         logs::new_run();
         tracing::info!(target: "play", game = "fh3", azimuth_window, "play.start");
-        let notes = self
+        let mut notes = self
             .prepare_play(!azimuth_window)
             .inspect_err(|b| tracing::warn!(target: "play", code = b.code, error = %b.message, "play.blocked"))?;
         let folder = self.folder();
+        notes.extend(launch::start_warnings(&folder, &TITLE));
         self.steps.begin(steps::STARTING);
         match launch::start(
             &self.settings,
@@ -422,7 +438,12 @@ impl Fh3 {
             &self.game_env,
             (&self.config_dir, &self.cache_dir),
         ) {
-            Ok(child) => self.process = Some(child),
+            Ok(child) => {
+                // the memory watch, as Forza Horizon 2's Play has it (memguard.py): it measures; a stop only in its opt-in kill mode
+                let env: BTreeMap<String, String> = std::env::vars().chain(self.game_env.clone()).collect();
+                self.guard = Guard::start(child.id(), &folder, &env);
+                self.process = Some(child);
+            }
             Err(e) => {
                 pack::clear_session(&folder);
                 if let Some(mut r) = self.relay.take() {
@@ -495,14 +516,27 @@ impl Fh3 {
         self.process.as_mut().and_then(|p| p.try_wait().ok().flatten()).and_then(|s| s.code())
     }
 
-    /// The game's process ended: the exit code (NTSTATUS in hex) and when (Game Details' Last played), written into the settings file as it
-    /// is now (the dash may have saved other settings while the game ran).
-    pub fn note_game_exit(&mut self, code: Option<i32>) {
+    /// The game's process ended: the exit code (NTSTATUS in hex), what the memory watch saw (the crash report's Memory line), and when
+    /// (Game Details' Last played), written into the settings file as it is now (the dash may have saved other settings while the game ran).
+    /// -> the memory watch's stop when it ended the game (its opt-in kill mode only).
+    pub fn note_game_exit(&mut self, code: Option<i32>) -> Option<Value> {
         let code_hex = code.filter(|c| *c != 0).map(|c| format!("{:#x}", c as u32));
         tracing::info!(target: "game", game = "fh3", code = ?code, code_hex = ?code_hex, "game.exited");
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs()) as f64;
+        let (mut memory, mut stopped) = (None, None);
+        if let Some(mut g) = self.guard.take() {
+            stopped = g.stopped.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(s) = g.close() {
+                tracing::info!(target: "game", game = "fh3", summary = %serde_json::to_string(&s).unwrap_or_default(), "game.memory_peak");
+                let mut v = serde_json::to_value(&s).unwrap_or(Value::Null);
+                v["ended"] = json!(now);
+                // the record is shared with Forza Horizon 2's, whose Last played reads it (details.rs last_played)
+                v["game"] = json!("fh3");
+                memory = Some(v);
+            }
+        }
         self.fh3.last_played = now;
         let edited = Settings::edit(&self.config_dir, self.dev, |s| {
             let mut g = s.game("fh3");
@@ -511,6 +545,9 @@ impl Fh3 {
             }
             g["last_played"] = json!(now);
             s.set_game("fh3", g);
+            if let Some(v) = memory {
+                s.last_game_memory = v;
+            }
         });
         match edited {
             Ok(fresh) => {
@@ -521,6 +558,7 @@ impl Fh3 {
             }
             Err(e) => tracing::warn!(target: "settings", error = %e, "settings.not_saved"),
         }
+        stopped
     }
 
     /// After the game: the session file goes (the helper normally took it already) and the relay stops. The sign-in is not ended here:
@@ -531,6 +569,57 @@ impl Fh3 {
             r.stop();
         }
         self.token.clear();
+    }
+
+    /// When Encore starts and when it closes (core.py clear_leftover_session): the session file an earlier Play left goes, unless a game
+    /// of this Azimuth folder runs (it may be one the player started from another launcher). A leftover would let the game sign in
+    /// without Play until fh3mp-cloud takes it for stale (30 minutes). -> whether one was removed.
+    pub fn clear_leftover_session(&mut self) -> bool {
+        let folder = self.folder();
+        let p = folder.join(pack::SESSION_FILE);
+        if !p.is_file() || self.game_running() || !launch::game_processes(&folder).is_empty() {
+            return false;
+        }
+        pack::clear_session(&folder);
+        tracing::info!(target: "play", game = "fh3", "play.leftover_session_cleared");
+        true
+    }
+
+    /// The report for `crash` exactly as it will be sent (crashreport.py build): the common fields, the game and the FH3MP shim, and
+    /// FH3MP's logs. The player's shim writes no crash file or log of its own (FH3MP shim/build.sh RELEASE=1); the cloud helper's log is
+    /// there, and a test shim's log when there is one.
+    pub fn crash_report(&self, crash: &mut crashreport::Crash) -> crashreport::Report {
+        let folder = self.folder();
+        let launcher = format!("{}{}", encore_core::version(), if self.dev { " (dev)" } else { "" });
+        let player = self.account["gamertag"]
+            .as_str()
+            .filter(|g| !g.is_empty())
+            .unwrap_or(&self.settings.gamertag)
+            .to_string();
+        let shim = match pack::installed(&folder) {
+            Installed::Ours(v) => v,
+            Installed::Foreign => "another bcrypt.dll".into(),
+            Installed::None => "not installed".into(),
+        };
+        crashreport::build(
+            crash,
+            &self.cache_dir.join("launcher.log"),
+            &self.settings.last_game_memory,
+            &launcher,
+            &player,
+            crashreport::GameParts {
+                fields: vec![
+                    ("Game".into(), "game".into(), NAME.into()),
+                    ("FH3MP shim version".into(), "shim".into(), shim),
+                ],
+                logs: vec![
+                    ("fh3mp-cloud.log".into(), folder.join("fh3mp-cloud.log")),
+                    ("fh3mp-shim.log".into(), folder.join("fh3mp-shim.log")),
+                ],
+                log_dirs: &[],
+                causes: &CRASH_CAUSES,
+            },
+        )
     }
 
     /// The setup as (component, installed, needed, ok): what a support request starts with.
@@ -681,6 +770,53 @@ mod exit_tests {
         f.touch_session();
         let age = std::fs::metadata(&p).unwrap().modified().unwrap().elapsed().unwrap_or_default();
         assert!(age < std::time::Duration::from_secs(60), "{age:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A Forza Horizon 3 crash report says which game crashed and carries FH3MP's own log; the crash is Azimuth's (its log's CRASHED line
+    /// in the last session), with no mod platform report to look for.
+    #[test]
+    fn a_crash_report_names_the_game_and_takes_fh3mps_log() {
+        let d = tmp("crash");
+        let logs = crashreport::logs_dir(&d);
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(
+            logs.join("azimuth.log"),
+            "session 3 began 2026-11-17 20:00:00 UTC: Azimuth 1.0.4 (x) on Windows 11\nsettings: a; game folder S:\\Games\\FH3, from its title's section in data\\azimuth.ini\n[+40.1] CRASHED access violation at game+0x1234\n",
+        )
+        .unwrap();
+        std::fs::write(d.join("fh3mp-cloud.log"), "cloud: uploaded User_1\n").unwrap();
+        // a .txt in the Azimuth folder (the session file) is no mod platform report
+        std::fs::write(d.join(pack::SESSION_FILE), "xuid=1\n").unwrap();
+        let mut crash = crashreport::find_crash(&d, 0.0, "").expect("the last session crashed");
+        assert!(crash.mod_crash.is_none());
+        assert_eq!(crash.game, "S:\\Games\\FH3");
+        let mut s = Settings::default();
+        s.set_game("fh3", json!({"azimuth_dir": d.display().to_string()}));
+        s.gamertag = "DebugFox".into();
+        let f = Fh3::new(s, false, d.join("config"), d.join("cache"));
+        let r = f.crash_report(&mut crash);
+        let p = r.payload();
+        assert_eq!(p["fields"]["game"], NAME);
+        assert_eq!(p["fields"]["shim"], "not installed");
+        assert_eq!(p["fields"]["name"], "DebugFox");
+        assert!(p["files"]["fh3mp-cloud.log"].as_str().unwrap().contains("uploaded"));
+        assert!(p["files"]["azimuth.log"].as_str().unwrap().contains("CRASHED"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// core.py clear_leftover_session: a session file an earlier Play left goes when Encore starts or closes; nothing is there to remove
+    /// the second time.
+    #[test]
+    fn a_leftover_session_goes_when_no_game_runs() {
+        let d = tmp("leftover");
+        let mut s = Settings::default();
+        s.set_game("fh3", json!({"azimuth_dir": d.display().to_string()}));
+        let mut f = Fh3::new(s, false, d.clone(), d.clone());
+        std::fs::write(d.join(pack::SESSION_FILE), "xuid=1\n").unwrap();
+        assert!(f.clear_leftover_session());
+        assert!(!d.join(pack::SESSION_FILE).exists());
+        assert!(!f.clear_leftover_session());
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -102,9 +102,11 @@ pub fn folder(g: Game, settings: &Settings, dev: bool) -> PathBuf {
 /// When a game Encore started last ended (epoch seconds, `games.<id>.last_played`); for Forza Horizon 2 the FH2MP launcher's record
 /// counts too (its memory watch's `last_game_memory.ended`). None when never.
 pub fn last_played(settings: &Settings, g: Game) -> Option<f64> {
+    // the memory record is the last game's of either: Encore marks whose it is, the FH2MP launcher's has no mark
+    let m = &settings.last_game_memory;
     let legacy = match g {
-        Game::Fh2 => settings.last_game_memory["ended"].as_f64().unwrap_or(0.0),
-        Game::Fh3 => 0.0,
+        Game::Fh2 if m["game"].as_str().is_none_or(|w| w == "fh2") => m["ended"].as_f64().unwrap_or(0.0),
+        _ => 0.0,
     };
     Some(settings.last_played(g.id()).max(legacy)).filter(|t| *t > 0.0)
 }
@@ -326,7 +328,7 @@ enum OptKey {
     Achievements,
     NitroSystem,
     Underglow,
-    /// A group of the game's settings that opens as a list (screens.rs `game-azimuth:<game>`, `game-online`).
+    /// A group of the game's settings that opens as a list (screens.rs `game-azimuth:<game>`, `game-online:<game>`).
     Group(&'static str),
 }
 
@@ -574,9 +576,11 @@ impl Details {
             vec![]
         };
         // the game's settings, in groups that open as lists
-        let mut opts = vec![opt(OptKey::Group("azimuth"), "Azimuth".into(), String::new(), false)];
+        let mut opts = vec![
+            opt(OptKey::Group("azimuth"), "Azimuth".into(), String::new(), false),
+            opt(OptKey::Group("online"), strings.tr("row-online"), String::new(), false),
+        ];
         if game == Game::Fh2 {
-            opts.push(opt(OptKey::Group("online"), strings.tr("row-online"), String::new(), false));
             // Extra Options' own settings, once it has written its file (Play installs it)
             if encore_fh2::extra::read_ini(&folder(game, &settings, dev)).is_some() {
                 let name = encore_fh2::pins::EXTRA_OPTIONS.name.to_string();
@@ -872,6 +876,8 @@ impl Details {
             PadEvent::Lb => self.switch_page(self.page.wrapping_sub(1)),
             PadEvent::Rb => self.switch_page(self.page + 1),
             PadEvent::A => self.press(),
+            // Start plays the game from any page (gamepad.py: Start = Play)
+            PadEvent::Start => self.activated = Some(Act::Play),
             // the grid as the Guide's handle_achievements moves it: no wrap; down from a row over the shorter last one lands on its end
             PadEvent::Up | PadEvent::Down | PadEvent::Left | PadEvent::Right if matches!(cur, Target::Ach(_)) => {
                 let (f, n) = (self.ach_f, encore_fh2::achievements::defs().len());
@@ -949,7 +955,7 @@ impl Details {
             Target::Opt(i) => {
                 if let Some(OptKey::Group(g)) = self.opts.get(i).map(|o| o.key) {
                     self.open_form = Some(match g {
-                        "azimuth" => format!("game-azimuth:{}", self.game.id()),
+                        "azimuth" | "online" => format!("game-{g}:{}", self.game.id()),
                         other => format!("game-{other}"),
                     });
                 }
@@ -1558,6 +1564,10 @@ mod tests {
         s.set_game("fh2", serde_json::json!({"last_played": 1_750_000_000.0}));
         assert_eq!(last_played(&s, Game::Fh2), Some(1_750_000_000.0));
         assert_eq!(last_played(&s, Game::Fh3), Some(1_800_000_000.0));
+        // Forza Horizon 3's memory record (now that its game is watched too) is not Forza Horizon 2's Last played
+        s.set_game("fh2", serde_json::json!({}));
+        s.last_game_memory = serde_json::json!({"ended": 1_900_000_000.0, "game": "fh3"});
+        assert_eq!(last_played(&s, Game::Fh2), None);
     }
 
     #[test]
@@ -1776,12 +1786,43 @@ mod tests {
         d.open_form = None;
         d.pad(PadEvent::Down);
         d.pad(PadEvent::A);
-        assert_eq!(d.open_form.as_deref(), Some("game-online"));
+        assert_eq!(d.open_form.as_deref(), Some("game-online:fh2"));
         if extra {
             d.open_form = None;
             d.pad(PadEvent::Down);
             d.pad(PadEvent::A);
             assert_eq!(d.open_form.as_deref(), Some("game-extra"));
+        }
+    }
+
+    /// Forza Horizon 3's options have its own Online list, which holds Offer Crash Reports: FH3 crashes are offered now. Before, the switch
+    /// was in Forza Horizon 2's list only, which a player's Encore does not show.
+    #[test]
+    fn forza_horizon_3_has_its_online_list_with_the_crash_reports() {
+        let strings = Strings::new("en-US");
+        let mut d = Details::new(Game::Fh3, &strings, true, "", 0, Page::Options);
+        let groups: Vec<OptKey> = d.opts.iter().map(|o| o.key).collect();
+        assert_eq!(groups, [OptKey::Group("azimuth"), OptKey::Group("online")]);
+        d.pad(PadEvent::Down);
+        d.pad(PadEvent::A);
+        assert_eq!(d.open_form.as_deref(), Some("game-online:fh3"));
+        let c = crate::screens::Ctx {
+            dev: false,
+            strings: &strings,
+            update: None,
+        };
+        let f = crate::screens::build(&c, &Settings::default(), "game-online:fh3").unwrap();
+        assert_eq!(f.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["crash-reports"]);
+    }
+
+    /// Start plays the game from any page of Game Details (gamepad.py: Start = Play).
+    #[test]
+    fn start_plays_the_game_from_any_page() {
+        let strings = Strings::new("en-US");
+        for page in [Page::Overview, Page::Options, Page::Setup] {
+            let mut d = Details::new(Game::Fh3, &strings, true, "", 0, page);
+            d.pad(PadEvent::Start);
+            assert_eq!(d.activated, Some(Act::Play), "{page:?}");
         }
     }
 

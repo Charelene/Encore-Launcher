@@ -1432,6 +1432,11 @@ impl Dash {
                     let g = self.home_game();
                     self.open_details(g, ctx);
                 }
+                // Start plays Home's game from any page of the hub (gamepad.py: Start = Play)
+                PadEvent::Start if !self.hub.arriving() && !self.busy() => {
+                    self.sounds.play("cue/snd_buttonselect");
+                    self.play_shown(ctx);
+                }
                 _ => {}
             }
         }
@@ -1570,6 +1575,13 @@ impl eframe::App for Dash {
             }
             if st.walk {
                 ctx.request_repaint();
+            }
+        }
+        // every way of closing (Exit, the window's X, Alt+F4, a later start's --quit) asks first while a game Encore started runs
+        if ctx.input(|i| i.viewport().close_requested()) && self.screenshot.is_none() {
+            let running = matches!(*self.play.lock().unwrap_or_else(|e| e.into_inner()), PlayState::Running);
+            if !self.closing(running) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             }
         }
         // full screen as the settings want it

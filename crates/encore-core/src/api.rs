@@ -101,6 +101,19 @@ pub fn friendly(e: &ApiError) -> String {
     text
 }
 
+/// What a game pack's Play calls a failed sign-in, so the dash can offer the way out (main_window.py on_play's fail): the server does not
+/// know this key (`unknown_account`: pick a gamertag for it), this launcher is too old for the server (`launcher_too_old`, FH2MP
+/// lsp/launcher.go requireLauncher: Update Encore), the account is banned; anything else is `sign_in`.
+pub fn sign_in_code(e: &ApiError) -> &'static str {
+    match e.code() {
+        "unknown_account" => "unknown_account",
+        "launcher_too_old" => "launcher_outdated",
+        "banned" => "banned",
+        "unreachable" => "unreachable",
+        _ => "sign_in",
+    }
+}
+
 /// One server.
 #[derive(Clone, Debug)]
 pub struct Api {
@@ -709,6 +722,22 @@ pub fn skew_text(now: chrono::DateTime<chrono::Utc>, server: chrono::DateTime<ch
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The refusals the old launcher answered with their own way out (main_window.py on_play's fail) keep their name through Play; the
+    /// codes are the FH2MP server's (auth.go unknown_account, lsp/launcher.go launcher_too_old).
+    #[test]
+    fn a_sign_in_refusal_keeps_the_name_the_dash_answers() {
+        let refused = |code: &str| ApiError::Refused {
+            status: 404,
+            code: code.into(),
+            message: "x".into(),
+        };
+        assert_eq!(sign_in_code(&refused("unknown_account")), "unknown_account");
+        assert_eq!(sign_in_code(&refused("launcher_too_old")), "launcher_outdated");
+        assert_eq!(sign_in_code(&refused("banned")), "banned");
+        assert_eq!(sign_in_code(&ApiError::Unreachable { detail: "x".into() }), "unreachable");
+        assert_eq!(sign_in_code(&refused("invalid_signature")), "sign_in");
+    }
 
     #[test]
     fn plain_http_only_for_this_computer_or_when_allowed() {

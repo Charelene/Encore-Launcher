@@ -230,14 +230,19 @@ pub fn logs_dir(folder: &Path) -> PathBuf {
     folder.join("data").join("logs")
 }
 
-/// The newest failure Azimuth recorded after `since`. `mod_crashes`: the mod platform's report folder (relative to the Azimuth folder).
+/// The newest failure Azimuth recorded after `since`. `mod_crashes`: the mod platform's report folder (relative to the Azimuth folder; "" for a
+/// game with none).
 pub fn find_crash(folder: &Path, since: f64, mod_crashes: &str) -> Option<Crash> {
     if !folder.is_dir() {
         return None;
     }
     let d = logs_dir(folder);
     let dump = newest(&d, "dmp", since);
-    let mut mod_crash = newest(&folder.join(mod_crashes), "txt", since);
+    let mut mod_crash = if mod_crashes.is_empty() {
+        None
+    } else {
+        newest(&folder.join(mod_crashes), "txt", since)
+    };
     let log = d.join("azimuth.log");
     let mut log_t = mtime(&log);
     let (mut line, mut session_text, mut next_t) = (String::new(), String::new(), None);
@@ -312,6 +317,13 @@ pub fn find_crash(folder: &Path, since: f64, mod_crashes: &str) -> Option<Crash>
 /// turning it on later does not bring old ones. Only the last session in azimuth.log counts: a later launch supersedes old dump files.
 /// Saves the settings when it moved the time (`dir`, `dev`: Settings::edit).
 pub fn check(settings: &mut crate::settings::Settings, dir: &Path, dev: bool, now: f64, mod_crashes: &str) -> Option<Crash> {
+    let folder = PathBuf::from(&settings.azimuth_dir);
+    check_in(settings, &folder, dir, dev, now, mod_crashes)
+}
+
+/// `check` in the Azimuth folder `folder` (a game with its own folder: Forza Horizon 3's `games.fh3.azimuth_dir`). One time
+/// (`crash_handled`) serves every folder: it says up to when the player has answered.
+pub fn check_in(settings: &mut crate::settings::Settings, folder: &Path, dir: &Path, dev: bool, now: f64, mod_crashes: &str) -> Option<Crash> {
     if settings.crash_handled <= 0.0 || !settings.crash_report_ask {
         settings.crash_handled = now;
         if let Err(e) = crate::settings::Settings::edit(dir, dev, |s| s.crash_handled = now) {
@@ -319,10 +331,9 @@ pub fn check(settings: &mut crate::settings::Settings, dir: &Path, dev: bool, no
         }
         return None;
     }
-    let folder = PathBuf::from(&settings.azimuth_dir);
-    let text = read_tail(&logs_dir(&folder).join("azimuth.log"), MAX_FILE);
+    let text = read_tail(&logs_dir(folder).join("azimuth.log"), MAX_FILE);
     let start = session_start(&last_session(&text)).unwrap_or(0.0);
-    find_crash(&folder, settings.crash_handled.max(start), mod_crashes)
+    find_crash(folder, settings.crash_handled.max(start), mod_crashes)
 }
 
 /// The player answered the offer for `crash` (sent it or not): nothing up to its evidence is offered again.
