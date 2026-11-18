@@ -90,6 +90,8 @@ pub struct Sub {
     pub binds: Vec<(u32, u16)>,
     pub reflect: f32,
     pub transparency: Option<f32>,
+    /// c5 `rimLightColour` (id 0x1B, semantic 27; FUN_9214d470 writes it per material): rgb and the rim power.
+    pub rim: Option<[f32; 4]>,
 }
 
 #[derive(Clone)]
@@ -132,7 +134,7 @@ fn mesh_part(a: &Asset, which: usize) -> Result<Option<Built>, String> {
                 out.tris.push([t[0] + base, t[1] + base, t[2] + base]);
             }
         }
-        let mut sub = Sub { tris: t0..out.tris.len(), binds: Vec::new(), reflect: 0.0, transparency: None };
+        let mut sub = Sub { tris: t0..out.tris.len(), binds: Vec::new(), reflect: 0.0, transparency: None, rim: None };
         for e in &sm.elements {
             let kind = u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
             let id = u32::from_le_bytes([e[4], e[5], e[6], e[7]]);
@@ -143,6 +145,10 @@ fn mesh_part(a: &Asset, which: usize) -> Result<Option<Built>, String> {
                 match id {
                     0x19 => sub.transparency = Some(x),
                     0x1a => sub.reflect = x,
+                    0x1b => {
+                        let f = |k: usize| e.get(8 + 4 * k..12 + 4 * k).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).unwrap_or(0.0);
+                        sub.rim = Some([f(0), f(1), f(2), f(3)]);
+                    }
                     _ => {}
                 }
             }
@@ -392,7 +398,7 @@ pub fn build_with(m: &[u8], t: &toc::Toc, cache: &mut Cache, look: &Look) -> Res
         let mut groups: Vec<(&Sub, Vec<[u32; 3]>)> = Vec::new();
         for s in &b.subs {
             let tris = s.tris.clone().filter(|&k| b.alive[k]).map(|k| b.tris[k]);
-            match groups.iter_mut().find(|g| g.0.binds == s.binds && g.0.reflect == s.reflect && g.0.transparency == s.transparency) {
+            match groups.iter_mut().find(|g| g.0.binds == s.binds && g.0.reflect == s.reflect && g.0.transparency == s.transparency && g.0.rim == s.rim) {
                 Some(g) => g.1.extend(tris),
                 None => groups.push((s, tris.collect())),
             }
@@ -404,7 +410,7 @@ pub fn build_with(m: &[u8], t: &toc::Toc, cache: &mut Cache, look: &Look) -> Res
             let mat = if a.mask == 1 {
                 // The head half whose eyebrow and eye elements are 0x08 / 0x0A is side 1.
                 let side = u8::from(s.binds.iter().any(|b| b.0 == 0x08 || b.0 == 0x0a));
-                shade::Mat::Head { tex: face.clone(), tones, side }
+                shade::Mat::Head { tex: face.clone(), tones, side, rim: s.rim.unwrap_or([0.0; 4]) }
             } else {
                 shade::Mat::Body {
                     colour: cache.tex(src.index, 0, &b, &s.binds, 1),
@@ -413,6 +419,9 @@ pub fn build_with(m: &[u8], t: &toc::Toc, cache: &mut Cache, look: &Look) -> Res
                     cc,
                     reflect: s.reflect,
                     transparency: s.transparency,
+                    // The shiny shaders' s_envmap: the part's own texture bound to semantic 4 (FUN_9214d470).
+                    env: cache.tex(src.index, 0, &b, &s.binds, 4),
+                    rim: s.rim.unwrap_or([0.0; 4]),
                 }
             };
             parts.push(shade::Part { verts: b.verts.clone(), tris, mat, mask: a.mask });

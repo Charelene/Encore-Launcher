@@ -13,9 +13,10 @@ use wgpu::util::DeviceExt;
 
 const SHADER: &str = r#"
 struct Frame {
-    view: vec4<f32>,
-    look: vec4<f32>,
-    at: vec4<f32>,
+    // Model to clip (the console's fixed camera and the screen's placement, avedit::stage) and model normals
+    // to the lighting space.
+    mvp: mat4x4<f32>,
+    nrm: mat4x4<f32>,
     ldir: array<vec4<f32>, 3>,
     lcol: array<vec4<f32>, 3>,
     ambient: vec4<f32>,
@@ -31,6 +32,8 @@ struct Mat {
     has: array<vec4<f32>, 2>,
     cc: array<vec4<f32>, 3>,
     tones: array<vec4<f32>, 9>,
+    // c5 rimLightColour: rgb and the rim power (each material's own).
+    rim: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -86,15 +89,9 @@ fn vs(v: VIn) -> VOut {
         p = v.pos;
         n = v.nrm;
     }
-    let c = frame.view.x;
-    let s = frame.view.y;
-    let d = p - frame.look.xyz;
-    let q = vec3<f32>(d.x * c + d.z * s, d.y, -d.x * s + d.z * c);
     var o: VOut;
-    let px = frame.at.x + q.x * frame.view.z;
-    let py = frame.at.y - q.y * frame.view.z;
-    o.clip = vec4<f32>(px / frame.at.z * 2.0 - 1.0, 1.0 - py / frame.at.w * 2.0, clamp(0.5 - q.z * 0.2, 0.0, 1.0), 1.0);
-    o.nrm = vec3<f32>(n.x * c + n.z * s, n.y, -n.x * s + n.z * c);
+    o.clip = frame.mvp * vec4<f32>(p, 1.0);
+    o.nrm = (frame.nrm * vec4<f32>(n, 0.0)).xyz;
     o.uv01 = v.uv01;
     o.uv23 = v.uv23;
     o.uv45 = v.uv45;
@@ -179,20 +176,29 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
             let d = tap(t2, i, 2u, false);
             c = mix(c, d.rgb, d.a);
         }
+        // The transparent shaders start from (1 - Transparency) x texture alpha x vertex alpha.
         if (mat.kind.z > 0.5) {
-            a = clamp(base.a * i.col.a * mat.kind.w, 0.0, 1.0);
+            a = (1.0 - mat.kind.w) * base.a * i.col.a;
         }
     }
     c = c * i.col.rgb;
     let n = normalize(i.nrm);
-    var l = frame.ambient.rgb;
+    // albedo x (ambient + three lights) + rim; shiny parts add their sphere map (uv from the view-space
+    // normal) times Reflectivity. The transparent shaders add the lights', rim's and reflection's blue to alpha.
+    var l = vec3<f32>(0.0);
     for (var k = 0u; k < 3u; k++) {
         l += clamp(dot(n, frame.ldir[k].xyz), 0.0, 1.0) * frame.lcol[k].rgb;
     }
-    let rim = pow(1.0 - clamp(n.z, 0.0, 1.0), frame.rim.w);
-    var o = c * l + rim * frame.rim.rgb;
-    if (mat.kind.y > 0.0) {
-        o += env(n) * mat.kind.y;
+    let rim = pow(1.0 - clamp(n.z, 0.0, 1.0), max(mat.rim.w, 0.0));
+    var o = c * (l + frame.ambient.rgb) + rim * mat.rim.rgb;
+    var eb = 0.0;
+    if (mat.kind.x < 0.5 && mat.kind.y > 0.0 && has(3u)) {
+        let e = textureSampleLevel(t3, smp, vec2<f32>(0.5 + 0.5 * n.x, 0.5 - 0.5 * n.y), 0, 0.0);
+        o += e.rgb * mat.kind.y;
+        eb = e.b * mat.kind.y;
+    }
+    if (mat.kind.x < 0.5 && mat.kind.z > 0.5) {
+        a = clamp(a + l.b + mat.rim.z * rim + eb, 0.0, 1.0);
     }
     let g = clamp(o, vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(g * a, a);
@@ -200,8 +206,8 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
 "#;
 
 const STRIDE: u64 = 112;
-const FRAME_BYTES: u64 = 16 * 13 + 64 * 72;
-const MAT_BYTES: u64 = 16 * 15;
+const FRAME_BYTES: u64 = 64 * 2 + 16 * 10 + 64 * 72;
+const MAT_BYTES: u64 = 16 * 16;
 const SAMPLES: u32 = 4;
 /// egui-wgpu wants native textures as Rgba8Unorm holding gamma-space, premultiplied colour, which is also the
 /// space the shading math works in (texture bytes as they are).
@@ -420,12 +426,13 @@ impl Gpu {
             let mut slots: [Option<&shade::Tex>; 6] = [None; 6];
             let blend;
             match &p.mat {
-                shade::Mat::Body { colour, intensity, decal, cc, reflect, transparency } => {
-                    blend = transparency.is_some() && *reflect > 0.0;
+                shade::Mat::Body { colour, intensity, decal, cc, reflect, transparency, env, rim } => {
+                    blend = transparency.is_some();
                     push_f32(&mut m, &[0.0, *reflect, if blend { 1.0 } else { 0.0 }, transparency.unwrap_or(0.0)]);
                     slots[0] = colour.as_ref();
                     slots[1] = intensity.as_ref();
                     slots[2] = decal.as_ref();
+                    slots[3] = env.as_ref();
                     let hs: Vec<f32> = slots.iter().map(|s| if s.is_some() { 1.0 } else { 0.0 }).collect();
                     push_f32(&mut m, &hs);
                     push_f32(&mut m, &[0.0, 0.0]);
@@ -433,8 +440,9 @@ impl Gpu {
                         push_f32(&mut m, &[c[0], c[1], c[2], 0.0]);
                     }
                     push_f32(&mut m, &[0.0; 36]);
+                    push_f32(&mut m, rim);
                 }
-                shade::Mat::Head { tex, tones, side } => {
+                shade::Mat::Head { tex, tones, side, rim } => {
                     blend = false;
                     push_f32(&mut m, &[1.0, 0.0, f32::from(*side), 0.0]);
                     for (k, t) in tex.iter().enumerate() {
@@ -447,6 +455,7 @@ impl Gpu {
                     for c in tones {
                         push_f32(&mut m, &[c[0], c[1], c[2], 0.0]);
                     }
+                    push_f32(&mut m, rim);
                 }
             }
             let mbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("avatar material"), contents: &m, usage: wgpu::BufferUsages::UNIFORM });
@@ -511,9 +520,11 @@ impl Gpu {
 
     /// Draws the parts in a pose into the target texture (`view` in target pixels).
     /// `face`: the expression's slices (mouth, eyebrow side 0, eyebrow side 1, eye side 0, eye side 1).
-    pub fn draw(&mut self, data: &Data, parts: &Arc<Vec<shade::Part>>, pose: &Pose, size: &Size, view: &shade::View, face: [u8; 5]) {
+    /// `mvp`, `nrm`: row-major 4x4s (stage::matrices); `w`, `h`: the target in pixels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(&mut self, data: &Data, parts: &Arc<Vec<shade::Part>>, pose: &Pose, size: &Size, mvp: &[[f32; 4]; 4], nrm: &[[f32; 4]; 4], w: u32, h: u32, face: [u8; 5], rig: &shade::Rig) {
         self.set_parts(parts);
-        self.ensure_target(view.w.max(1) as u32, view.h.max(1) as u32);
+        self.ensure_target(w.max(1), h.max(1));
         let n = data.bones.len();
         let mut rot = vec![[0.0, 0.0, 0.0, 1.0]; n];
         let mut dt = vec![[0.0; 3]; n];
@@ -522,12 +533,13 @@ impl Gpu {
             rot[i] = r;
         }
         let posed = skeleton::pose_scaled(&data.bones, &rot, &dt, &size.scale, size.root);
-        let rig = shade::Rig::default();
-        let (s, c) = view.yaw.to_radians().sin_cos();
         let mut u = Vec::with_capacity(FRAME_BYTES as usize);
-        push_f32(&mut u, &[c, s, view.ppm, 0.0]);
-        push_f32(&mut u, &[view.look[0], view.look[1], view.look[2], 0.0]);
-        push_f32(&mut u, &[view.at_x, view.at_y, view.w as f32, view.h as f32]);
+        // WGSL matrices are stored by column.
+        for m in [mvp, nrm] {
+            for c in 0..4 {
+                push_f32(&mut u, &[m[0][c], m[1][c], m[2][c], m[3][c]]);
+            }
+        }
         for d in rig.dirs {
             push_f32(&mut u, &[d[0], d[1], d[2], 0.0]);
         }
@@ -535,7 +547,8 @@ impl Gpu {
             push_f32(&mut u, &[d[0], d[1], d[2], 0.0]);
         }
         push_f32(&mut u, &[rig.ambient[0], rig.ambient[1], rig.ambient[2], 0.0]);
-        push_f32(&mut u, &[rig.rim[0], rig.rim[1], rig.rim[2], rig.rim_pow]);
+        // (Unused: the rim is per material.)
+        push_f32(&mut u, &[0.0; 4]);
         push_f32(&mut u, &[face[0] as f32, face[1] as f32, face[2] as f32, face[3] as f32]);
         push_f32(&mut u, &[face[4] as f32, 0.0, 0.0, 0.0]);
         // Per bone the affine v -> M (v - P) + T, column by column.

@@ -73,18 +73,22 @@ pub enum Mat {
         reflect: f32,
         /// Transparency (c213): present, the transparent shader.
         transparency: Option<f32>,
+        /// The sphere map of the shiny shaders.
+        env: Option<Tex>,
+        /// c5: rim colour and power.
+        rim: [f32; 4],
     },
     /// Textures by head sampler: 0 skin features, 1 facial hair, 2 eyebrows, 3 eyes, 4 mouth, 5 eye shadow.
     /// Tones: the manifest's nine colours in order (skin, hair, mouth, iris, eyebrows, eye shadow, facial hair,
     /// feature 1, feature 2).
     /// `side`: the head sub-mesh, 0 the x >= 0 half (eyebrow 0x07, eye 0x09), 1 the other (0x08, 0x0A); the
     /// expressions pick eyebrow and eye slices per side.
-    Head { tex: [Option<Tex>; 6], tones: [[f32; 3]; 9], side: u8 },
+    Head { tex: [Option<Tex>; 6], tones: [[f32; 3]; 9], side: u8, rim: [f32; 4] },
 }
 
 impl Mat {
     fn transparent(&self) -> bool {
-        matches!(self, Mat::Body { transparency: Some(_), reflect, .. } if *reflect > 0.0)
+        matches!(self, Mat::Body { transparency: Some(_), .. })
     }
 }
 
@@ -109,7 +113,7 @@ fn albedo(m: &Mat, uv: &[[f32; 2]], col: [f32; 3], valpha: f32) -> [f32; 4] {
         }
     };
     let (c, a) = match m {
-        Mat::Body { colour, intensity, decal, cc, reflect, transparency } => {
+        Mat::Body { colour, intensity, decal, cc, reflect, transparency, .. } => {
             let base = match colour {
                 Some(_) => tap(colour, 0),
                 None => [1.0; 4],
@@ -122,13 +126,10 @@ fn albedo(m: &Mat, uv: &[[f32; 2]], col: [f32; 3], valpha: f32) -> [f32; 4] {
                 let d = tap(decal, 2);
                 c = lerp3(c, [d[0], d[1], d[2]], d[3]);
             }
-            // Which sub-meshes blend, and how, is my reading: Transparency (c213) sits on whole accessories
-            // (frames, watches, earrings), all drawn solid on the console; the ones that also reflect (lenses,
-            // gems) blend at alpha = Transparency (0.5 on shades, 0.22 on clear glasses). The shader's own alpha
-            // arithmetic is not decoded yet.
+            // Texture alpha times vertex alpha; the transparent shaders finish the alpha after lighting.
             let a = match transparency {
-                Some(t) if *reflect > 0.0 => (base[3] * valpha * t).clamp(0.0, 1.0),
-                _ => 1.0,
+                Some(_) => base[3] * valpha,
+                None => 1.0,
             };
             (c, a)
         }
@@ -150,14 +151,13 @@ fn albedo(m: &Mat, uv: &[[f32; 2]], col: [f32; 3], valpha: f32) -> [f32; 4] {
     [c[0] * col[0], c[1] * col[1], c[2] * col[2], a]
 }
 
-/// The lights, in view space (x right, y up, z towards the viewer). Mine: a warm key from the upper left, a
-/// cool fill from the right, a light from above and behind, and a soft rim.
+/// The lights, in view space (x right, y up, z towards the viewer), as the avatar library fills the pixel
+/// shader's constants (FUN_9214c1d8): c0/c1 the editor's light, c2/c3 and c100/c101 two fixed library lights,
+/// c4 the ambient. The rim (c5) is each material's own.
 pub struct Rig {
     pub dirs: [[f32; 3]; 3],
     pub cols: [[f32; 3]; 3],
     pub ambient: [f32; 3],
-    pub rim: [f32; 3],
-    pub rim_pow: f32,
 }
 
 fn norm(v: [f32; 3]) -> [f32; 3] {
@@ -169,53 +169,66 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-impl Default for Rig {
-    fn default() -> Rig {
-        // The editor's renderer keeps one light (defaults at 0x92018480, stored by 0x92140b60 at +0x3a0, +0x3b0
-        // with z negated, +0x3c0): ambient 0.4, direction (-0.5, -0.6123, -0.6123) and colour 0.55. Taken here
-        // as ambient, a light shining from the upper right towards the viewer's side, and no second or third
-        // light or rim (my reading of which shader constants those three fill).
+impl Rig {
+    /// The editor's rig for a camera at horizontal angle `a` around the avatar (radians) and a dimming `t`
+    /// (FUN_920af4c0): its light (defaults 0x92018480: colour 0.4, direction (-0.5, -0.6123, 0.6123) turned by
+    /// a + 0.025 about y, shining along -D) and ambient 0.55, both times 1 - t; light 2 (0.2, 0.1, 0.05) along
+    /// (0.342, 0, 0.94) and light 3 (0.1, 0.1, 0.2) along (1, 0, 0), fixed to the camera. The console's space
+    /// is left-handed (z away from the camera): z is negated here.
+    pub fn console(a: f32, t: f32) -> Rig {
+        let (s, c) = (a + 0.025).sin_cos();
+        let d = [-0.5f32, -0.6123, 0.6123];
+        let dd = [d[0] * c + d[2] * s, d[1], -d[0] * s + d[2] * c];
+        let l1 = norm([-dd[0], -dd[1], -dd[2]]);
+        let k = 1.0 - t;
         Rig {
-            dirs: [norm([0.5, 0.6123, 0.6123]), [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
-            cols: [[0.55; 3], [0.0; 3], [0.0; 3]],
-            ambient: [0.4; 3],
-            rim: [0.0; 3],
-            rim_pow: 3.0,
+            dirs: [[l1[0], l1[1], -l1[2]], norm([0.342, 0.0, -0.94]), [1.0, 0.0, 0.0]],
+            cols: [[0.4 * k; 3], [0.2, 0.1, 0.05], [0.1, 0.1, 0.2]],
+            ambient: [0.55 * k; 3],
         }
     }
 }
 
-/// The reflection a shiny surface picks up for a view-space normal (stand-in for the editor's s_envmap): a
-/// soft sky above, dark below, and bright spots where the key and fill lights reflect.
-fn env(rig: &Rig, n: [f32; 3]) -> [f32; 3] {
-    // Reflect the view direction (0, 0, 1) about the normal.
-    let r = [2.0 * n[2] * n[0], 2.0 * n[2] * n[1], 2.0 * n[2] * n[2] - 1.0];
-    let sky = 0.02 + 0.14 * (r[1] * 0.5 + 0.5).clamp(0.0, 1.0);
-    let s1 = dot(r, rig.dirs[0]).max(0.0).powf(40.0) * 1.6;
-    let s2 = dot(r, rig.dirs[1]).max(0.0).powf(18.0) * 0.45;
-    [0, 1, 2].map(|k| sky + s1 * rig.cols[0][k] / 0.74 + s2)
+impl Default for Rig {
+    fn default() -> Rig {
+        Rig::console(0.0, 0.0)
+    }
 }
 
-/// Lit colour of a surface point with view-space normal `n`.
-fn light(rig: &Rig, m: &Mat, alb: [f32; 4], n: [f32; 3]) -> [f32; 3] {
-    let mut l = rig.ambient;
+/// Lit colour and alpha of a surface point with view-space normal `n` (the avatar pixel shaders): albedo times
+/// (ambient + the three lights) plus the material's rim, plus the sphere-mapped reflection on shiny parts. The
+/// transparent shaders' alpha is (1 - Transparency) x texture alpha x vertex alpha + the lights' blue + rim
+/// blue (+ the reflection's blue), as their microcode computes it.
+fn light(rig: &Rig, m: &Mat, alb: [f32; 4], n: [f32; 3]) -> ([f32; 3], f32) {
+    let mut l = [0.0f32; 3];
     for i in 0..3 {
         let d = dot(n, rig.dirs[i]).clamp(0.0, 1.0);
         for k in 0..3 {
             l[k] += d * rig.cols[i][k];
         }
     }
-    let rim = (1.0 - n[2].clamp(0.0, 1.0)).powf(rig.rim_pow);
-    let mut c = [0, 1, 2].map(|k| alb[k] * l[k] + rim * rig.rim[k]);
-    if let Mat::Body { reflect, .. } = m {
+    let rimc = match m {
+        Mat::Body { rim, .. } | Mat::Head { rim, .. } => *rim,
+    };
+    let rim = (1.0 - n[2].clamp(0.0, 1.0)).powf(rimc[3].max(0.0));
+    let mut c = [0, 1, 2].map(|k| alb[k] * (l[k] + rig.ambient[k]) + rim * rimc[k]);
+    let mut env_b = 0.0;
+    if let Mat::Body { reflect, env, .. } = m {
         if *reflect > 0.0 {
-            let e = env(rig, n);
-            for k in 0..3 {
-                c[k] += e[k] * reflect;
+            if let Some(e) = env {
+                let s = e.sample(0.5 + 0.5 * n[0], 0.5 - 0.5 * n[1]);
+                for k in 0..3 {
+                    c[k] += s[k] * reflect;
+                }
+                env_b = s[2] * reflect;
             }
         }
     }
-    c
+    let a = match m {
+        Mat::Body { transparency: Some(tr), .. } => ((1.0 - tr) * alb[3] + l[2] + rimc[2] * rim + env_b).clamp(0.0, 1.0),
+        _ => 1.0,
+    };
+    (c, a)
 }
 
 /// Bounds (min, max) of the parts' vertices.
@@ -317,7 +330,7 @@ fn raster(parts: &[Part], tv: &[Vec<([f32; 3], [f32; 3])>], v: &View, rig: &Rig,
                         let valpha = l0 * va.alpha + l1 * vb.alpha + l2 * vc.alpha;
                         let alb = albedo(&p.mat, &uv[..nuv], col, valpha);
                         let n = norm([0, 1, 2].map(|j| l0 * tv[a].1[j] + l1 * tv[b].1[j] + l2 * tv[cc].1[j]));
-                        let c = light(rig, &p.mat, alb, n);
+                        let (c, lit_a) = light(rig, &p.mat, alb, n);
                         let o = ((y - y0) * stride + x0 + x) * 4;
                         if pass == 0 {
                             zb[zi] = z;
@@ -327,7 +340,7 @@ fn raster(parts: &[Part], tv: &[Vec<([f32; 3], [f32; 3])>], v: &View, rig: &Rig,
                             img[o + 3] = 255;
                         } else {
                             // Blended over what is there, without hiding what is behind.
-                            let a = alb[3];
+                            let a = lit_a;
                             let da = img[o + 3] as f32 / 255.0;
                             let oa = a + da * (1.0 - a);
                             for k in 0..3 {

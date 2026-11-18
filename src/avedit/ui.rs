@@ -585,6 +585,12 @@ pub struct App {
     /// The two idle look timers (+0x18768, +0x1876c): while one runs the avatar looks at the focused button.
     look_t: [f32; 2],
     look_screen: usize,
+    /// The avatar's placement on the console stage (current, blending to the screen's), whether it has been
+    /// set, the screen id it is for, and the shake after a stick spin.
+    place: crate::stage::Place,
+    place_set: bool,
+    stage_id: u32,
+    jitter_t: f32,
     face_acc: f32,
     rs_held: bool,
     /// The focus of each screen under the top one.
@@ -705,6 +711,10 @@ impl App {
             spin_sfx_t: None,
             look_t: [0.0; 2],
             look_screen: 0,
+            place: [0.0; 6],
+            place_set: false,
+            stage_id: 0,
+            jitter_t: 0.0,
             face_acc: 0.0,
             rs_held: false,
             focus_back: Vec::new(),
@@ -898,6 +908,84 @@ impl App {
         self.deck.pop().unwrap_or(0)
     }
 
+    /// The console's id for the screen on top (what its stage places the avatar by).
+    fn stage_screen(&self) -> u32 {
+        let menus: [(&'static Menu, u32); 8] = [
+            (&ROOT, 2),
+            (&FEATURES, 4),
+            (&STYLE, 0x16),
+            (&EYES_MENU, 0xd),
+            (&MOUTH_MENU, 7),
+            (&FACE_MENU, 9),
+            (&COLOUR_MENU, 0x15),
+            (&ACCESSORIES, 0x1d),
+        ];
+        let cats: [(&'static Cat, u32); 20] = [
+            (&HAIR, 6),
+            (&CHIN, 8),
+            (&EARS, 0xa),
+            (&NOSE, 0xb),
+            (&MOUTH, 0xc),
+            (&EYES, 0xe),
+            (&EYEBROWS, 0xf),
+            (&FACIAL_HAIR, 0x13),
+            (&FEATURES_CAT, 0x14),
+            (&TOPS, 0x17),
+            (&BOTTOMS, 0x18),
+            (&SHOES, 0x19),
+            (&HEADWEAR, 0x1a),
+            (&PROPS, 0x1c),
+            (&DRESS_UP, 0x1e),
+            (&GLASSES, 0x20),
+            (&EARRINGS, 0x21),
+            (&WRIST, 0x22),
+            (&RINGS, 0x23),
+            (&GLOVES, 0x24),
+        ];
+        let of_cat = |c: &Cat| cats.iter().find(|x| std::ptr::eq(x.0, c)).map(|x| x.1).unwrap_or(0x1e);
+        match self.stack.last() {
+            Some(Screen::Menu { menu }) => menus.iter().find(|x| std::ptr::eq(x.0, *menu)).map(|x| x.1).unwrap_or(2),
+            Some(Screen::Items { cat, .. }) => of_cat(cat),
+            // A colour variant page keeps its item's placement (my reading).
+            Some(Screen::Variants { index, .. }) => {
+                let f = self.data.toc.rec(*index).flags();
+                cats.iter().find(|x| (x.0.pred)(f)).map(|x| x.1).unwrap_or(0x1e)
+            }
+            Some(Screen::Colours { tone, .. }) => [0x37, 0x38, 0x39, 0x3b, 0x3c, 0x3d, 0x3a, 0x3f].get(*tone).copied().unwrap_or(0x15),
+            Some(Screen::BodySize { .. }) => 5,
+            Some(Screen::NewAvatar { .. }) => 0x51,
+            Some(Screen::Outfits { .. }) => 0x1f,
+            None => 2,
+        }
+    }
+
+    /// One frame of the stage: the screen's placement (the overlay one under a dialog), blended in; a change of
+    /// placement also turns the avatar back to the front for 1.2 s (0x942727ac); a stick spin shakes it for 0.2 s.
+    fn update_stage(&mut self, dt: f32) {
+        let id = if self.dialog.is_some() { u32::MAX } else { self.stage_screen() };
+        let (_, h) = edit::size(&self.m);
+        let target = if id == u32::MAX { crate::stage::OVERLAY } else { crate::stage::target(id, h) };
+        if !self.place_set {
+            self.place = target;
+            self.place_set = true;
+        } else {
+            crate::stage::step(&mut self.place, &target, dt);
+        }
+        if id != self.stage_id {
+            if self.stage_id != 0 {
+                self.spring_t = 1.2;
+            }
+            self.stage_id = id;
+        }
+        if self.jitter_t > 0.0 {
+            self.jitter_t -= dt;
+            let a = (self.rand(20) as f32 - 10.0) * 0.02;
+            let b = (self.rand(20) as f32 - 10.0) * 0.02;
+            self.place[3] += a * a.abs();
+            self.place[4] += b * b.abs();
+        }
+    }
+
     /// The music director's shuffle (0x920ad5f8): the list in order, then 2n swaps of two random places, the
     /// second moved on by one when both are the same; tracks are taken from the end.
     fn shuffled(&mut self, n: usize) -> Vec<usize> {
@@ -1048,6 +1136,7 @@ impl App {
             self.play_slot(s);
             self.spring_t = 1.2;
             self.spin_sfx_t = Some(51.0 / 30.0);
+            self.jitter_t = 0.2;
             self.hist.clear();
         }
     }
@@ -1905,6 +1994,8 @@ impl App {
             self.focus = 0;
             self.yaw = 0.0;
             self.cam = None;
+            // The start screen hands over with the placement snapped (message 0x459).
+            self.place_set = false;
             self.built = None;
             self.frame = None;
             self.changed();
@@ -2115,39 +2206,45 @@ impl App {
         if matches!(self.stack.last(), Some(Screen::NewAvatar { .. })) {
             return;
         }
-        let (Some(c), Some(b)) = (self.cam, self.built.as_ref()) else { return };
-        let ground = b.full.0[1];
-        let parts = b.parts.clone();
-        let feet_y = c.y + (c.look[1] - ground) * c.ppm;
-        let sh = [c.x - 0.36 * c.ppm, feet_y - 0.1 * c.ppm, 0.72 * c.ppm, 0.2 * c.ppm];
-        self.img(ctx, p, cv, "AvatarShadow.png", sh, Color32::from_white_alpha(170));
         if self.gpu.is_some() {
-            // On the GPU, every frame: the same camera as the software path, in window pixels.
+            // The console's stage: its fixed perspective camera over the whole canvas and the screen's placement
+            // of the avatar (avedit::stage).
+            let Some(b) = self.built.as_ref() else { return };
+            let parts = b.parts.clone();
             let s = cv.k * ctx.pixels_per_point();
-            let rect = [c.x - 300.0, 0.0, 600.0, H];
-            let view = shade::View {
-                yaw: self.yaw,
-                look: c.look,
-                ppm: c.ppm * s,
-                at_x: (c.x - rect[0]) * s,
-                at_y: (c.y - rect[1]) * s,
-                w: (rect[2] * s).round() as usize,
-                h: (rect[3] * s).round() as usize,
-            };
+            let (w, h) = ((W * s).round() as u32, (H * s).round() as u32);
+            let (mvp, nrm) = crate::stage::matrices(&self.place, self.yaw, W / H);
+            // The editor's light follows the camera's horizontal angle around the avatar, and everything dims
+            // as the avatar stands further back (FUN_920af4c0).
+            let pl = self.place;
+            let (ux, uz) = (crate::stage::EYE[0] - pl[3], crate::stage::EYE[2] - pl[5]);
+            let ang = (-uz / (ux * ux + uz * uz).sqrt().max(1e-6)).clamp(-1.0, 1.0).acos() * if ux < 0.0 { 1.0 } else { -1.0 };
+            let dim = if pl[5] > 0.45 { ((pl[5] - 0.45) / 2.0).clamp(0.0, 1.0) } else { 0.0 };
+            let rig = shade::Rig::console(ang, dim);
+            // The shadow under the feet: AvatarShadow.png at the root, sized by its depth (my placement of the
+            // editor's picture; the console draws its floor shadow with its own shaders).
+            let (at, cw) = crate::stage::project(&mvp, [0.0, 0.0, 0.0]);
+            let k = (1.0 / (std::f32::consts::FRAC_PI_8).tan()) / cw * (H / 2.0);
+            let (fx, fy) = ((at[0] + 1.0) / 2.0 * W, (1.0 - at[1]) / 2.0 * H);
+            self.img(ctx, p, cv, "AvatarShadow.png", [fx - 0.36 * k, fy - 0.1 * k, 0.72 * k, 0.2 * k], Color32::from_white_alpha(170));
             let (sw, sh) = edit::size(&self.m);
             let size = Size::new(sw, sh, self.female());
             let pose = self.pose();
-
             let data = self.data.clone();
+            let face = self.face;
             if let Some(g) = &mut self.gpu {
-                let face = self.face;
-                g.draw(&data, &parts, &pose, &size, &view, face);
+                g.draw(&data, &parts, &pose, &size, &mvp, &nrm, w, h, face, &rig);
                 if let Some(id) = g.texture {
-                    p.image(id, cv.rr(rect), FULL_UV, Color32::WHITE);
+                    p.image(id, cv.r(0.0, 0.0, W, H), FULL_UV, Color32::WHITE);
                 }
             }
             return;
         }
+        let (Some(c), Some(b)) = (self.cam, self.built.as_ref()) else { return };
+        let ground = b.full.0[1];
+        let feet_y = c.y + (c.look[1] - ground) * c.ppm;
+        let sh = [c.x - 0.36 * c.ppm, feet_y - 0.1 * c.ppm, 0.72 * c.ppm, 0.2 * c.ppm];
+        self.img(ctx, p, cv, "AvatarShadow.png", sh, Color32::from_white_alpha(170));
         if let Some((t, r)) = &self.frame {
             p.image(t.id(), cv.rr(*r), FULL_UV, Color32::WHITE);
         }
@@ -2801,14 +2898,17 @@ impl App {
         }
         if self.look_t.iter().any(|&t| t > 0.0) {
             let (_, h) = edit::size(&self.m);
-            let head = [0.0, 1.2 * (0.9 + 0.1 * (h + 1.0)), 0.0];
-            let eye = [0.5f32, 0.75, 2.5];
+            // In the console's world: the eye, the head 1.2 x the height factor above the avatar's root, a button
+            // one unit (two on screens 0x45..0x48, which this copy does not have) past the eye at its screen offset.
+            let eye = crate::stage::EYE;
+            let pl = self.place;
+            let head = [pl[3], pl[4] + 1.2 * (0.9 + 0.1 * (h + 1.0)), pl[5]];
             let point = if self.look_t[0] > 0.0 {
                 Some(eye)
             } else {
                 self.hits.get(self.focus).map(|b| {
                     let (bx, by) = (b.0[0] + b.0[2] / 2.0, b.0[1] + b.0[3] / 2.0);
-                    [eye[0] + (bx - W / 2.0) / (W / 2.0), eye[1] + (H / 2.0 - by) / (H / 2.0), eye[2] - 1.0]
+                    [eye[0] + (bx - W / 2.0) / (W / 2.0), eye[1] + (H / 2.0 - by) / (H / 2.0), eye[2] + 1.0]
                 })
             };
             for t in &mut self.look_t {
@@ -2817,12 +2917,12 @@ impl App {
             self.hist.clear();
             target = [0.0, 0.0];
             if let Some(p) = point {
-                let d = [p[0] - head[0], p[1] - head[1], p[2] - head[2]];
-                // Into the avatar's own frame (the turntable turns it by yaw): forward +z, its +x screen right.
-                let (s, c) = self.yaw.to_radians().sin_cos();
-                let (lx, lz) = (d[0] * c - d[2] * s, d[0] * s + d[2] * c);
+                // Into the avatar's own frame (its placement and the turntable): forward +z, its +x screen right.
+                let a = crate::stage::world_to_model(&pl, self.yaw, p);
+                let o = crate::stage::world_to_model(&pl, self.yaw, head);
+                let (lx, ly, lz) = (a[0] - o[0], a[1] - o[1], a[2] - o[2]);
                 let yaw = lx.atan2(lz);
-                let pitch = d[1].atan2(lz);
+                let pitch = ly.atan2(lz);
                 let cone = (pitch.cos() * yaw.cos()).clamp(-1.0, 1.0).acos();
                 if cone < 1.134464 && lz > 0.0 {
                     target = [(yaw / 1.134464).clamp(-1.0, 1.0), (pitch / 1.134464).clamp(-1.0, 1.0)];
@@ -3004,6 +3104,7 @@ impl eframe::App for App {
         self.receive(&ctx);
         self.animate(dt);
         self.update_face(dt);
+        self.update_stage(dt);
         self.update_cam(dt);
         if self.gpu.is_none() {
             self.request_frame(ctx.pixels_per_point());
