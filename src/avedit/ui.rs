@@ -422,9 +422,11 @@ fn trans_cv(cv: Canvas, kind: Trans, t: f32, incoming: bool, menu: bool) -> Canv
             }
         }
         Trans::Forward | Trans::Back => {
-            // Forward: both scenes at z = +100 (nearer) on their far end; Back: at -100.
-            let z = if kind == Trans::Forward { 1.13 } else { 0.897 };
-            c.s = if incoming { z + (1.0 - z) * e } else { 1.0 + (z - 1.0) * e };
+            // ForwardIn comes from z = +100 and ForwardOut goes to it; the Backward ones use -100 (GridMain
+            // 511-550). XUI's perspective scene divides by w = 1 + 0.001 z (ProjectionScale 1) about its centre.
+            let far = if kind == Trans::Forward { 100.0 } else { -100.0 };
+            let z = if incoming { far * (1.0 - e) } else { far * e };
+            c.s = 1.0 / (1.0 + 0.001 * z);
         }
     }
     c.a = if incoming { e } else { 1.0 - e };
@@ -1777,11 +1779,9 @@ impl App {
 
     /// The avatar in a saved outfit, standing (the outfit buttons' preview).
     fn outfit_thumb(&mut self, k: usize) -> Option<TextureId> {
+        // The outfit's preview is the saved avatar itself (mask 0xfff with flags 0x30000: exactly what it wears).
         let o = self.outfits.get(k)?.clone();
-        let mut m = self.m.clone();
-        let n = 32 * edit::WORN_N;
-        m[edit::WORN..edit::WORN + n].copy_from_slice(&o.worn[..n]);
-        m[edit::BACK..edit::BACK + 32 * edit::BACK_N].copy_from_slice(&o.worn[n..]);
+        let m = o.worn.clone();
         let mut look = self.look.clone();
         for (i, p) in o.palettes {
             look.palettes.insert(i, p);
@@ -1837,11 +1837,21 @@ impl App {
         self.dialog = Some(Dialog::Name(format!("{word} {next}")));
     }
 
+    /// Save Outfit keeps the whole avatar (the 1000-byte manifest first in the outfit file, 0x920be5f8); an
+    /// outfit that would change nothing over an existing one is not saved again (0x920bd820).
     fn outfit_named(&mut self, name: String) {
-        let worn = [&self.m[edit::WORN..edit::WORN + 32 * edit::WORN_N], &self.m[edit::BACK..edit::BACK + 32 * edit::BACK_N]].concat();
+        let applied = |app: &App, m: &[u8]| {
+            let mut x = app.m.clone();
+            outfit_onto(&mut x, m, &app.data);
+            x
+        };
+        let mine = applied(self, &self.m.clone());
+        if self.outfits.iter().any(|o| applied(self, &o.worn) == mine) {
+            return;
+        }
         let t = &self.data.toc;
         let palettes = edit::worn_records(&self.m, t).into_iter().filter_map(|i| self.look.palettes.get(&i).map(|&p| (i, p))).collect();
-        self.outfits.push(Outfit { name, worn, palettes });
+        self.outfits.push(Outfit { name, worn: self.m.clone(), palettes });
         let msg = match self.write_outfits() {
             Ok(()) => self.data.s(195).to_string(),
             Err(_) => self.data.s(29).to_string(),
@@ -1851,9 +1861,8 @@ impl App {
 
     fn wear_outfit(&mut self, k: usize) {
         let Some(o) = self.outfits.get(k).cloned() else { return };
-        let n = 32 * edit::WORN_N;
-        self.m[edit::WORN..edit::WORN + n].copy_from_slice(&o.worn[..n]);
-        self.m[edit::BACK..edit::BACK + 32 * edit::BACK_N].copy_from_slice(&o.worn[n..]);
+        let data = self.data.clone();
+        outfit_onto(&mut self.m, &o.worn, &data);
         for (i, p) in o.palettes {
             self.look.palettes.insert(i, p);
         }
@@ -2053,8 +2062,25 @@ fn side_path(data: &Data, ext: &str) -> std::path::PathBuf {
     p.into()
 }
 
-/// The bytes an outfit keeps: the worn list and the basic outfit.
-const OUTFIT_BYTES: usize = 32 * (edit::WORN_N + edit::BACK_N);
+/// The bytes an outfit keeps: the whole manifest.
+const OUTFIT_BYTES: usize = avatar_re::manifest::SIZE;
+
+/// An outfit put on an avatar as 0x920da1e8 does: every worn item but hair comes off, the outfit's worn items
+/// but hair go on, the lip and eye shadow colours (tones 2 and 5) are the outfit's, and eye shadow is off when
+/// the outfit has none, else the shadow of the avatar's own eyes. Body, head, shape, size, hair and the other
+/// colours stay.
+fn outfit_onto(m: &mut [u8], outfit: &[u8], data: &Data) {
+    let t = &data.toc;
+    let flags = |e: &[u8; 32]| u32::from_be_bytes([e[0], e[1], e[2], e[3]]);
+    let mut list: Vec<[u8; 32]> = edit::worn(m).into_iter().filter(|e| flags(e) == 4).collect();
+    list.extend(edit::worn(outfit).into_iter().filter(|e| flags(e) != 4));
+    edit::set_worn(m, t, &list);
+    for k in [2, 5] {
+        edit::set_tone(m, k, edit::tone(outfit, k));
+    }
+    let shadow = if edit::face(outfit, t, 4).is_none() { None } else { edit::face(m, t, 1).and_then(|e| data.companion(e)) };
+    edit::set_face(m, t, 4, shadow);
+}
 
 /// A menu's entries for this avatar: (label, picture base name, target).
 fn menu_entries(menu: &'static Menu, female: bool) -> Vec<(u16, &'static str, Go)> {
@@ -2083,8 +2109,7 @@ fn expression_slices(e: u8, t: f32) -> [u8; 5] {
 }
 
 /// GridTopLevel's Normal timeline (frames 0..31): the tile nods 5 degrees forward and back about its top edge
-/// (rotation about x, pivot (85, 0)); drawn as the bottom edge's perspective scale, the scene's depth taken as
-/// 869 units (my estimate, as for the Forward and Back transitions).
+/// (rotation about x, pivot (85, 0)); the angle in radians (which way is positive is my reading).
 fn nod(f: f32) -> f32 {
     let deg = if f < 10.0 {
         5.0 * f / 10.0
@@ -2095,8 +2120,7 @@ fn nod(f: f32) -> f32 {
     } else {
         0.0
     };
-    let z = 252.733 * deg.to_radians().sin();
-    869.0 / (869.0 - z) * 0.5 + 0.5
+    deg.to_radians()
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -2171,6 +2195,19 @@ impl App {
         if let Some(id) = self.image(ctx, name) {
             p.image(id, cv.rr(r), FULL_UV, cv.t(tint));
         }
+    }
+
+    /// A picture on a quadrilateral (canvas corners: top left, top right, bottom right, bottom left).
+    fn img_quad(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, name: &str, q: [Pos2; 4], tint: Color32) {
+        let Some(id) = self.image(ctx, name) else { return };
+        let mut mesh = egui::epaint::Mesh::with_texture(id);
+        let uv = [Pos2::new(0.0, 0.0), Pos2::new(1.0, 0.0), Pos2::new(1.0, 1.0), Pos2::new(0.0, 1.0)];
+        let col = cv.t(tint);
+        for k in 0..4 {
+            mesh.vertices.push(egui::epaint::Vertex { pos: cv.p(q[k].x, q[k].y), uv: uv[k], color: col });
+        }
+        mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+        p.add(egui::Shape::mesh(mesh));
     }
 
     /// A picture turned by `angle` (radians, clockwise on screen) about its centre.
@@ -2288,13 +2325,27 @@ impl App {
             } else {
                 let since = self.normal_t.get(&k).or(self.normal_t.get(&usize::MAX)).copied().unwrap_or(0.0);
                 let nf = ((self.time - since) as f32 * 30.0).max(0.0);
-                (nod(nf), if on { 1.0 } else { 0.35 }, 0.0, 0.0)
+                (1.0, if on { 1.0 } else { 0.35 }, 0.0, nod(nf))
             };
-            // The pop scales about the tile's centre, the nod about its top edge.
-            let rr = if sel { grow(r, scale) } else { [r[0] - r[2] * (scale - 1.0) / 2.0, r[1], r[2] * scale, r[3] * scale] };
+            // The pop scales about the tile's centre. The nod turns it about its top edge: the bottom edge rises
+            // by cos and goes back by sin, seen through scnMain's perspective (w = 1 + 0.001 z about its centre).
+            let rr = if sel { grow(r, scale) } else { r };
+            let tilt = if sel { 0.0 } else { dx };
+            let dx = if sel { dx } else { 0.0 };
+            let quad = (tilt != 0.0).then(|| {
+                let (s, c) = tilt.sin_cos();
+                let bot = rr[1] + rr[3] * c;
+                let w = 1.0 + 0.001 * rr[3] * s;
+                let pr = |x: f32, y: f32| Pos2::new(MAIN_CX + (x - MAIN_CX) / w, MAIN_CY + (y - MAIN_CY) / w);
+                [Pos2::new(rr[0], rr[1]), Pos2::new(rr[0] + rr[2], rr[1]), pr(rr[0] + rr[2], bot), pr(rr[0], bot)]
+            });
             let alpha = |o: f32| Color32::from_white_alpha((o.clamp(0.0, 1.0) * 255.0) as u8);
             if un > 0.0 {
-                self.img(ctx, p, cv, &format!("{icon}_unselected.png"), rr, alpha(un));
+                let name = format!("{icon}_unselected.png");
+                match quad {
+                    Some(q) => self.img_quad(ctx, p, cv, &name, q, alpha(un)),
+                    None => self.img(ctx, p, cv, &name, rr, alpha(un)),
+                }
             }
             if se > 0.0 {
                 let name = if on { format!("{icon}_selected.png") } else { format!("{icon}_pressdisable.png") };
