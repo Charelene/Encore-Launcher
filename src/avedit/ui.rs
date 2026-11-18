@@ -1782,8 +1782,8 @@ impl App {
                 } else {
                     h = v;
                 }
-                // HeightAndWidth's sfx{Width,Height}{Increase,Decrease}1..4, sfxFail at the ends (which step plays
-                // which is my reading: the step reached, counted from the middle).
+                // HeightAndWidth's sfx{Width,Height}{Increase,Decrease}1..4 and sfxFail (0x920d32a8): up plays Increase
+                // with the step reached, down Decrease with the step reached plus one, no change sfxFail.
                 let old = edit::size(&self.m);
                 let from = if axis == 0 { old.0 } else { old.1 };
                 let steps = &self.data.steps[axis];
@@ -1794,7 +1794,7 @@ impl App {
                 } else if i > j {
                     self.audio.sfx(&format!("{side}_increase_0{}", i.clamp(1, 4)));
                 } else {
-                    self.audio.sfx(&format!("{side}_decrease_0{}", (4 - i).clamp(1, 4)));
+                    self.audio.sfx(&format!("{side}_decrease_0{}", (i + 1).clamp(1, 4)));
                 }
                 edit::set_size(&mut self.m, w, h);
             }
