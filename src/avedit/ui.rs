@@ -312,6 +312,8 @@ fn main_r(x: f32, y: f32, w: f32, h: f32) -> [f32; 4] {
 
 const GRID_MAIN: [(f32, f32); 8] = [(280.0, 66.77), (455.0, 66.77), (630.0, 66.77), (805.0, 66.77), (280.0, 323.97), (455.0, 323.97), (630.0, 323.97), (805.0, 323.97)];
 const GRID_2X3: [(f32, f32); 6] = [(0.0, 0.0), (0.0, 120.0), (0.0, 240.0), (631.0, 0.0), (631.0, 120.0), (631.0, 240.0)];
+/// Grid.xur's eight item buttons, slot 1 to 8: left and right in turn, four rows.
+const GRID8: [(f32, f32); 8] = [(0.0, 0.0), (631.0, 0.0), (0.0, 120.0), (631.0, 120.0), (0.0, 240.0), (631.0, 240.0), (0.0, 360.0), (631.0, 360.0)];
 /// EditorStart's avatar positions, left to right (the outer two are the half-hidden neighbours).
 const START: [(f32, f32); 7] = [(25.0, 166.97), (203.48, 220.37), (369.99, 229.97), (536.5, 238.37), (703.01, 229.97), (869.52, 220.37), (1048.0, 166.97)];
 
@@ -688,11 +690,23 @@ impl App {
                     // Eye shadow: each eye shape names the shadow drawn for it (its companion), so the page
                     // offers the worn eyes' own.
                     v.extend(edit::face(&self.m, &self.data.toc, 1).and_then(|e| self.data.companion(e)).map(Cell::Item));
+                } else if let Some(placed) = self.placed(cat) {
+                    // Each item at its own page and slot (record +0x98: page * 10000 + slot), the remove
+                    // button in the first free slot.
+                    let remove = v.pop();
+                    v = placed;
+                    if let Some(r) = remove {
+                        match v.iter().position(|c| *c == Cell::Empty) {
+                            Some(k) => v[k] = r,
+                            None => v.push(r),
+                        }
+                    }
                 } else {
                     v.extend(self.data.items(cat.pred, body).into_iter().map(Cell::Item));
                 }
+                let per = self.per_page(s);
                 if let Some((k, _)) = cat.tone {
-                    while v.len() % 6 != 0 {
+                    while v.len() % per != 0 {
                         v.push(Cell::Empty);
                     }
                     v.extend(self.data.palettes.get(k).into_iter().flatten().map(|&c| Cell::Tone(k, c)));
@@ -702,6 +716,38 @@ impl App {
             Screen::Variants { index, .. } => (0..avatar::palettes(&self.data.toc, *index).len()).map(|p| Cell::Variant(*index, p)).collect(),
             Screen::Colours { tone, .. } => self.data.palettes.get(*tone).into_iter().flatten().map(|&c| Cell::Tone(*tone, c)).collect(),
             _ => Vec::new(),
+        }
+    }
+
+    /// A category's items laid out by their own page and slot, when every one has them (face parts and
+    /// hairstyles: record +0x98 is page * 10000 + slot 1..8, the editor's 8-item Grid scene).
+    fn placed(&self, cat: &Cat) -> Option<Vec<Cell>> {
+        let items = self.data.items(cat.pred, edit::body(&self.m));
+        let at = |i: usize| {
+            let w = self.data.toc.rec(i).u32(0x98) as usize;
+            (w / 10000, w % 10000)
+        };
+        if items.is_empty() || items.iter().any(|&i| at(i).0 == 0 || !(1..=8).contains(&at(i).1)) {
+            return None;
+        }
+        let pages = items.iter().map(|&i| at(i).0).max().unwrap_or(1);
+        let mut v = vec![Cell::Empty; pages * 8];
+        for &i in &items {
+            let (pg, sl) = at(i);
+            let k = (pg - 1) * 8 + sl - 1;
+            if v[k] != Cell::Empty {
+                return None;
+            }
+            v[k] = Cell::Item(i);
+        }
+        Some(v)
+    }
+
+    /// Items per page: the 8-item Grid for placed categories, Grid2x3 otherwise.
+    fn per_page(&self, s: &Screen) -> usize {
+        match s {
+            Screen::Items { cat, .. } if cat.what != What::Face(4) && self.placed(cat).is_some() => 8,
+            _ => 6,
         }
     }
 
@@ -775,8 +821,12 @@ impl App {
                 // Start on the page of what is worn.
                 let cells = self.cells(&s);
                 let at = cells.iter().position(|&c| matches!(c, Cell::Item(_)) && self.chosen(&s, c)).unwrap_or(0);
-                self.push(Screen::Items { cat, page: at / 6 });
-                self.focus = at % 6;
+                let per = self.per_page(&s);
+                let page = at / per;
+                // Focus follows the order the page registers its buttons: the drawn cells first.
+                let focus = cells[page * per..at].iter().filter(|c| **c != Cell::Empty).count();
+                self.push(Screen::Items { cat, page });
+                self.focus = focus;
             }
             Go::Colour(tone, title) => self.push(Screen::Colours { tone, title, page: 0 }),
             Go::BodySize => {
@@ -898,7 +948,7 @@ impl App {
             Act::Cell(c) => self.cell(c),
             Act::Page(d) => {
                 if let Some(s) = self.stack.last().cloned() {
-                    let n = self.cells(&s).len().div_ceil(6).max(1);
+                    let n = self.cells(&s).len().div_ceil(self.per_page(&s)).max(1);
                     let p = (App::page_of(&s) as i32 + d).rem_euclid(n as i32) as usize;
                     self.set_page(p);
                 }
@@ -1211,9 +1261,13 @@ impl App {
 
     fn draw_items(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, s: &Screen) {
         let cells = self.cells(s);
-        let pages = cells.len().div_ceil(6).max(1);
+        let per = self.per_page(s);
+        // Grid (8, from y 80, slots alternating left and right) or Grid2x3 (6, from y 139, left column first).
+        let (slots, top, left, right): (&[(f32, f32)], f32, &[usize], &[usize]) =
+            if per == 8 { (&GRID8, 80.0, &[0, 2, 4, 6], &[1, 3, 5, 7]) } else { (&GRID_2X3, 139.0, &[0, 1, 2], &[3, 4, 5]) };
+        let pages = cells.len().div_ceil(per).max(1);
         let page = App::page_of(s).min(pages - 1);
-        let first = cells.get(page * 6).copied();
+        let first = cells[page * per..].iter().copied().find(|c| *c != Cell::Empty);
         let title = match s {
             Screen::Items { cat, .. } => match (first, cat.tone) {
                 (Some(Cell::Tone(..)), Some((_, t))) => self.data.s(t).to_string(),
@@ -1224,37 +1278,39 @@ impl App {
             _ => String::new(),
         };
         self.header(p, cv, main_r(142.84, -26.0, 695.31, 61.93), &title);
-        // The neighbouring pages' near columns, half see-through, at the edges.
+        // The neighbouring pages' near columns, half see-through, at the edges (drawn first, hit last).
+        let mut edge_hits = Vec::new();
         if pages > 1 {
             let prev = (page + pages - 1) % pages;
             let next = (page + 1) % pages;
-            for row in 0..3 {
-                if let Some(&c) = cells.get(prev * 6 + 3 + row) {
-                    let r = main_r(-128.0, 139.0 + 120.0 * row as f32, 120.0, 120.0);
-                    self.hits.push((r, Act::Page(-1), false));
+            for (row, (&r_slot, &l_slot)) in right.iter().zip(left).enumerate() {
+                let y = top + 120.0 * row as f32;
+                if let Some(&c) = cells.get(prev * per + r_slot).filter(|c| **c != Cell::Empty) {
+                    let r = main_r(-128.0, y, 120.0, 120.0);
+                    edge_hits.push((r, Act::Page(-1), false));
                     self.draw_cell(ctx, p, cv, s, c, r, false, 0.5);
                 }
-                if let Some(&c) = cells.get(next * 6 + row) {
-                    let r = main_r(1011.52, 139.0 + 120.0 * row as f32, 120.0, 120.0);
-                    self.hits.push((r, Act::Page(1), false));
+                if let Some(&c) = cells.get(next * per + l_slot).filter(|c| **c != Cell::Empty) {
+                    let r = main_r(1011.52, y, 120.0, 120.0);
+                    edge_hits.push((r, Act::Page(1), false));
                     self.draw_cell(ctx, p, cv, s, c, r, false, 0.5);
                 }
             }
         }
         let mut tip = None;
-        for slot in 0..6 {
-            let Some(&c) = cells.get(page * 6 + slot) else { continue };
+        for (slot, &(bx, by)) in slots.iter().enumerate() {
+            let Some(&c) = cells.get(page * per + slot) else { continue };
             if c == Cell::Empty {
                 continue;
             }
-            let (bx, by) = GRID_2X3[slot];
-            let r = main_r(129.0 + bx, 139.0 + by, 120.0, 120.0);
+            let r = main_r(129.0 + bx, top + by, 120.0, 120.0);
             let sel = self.hit(r, Act::Cell(c), true);
             self.draw_cell(ctx, p, cv, s, c, r, sel, 1.0);
             if sel {
-                tip = self.cell_name(s, c).map(|n| (n, r, slot >= 3));
+                tip = self.cell_name(s, c).map(|n| (n, r, bx > 0.0));
             }
         }
+        self.hits.extend(edge_hits);
         if pages > 1 {
             let rh = main_r(996.64, 296.43, 57.0, 54.0);
             let lh = main_r(-42.74, 298.19, 57.0, 54.0);
@@ -1651,7 +1707,8 @@ const TOUR: &[Step] = &[
         a.open(Go::Items(&HAIR));
         let n = a.stack.last().map(|s| a.cells(s)).unwrap_or_default();
         let first_tone = n.iter().position(|c| matches!(c, Cell::Tone(..))).unwrap_or(0);
-        a.set_page(first_tone / 6);
+        let per = a.stack.last().map(|s| a.per_page(s)).unwrap_or(6);
+        a.set_page(first_tone / per);
     }),
     ("06_eyes", |a| {
         a.back();
