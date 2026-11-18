@@ -130,9 +130,6 @@ fn is_rings(f: u32) -> bool {
 fn is_outfit(f: u32) -> bool {
     f & 0x80_0000 != 0 && f & 0xff00_0000 == 0
 }
-fn is_emote(f: u32) -> bool {
-    f == 0x40_0000
-}
 
 const FACE_EYES: Framing = Framing::Head { yaw: 0.0, y0: 0.27, y1: 0.6, dx: 0.0, dz: 0.0 };
 const FACE_MOUTH: Framing = Framing::Head { yaw: 0.0, y0: 0.0, y1: 0.36, dx: 0.0, dz: 0.0 };
@@ -278,25 +275,44 @@ pub static CATS: &[&Cat] = &[
     &GLASSES, &GLOVES, &WRIST, &EARRINGS, &RINGS, &DRESS_UP,
 ];
 
-/// The editor's idle animations (MEDIA), played one after another.
-const IDLES: &[&str] = &["idle_n_look_up", "idle_n_look_left", "idle_n_look_right", "idle_n_look_right_02", "idle_n_wave", "idle_n_look_up_and_behind"];
+
 
 // ---------------------------------------------------------------------------------------------------------
 // Layout helpers
 
-/// Canvas (1280 x 720) to window.
+/// Canvas (1280 x 720) to window, with the grid scene's transition transform: a slide `dx`, a scale `s` about
+/// scnMain's centre (its perspective depth) and an opacity `a`.
 #[derive(Clone, Copy)]
 struct Canvas {
     o: Pos2,
     k: f32,
+    dx: f32,
+    s: f32,
+    a: f32,
 }
 
+/// scnMain's centre on the canvas: (192.76 + 0.88 * 1016.45 / 2, 67 + 0.88 * 720 / 2).
+const MAIN_CX: f32 = 640.0;
+const MAIN_CY: f32 = 383.8;
+
 impl Canvas {
+    fn new(o: Pos2, k: f32) -> Canvas {
+        Canvas { o, k, dx: 0.0, s: 1.0, a: 1.0 }
+    }
     fn p(&self, x: f32, y: f32) -> Pos2 {
+        let (x, y) = ((x - MAIN_CX) * self.s + MAIN_CX + self.dx, (y - MAIN_CY) * self.s + MAIN_CY);
         Pos2::new(self.o.x + x * self.k, self.o.y + y * self.k)
     }
     fn r(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
-        Rect::from_min_size(self.p(x, y), Vec2::new(w * self.k, h * self.k))
+        Rect::from_min_size(self.p(x, y), Vec2::new(w * self.k * self.s, h * self.k * self.s))
+    }
+    /// A colour at the layer's opacity.
+    fn t(&self, c: Color32) -> Color32 {
+        if self.a >= 1.0 {
+            c
+        } else {
+            c.gamma_multiply(self.a.max(0.0))
+        }
     }
     fn rr(&self, r: [f32; 4]) -> Rect {
         self.r(r[0], r[1], r[2], r[3])
@@ -356,6 +372,73 @@ enum Act {
     No,
 }
 
+/// The grid scenes' transitions: page turns (LeftOut + RightIn, RightOut + LeftIn), into a menu (ForwardOut +
+/// ForwardIn) and back (BackwardOut + BackwardIn).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Trans {
+    Page(i32),
+    Forward,
+    Back,
+}
+
+/// The In and Out timelines run 10 frames at 30 a second (GridMain 471-480 and so on).
+const TRANS_FRAMES: f32 = 10.0;
+
+/// The canvas of a grid in transition at `t` (0..1). GridMain slides 477 units, Grid and Grid2x3 100 with ease
+/// (scnMain units, x 0.88 on the canvas); Forward and Back move 100 units along z in the perspective scene, drawn
+/// as a scale of 1.13 / 0.897 about its centre (my estimate of its projection), with the opacity ramp.
+fn trans_cv(cv: Canvas, kind: Trans, t: f32, incoming: bool, menu: bool) -> Canvas {
+    let t = t.clamp(0.0, 1.0);
+    let e = if menu { t } else { t * t * (3.0 - 2.0 * t) };
+    let mut c = cv;
+    match kind {
+        Trans::Page(d) => {
+            let dist = if menu { 477.0 } else { 100.0 } * 0.88 * d as f32;
+            if incoming {
+                c.dx = dist * (1.0 - e);
+            } else {
+                c.dx = -dist * e;
+            }
+        }
+        Trans::Forward | Trans::Back => {
+            // Forward: both scenes at z = +100 (nearer) on their far end; Back: at -100.
+            let z = if kind == Trans::Forward { 1.13 } else { 0.897 };
+            c.s = if incoming { z + (1.0 - z) * e } else { 1.0 + (z - 1.0) * e };
+        }
+    }
+    c.a = if incoming { e } else { 1.0 - e };
+    c
+}
+
+/// The focus pop of the button visuals (frames since focus -> scale), from their Focus timelines: GridTopLevel
+/// 61-74, Grid1x1ItemButton and the colour buttons likewise; the selected images show from the last key on.
+const POP_TILE: [(f32, f32); 4] = [(0.0, 1.0), (3.0, 0.8), (9.0, 1.4), (13.0, 1.25)];
+const POP_ITEM: [(f32, f32); 4] = [(0.0, 0.925), (3.0, 0.7), (9.0, 1.5), (13.0, 1.3)];
+const POP_COLOUR: [(f32, f32); 4] = [(0.0, 0.925), (3.0, 0.7), (9.0, 1.6), (13.0, 1.5)];
+const POP_DONE: f32 = 13.0;
+
+fn pop(keys: &[(f32, f32)], f: f32) -> f32 {
+    for w in keys.windows(2) {
+        if f < w[1].0 {
+            let t = ((f - w[0].0) / (w[1].0 - w[0].0)).clamp(0.0, 1.0);
+            return w[0].1 + (w[1].1 - w[0].1) * t;
+        }
+    }
+    keys.last().map(|k| k.1).unwrap_or(1.0)
+}
+
+/// EditorBG's music player: the eight editing tracks (Editing1..8).
+const TRACKS: [&str; 8] = [
+    "avatars2_background_01",
+    "avatars2_background_02",
+    "avatars2_background_03",
+    "avatars2_background_04",
+    "avatars2_background_05",
+    "avatars2_background_06",
+    "avatars2_background_07",
+    "avatars2_background_08",
+];
+
 enum Dialog {
     NewAvatar(usize),
     Message(String),
@@ -409,6 +492,29 @@ pub struct App {
     inject: std::collections::VecDeque<Vec<egui::Event>>,
     pad_fake: std::collections::VecDeque<pad::State>,
     cv_last: Canvas,
+    audio: crate::audio::Audio,
+    music_want: Option<(&'static str, bool)>,
+    editing_music: bool,
+    track: usize,
+    /// (screen depth, page, focus) last frame, and when the focus last moved (the focus pop starts then).
+    focus_key: (usize, usize, usize),
+    focus_t: f64,
+    /// The grid transition playing: the screen leaving and the kind, with its start time.
+    trans: Option<(Trans, f64)>,
+    leaving: Option<Screen>,
+    exiting: Option<f64>,
+    /// Right stick look (smoothed, -1..1), the nine look poses and the bones they move.
+    gaze: [f32; 2],
+    looks: Vec<Arc<Clip>>,
+    look_bones: Vec<bool>,
+    /// Trigger turning: speed factor 1..3 (0x920ca618), and whether the balance animation is on.
+    accel: f32,
+    balancing: bool,
+    /// Seconds without input: a random idle after 10-30, sleep after 180.
+    idle_t: f32,
+    idle_next: f32,
+    quiet_t: f32,
+    sleeping: bool,
     tour: Option<Tour>,
     gpu: Option<crate::gpu::Gpu>,
 }
@@ -441,10 +547,11 @@ impl App {
                 }
             }
         }
-        let idle = data.clips.get(IDLES[0]).cloned().or_else(|| data.clips.values().next().cloned()).unwrap_or_else(|| {
+        let idle = data.clips.get("idle_n_look_up").cloned().or_else(|| data.clips.values().next().cloned()).unwrap_or_else(|| {
             Arc::new(Clip { name: String::new(), fps: 30.0, frames: vec![vec![([0.0; 3], [0.0, 0.0, 0.0, 1.0]); data.bones.len()]] })
         });
         let idle_pose = Arc::new(idle.pose(0.0));
+        let (data_media, data_cache, data_ffmpeg) = (data.media.clone(), data.paths.sounds.clone(), data.paths.ffmpeg.clone());
         let builder = Builder::new(data.clone(), ctx.clone());
         let renderer = Renderer::new(data.clone(), ctx.clone());
         let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(2).clamp(1, 4);
@@ -487,10 +594,43 @@ impl App {
             beam: (usize::MAX, 0.0),
             inject: Default::default(),
             pad_fake: Default::default(),
-            cv_last: Canvas { o: Pos2::ZERO, k: 1.0 },
+            cv_last: Canvas::new(Pos2::ZERO, 1.0),
+            audio: crate::audio::Audio::new(&data_media, &data_cache, &data_ffmpeg),
+            music_want: Some(if have { ("avatar_steve_burke_ver3_intro_main_screen", false) } else { ("avatar_steve_burke_ver3_intro_selection_screen", true) }),
+            editing_music: have,
+            track: 0,
+            focus_key: (usize::MAX, 0, 0),
+            focus_t: 0.0,
+            trans: None,
+            leaving: None,
+            exiting: None,
+            gaze: [0.0; 2],
+            looks: Vec::new(),
+            look_bones: Vec::new(),
+            accel: 1.0,
+            balancing: false,
+            idle_t: 0.0,
+            idle_next: 15.0,
+            quiet_t: 0.0,
+            sleeping: false,
             gpu: cc.wgpu_render_state.as_ref().map(crate::gpu::Gpu::new),
             tour: tour.map(|dir| Tour { dir, step: 0, since: -1.0, shot: Arc::new(std::sync::Mutex::new(None)), asked: false, frames: 0 }),
         };
+        // The right stick's nine look poses, and the bones that differ between them (the head and neck chain).
+        let looks: Vec<Arc<Clip>> = crate::data::LOOKS.iter().filter_map(|&r| app.data.record_clip(r)).collect();
+        if looks.len() == 9 {
+            let (l, r, u, d) = (looks[3].pose(0.0), looks[4].pose(0.0), looks[1].pose(0.0), looks[2].pose(0.0));
+            let differs = |a: &Pose, b: &Pose, i: usize| {
+                let (q, w) = (a[i].1, b[i].1);
+                (q[0] * w[0] + q[1] * w[1] + q[2] * w[2] + q[3] * w[3]).abs() < 0.9995
+            };
+            app.look_bones = (0..l.len()).map(|i| differs(&l, &r, i) || differs(&u, &d, i)).collect();
+            app.looks = looks;
+        }
+        // The base pose is slot 1, Animation Generic Stand 0, looping.
+        if let Some(c) = app.data.slot(1) {
+            app.clip = c;
+        }
         app.changed();
         app
     }
@@ -515,10 +655,40 @@ impl App {
 
     fn pose(&self) -> Pose {
         let p = self.clip.pose(self.clip_t);
-        match &self.from {
+        let mut p = match &self.from {
             Some((a, f)) => blend(a, &p, *f),
             None => p,
+        };
+        // Right stick: the avatar looks that way, a bilinear blend of the nine "Creator Look" poses (centre to
+        // up or down by |y|, side to corner by |y|, then across by |x|; 0x920ac900), on the bones they move.
+        let mag = (self.gaze[0] * self.gaze[0] + self.gaze[1] * self.gaze[1]).sqrt();
+        if mag > 0.01 && self.looks.len() == 9 {
+            let (x, y) = (self.gaze[0] / mag.max(1.0), self.gaze[1] / mag.max(1.0));
+            let t = self.time as f32;
+            let at = |k: usize| {
+                let c = &self.looks[k];
+                c.pose(t % c.duration().max(0.05))
+            };
+            // The poses are the avatar's own sides and it faces the viewer: the stick to the right (the screen's
+            // right) is its left (measured: Look Left turns the head to +x).
+            let (v, h, corner) = match (x >= 0.0, y >= 0.0) {
+                (true, true) => (1, 3, 5),
+                (false, true) => (1, 4, 6),
+                (true, false) => (2, 3, 7),
+                (false, false) => (2, 4, 8),
+            };
+            let centre = blend(&at(0), &at(v), y.abs());
+            let side = blend(&at(h), &at(corner), y.abs());
+            let lp = blend(&centre, &side, x.abs());
+            let w = (mag * 3.0).min(1.0);
+            for i in 0..p.len().min(lp.len()).min(self.look_bones.len()) {
+                if self.look_bones[i] {
+                    let one = blend(&vec![p[i]], &vec![lp[i]], w);
+                    p[i].1 = one[0].1;
+                }
+            }
         }
+        p
     }
 
     fn play(&mut self, c: Arc<Clip>) {
@@ -534,6 +704,22 @@ impl App {
         }
     }
 
+    fn play_slot(&mut self, n: usize) {
+        if let Some(c) = self.data.slot(n) {
+            self.play(c);
+        }
+    }
+
+    /// Any input: the idle and sleep timers start over, and a sleeping avatar wakes.
+    fn woke(&mut self) {
+        self.idle_t = 0.0;
+        self.quiet_t = 0.0;
+        if self.sleeping {
+            self.sleeping = false;
+            self.play_slot(1);
+        }
+    }
+
     fn animate(&mut self, dt: f32) {
         self.clip_t += dt;
         if let Some((_, f)) = &mut self.from {
@@ -542,24 +728,55 @@ impl App {
                 self.from = None;
             }
         }
+        // 0x920ca618: after random(20) + 10 seconds without input a random idle plays, after 180 the avatar
+        // sleeps (Animation Closet Sleep). Which idles the pick weighs (0x920c87e8) is not decoded: these are the
+        // editor's idle files and the body's own idles.
+        self.idle_t += dt;
+        self.quiet_t += dt;
+        if self.quiet_t > 180.0 && !self.sleeping {
+            self.sleeping = true;
+            if let Some(c) = self.data.record_clip(37) {
+                self.play(c);
+            }
+        } else if !self.sleeping && self.idle_t > self.idle_next && self.exiting.is_none() {
+            self.idle_t = 0.0;
+            self.idle_next = 10.0 + self.rand(20) as f32;
+            let mut pool = vec![27usize, 28, 29, 30, 51, 52];
+            pool.extend(if self.female() { [31usize, 32, 33, 34] } else { [41usize, 42, 43, 44] });
+            let k = pool[self.rand(pool.len())];
+            self.play_slot(k);
+        }
         if self.clip_t >= self.clip.duration() {
-            let names: Vec<&str> = IDLES.iter().copied().filter(|n| self.data.clips.contains_key(*n)).collect();
-            if !names.is_empty() {
-                let k = self.rand(names.len());
-                self.play_named(names[k]);
-            } else {
+            if self.balancing {
+                // Into the balance, then its loop.
+                match (self.data.slot(17), self.data.slot(18)) {
+                    (Some(into), Some(lp)) if Arc::ptr_eq(&into, &self.clip) => self.play(lp),
+                    _ => self.clip_t = 0.0,
+                }
+            } else if self.sleeping {
                 self.clip_t = 0.0;
+            } else {
+                // One-shots return to the base pose, Stand 0, which loops.
+                match self.data.slot(1) {
+                    Some(c) if !Arc::ptr_eq(&c, &self.clip) => self.play(c),
+                    _ => self.clip_t = 0.0,
+                }
             }
         }
     }
 
+    /// LB: an emote from the editor's tables (0x920c8bc0), the longer ones on the main screens.
     fn emote(&mut self) {
-        let list = self.data.items(is_emote, edit::body(&self.m));
-        if list.is_empty() {
-            return;
-        }
-        let i = list[self.rand(list.len())];
-        if let Some(c) = self.data.record_clip(i) {
+        let main = matches!(self.stack.last(), Some(Screen::Menu { .. }));
+        let list: &[usize] = match (self.female(), main) {
+            (true, true) => &crate::data::EMOTES_MAIN_F,
+            (true, false) => &crate::data::EMOTES_F,
+            (false, true) => &crate::data::EMOTES_MAIN_M,
+            (false, false) => &crate::data::EMOTES_M,
+        };
+        let n = list[self.rand(list.len())];
+        if let Some(c) = self.data.slot(n) {
+            self.audio.sfx("emote_trigger");
             self.play(c);
         }
     }
@@ -598,7 +815,11 @@ impl App {
             return None;
         }
         if !self.images.contains_key(name) {
-            let p = self.data.media.join(name);
+            // "dash/..." names the dashboard's own pictures in Encore's 360 pack (the button legend glyphs).
+            let p = match name.strip_prefix("dash/") {
+                Some(rest) => self.data.paths.x360pack.join("pictures").join("dash").join(rest),
+                None => self.data.media.join(name),
+            };
             let t = image::open(&p).ok().map(|i| {
                 let i = i.to_rgba8();
                 let img = egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw());
@@ -808,6 +1029,12 @@ impl App {
     // ----- actions ------------------------------------------------------------------------------------
 
     fn push(&mut self, s: Screen) {
+        // The grid scenes' ForwardOut / ForwardIn, with down_a_menu_in_the_hierarchy (their sound timeline).
+        self.leaving = self.stack.last().cloned();
+        self.trans = Some((Trans::Forward, self.time));
+        if !matches!(s, Screen::NewAvatar { .. }) {
+            self.audio.sfx("down_a_menu_in_the_hierarchy");
+        }
         self.stack.push(s);
         self.focus = 0;
         self.shots.clear();
@@ -819,6 +1046,7 @@ impl App {
             eprintln!("back at {:.2}s", self.time);
         }
         if self.dialog.take().is_some() {
+            self.audio.sfx("popup_disappearing");
             return;
         }
         match self.stack.last().cloned() {
@@ -826,10 +1054,19 @@ impl App {
                 edit::set_size(&mut self.m, was.0, was.1);
             }
             Some(Screen::NewAvatar { .. }) if !self.have_avatar => return,
+            Some(Screen::NewAvatar { .. }) => {
+                // Back to the editor: its music again.
+                self.editing_music = true;
+                self.track = self.rand(TRACKS.len());
+                self.music_want = Some((TRACKS[self.track], false));
+            }
             _ => {}
         }
         if self.stack.len() > 1 {
-            self.stack.pop();
+            // BackwardOut / BackwardIn; the B button plays btn_Back.
+            self.leaving = self.stack.pop();
+            self.trans = Some((Trans::Back, self.time));
+            self.audio.sfx("btn_back");
             self.focus = 0;
             self.shots.clear();
             self.asked.clear();
@@ -858,6 +1095,9 @@ impl App {
             }
             Go::NewAvatar => {
                 self.push(Screen::NewAvatar { first: 0 });
+                self.audio.sfx("avatars_run_in");
+                self.editing_music = false;
+                self.music_want = Some(("avatar_steve_burke_ver3_intro_selection_screen", true));
                 // EditorStart's default focus: the middle avatar (AvatarButton3).
                 self.focus = 2;
             }
@@ -874,7 +1114,13 @@ impl App {
         };
         let r = std::fs::write(p, &self.m).and_then(|_| std::fs::write(colours_path(&self.data), colours));
         match r {
-            Ok(()) => self.exit = true,
+            Ok(()) => {
+                // The outro: the avatar runs off (Turn_Right_Run_Off) to the outro music; the window closes after.
+                self.exiting = Some(self.time);
+                self.editing_music = false;
+                self.music_want = Some(("avatar_steve_burke_ver3_outro_music", false));
+                self.play_named("turn_right_run_off");
+            }
             Err(_) => self.dialog = Some(Dialog::Message(self.data.s(26).to_string())),
         }
     }
@@ -964,6 +1210,10 @@ impl App {
         if self.tour.is_some() {
             eprintln!("act {:?} at {:.2}s, focus {}", a, self.time, self.focus);
         }
+        // A button press: the visuals' Press frame plays passing_over_an_item.
+        if matches!(a, Act::Open(_) | Act::Cell(_) | Act::Accept | Act::Preset(_) | Act::Yes | Act::No) {
+            self.audio.sfx("passing_over_an_item");
+        }
         match a {
             Act::Back => self.back(),
             Act::Emote => self.emote(),
@@ -980,6 +1230,12 @@ impl App {
                 if let Some(s) = self.stack.last().cloned() {
                     let n = self.cells(&s).len().div_ceil(self.per_page(&s)).max(1);
                     let p = (App::page_of(&s) as i32 + d).rem_euclid(n as i32) as usize;
+                    if n > 1 {
+                        // LeftOut + RightIn going on, RightOut + LeftIn going back, with the page sound.
+                        self.leaving = Some(s);
+                        self.trans = Some((Trans::Page(d), self.time));
+                        self.audio.sfx("new_left_or_right_arrows_move_between_screens");
+                    }
                     self.set_page(p);
                 }
             }
@@ -991,16 +1247,32 @@ impl App {
                 } else {
                     h = v;
                 }
+                // HeightAndWidth's sfx{Width,Height}{Increase,Decrease}1..4, sfxFail at the ends (which step plays
+                // which is my reading: the step reached, counted from the middle).
+                let old = edit::size(&self.m);
+                let from = if axis == 0 { old.0 } else { old.1 };
+                let steps = &self.data.steps[axis];
+                let at = |v: f32| steps.iter().position(|s| (s - v).abs() < 1e-3).unwrap_or(2);
+                let (j, side) = (at(from), if axis == 0 { "width" } else { "height" });
+                if i == j {
+                    self.audio.sfx("general_button_press_back");
+                } else if i > j {
+                    self.audio.sfx(&format!("{side}_increase_0{}", i.clamp(1, 4)));
+                } else {
+                    self.audio.sfx(&format!("{side}_decrease_0{}", (4 - i).clamp(1, 4)));
+                }
                 edit::set_size(&mut self.m, w, h);
             }
             Act::Accept => {
                 if let Some(Screen::BodySize { .. }) = self.stack.last() {
-                    self.stack.pop();
+                    self.leaving = self.stack.pop();
+                    self.trans = Some((Trans::Back, self.time));
                     self.focus = 0;
                 }
             }
             Act::Preset(k) => {
                 if self.have_avatar {
+                    self.audio.sfx("popup_appearing");
                     self.dialog = Some(Dialog::NewAvatar(k));
                 } else {
                     self.take_preset(k);
@@ -1010,6 +1282,7 @@ impl App {
                 if let Some(Screen::NewAvatar { first }) = self.stack.last_mut() {
                     let n = self.data.presets.len().max(1) as i32;
                     *first = (*first as i32 + d).rem_euclid(n) as usize;
+                    self.audio.sfx("avatars_more_choices");
                 }
             }
             Act::Yes => {
@@ -1038,6 +1311,12 @@ impl App {
             self.frame = None;
             self.changed();
             self.play_named("creator_floating_celebrate");
+            // EditorBG's sfxBeam, then the editor's own intro music and the editing tracks after it.
+            self.audio.sfx("transition_select_to_editor");
+            self.music_want = Some(("avatar_steve_burke_ver3_intro_main_screen", false));
+            self.editing_music = true;
+            self.leaving = None;
+            self.trans = Some((Trans::Forward, self.time));
         }
     }
 }
@@ -1113,8 +1392,8 @@ impl App {
     fn text(&self, p: &egui::Painter, cv: Canvas, at: [f32; 2], s: &str, px: f32, anchor: Align2, col: Color32) {
         let f = FontId::new(px * cv.k, FontFamily::Proportional);
         let pos = cv.p(at[0], at[1]);
-        p.text(pos + Vec2::splat(1.5 * cv.k), anchor, s, f.clone(), Color32::from_rgba_unmultiplied(15, 15, 15, 150));
-        p.text(pos, anchor, s, f, col);
+        p.text(pos + Vec2::splat(1.5 * cv.k), anchor, s, f.clone(), cv.t(Color32::from_rgba_unmultiplied(15, 15, 15, 150)));
+        p.text(pos, anchor, s, f, cv.t(col));
     }
 
     /// Word-wrapped text, each line centred in `r`, from its top.
@@ -1143,7 +1422,7 @@ impl App {
 
     fn img(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, name: &str, r: [f32; 4], tint: Color32) {
         if let Some(id) = self.image(ctx, name) {
-            p.image(id, cv.rr(r), FULL_UV, tint);
+            p.image(id, cv.rr(r), FULL_UV, cv.t(tint));
         }
     }
 
@@ -1203,19 +1482,36 @@ impl App {
         if menu.title != NONE {
             self.header(p, cv, main_r(284.69, -26.0, 695.31, 61.93), self.data.s(menu.title));
         }
+        let f = (self.time - self.focus_t) as f32 * 30.0;
+        let mut tiles = Vec::new();
         for (k, t) in visible_tiles(menu, female).into_iter().take(8).enumerate() {
             let (x, y) = GRID_MAIN[k];
             let r = main_r(x, y, 170.0, 252.733);
             let sel = self.hit(r, Act::Open(k), true);
+            tiles.push((t, r, sel));
+        }
+        // The focused tile pops (GridTopLevel's Focus timeline) and is drawn last, over its neighbours.
+        tiles.sort_by_key(|x| x.2);
+        for (t, r, sel) in tiles {
             let icon = if female && !t.icon_f.is_empty() { t.icon_f } else { t.icon };
-            let rr = if sel { grow(r, 1.05) } else { r };
-            self.img(ctx, p, cv, icon, rr, if sel { Color32::WHITE } else { Color32::from_gray(205) });
-            if sel {
-                p.rect_stroke(cv.rr(rr), 3.0 * cv.k, Stroke::new(2.5 * cv.k, Color32::WHITE), egui::StrokeKind::Outside);
+            let rr = if sel { grow(r, pop(&POP_TILE, f)) } else { r };
+            let lit = sel && f >= POP_DONE;
+            self.img(ctx, p, cv, icon, rr, if lit { Color32::WHITE } else { Color32::from_gray(205) });
+            if lit {
+                p.rect_stroke(cv.rr(rr), 3.0 * cv.k, Stroke::new(2.5 * cv.k, cv.t(Color32::WHITE)), egui::StrokeKind::Outside);
             }
             let k8 = rr[2] / 170.0;
             let label = [rr[0] + 9.17 * k8, rr[1] + 170.0 * k8, 151.67 * k8, 80.0 * k8];
-            self.text_box(p, cv, label, self.data.s(t.label), 17.0, TEXT);
+            self.text_box(p, cv, label, self.data.s(t.label), 17.0 * k8 / 0.88, TEXT);
+        }
+    }
+
+    fn draw_screen(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, s: &Screen) {
+        match s.clone() {
+            Screen::Menu { menu } => self.draw_menu(ctx, p, cv, menu),
+            s @ (Screen::Items { .. } | Screen::Variants { .. } | Screen::Colours { .. }) => self.draw_items(ctx, p, cv, &s),
+            Screen::BodySize { .. } => self.draw_body_size(ctx, p, cv),
+            Screen::NewAvatar { first } => self.draw_new_avatar(ctx, p, cv, first),
         }
     }
 
@@ -1231,7 +1527,7 @@ impl App {
                     _ => None,
                 };
                 if let Some(id) = shot.and_then(|sh| self.want_thumb(sh)) {
-                    p.image(id, cv.rr(inset(r, 14.0, 14.0, 100.0, 100.0)), FULL_UV, tint);
+                    p.image(id, cv.rr(inset(r, 14.0, 14.0, 100.0, 100.0)), FULL_UV, cv.t(tint));
                 }
                 if avatar::palettes(&self.data.toc, i).len() > 1 {
                     self.img(ctx, p, cv, "more_colours.png", r, tint);
@@ -1250,7 +1546,7 @@ impl App {
             }
             Cell::Tone(_, col) => {
                 let sq = inset(r, 14.0, 14.0, 100.0, 100.0);
-                p.rect_filled(cv.rr(sq), 2.0 * cv.k, rgb(col).gamma_multiply(alpha));
+                p.rect_filled(cv.rr(sq), 2.0 * cv.k, cv.t(rgb(col).gamma_multiply(alpha)));
                 if sel {
                     self.img(ctx, p, cv, "colour_tile_selected.png", r, tint);
                 } else {
@@ -1264,7 +1560,7 @@ impl App {
                     let col = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]).gamma_multiply(alpha);
                     let squares = [(14.0, 100.0), (35.0, 58.0), (50.0, 28.0)];
                     for (k, &(o, w)) in squares.iter().enumerate().take(n) {
-                        p.rect_filled(cv.rr(inset(r, o, o, w, w)), 2.0 * cv.k, col(pal[k]));
+                        p.rect_filled(cv.rr(inset(r, o, o, w, w)), 2.0 * cv.k, cv.t(col(pal[k])));
                     }
                 }
                 if sel {
@@ -1328,6 +1624,7 @@ impl App {
             }
         }
         let mut tip = None;
+        let mut drawn = Vec::new();
         for (slot, &(bx, by)) in slots.iter().enumerate() {
             let Some(&c) = cells.get(page * per + slot) else { continue };
             if c == Cell::Empty {
@@ -1335,9 +1632,17 @@ impl App {
             }
             let r = main_r(129.0 + bx, top + by, 120.0, 120.0);
             let sel = self.hit(r, Act::Cell(c), true);
-            self.draw_cell(ctx, p, cv, s, c, r, sel, 1.0);
-            if sel {
-                tip = self.cell_name(s, c).map(|n| (n, r, bx > 0.0));
+            drawn.push((c, r, sel, bx > 0.0));
+        }
+        // The focused button pops (the visuals' Focus timelines) and is drawn last.
+        let f = (self.time - self.focus_t) as f32 * 30.0;
+        drawn.sort_by_key(|x| x.2);
+        for (c, r, sel, right) in drawn {
+            let keys: &[(f32, f32)] = if matches!(c, Cell::Tone(..) | Cell::Variant(..)) { &POP_COLOUR } else { &POP_ITEM };
+            let rr = if sel { grow(r, pop(keys, f)) } else { r };
+            self.draw_cell(ctx, p, cv, s, c, rr, sel && f >= POP_DONE, 1.0);
+            if sel && f >= POP_DONE {
+                tip = self.cell_name(s, c).map(|n| (n, rr, right));
             }
         }
         self.hits.extend(edge_hits);
@@ -1347,8 +1652,8 @@ impl App {
             self.hits.push((rh, Act::Page(1), false));
             self.hits.push((lh, Act::Page(-1), false));
             if let Some(id) = self.image(ctx, "page_turn_handle_radon_right.png") {
-                p.image(id, cv.rr(rh), FULL_UV, Color32::WHITE);
-                p.image(id, cv.rr(lh), FLIP_UV, Color32::WHITE);
+                p.image(id, cv.rr(rh), FULL_UV, cv.t(Color32::WHITE));
+                p.image(id, cv.rr(lh), FLIP_UV, cv.t(Color32::WHITE));
             }
             let fmt = self.data.s(201).to_string();
             let label = fmt.replacen("%d", &(page + 1).to_string(), 1).replacen("%d", &pages.to_string(), 1);
@@ -1362,7 +1667,7 @@ impl App {
             let (w, h) = (tw + 20.0, 38.0);
             let x = if right_column { r[0] - w - 6.0 } else { r[0] + r[2] + 6.0 };
             let y = r[1] + 6.0;
-            p.rect_filled(cv.r(x, y, w, h), 5.0 * cv.k, Color32::from_rgba_unmultiplied(96, 96, 96, 204));
+            p.rect_filled(cv.r(x, y, w, h), 5.0 * cv.k, cv.t(Color32::from_rgba_unmultiplied(96, 96, 96, 204)));
             self.text(p, cv, [x + w / 2.0, y + h / 2.0], &name, 18.0, Align2::CENTER_CENTER, TEXT);
         }
     }
@@ -1540,9 +1845,9 @@ impl App {
         let new_avatar = matches!(self.stack.last(), Some(Screen::NewAvatar { .. }));
         let select = self.data.s(214).to_string();
         let back = self.data.s(9).to_string();
-        button(self, "A", Some(Color32::from_rgb(96, 172, 46)), &select, None);
+        button(self, "dash/Legend_A.png", None, &select, None);
         if !(new_avatar && !self.have_avatar) && (self.stack.len() > 1 || self.dialog.is_some()) {
-            button(self, "B", Some(Color32::from_rgb(206, 44, 38)), &back, Some(Act::Back));
+            button(self, "dash/Legend_B.png", None, &back, Some(Act::Back));
         }
         if new_avatar {
             return ([0.0; 4], [0.0; 4]);
@@ -1693,7 +1998,41 @@ impl App {
             Some(3) => dn = true,
             _ => {}
         }
-        self.yaw += (pad.rt - pad.lt + pad.rx) * 150.0 * dt;
+        // Right stick: the avatar looks that way (XInput's right-stick dead zone 8689, smoothed 8 a second, as
+        // 0x920ca618 does).
+        let dz = |v: f32| if v.abs() < 8689.0 / 32767.0 { 0.0 } else { v };
+        let target = [dz(pad.rx), dz(pad.ry)];
+        let k = (dt * 8.0).min(1.0);
+        for i in 0..2 {
+            self.gaze[i] += (target[i] - self.gaze[i]) * k;
+        }
+        // Triggers (Q / E on the keyboard) turn the avatar half a turn a second, up to three times that while held
+        // hard (the factor grows by one a second past 0.8 and falls back when let go); past two the avatar
+        // balances (closet_balance_left_into, _left, _outof: slots 17-19).
+        let mut turn = pad.rt - pad.lt;
+        if q {
+            turn -= 1.0;
+        }
+        if e {
+            turn += 1.0;
+        }
+        let turn = turn.clamp(-1.0, 1.0);
+        self.accel = if turn.abs() > 0.8 { (self.accel + dt).min(3.0) } else { (self.accel - dt).max(1.0) };
+        self.yaw += turn * 180.0 * self.accel * dt;
+        let balance = self.accel > 2.0;
+        if balance != self.balancing {
+            self.balancing = balance;
+            self.play_slot(if balance { 17 } else { 19 });
+        }
+        let active = pad.buttons != 0
+            || turn != 0.0
+            || target != [0.0, 0.0]
+            || held.is_some()
+            || keys.iter().any(|&k| k)
+            || ctx.input(|i| i.pointer.is_moving() || i.pointer.any_down());
+        if active {
+            self.woke();
+        }
         if pad.buttons != 0 || held.is_some() {
             // The controller takes over from the mouse until the mouse moves again.
             self.ptr_last = ctx.input(|i| i.pointer.hover_pos()).map(|h| cv.back(h));
@@ -1750,12 +2089,6 @@ impl App {
             }
         }
 
-        if q {
-            self.yaw -= 120.0 * dt;
-        }
-        if e {
-            self.yaw += 120.0 * dt;
-        }
         if esc {
             self.back();
             return;
@@ -1825,7 +2158,7 @@ impl eframe::App for App {
         }
         let win = ui.max_rect();
         let k = (win.width() / W).min(win.height() / H);
-        let cv = Canvas { o: win.center() - Vec2::new(W * k / 2.0, H * k / 2.0), k };
+        let cv = Canvas::new(win.center() - Vec2::new(W * k / 2.0, H * k / 2.0), k);
         self.cv_last = cv;
         let p = ui.painter().clone();
         p.rect_filled(win, 0.0, Color32::from_rgb(110, 170, 60));
@@ -1835,12 +2168,29 @@ impl eframe::App for App {
         }
         self.hits.clear();
         self.draw_avatar(&ctx, &p, cv);
-        match self.stack.last().cloned() {
-            Some(Screen::Menu { menu }) => self.draw_menu(&ctx, &p, cv, menu),
-            Some(s @ (Screen::Items { .. } | Screen::Variants { .. } | Screen::Colours { .. })) => self.draw_items(&ctx, &p, cv, &s),
-            Some(Screen::BodySize { .. }) => self.draw_body_size(&ctx, &p, cv),
-            Some(Screen::NewAvatar { first }) => self.draw_new_avatar(&ctx, &p, cv, first),
-            None => {}
+        // The grid transition: the leaving scene plays its Out timeline, the new one its In timeline.
+        let tf = self.trans.map(|(kind, t0)| (kind, ((self.time - t0) as f32 * 30.0 / TRANS_FRAMES).min(1.0)));
+        let top = self.stack.last().cloned();
+        if let (Some((kind, t)), Some(old)) = (tf, self.leaving.clone()) {
+            if t < 1.0 && !matches!(old, Screen::NewAvatar { .. }) {
+                let (n, f) = (self.hits.len(), self.focus);
+                self.focus = usize::MAX;
+                let menu = matches!(old, Screen::Menu { .. });
+                self.draw_screen(&ctx, &p, trans_cv(cv, kind, t, false, menu), &old);
+                self.hits.truncate(n);
+                self.focus = f;
+            }
+        }
+        let cvi = match (tf, &top) {
+            (Some((kind, t)), Some(s)) if t < 1.0 && !matches!(s, Screen::NewAvatar { .. }) => trans_cv(cv, kind, t, true, matches!(s, Screen::Menu { .. })),
+            _ => cv,
+        };
+        if let Some(s) = &top {
+            self.draw_screen(&ctx, &p, cvi, s);
+        }
+        if tf.map(|x| x.1 >= 1.0).unwrap_or(false) {
+            self.trans = None;
+            self.leaving = None;
         }
         let (lt, rt) = self.draw_legend(&ctx, &p, cv);
         if self.dialog.is_some() {
@@ -1852,6 +2202,32 @@ impl eframe::App for App {
         }
         self.input(&ctx, cv, dt, lt, rt);
         self.tour(&ctx, now);
+        // Focus moved: the visuals' Focus frame plays selecting_an_item (the starter lineup: beam_select).
+        let key = (self.stack.len(), self.stack.last().map(App::page_of).unwrap_or(0), self.focus);
+        if key != self.focus_key {
+            if self.focus_key.0 != usize::MAX {
+                let new_avatar = matches!(self.stack.last(), Some(Screen::NewAvatar { .. }));
+                self.audio.sfx(if new_avatar { "beam_select" } else { "selecting_an_item" });
+            }
+            self.focus_key = key;
+            self.focus_t = self.time;
+        }
+        // Music: the wanted track starts once decoded; while editing, the eight tracks follow one another.
+        if let Some((name, looping)) = self.music_want {
+            if self.audio.music(name, looping) {
+                self.music_want = None;
+            }
+        }
+        if self.editing_music && self.music_want.is_none() && self.audio.music_ended() {
+            self.track = (self.track + 1 + self.rand(7)) % TRACKS.len();
+            self.music_want = Some((TRACKS[self.track], false));
+        }
+        if let Some(t0) = self.exiting {
+            let waited = self.time - t0;
+            if (self.music_want.is_none() && self.audio.music_ended()) || waited > 15.0 || (self.music_want.is_some() && waited > 3.0) {
+                self.exit = true;
+            }
+        }
         if self.exit {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -1882,6 +2258,8 @@ const TOUR: &[Step] = &[
     ("03b_click_my_features", |a| a.inject_click(192.76 + 0.88 * (280.0 + 85.0), 67.0 + 0.88 * (66.77 + 126.0))),
     ("03c_pad_down_a", |a| a.inject_pad(&[pad::DPAD_DOWN, pad::A])),
     ("03d_pad_b", |a| a.inject_pad(&[pad::B])),
+    ("03e_right_stick_up_right", |a| a.inject_hold(pad::State { rx: 1.0, ry: 0.7, ..Default::default() }, 600)),
+    ("03f_trigger_held", |a| a.inject_hold(pad::State { rt: 1.0, ..Default::default() }, 600)),
     ("04_hairstyles", |a| a.open(Go::Items(&HAIR))),
     ("05_hair_colours", |a| {
         a.back();
@@ -1956,6 +2334,13 @@ impl App {
         self.inject.push_back(vec![egui::Event::PointerMoved(p)]);
         for pressed in [true, false] {
             self.inject.push_back(vec![egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+        }
+    }
+
+    /// A controller state held for `frames` frames.
+    fn inject_hold(&mut self, s: pad::State, frames: usize) {
+        for _ in 0..frames {
+            self.pad_fake.push_back(s);
         }
     }
 

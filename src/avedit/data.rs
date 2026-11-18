@@ -13,6 +13,11 @@ pub struct Paths {
     pub editor: PathBuf,
     pub presets: PathBuf,
     pub avatar: PathBuf,
+    /// ffmpeg (decodes the editor's XMA sounds once) and the folder the decoded sounds are kept in.
+    pub ffmpeg: PathBuf,
+    pub sounds: PathBuf,
+    /// Encore's 360 pack (the dashboard's button legend pictures).
+    pub x360pack: PathBuf,
 }
 
 impl Paths {
@@ -26,6 +31,9 @@ impl Paths {
             editor: dump.join("AvatarEditor").join("AvatarEditor.xex.image"),
             presets: dump.join("Guide.AvatarMiniCreator").join("Guide.AvatarMiniCreator.xex.avatarmc"),
             avatar: get("--avatar").unwrap_or_else(|| PathBuf::from(r"S:\DevCache\avatar-pack\avatar.bin")),
+            ffmpeg: get("--ffmpeg").unwrap_or_else(|| PathBuf::from(r"S:\DevCache\tools\ffmpeg\ffmpeg.exe")),
+            sounds: get("--sounds").unwrap_or_else(|| PathBuf::from(r"S:\DevCache\avatar-pack\sounds")),
+            x360pack: get("--x360pack").unwrap_or_else(|| PathBuf::from(r"S:\DevCache\x360pack")),
         }
     }
 }
@@ -220,6 +228,15 @@ impl Data {
         avatar_re::avatar::stock(&self.toc, &self.toc.rec(index).raw[0x9c..0xac]).map(|a| a.index)
     }
 
+    /// An animation slot of the editor (0x920f7500 fills slots 1..66 from stock records and its own files).
+    pub fn slot(&self, n: usize) -> Option<Arc<Clip>> {
+        match SLOTS.get(n)? {
+            Slot::Rec(r) => self.record_clip(*r),
+            Slot::File(f) => self.clips.get(&f.to_lowercase()).cloned(),
+            Slot::None => None,
+        }
+    }
+
     /// A stock animation record as a clip.
     pub fn record_clip(&self, index: usize) -> Option<Arc<Clip>> {
         let (bo, bs) = self.toc.rec(index).blob();
@@ -227,3 +244,92 @@ impl Data {
         Clip::parse(&self.name(index), blob).ok().map(Arc::new)
     }
 }
+
+pub enum Slot {
+    None,
+    Rec(usize),
+    File(&'static str),
+}
+
+/// The editor's animation slots as 0x920f7500 fills them (slot n at +4n of the animation set; stock records by
+/// their asset ids at 0x920180AC.., the editor's own files by name).
+pub const SLOTS: [Slot; 67] = [
+    Slot::None,
+    Slot::Rec(3),
+    Slot::Rec(30),
+    Slot::None,
+    Slot::None,
+    Slot::File("creator_pick_me_intofloat"),
+    Slot::File("creator_pick_me_float"),
+    Slot::File("creator_pick_me_outoffloat"),
+    Slot::Rec(8),
+    Slot::File("creator_floating_celebrate"),
+    Slot::File("creator_pick_me"),
+    Slot::File("closet_examine_shoes"),
+    Slot::File("closet_examine_lower_body"),
+    Slot::File("closet_examine_upper_body"),
+    Slot::File("closet_examine_headgear"),
+    Slot::File("closet_spin"),
+    Slot::File("closet_spin_mirrored"),
+    Slot::File("closet_balance_left_into"),
+    Slot::File("closet_balance_left"),
+    Slot::File("closet_balance_left_outof"),
+    Slot::Rec(4),
+    Slot::Rec(5),
+    Slot::Rec(39),
+    Slot::Rec(42),
+    Slot::Rec(43),
+    Slot::Rec(6),
+    Slot::Rec(7),
+    Slot::File("idle_n_look_right"),
+    Slot::File("idle_n_look_right_02"),
+    Slot::File("idle_n_look_up"),
+    Slot::File("idle_n_look_left"),
+    Slot::Rec(9),
+    Slot::Rec(10),
+    Slot::Rec(11),
+    Slot::Rec(12),
+    Slot::Rec(10),
+    Slot::Rec(13),
+    Slot::Rec(14),
+    Slot::Rec(15),
+    Slot::Rec(16),
+    Slot::Rec(17),
+    Slot::Rec(19),
+    Slot::Rec(20),
+    Slot::Rec(21),
+    Slot::Rec(38),
+    Slot::Rec(19),
+    Slot::Rec(22),
+    Slot::Rec(23),
+    Slot::Rec(24),
+    Slot::Rec(25),
+    Slot::Rec(26),
+    Slot::File("idle_n_wave"),
+    Slot::File("idle_n_look_up_and_behind"),
+    Slot::File("idle_n_wave_offscreen"),
+    Slot::File("purchase_n_female_dance"),
+    Slot::File("purchase_n_female_hop_clap"),
+    Slot::File("purchase_n_male_fist_pump"),
+    Slot::File("purchase_n_male_fist_shake"),
+    Slot::File("purchase_n_raise_arms"),
+    Slot::File("run_on_turn_left"),
+    Slot::File("run_on_turn_right"),
+    Slot::File("turn_left_run_off"),
+    Slot::File("turn_right_run_off"),
+    Slot::File("turn_left_cross_to_front"),
+    Slot::File("turn_right_cross_to_front"),
+    Slot::File("turn_left_cross_to_back"),
+    Slot::File("turn_right_cross_to_back"),
+];
+
+/// LB's emotes (0x920c8bc0): slots picked at random, on the editor's main screen (state 0x32) from the longer
+/// tables, elsewhere from the five emotions. Female 0x92006E20 / 0x92006DCC, male 0x92006D8C / 0x92006D78.
+pub const EMOTES_MAIN_F: [usize; 14] = [24, 25, 26, 8, 10, 31, 32, 33, 35, 36, 37, 38, 39, 40];
+pub const EMOTES_F: [usize; 5] = [36, 37, 38, 39, 40];
+pub const EMOTES_MAIN_M: [usize; 13] = [24, 25, 26, 8, 10, 41, 44, 45, 46, 47, 48, 49, 50];
+pub const EMOTES_M: [usize; 5] = [46, 47, 48, 49, 50];
+
+/// The right stick's look poses ("Animation Creator Look ..." records 28-36): neutral, up, down, left, right,
+/// up-left, up-right, down-left, down-right.
+pub const LOOKS: [usize; 9] = [30, 32, 28, 29, 31, 35, 36, 33, 34];

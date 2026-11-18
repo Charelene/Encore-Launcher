@@ -17,6 +17,7 @@ mod data;
 mod edit;
 mod gpu;
 mod pad;
+mod audio;
 mod ui;
 mod work;
 
@@ -158,6 +159,19 @@ fn selftest(paths: data::Paths, out: &Path) -> Result<(), String> {
         }
     }
     println!("presets: {} differences", bad);
+
+    // Which way the look poses turn the head (bone 19): forward is +z, the screen's right +x.
+    for (name, r) in [("left", 29usize), ("right", 31), ("up", 32), ("down", 28)] {
+        if let Some(c) = data.record_clip(r) {
+            let pose = c.pose(0.0);
+            let n = data.bones.len();
+            let rot: Vec<_> = (0..n).map(|i| pose.get(i).map(|p| p.1).unwrap_or([0.0, 0.0, 0.0, 1.0])).collect();
+            let dt: Vec<_> = (0..n).map(|i| pose.get(i).map(|p| p.0).unwrap_or([0.0; 3])).collect();
+            let posed = avatar_re::skeleton::pose_scaled(&data.bones, &rot, &dt, &vec![[1.0; 3]; 72], 1.0);
+            let mm = posed[19].0;
+            println!("look {name}: head forward ({:.2}, {:.2}, {:.2})", mm[0][2], mm[1][2], mm[2][2]);
+        }
+    }
 
     // The avatar as the editor shows it: built, posed in an idle frame, one camera view.
     let mut cache = avatar::Cache::default();

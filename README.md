@@ -36,7 +36,9 @@ avatar shaders' math; item previews and the starter lineup are rendered on the C
     avedit --selftest <out-dir>    checks the manifest rules against the 12 presets, renders previews to PNGs
 
 `--dump` is the folder holding `AvatarEditor\`, `$flash_xam\` and `Guide.AvatarMiniCreator\`. `--avatar` is the
-manifest to start from and to write on Save and Exit; without one the editor starts at Choose New Avatar.
+manifest to start from and to write on Save and Exit; without one the editor starts at Choose New Avatar. Sounds and
+music are the editor's own XMA files, decoded once with FFmpeg (`--ffmpeg`) into `--sounds`; the A / B legend pictures
+come from Encore's 360 pack (`--x360pack`).
 Mouse (wheel turns pages), keyboard (arrows or WASD, Enter, Esc, Q and E to turn, Tab for an emote) or an Xbox
 controller through XInput (D-pad or stick, A, B, LB for an emote, triggers or right stick to turn).
 
@@ -67,6 +69,9 @@ decode (body size): `go build` there, then `ppcdis <image> <base> <start> <end> 
 - **egui / eframe / egui-wgpu** by Emil Ernerfeldt and contributors (MIT OR Apache-2.0),
   https://github.com/emilk/egui, and **wgpu** by the gfx-rs developers (MIT OR Apache-2.0),
   https://github.com/gfx-rs/wgpu: `avedit`'s window, UI and GPU rendering.
+- **cpal** by the RustAudio developers (Apache-2.0), https://github.com/RustAudio/cpal: `avedit`'s sound output.
+- **FFmpeg** (LGPL-2.1+), https://ffmpeg.org: `avedit` runs it once to decode the editor's XMA sounds into a cache;
+  it is not included here.
 - **image** by the image-rs developers (MIT OR Apache-2.0), https://github.com/image-rs/image: reads the editor's
   PNG and JPEG art for `avedit`.
 - **Segoe UI** (Microsoft): `avedit` loads it from the Windows fonts folder at run time; it is not included here.

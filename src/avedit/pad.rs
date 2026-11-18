@@ -9,6 +9,7 @@ pub struct State {
     pub lx: f32,
     pub ly: f32,
     pub rx: f32,
+    pub ry: f32,
 }
 
 pub const DPAD_UP: u16 = 0x0001;
@@ -111,6 +112,7 @@ impl Pad {
                         lx: stick(s.pad.lx),
                         ly: stick(s.pad.ly),
                         rx: stick(s.pad.rx),
+                        ry: stick(s.pad.ry),
                     });
                 }
                 self.idle += 1;
