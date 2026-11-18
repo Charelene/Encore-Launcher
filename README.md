@@ -1,0 +1,36 @@
+# Encore Avatar Editor (research)
+
+Reverse engineering of the Xbox 360 Avatar Editor (dashboard 2.0.17559) for Encore. This folder holds tools only;
+nothing from a console is in it. The findings are written up in the Forza Wiki (Notion).
+
+## avdump
+
+    avdump stfs <package> [<out-dir>]           list an STFS package (CON/LIVE/PIRS), or extract it
+    avdump imports <xex> <image> <tables-dir>   XEX import records and exports as TSV, named from Xenia's tables
+    avdump toc <AvatarAssetPack.toc> [<dir>]    the stock asset pack's records; with <dir>, every STRB blob as a file
+    avdump manifest <file>... [--toc <toc>]     1000-byte avatar manifests, ids resolved against the pack
+    avdump strb <file>... [--unpack <dir>]      the blocks of STRB files; LZX blocks unpacked (and written with --unpack)
+    avdump mesh <file.strb> [<out.obj>]         the mesh blocks of an asset: sub-meshes, vertex elements, geometry as OBJ
+    avdump render <manifest> <toc> <out.bmp>    a manifest's stock body, head and worn meshes, bind pose, three views
+
+Build (Git Bash): `PATH=/s/DevCache/cargo/bin:$PATH CARGO_TARGET_DIR=/s/DevCache/target/encore-avatar cargo build --release`.
+
+## Ghidra
+
+`tools/ghidra/XexSetup.java` prepares an XEX memory image imported as raw binary (PE sections, a function per
+`.pdata` entry, import names). Run it as a `-preScript` with `-loader BinaryLoader -loader-baseAddr <image base>
+-processor PowerPC:BE:64:A2ALT-32addr`. Projects live in `ghidra/` (not tracked).
+
+## Credits
+
+- **Velocity** by hetelek (GPL-3.0), https://github.com/hetelek/Velocity: the STFS block and hash-table layout
+  `src/stfs.rs` follows.
+- **Xenia** by the Xenia project (BSD-3-Clause), https://github.com/xenia-project/xenia: STFS container layout, XEX2
+  header structures, and the `xam_table.inc` / `xboxkrnl_table.inc` ordinal names `avdump imports` reads.
+- **XEXLoaderWV** by zeroKilo (Apache-2.0), https://github.com/zeroKilo/XEXLoaderWV: how XEX import records and
+  `.pdata` are turned into Ghidra functions, which `XexSetup.java` follows.
+- **XB360_DASH** by Trinculo54 and **XUIHelper** by SGCSam (GPL-3.0): the XUIZ / XUIS / XUR readers in Encore's
+  `xurdump`, used here to unpack the editor's scenes, strings and sounds.
+- **lzxd** by Lonami (MIT OR Apache-2.0), https://github.com/Lonami/lzxd: the LZX decoder `src/strb.rs` unpacks
+  mesh, texture and prop blocks with.
+- **Ghidra** (NSA, Apache-2.0) and FH3MP's headless scripts (`ExportIndex.java`, `DecompAll.java`) for the exports.

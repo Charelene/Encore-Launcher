@@ -1,0 +1,16 @@
+[package]
+name = "avatar-re"
+version = "0.1.0"
+edition = "2021"
+description = "Tools for reading the Xbox 360 Avatar Editor's files from a dump on this PC"
+publish = false
+
+[[bin]]
+name = "avdump"
+path = "src/main.rs"
+
+[dependencies]
+lzxd = "0.2.7"
+
+[profile.release]
+debug = false
