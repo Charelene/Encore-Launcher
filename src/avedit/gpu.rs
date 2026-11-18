@@ -20,6 +20,9 @@ struct Frame {
     lcol: array<vec4<f32>, 3>,
     ambient: vec4<f32>,
     rim: vec4<f32>,
+    // Expression slices (0x920ac900): mouth, eyebrow side 0, eyebrow side 1, eye side 0; eye side 1.
+    face: vec4<f32>,
+    face2: vec4<f32>,
     bones: array<mat4x4<f32>, 72>,
 };
 
@@ -32,12 +35,12 @@ struct Mat {
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(0) var<uniform> mat: Mat;
-@group(1) @binding(1) var t0: texture_2d<f32>;
-@group(1) @binding(2) var t1: texture_2d<f32>;
-@group(1) @binding(3) var t2: texture_2d<f32>;
-@group(1) @binding(4) var t3: texture_2d<f32>;
-@group(1) @binding(5) var t4: texture_2d<f32>;
-@group(1) @binding(6) var t5: texture_2d<f32>;
+@group(1) @binding(1) var t0: texture_2d_array<f32>;
+@group(1) @binding(2) var t1: texture_2d_array<f32>;
+@group(1) @binding(3) var t2: texture_2d_array<f32>;
+@group(1) @binding(4) var t3: texture_2d_array<f32>;
+@group(1) @binding(5) var t4: texture_2d_array<f32>;
+@group(1) @binding(6) var t5: texture_2d_array<f32>;
 @group(1) @binding(7) var smp: sampler;
 
 struct VIn {
@@ -117,7 +120,12 @@ fn has(k: u32) -> bool {
 
 // A texture tap: nothing when the texture or the vertex's texture coordinates are missing; with `border`,
 // nothing outside 0..1 (the face layers).
-fn tap(t: texture_2d<f32>, i: VOut, k: u32, border: bool) -> vec4<f32> {
+fn tap(t: texture_2d_array<f32>, i: VOut, k: u32, border: bool) -> vec4<f32> {
+    return tapl(t, i, k, border, 0.0);
+}
+
+// A tap of one slice (clamped to the texture's own slices).
+fn tapl(t: texture_2d_array<f32>, i: VOut, k: u32, border: bool, slice: f32) -> vec4<f32> {
     if (!has(k) || f32(k) >= i.nuv) {
         return vec4<f32>(0.0);
     }
@@ -125,7 +133,8 @@ fn tap(t: texture_2d<f32>, i: VOut, k: u32, border: bool) -> vec4<f32> {
     if (border && (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0)) {
         return vec4<f32>(0.0);
     }
-    return textureSampleLevel(t, smp, uv, 0.0);
+    let n = i32(textureNumLayers(t));
+    return textureSampleLevel(t, smp, uv, clamp(i32(slice + 0.5), 0, n - 1), 0.0);
 }
 
 fn layer(c: vec3<f32>, t: vec4<f32>, tone: vec3<f32>, skin: vec3<f32>) -> vec3<f32> {
@@ -150,10 +159,14 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
         c = mix(st, f.r * mat.tones[7].rgb + f.g * mat.tones[8].rgb + f.b * st, f.a);
         let es = tap(t5, i, 5u, true);
         c = mix(c, es.r * mat.tones[5].rgb, es.a);
-        c = layer(c, tap(t4, i, 4u, true), mat.tones[2].rgb, st);
-        c = layer(c, tap(t3, i, 3u, true), mat.tones[3].rgb, st);
+        // The expression's slices: the mouth, and this head half's eyebrow and eye (mat.kind.z: side).
+        let side1 = mat.kind.z > 0.5;
+        let brow = select(frame.face.y, frame.face.z, side1);
+        let eye = select(frame.face.w, frame.face2.x, side1);
+        c = layer(c, tapl(t4, i, 4u, true, frame.face.x), mat.tones[2].rgb, st);
+        c = layer(c, tapl(t3, i, 3u, true, eye), mat.tones[3].rgb, st);
         c = layer(c, tap(t1, i, 1u, true), mat.tones[6].rgb, st);
-        c = layer(c, tap(t2, i, 2u, true), mat.tones[4].rgb, st);
+        c = layer(c, tapl(t2, i, 2u, true, brow), mat.tones[4].rgb, st);
     } else {
         var base = vec4<f32>(1.0);
         if (has(0u)) {
@@ -187,7 +200,7 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
 "#;
 
 const STRIDE: u64 = 112;
-const FRAME_BYTES: u64 = 16 * 11 + 64 * 72;
+const FRAME_BYTES: u64 = 16 * 13 + 64 * 72;
 const MAT_BYTES: u64 = 16 * 15;
 const SAMPLES: u32 = 4;
 /// egui-wgpu wants native textures as Rgba8Unorm holding gamma-space, premultiplied colour, which is also the
@@ -257,7 +270,7 @@ impl Gpu {
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
                     multisampled: false,
                 },
                 count: None,
@@ -339,12 +352,12 @@ impl Gpu {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let dummy = Self::upload(rs, 1, 1, &[255, 255, 255, 255]);
+        let dummy = Self::upload(rs, 1, 1, 1, &[255, 255, 255, 255]);
         Gpu { rs: rs.clone(), opaque, blend, frame_buf, frame_bind, mat_layout, sampler, dummy, mesh: None, target: None, texture: None }
     }
 
-    fn upload(rs: &egui_wgpu::RenderState, w: u32, h: u32, rgba: &[u8]) -> wgpu::TextureView {
-        let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+    fn upload(rs: &egui_wgpu::RenderState, w: u32, h: u32, layers: u32, rgba: &[u8]) -> wgpu::TextureView {
+        let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: layers.max(1) };
         let t = rs.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("avatar texture"),
             size,
@@ -361,7 +374,7 @@ impl Gpu {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * w), rows_per_image: Some(h) },
             size,
         );
-        t.create_view(&Default::default())
+        t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() })
     }
 
     /// Uploads a newly built avatar (once per build).
@@ -416,9 +429,9 @@ impl Gpu {
                     }
                     push_f32(&mut m, &[0.0; 36]);
                 }
-                shade::Mat::Head { tex, tones } => {
+                shade::Mat::Head { tex, tones, side } => {
                     blend = false;
-                    push_f32(&mut m, &[1.0, 0.0, 0.0, 0.0]);
+                    push_f32(&mut m, &[1.0, 0.0, f32::from(*side), 0.0]);
                     for (k, t) in tex.iter().enumerate() {
                         slots[k] = t.as_ref();
                     }
@@ -435,7 +448,7 @@ impl Gpu {
             let views: Vec<wgpu::TextureView> = slots
                 .iter()
                 .map(|s| match s {
-                    Some(t) => texs.entry(Arc::as_ptr(&t.rgba) as usize).or_insert_with(|| Self::upload(&self.rs, t.w as u32, t.h as u32, &t.rgba)).clone(),
+                    Some(t) => texs.entry(Arc::as_ptr(&t.rgba) as usize).or_insert_with(|| Self::upload(&self.rs, t.w as u32, t.h as u32, t.layers as u32, &t.rgba)).clone(),
                     None => self.dummy.clone(),
                 })
                 .collect();
@@ -488,7 +501,8 @@ impl Gpu {
     }
 
     /// Draws the parts in a pose into the target texture (`view` in target pixels).
-    pub fn draw(&mut self, data: &Data, parts: &Arc<Vec<shade::Part>>, pose: &Pose, size: &Size, view: &shade::View) {
+    /// `face`: the expression's slices (mouth, eyebrow side 0, eyebrow side 1, eye side 0, eye side 1).
+    pub fn draw(&mut self, data: &Data, parts: &Arc<Vec<shade::Part>>, pose: &Pose, size: &Size, view: &shade::View, face: [u8; 5]) {
         self.set_parts(parts);
         self.ensure_target(view.w.max(1) as u32, view.h.max(1) as u32);
         let n = data.bones.len();
@@ -513,6 +527,8 @@ impl Gpu {
         }
         push_f32(&mut u, &[rig.ambient[0], rig.ambient[1], rig.ambient[2], 0.0]);
         push_f32(&mut u, &[rig.rim[0], rig.rim[1], rig.rim[2], rig.rim_pow]);
+        push_f32(&mut u, &[face[0] as f32, face[1] as f32, face[2] as f32, face[3] as f32]);
+        push_f32(&mut u, &[face[4] as f32, 0.0, 0.0, 0.0]);
         // Per bone the affine v -> M (v - P) + T, column by column.
         for b in 0..72 {
             match (posed.get(b), data.bind.get(b)) {

@@ -19,6 +19,8 @@ pub const DPAD_RIGHT: u16 = 0x0008;
 pub const LB: u16 = 0x0100;
 pub const A: u16 = 0x1000;
 pub const B: u16 = 0x2000;
+/// The right stick's click.
+pub const RS: u16 = 0x0080;
 
 #[cfg(windows)]
 mod sys {

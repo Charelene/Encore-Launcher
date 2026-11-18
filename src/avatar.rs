@@ -44,7 +44,20 @@ fn decode_tex(t: &texture::Texture, slice: usize) -> Option<shade::Tex> {
     if t.empty {
         return None;
     }
-    t.decode(slice).ok().map(|rgba| shade::Tex { w: t.width as usize, h: t.height as usize, rgba: std::sync::Arc::new(rgba), border: false })
+    t.decode(slice).ok().map(|rgba| shade::Tex { w: t.width as usize, h: t.height as usize, rgba: std::sync::Arc::new(rgba), border: false, layers: 1 })
+}
+
+/// Every slice of a texture, one after another (the face layers' expression slices).
+fn decode_all(t: &texture::Texture) -> Option<shade::Tex> {
+    if t.empty {
+        return None;
+    }
+    let n = (t.slices as usize).max(1);
+    let mut rgba = Vec::new();
+    for s in 0..n {
+        rgba.extend(t.decode(s).ok()?);
+    }
+    Some(shade::Tex { w: t.width as usize, h: t.height as usize, rgba: std::sync::Arc::new(rgba), border: false, layers: n })
 }
 
 pub struct Asset<'a> {
@@ -239,7 +252,7 @@ impl Cache {
         if kind != 3 {
             for (_, bk, _, tx) in texture::of_asset(a.blob)? {
                 if bk == 2 {
-                    layer = decode_tex(&tx, 0).map(|mut t| {
+                    layer = decode_all(&tx).map(|mut t| {
                         t.border = true;
                         t
                     });
@@ -389,7 +402,9 @@ pub fn build_with(m: &[u8], t: &toc::Toc, cache: &mut Cache, look: &Look) -> Res
                 continue;
             }
             let mat = if a.mask == 1 {
-                shade::Mat::Head { tex: face.clone(), tones }
+                // The head half whose eyebrow and eye elements are 0x08 / 0x0A is side 1.
+                let side = u8::from(s.binds.iter().any(|b| b.0 == 0x08 || b.0 == 0x0a));
+                shade::Mat::Head { tex: face.clone(), tones, side }
             } else {
                 shade::Mat::Body {
                     colour: cache.tex(src.index, 0, &b, &s.binds, 1),

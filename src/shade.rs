@@ -25,6 +25,9 @@ pub struct Tex {
     pub rgba: Arc<Vec<u8>>,
     /// Outside 0..1: clamp to transparent black (face layers) instead of wrapping.
     pub border: bool,
+    /// Slices stored one after another in `rgba` (face layers keep every expression slice; the software
+    /// renderer uses the first).
+    pub layers: usize,
 }
 
 impl Tex {
@@ -74,7 +77,9 @@ pub enum Mat {
     /// Textures by head sampler: 0 skin features, 1 facial hair, 2 eyebrows, 3 eyes, 4 mouth, 5 eye shadow.
     /// Tones: the manifest's nine colours in order (skin, hair, mouth, iris, eyebrows, eye shadow, facial hair,
     /// feature 1, feature 2).
-    Head { tex: [Option<Tex>; 6], tones: [[f32; 3]; 9] },
+    /// `side`: the head sub-mesh, 0 the x >= 0 half (eyebrow 0x07, eye 0x09), 1 the other (0x08, 0x0A); the
+    /// expressions pick eyebrow and eye slices per side.
+    Head { tex: [Option<Tex>; 6], tones: [[f32; 3]; 9], side: u8 },
 }
 
 impl Mat {
@@ -127,7 +132,7 @@ fn albedo(m: &Mat, uv: &[[f32; 2]], col: [f32; 3], valpha: f32) -> [f32; 4] {
             };
             (c, a)
         }
-        Mat::Head { tex, tones } => {
+        Mat::Head { tex, tones, .. } => {
             let st = tones[0];
             let f = tap(&tex[0], 0);
             let feat = [0, 1, 2].map(|k| f[0] * tones[7][k] + f[1] * tones[8][k] + f[2] * st[k]);

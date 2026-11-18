@@ -554,6 +554,13 @@ pub struct App {
     /// Popups already introduced (Props, Outfits), kept next to the avatar.
     seen: HashSet<u16>,
     outfits: Vec<Outfit>,
+    /// The face: this frame's expression slices, the eye shadow page's open-eyes timer and its 60 Hz checks,
+    /// the right stick's click and last direction.
+    face: [u8; 5],
+    peek_t: f32,
+    face_acc: f32,
+    rs_held: bool,
+    stick_dir: usize,
     tour: Option<Tour>,
     gpu: Option<crate::gpu::Gpu>,
 }
@@ -659,6 +666,11 @@ impl App {
             colour_on: [true; 9],
             seen: HashSet::new(),
             outfits: Vec::new(),
+            face: [0; 5],
+            peek_t: 0.0,
+            face_acc: 0.0,
+            rs_held: false,
+            stick_dir: 4,
             gpu: cc.wgpu_render_state.as_ref().map(crate::gpu::Gpu::new),
             tour: tour.map(|dir| Tour { dir, step: 0, since: -1.0, shot: Arc::new(std::sync::Mutex::new(None)), asked: false, frames: 0 }),
         };
@@ -813,6 +825,58 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The face for this frame (0x920ca618, its expression handed to 0x920ac670): on Eye Shadow Color the eyes
+    /// stay shut (expression 7), and each frame there is a 1 in 200 chance they open for 0.2 to 0.69 s; the
+    /// right stick's click, held, is expression 9.
+    fn update_face(&mut self, dt: f32) {
+        let mut e = 0u8;
+        let shadow_page = matches!(self.stack.last(), Some(Screen::Colours { tone: 5, .. })) && self.dialog.is_none();
+        if self.peek_t > 0.0 {
+            self.peek_t -= dt;
+        } else if shadow_page {
+            e = 7;
+            // The editor checks once a frame, at 60 a second.
+            self.face_acc += dt;
+            while self.face_acc >= 1.0 / 60.0 {
+                self.face_acc -= 1.0 / 60.0;
+                if self.rand(200) == 0 {
+                    self.peek_t = self.rand(50) as f32 * 0.01 + 0.2;
+                    e = 0;
+                    self.face_acc = 0.0;
+                }
+            }
+        }
+        if self.rs_held {
+            e = 9;
+        }
+        self.face = expression_slices(e, self.time as f32);
+    }
+
+    /// The right stick's click: a belch (sound requests 1..7, EditorBG's scnPlayAvatarSound frames) picked by
+    /// the stick's last direction: up the highest, down the lowest (0x920c8a38's tables, female 5 4 3 2 1, male
+    /// 7 6 5 4 3, indexed down / left / centre / right / up).
+    fn belch(&mut self) {
+        let k = match self.stick_dir {
+            0..=2 => 4,
+            6..=8 => 0,
+            3 => 1,
+            4 => 2,
+            _ => 3,
+        };
+        let id = if self.female() { [5, 4, 3, 2, 1][k] } else { [7, 6, 5, 4, 3][k] };
+        // Sound requests 1..7 (table 0x92312788) as EditorBG plays them.
+        let file = match id {
+            1 => "burp_highest",
+            2 => "burp_high2",
+            3 => "burp_high",
+            4 => "burp_medium3",
+            5 => "burp_medium",
+            6 => "burp_low3",
+            _ => "burp_low",
+        };
+        self.audio.sfx(file);
     }
 
     /// LB: an emote from the editor's tables (0x920c8bc0), the longer ones on the main screens.
@@ -1674,6 +1738,27 @@ fn menu_entries(menu: &'static Menu, female: bool) -> Vec<(u16, &'static str, Go
     menu.tiles.iter().map(|t| match (female, t.female) { (true, Some(f)) => f, _ => (t.label, t.icon, t.go) }).collect()
 }
 
+/// The face expressions the editor sets (0x920ac900, a switch on its expression number): the slices of
+/// [mouth, eyebrow side 0, eyebrow side 1, eye side 0, eye side 1]; 10 cycles the eyes every 0.1 s.
+fn expression_slices(e: u8, t: f32) -> [u8; 5] {
+    match e {
+        1 => [6, 4, 4, 6, 6],
+        2 => [2; 5],
+        3 => [6, 0, 0, 6, 6],
+        4 => [1; 5],
+        5 => [3; 5],
+        6 => [5, 3, 4, 5, 3],
+        7 => [0, 0, 0, 13, 13],
+        8 => [8, 0, 0, 0, 0],
+        9 => [7, 0, 0, 0, 0],
+        10 => {
+            let k = (t / 0.1) as usize % 4;
+            [3, 1, 1, [9, 11, 10, 12][k], [11, 10, 12, 9][k]]
+        }
+        _ => [0; 5],
+    }
+}
+
 /// GridTopLevel's Normal timeline (frames 0..31): the tile nods 5 degrees forward and back about its top edge
 /// (rotation about x, pivot (85, 0)); drawn as the bottom edge's perspective scale, the scene's depth taken as
 /// 869 units (my estimate, as for the Forward and Back transitions).
@@ -1804,7 +1889,8 @@ impl App {
 
             let data = self.data.clone();
             if let Some(g) = &mut self.gpu {
-                g.draw(&data, &parts, &pose, &size, &view);
+                let face = self.face;
+                g.draw(&data, &parts, &pose, &size, &view, face);
                 if let Some(id) = g.texture {
                     p.image(id, cv.rr(rect), FULL_UV, Color32::WHITE);
                 }
@@ -2452,6 +2538,21 @@ impl App {
         if balance != self.balancing {
             self.balancing = balance;
             self.play_slot(if balance { 17 } else { 19 });
+            // Starting to balance also asks for sound 10, Wobble (0x920ca618 sets the sound request).
+            if balance {
+                self.audio.sfx("wobble");
+            }
+        }
+        // The right stick's last direction on a 3 x 3 grid (row 0 up, column 0 left), and its click: held, the
+        // face is expression 9; pressed, a belch whose pitch follows that direction (0x920c8a38).
+        if target != [0.0, 0.0] {
+            let col = if target[0] < 0.0 { 0 } else if target[0] > 0.0 { 2 } else { 1 };
+            let row = if target[1] > 0.0 { 0 } else if target[1] < 0.0 { 2 } else { 1 };
+            self.stick_dir = row * 3 + col;
+        }
+        self.rs_held = pad.buttons & pad::RS != 0;
+        if edge & pad::RS != 0 {
+            self.belch();
         }
         let active = pad.buttons != 0
             || turn != 0.0
@@ -2581,6 +2682,7 @@ impl eframe::App for App {
         self.time = now;
         self.receive(&ctx);
         self.animate(dt);
+        self.update_face(dt);
         self.update_cam(dt);
         if self.gpu.is_none() {
             self.request_frame(ctx.pixels_per_point());
@@ -2788,6 +2890,7 @@ impl App {
         self.trans = None;
         self.leaving = None;
         self.tried = None;
+        self.yaw = 0.0;
     }
 }
 
