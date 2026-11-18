@@ -1,0 +1,563 @@
+//! The live avatar on the GPU (wgpu, through eframe): the parts `avatar::build_with` makes, skinned on the GPU
+//! from the bone matrices of each frame, shaded with the same math as `shade` (the avatar library's pixel
+//! shaders, see there) and drawn with 4x MSAA into a texture egui shows like any image.
+
+use crate::data::{Data, Pose};
+use crate::work::Size;
+use avatar_re::{shade, skeleton};
+use eframe::egui;
+use eframe::egui_wgpu::{self, wgpu};
+use std::collections::HashMap;
+use std::sync::Arc;
+use wgpu::util::DeviceExt;
+
+const SHADER: &str = r#"
+struct Frame {
+    view: vec4<f32>,
+    look: vec4<f32>,
+    at: vec4<f32>,
+    ldir: array<vec4<f32>, 3>,
+    lcol: array<vec4<f32>, 3>,
+    ambient: vec4<f32>,
+    rim: vec4<f32>,
+    bones: array<mat4x4<f32>, 72>,
+};
+
+struct Mat {
+    kind: vec4<f32>,
+    has: array<vec4<f32>, 2>,
+    cc: array<vec4<f32>, 3>,
+    tones: array<vec4<f32>, 9>,
+};
+
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(1) @binding(0) var<uniform> mat: Mat;
+@group(1) @binding(1) var t0: texture_2d<f32>;
+@group(1) @binding(2) var t1: texture_2d<f32>;
+@group(1) @binding(3) var t2: texture_2d<f32>;
+@group(1) @binding(4) var t3: texture_2d<f32>;
+@group(1) @binding(5) var t4: texture_2d<f32>;
+@group(1) @binding(6) var t5: texture_2d<f32>;
+@group(1) @binding(7) var smp: sampler;
+
+struct VIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) nrm: vec3<f32>,
+    @location(2) uv01: vec4<f32>,
+    @location(3) uv23: vec4<f32>,
+    @location(4) uv45: vec4<f32>,
+    @location(5) col: vec4<f32>,
+    @location(6) wts: vec4<f32>,
+    @location(7) bones: vec4<u32>,
+    @location(8) nuv: f32,
+};
+
+struct VOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) nrm: vec3<f32>,
+    @location(1) uv01: vec4<f32>,
+    @location(2) uv23: vec4<f32>,
+    @location(3) uv45: vec4<f32>,
+    @location(4) col: vec4<f32>,
+    @location(5) nuv: f32,
+};
+
+@vertex
+fn vs(v: VIn) -> VOut {
+    var p = vec3<f32>(0.0);
+    var n = vec3<f32>(0.0);
+    var tw = 0.0;
+    for (var k = 0u; k < 4u; k++) {
+        let w = v.wts[k];
+        if (w > 0.0) {
+            let m = frame.bones[min(v.bones[k], 71u)];
+            p += w * (m * vec4<f32>(v.pos, 1.0)).xyz;
+            n += w * (m * vec4<f32>(v.nrm, 0.0)).xyz;
+            tw += w;
+        }
+    }
+    if (tw > 0.0) {
+        p = p / tw;
+        n = n / tw;
+    } else {
+        p = v.pos;
+        n = v.nrm;
+    }
+    let c = frame.view.x;
+    let s = frame.view.y;
+    let d = p - frame.look.xyz;
+    let q = vec3<f32>(d.x * c + d.z * s, d.y, -d.x * s + d.z * c);
+    var o: VOut;
+    let px = frame.at.x + q.x * frame.view.z;
+    let py = frame.at.y - q.y * frame.view.z;
+    o.clip = vec4<f32>(px / frame.at.z * 2.0 - 1.0, 1.0 - py / frame.at.w * 2.0, clamp(0.5 - q.z * 0.2, 0.0, 1.0), 1.0);
+    o.nrm = vec3<f32>(n.x * c + n.z * s, n.y, -n.x * s + n.z * c);
+    o.uv01 = v.uv01;
+    o.uv23 = v.uv23;
+    o.uv45 = v.uv45;
+    o.col = v.col;
+    o.nuv = v.nuv;
+    return o;
+}
+
+fn uvk(i: VOut, k: u32) -> vec2<f32> {
+    switch k {
+        case 0u: { return i.uv01.xy; }
+        case 1u: { return i.uv01.zw; }
+        case 2u: { return i.uv23.xy; }
+        case 3u: { return i.uv23.zw; }
+        case 4u: { return i.uv45.xy; }
+        default: { return i.uv45.zw; }
+    }
+}
+
+fn has(k: u32) -> bool {
+    return mat.has[k / 4u][k % 4u] > 0.5;
+}
+
+// A texture tap: nothing when the texture or the vertex's texture coordinates are missing; with `border`,
+// nothing outside 0..1 (the face layers).
+fn tap(t: texture_2d<f32>, i: VOut, k: u32, border: bool) -> vec4<f32> {
+    if (!has(k) || f32(k) >= i.nuv) {
+        return vec4<f32>(0.0);
+    }
+    let uv = uvk(i, k);
+    if (border && (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0)) {
+        return vec4<f32>(0.0);
+    }
+    return textureSampleLevel(t, smp, uv, 0.0);
+}
+
+fn layer(c: vec3<f32>, t: vec4<f32>, tone: vec3<f32>, skin: vec3<f32>) -> vec3<f32> {
+    return mix(c, t.r * tone + vec3<f32>(t.g) + t.b * skin, t.a);
+}
+
+fn env(n: vec3<f32>) -> vec3<f32> {
+    let r = vec3<f32>(2.0 * n.z * n.x, 2.0 * n.z * n.y, 2.0 * n.z * n.z - 1.0);
+    let sky = 0.02 + 0.14 * clamp(r.y * 0.5 + 0.5, 0.0, 1.0);
+    let s1 = pow(max(dot(r, frame.ldir[0].xyz), 0.0), 40.0) * 1.6;
+    let s2 = pow(max(dot(r, frame.ldir[1].xyz), 0.0), 18.0) * 0.45;
+    return vec3<f32>(sky + s2) + s1 * frame.lcol[0].rgb / 0.74;
+}
+
+@fragment
+fn fs(i: VOut) -> @location(0) vec4<f32> {
+    var c: vec3<f32>;
+    var a = 1.0;
+    if (mat.kind.x > 0.5) {
+        let st = mat.tones[0].rgb;
+        let f = tap(t0, i, 0u, true);
+        c = mix(st, f.r * mat.tones[7].rgb + f.g * mat.tones[8].rgb + f.b * st, f.a);
+        let es = tap(t5, i, 5u, true);
+        c = mix(c, es.r * mat.tones[5].rgb, es.a);
+        c = layer(c, tap(t4, i, 4u, true), mat.tones[2].rgb, st);
+        c = layer(c, tap(t3, i, 3u, true), mat.tones[3].rgb, st);
+        c = layer(c, tap(t1, i, 1u, true), mat.tones[6].rgb, st);
+        c = layer(c, tap(t2, i, 2u, true), mat.tones[4].rgb, st);
+    } else {
+        var base = vec4<f32>(1.0);
+        if (has(0u)) {
+            base = tap(t0, i, 0u, false);
+        }
+        let ti = tap(t1, i, 1u, false);
+        let tint = ti.r * mat.cc[0].rgb + ti.g * mat.cc[1].rgb + ti.b * mat.cc[2].rgb;
+        c = mix(base.rgb, tint, ti.a);
+        if (mat.kind.y <= 0.0) {
+            let d = tap(t2, i, 2u, false);
+            c = mix(c, d.rgb, d.a);
+        }
+        if (mat.kind.z > 0.5) {
+            a = clamp(base.a * i.col.a * mat.kind.w, 0.0, 1.0);
+        }
+    }
+    c = c * i.col.rgb;
+    let n = normalize(i.nrm);
+    var l = frame.ambient.rgb;
+    for (var k = 0u; k < 3u; k++) {
+        l += clamp(dot(n, frame.ldir[k].xyz), 0.0, 1.0) * frame.lcol[k].rgb;
+    }
+    let rim = pow(1.0 - clamp(n.z, 0.0, 1.0), frame.rim.w);
+    var o = c * l + rim * frame.rim.rgb;
+    if (mat.kind.y > 0.0) {
+        o += env(n) * mat.kind.y;
+    }
+    let g = clamp(o, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(g * a, a);
+}
+"#;
+
+const STRIDE: u64 = 112;
+const FRAME_BYTES: u64 = 16 * 11 + 64 * 72;
+const MAT_BYTES: u64 = 16 * 15;
+const SAMPLES: u32 = 4;
+/// egui-wgpu wants native textures as Rgba8Unorm holding gamma-space, premultiplied colour, which is also the
+/// space the shading math works in (texture bytes as they are).
+const COLOUR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+struct Part {
+    first: u32,
+    count: u32,
+    bind: wgpu::BindGroup,
+    blend: bool,
+}
+
+struct Mesh {
+    vbuf: wgpu::Buffer,
+    ibuf: wgpu::Buffer,
+    parts: Vec<Part>,
+}
+
+struct Target {
+    w: u32,
+    h: u32,
+    msaa: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    resolve: wgpu::TextureView,
+}
+
+pub struct Gpu {
+    rs: egui_wgpu::RenderState,
+    opaque: wgpu::RenderPipeline,
+    blend: wgpu::RenderPipeline,
+    frame_buf: wgpu::Buffer,
+    frame_bind: wgpu::BindGroup,
+    mat_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    dummy: wgpu::TextureView,
+    mesh: Option<(Arc<Vec<shade::Part>>, Mesh)>,
+    target: Option<Target>,
+    pub texture: Option<egui::TextureId>,
+}
+
+fn push_f32(b: &mut Vec<u8>, v: &[f32]) {
+    for x in v {
+        b.extend_from_slice(&x.to_le_bytes());
+    }
+}
+
+impl Gpu {
+    pub fn new(rs: &egui_wgpu::RenderState) -> Gpu {
+        let device = &rs.device;
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("avatar"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
+        let uniform = |binding: u32, vis: wgpu::ShaderStages| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: vis,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        };
+        let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("avatar frame"),
+            entries: &[uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT)],
+        });
+        let mut entries = vec![uniform(0, wgpu::ShaderStages::FRAGMENT)];
+        for b in 1..=6 {
+            entries.push(wgpu::BindGroupLayoutEntry {
+                binding: b,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            });
+        }
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 7,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        });
+        let mat_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("avatar material"), entries: &entries });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("avatar"),
+            bind_group_layouts: &[Some(&frame_layout), Some(&mat_layout)],
+            immediate_size: 0,
+        });
+        let attrs = [
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 12, shader_location: 1 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 24, shader_location: 2 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 40, shader_location: 3 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 56, shader_location: 4 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 72, shader_location: 5 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 88, shader_location: 6 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint8x4, offset: 104, shader_location: 7 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 108, shader_location: 8 },
+        ];
+        let pipeline = |blend: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(if blend { "avatar blended" } else { "avatar opaque" }),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout { array_stride: STRIDE, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs })],
+                },
+                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(!blend),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState { count: SAMPLES, mask: !0, alpha_to_coverage_enabled: false },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: COLOUR,
+                        blend: Some(if blend { wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING } else { wgpu::BlendState::REPLACE }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let (opaque, blend) = (pipeline(false), pipeline(true));
+        let frame_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("avatar frame"),
+            size: FRAME_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let frame_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("avatar frame"),
+            layout: &frame_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: frame_buf.as_entire_binding() }],
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("avatar"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let dummy = Self::upload(rs, 1, 1, &[255, 255, 255, 255]);
+        Gpu { rs: rs.clone(), opaque, blend, frame_buf, frame_bind, mat_layout, sampler, dummy, mesh: None, target: None, texture: None }
+    }
+
+    fn upload(rs: &egui_wgpu::RenderState, w: u32, h: u32, rgba: &[u8]) -> wgpu::TextureView {
+        let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+        let t = rs.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("avatar texture"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        rs.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            rgba,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * w), rows_per_image: Some(h) },
+            size,
+        );
+        t.create_view(&Default::default())
+    }
+
+    /// Uploads a newly built avatar (once per build).
+    fn set_parts(&mut self, parts: &Arc<Vec<shade::Part>>) {
+        if self.mesh.as_ref().map(|m| Arc::ptr_eq(&m.0, parts)).unwrap_or(false) {
+            return;
+        }
+        let device = &self.rs.device;
+        let mut vb = Vec::new();
+        let mut ib: Vec<u8> = Vec::new();
+        let mut out = Vec::new();
+        let mut texs: HashMap<usize, wgpu::TextureView> = HashMap::new();
+        let mut vcount = 0u32;
+        for p in parts.iter() {
+            for v in &p.verts {
+                push_f32(&mut vb, &v.pos);
+                push_f32(&mut vb, &v.nrm);
+                let mut uv = [0f32; 12];
+                for (k, c) in v.uv.iter().take(6).enumerate() {
+                    uv[2 * k] = c[0];
+                    uv[2 * k + 1] = c[1];
+                }
+                push_f32(&mut vb, &uv);
+                push_f32(&mut vb, &[v.col[0], v.col[1], v.col[2], v.alpha]);
+                push_f32(&mut vb, &v.skin.map(|s| s.1));
+                vb.extend_from_slice(&v.skin.map(|s| s.0));
+                push_f32(&mut vb, &[v.uv.len().min(6) as f32]);
+            }
+            let first = (ib.len() / 4) as u32;
+            for t in &p.tris {
+                for &i in t {
+                    ib.extend_from_slice(&(i + vcount).to_le_bytes());
+                }
+            }
+            vcount += p.verts.len() as u32;
+            // Material: kind (head, reflectivity, blends, transparency), which textures are bound, colours.
+            let mut m = Vec::with_capacity(MAT_BYTES as usize);
+            let mut slots: [Option<&shade::Tex>; 6] = [None; 6];
+            let blend;
+            match &p.mat {
+                shade::Mat::Body { colour, intensity, decal, cc, reflect, transparency } => {
+                    blend = transparency.is_some() && *reflect > 0.0;
+                    push_f32(&mut m, &[0.0, *reflect, if blend { 1.0 } else { 0.0 }, transparency.unwrap_or(0.0)]);
+                    slots[0] = colour.as_ref();
+                    slots[1] = intensity.as_ref();
+                    slots[2] = decal.as_ref();
+                    let hs: Vec<f32> = slots.iter().map(|s| if s.is_some() { 1.0 } else { 0.0 }).collect();
+                    push_f32(&mut m, &hs);
+                    push_f32(&mut m, &[0.0, 0.0]);
+                    for c in cc {
+                        push_f32(&mut m, &[c[0], c[1], c[2], 0.0]);
+                    }
+                    push_f32(&mut m, &[0.0; 36]);
+                }
+                shade::Mat::Head { tex, tones } => {
+                    blend = false;
+                    push_f32(&mut m, &[1.0, 0.0, 0.0, 0.0]);
+                    for (k, t) in tex.iter().enumerate() {
+                        slots[k] = t.as_ref();
+                    }
+                    let hs: Vec<f32> = slots.iter().map(|s| if s.is_some() { 1.0 } else { 0.0 }).collect();
+                    push_f32(&mut m, &hs);
+                    push_f32(&mut m, &[0.0, 0.0]);
+                    push_f32(&mut m, &[0.0; 12]);
+                    for c in tones {
+                        push_f32(&mut m, &[c[0], c[1], c[2], 0.0]);
+                    }
+                }
+            }
+            let mbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("avatar material"), contents: &m, usage: wgpu::BufferUsages::UNIFORM });
+            let views: Vec<wgpu::TextureView> = slots
+                .iter()
+                .map(|s| match s {
+                    Some(t) => texs.entry(Arc::as_ptr(&t.rgba) as usize).or_insert_with(|| Self::upload(&self.rs, t.w as u32, t.h as u32, &t.rgba)).clone(),
+                    None => self.dummy.clone(),
+                })
+                .collect();
+            let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: mbuf.as_entire_binding() }];
+            for (k, v) in views.iter().enumerate() {
+                entries.push(wgpu::BindGroupEntry { binding: k as u32 + 1, resource: wgpu::BindingResource::TextureView(v) });
+            }
+            entries.push(wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&self.sampler) });
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("avatar material"), layout: &self.mat_layout, entries: &entries });
+            out.push(Part { first, count: (p.tris.len() * 3) as u32, bind, blend });
+        }
+        if vb.is_empty() {
+            self.mesh = None;
+            return;
+        }
+        let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("avatar vertices"), contents: &vb, usage: wgpu::BufferUsages::VERTEX });
+        let ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("avatar indices"), contents: &ib, usage: wgpu::BufferUsages::INDEX });
+        self.mesh = Some((parts.clone(), Mesh { vbuf, ibuf, parts: out }));
+    }
+
+    fn ensure_target(&mut self, w: u32, h: u32) {
+        if self.target.as_ref().map(|t| t.w == w && t.h == h).unwrap_or(false) {
+            return;
+        }
+        let device = &self.rs.device;
+        let make = |format, samples, usage| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("avatar target"),
+                    size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: samples,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let msaa = make(COLOUR, SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let depth = make(DEPTH, SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let resolve = make(COLOUR, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+        let mut r = self.rs.renderer.write();
+        match self.texture {
+            Some(id) => r.update_egui_texture_from_wgpu_texture(device, &resolve, wgpu::FilterMode::Linear, id),
+            None => self.texture = Some(r.register_native_texture(device, &resolve, wgpu::FilterMode::Linear)),
+        }
+        drop(r);
+        self.target = Some(Target { w, h, msaa, depth, resolve });
+    }
+
+    /// Draws the parts in a pose into the target texture (`view` in target pixels).
+    pub fn draw(&mut self, data: &Data, parts: &Arc<Vec<shade::Part>>, pose: &Pose, size: &Size, view: &shade::View) {
+        self.set_parts(parts);
+        self.ensure_target(view.w.max(1) as u32, view.h.max(1) as u32);
+        let n = data.bones.len();
+        let mut rot = vec![[0.0, 0.0, 0.0, 1.0]; n];
+        let mut dt = vec![[0.0; 3]; n];
+        for (i, &(t, r)) in pose.iter().enumerate().take(n) {
+            dt[i] = t;
+            rot[i] = r;
+        }
+        let posed = skeleton::pose_scaled(&data.bones, &rot, &dt, &size.scale, size.root);
+        let rig = shade::Rig::default();
+        let (s, c) = view.yaw.to_radians().sin_cos();
+        let mut u = Vec::with_capacity(FRAME_BYTES as usize);
+        push_f32(&mut u, &[c, s, view.ppm, 0.0]);
+        push_f32(&mut u, &[view.look[0], view.look[1], view.look[2], 0.0]);
+        push_f32(&mut u, &[view.at_x, view.at_y, view.w as f32, view.h as f32]);
+        for d in rig.dirs {
+            push_f32(&mut u, &[d[0], d[1], d[2], 0.0]);
+        }
+        for d in rig.cols {
+            push_f32(&mut u, &[d[0], d[1], d[2], 0.0]);
+        }
+        push_f32(&mut u, &[rig.ambient[0], rig.ambient[1], rig.ambient[2], 0.0]);
+        push_f32(&mut u, &[rig.rim[0], rig.rim[1], rig.rim[2], rig.rim_pow]);
+        // Per bone the affine v -> M (v - P) + T, column by column.
+        for b in 0..72 {
+            match (posed.get(b), data.bind.get(b)) {
+                (Some((m, t)), Some(p)) => {
+                    let mp = [0, 1, 2].map(|i| m[i][0] * p[0] + m[i][1] * p[1] + m[i][2] * p[2]);
+                    push_f32(&mut u, &[m[0][0], m[1][0], m[2][0], 0.0, m[0][1], m[1][1], m[2][1], 0.0, m[0][2], m[1][2], m[2][2], 0.0]);
+                    push_f32(&mut u, &[t[0] - mp[0], t[1] - mp[1], t[2] - mp[2], 1.0]);
+                }
+                _ => push_f32(&mut u, &[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
+            }
+        }
+        self.rs.queue.write_buffer(&self.frame_buf, 0, &u);
+        let Some(target) = &self.target else { return };
+        let mut enc = self.rs.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("avatar") });
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("avatar"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.msaa,
+                    depth_slice: None,
+                    resolve_target: Some(&target.resolve),
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &target.depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if let Some((_, mesh)) = &self.mesh {
+                pass.set_bind_group(0, &self.frame_bind, &[]);
+                pass.set_vertex_buffer(0, mesh.vbuf.slice(..));
+                pass.set_index_buffer(mesh.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                for blended in [false, true] {
+                    pass.set_pipeline(if blended { &self.blend } else { &self.opaque });
+                    for p in mesh.parts.iter().filter(|p| p.blend == blended) {
+                        pass.set_bind_group(1, &p.bind, &[]);
+                        pass.draw_indexed(p.first..p.first + p.count, 0, 0..1);
+                    }
+                }
+            }
+        }
+        self.rs.queue.submit([enc.finish()]);
+    }
+}

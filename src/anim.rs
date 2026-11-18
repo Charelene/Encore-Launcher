@@ -90,6 +90,22 @@ impl TrackSet {
         let c2 = q[2].decode(&b, at + q[0].bits() + q[1].bits());
         [c0, c1, c2]
     }
+
+    /// Every bone of one frame, in one pass over the frame's bits.
+    pub fn frame(&self, section: &[u8], frame: usize) -> Vec<[[f32; 3]; 3]> {
+        let b = Bits::new(section);
+        let mut at = self.data_bit + frame * self.frame_bits;
+        let mut out = Vec::with_capacity(self.q.len());
+        for q in &self.q {
+            let mut ch = [[0f32; 3]; 3];
+            for (k, c) in q.iter().enumerate() {
+                ch[k] = c.decode(&b, at);
+                at += c.bits();
+            }
+            out.push(ch);
+        }
+        out
+    }
 }
 
 pub struct Anim {

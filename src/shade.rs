@@ -1,20 +1,28 @@
-//! Textured software render of avatar parts, with the colour math of the avatar library's own pixel shaders
-//! (AvatarEditor.xex, disassembled with `avdump shaders`):
+//! Textured software render of avatar parts, with the colour and light math of the avatar library's own pixel
+//! shaders (AvatarEditor.xex, disassembled with `avdump shaders`):
 //!
 //!   shader_body_opaque_ps   tint   = I.r*CustomColor1 + I.g*CustomColor2 + I.b*CustomColor3   (I = s_intensityTex)
 //!                           albedo = lerp(lerp(s_colourTex, tint, I.a), s_decalTex, decal.a) * vertex colour
+//!   shader_body_shiny_*     the same without the decal, plus s_envmap * Reflectivity (c214), the map looked up
+//!                           with the view-space normal as a sphere map: (n.x / 2 + 1/2, 1/2 - n.y / 2)
+//!   shader_body_transparent_* the same, with Transparency (c213) on accessories; lenses and gems blend (see
+//!                           `albedo`)
 //!   shader_head_opaque_ps   c = lerp(SkinTone, F.r*SkinFeature1Tone + F.g*SkinFeature2Tone + F.b*SkinTone, F.a)
 //!                           then, each as lerp(c, T.r*Tone + T.g + T.b*SkinTone, T.a), in this order:
 //!                           eye shadow (r*EyeShadowTone only), mouth, eyes (iris), facial hair, eyebrows;
 //!                           albedo = c * vertex colour
-//!   both then light: albedo * (ambient + 3 directional lights, the first shadowed) + rim.
-//! The lights here are mine (the editor sets its own at run time): an ambient term, one key light, a rim.
+//!   all then light:         albedo * (ambientColour + sum of sat(N.L_i) * lightColour_i, three lights, the first
+//!                           shadowed) + pow(1 - sat(N.V), rimLightColour.w) * rimLightColour.rgb (+ reflection)
+//! The light rig (directions, colours, ambient, rim) and the environment map are set by the editor at run time
+//! and are not found yet: the values in `Rig` and `env` are mine. No shadow map.
+
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct Tex {
     pub w: usize,
     pub h: usize,
-    pub rgba: Vec<u8>,
+    pub rgba: Arc<Vec<u8>>,
     /// Outside 0..1: clamp to transparent black (face layers) instead of wrapping.
     pub border: bool,
 }
@@ -46,18 +54,36 @@ pub struct Vert {
     pub nrm: [f32; 3],
     pub uv: Vec<[f32; 2]>,
     pub col: [f32; 3],
+    pub alpha: f32,
     /// Skin: up to four (bone, weight) pairs from the packed fields at +0x10 (weights) and +0x14 (bones).
     pub skin: [(u8, f32); 4],
 }
 
+#[derive(Clone)]
 pub enum Mat {
-    Body { colour: Option<Tex>, intensity: Option<Tex>, decal: Option<Tex>, cc: [[f32; 3]; 3] },
+    Body {
+        colour: Option<Tex>,
+        intensity: Option<Tex>,
+        decal: Option<Tex>,
+        cc: [[f32; 3]; 3],
+        /// Reflectivity (c214): above zero, the shiny shader.
+        reflect: f32,
+        /// Transparency (c213): present, the transparent shader.
+        transparency: Option<f32>,
+    },
     /// Textures by head sampler: 0 skin features, 1 facial hair, 2 eyebrows, 3 eyes, 4 mouth, 5 eye shadow.
     /// Tones: the manifest's nine colours in order (skin, hair, mouth, iris, eyebrows, eye shadow, facial hair,
     /// feature 1, feature 2).
     Head { tex: [Option<Tex>; 6], tones: [[f32; 3]; 9] },
 }
 
+impl Mat {
+    fn transparent(&self) -> bool {
+        matches!(self, Mat::Body { transparency: Some(_), reflect, .. } if *reflect > 0.0)
+    }
+}
+
+#[derive(Clone)]
 pub struct Part {
     pub verts: Vec<Vert>,
     pub tris: Vec<[u32; 3]>,
@@ -69,27 +95,37 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
 
-fn albedo(m: &Mat, uv: &[[f32; 2]], col: [f32; 3]) -> [f32; 3] {
+/// Surface colour and alpha before lighting.
+fn albedo(m: &Mat, uv: &[[f32; 2]], col: [f32; 3], valpha: f32) -> [f32; 4] {
     let tap = |t: &Option<Tex>, k: usize| -> [f32; 4] {
         match (t, uv.get(k)) {
             (Some(t), Some(c)) => t.sample(c[0], c[1]),
             _ => [0.0; 4],
         }
     };
-    let c = match m {
-        Mat::Body { colour, intensity, decal, cc } => {
+    let (c, a) = match m {
+        Mat::Body { colour, intensity, decal, cc, reflect, transparency } => {
             let base = match colour {
-                Some(_) => {
-                    let s = tap(colour, 0);
-                    [s[0], s[1], s[2]]
-                }
-                None => [1.0; 3],
+                Some(_) => tap(colour, 0),
+                None => [1.0; 4],
             };
             let i = tap(intensity, 1);
             let tint = [0, 1, 2].map(|k| i[0] * cc[0][k] + i[1] * cc[1][k] + i[2] * cc[2][k]);
-            let c = lerp3(base, tint, i[3]);
-            let d = tap(decal, 2);
-            lerp3(c, [d[0], d[1], d[2]], d[3])
+            let mut c = lerp3([base[0], base[1], base[2]], tint, i[3]);
+            // The shiny shaders bind the environment map where the others bind the decal.
+            if *reflect <= 0.0 {
+                let d = tap(decal, 2);
+                c = lerp3(c, [d[0], d[1], d[2]], d[3]);
+            }
+            // Which sub-meshes blend, and how, is my reading: Transparency (c213) sits on whole accessories
+            // (frames, watches, earrings), all drawn solid on the console; the ones that also reflect (lenses,
+            // gems) blend at alpha = Transparency (0.5 on shades, 0.22 on clear glasses). The shader's own alpha
+            // arithmetic is not decoded yet.
+            let a = match transparency {
+                Some(t) if *reflect > 0.0 => (base[3] * valpha * t).clamp(0.0, 1.0),
+                _ => 1.0,
+            };
+            (c, a)
         }
         Mat::Head { tex, tones } => {
             let st = tones[0];
@@ -103,14 +139,78 @@ fn albedo(m: &Mat, uv: &[[f32; 2]], col: [f32; 3]) -> [f32; 3] {
                 let layer = [0, 1, 2].map(|k| t[0] * tones[tone][k] + t[1] + t[2] * st[k]);
                 c = lerp3(c, layer, t[3]);
             }
-            c
+            (c, 1.0)
         }
     };
-    [c[0] * col[0], c[1] * col[1], c[2] * col[2]]
+    [c[0] * col[0], c[1] * col[1], c[2] * col[2], a]
 }
 
-/// Renders the parts from the given yaw angles side by side; returns RGBA (width = h * views).
-pub fn render(parts: &[Part], views: &[f32], h: usize) -> (usize, usize, Vec<u8>) {
+/// The lights, in view space (x right, y up, z towards the viewer). Mine: a warm key from the upper left, a
+/// cool fill from the right, a light from above and behind, and a soft rim.
+pub struct Rig {
+    pub dirs: [[f32; 3]; 3],
+    pub cols: [[f32; 3]; 3],
+    pub ambient: [f32; 3],
+    pub rim: [f32; 3],
+    pub rim_pow: f32,
+}
+
+fn norm(v: [f32; 3]) -> [f32; 3] {
+    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
+    [v[0] / l, v[1] / l, v[2] / l]
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+impl Default for Rig {
+    fn default() -> Rig {
+        Rig {
+            dirs: [norm([-0.45, 0.55, 0.7]), norm([0.75, 0.1, 0.6]), norm([0.1, 0.9, -0.45])],
+            cols: [[0.74, 0.72, 0.68], [0.26, 0.28, 0.33], [0.32, 0.32, 0.32]],
+            ambient: [0.3, 0.31, 0.34],
+            rim: [0.3, 0.32, 0.36],
+            rim_pow: 3.0,
+        }
+    }
+}
+
+/// The reflection a shiny surface picks up for a view-space normal (stand-in for the editor's s_envmap): a
+/// soft sky above, dark below, and bright spots where the key and fill lights reflect.
+fn env(rig: &Rig, n: [f32; 3]) -> [f32; 3] {
+    // Reflect the view direction (0, 0, 1) about the normal.
+    let r = [2.0 * n[2] * n[0], 2.0 * n[2] * n[1], 2.0 * n[2] * n[2] - 1.0];
+    let sky = 0.02 + 0.14 * (r[1] * 0.5 + 0.5).clamp(0.0, 1.0);
+    let s1 = dot(r, rig.dirs[0]).max(0.0).powf(40.0) * 1.6;
+    let s2 = dot(r, rig.dirs[1]).max(0.0).powf(18.0) * 0.45;
+    [0, 1, 2].map(|k| sky + s1 * rig.cols[0][k] / 0.74 + s2)
+}
+
+/// Lit colour of a surface point with view-space normal `n`.
+fn light(rig: &Rig, m: &Mat, alb: [f32; 4], n: [f32; 3]) -> [f32; 3] {
+    let mut l = rig.ambient;
+    for i in 0..3 {
+        let d = dot(n, rig.dirs[i]).clamp(0.0, 1.0);
+        for k in 0..3 {
+            l[k] += d * rig.cols[i][k];
+        }
+    }
+    let rim = (1.0 - n[2].clamp(0.0, 1.0)).powf(rig.rim_pow);
+    let mut c = [0, 1, 2].map(|k| alb[k] * l[k] + rim * rig.rim[k]);
+    if let Mat::Body { reflect, .. } = m {
+        if *reflect > 0.0 {
+            let e = env(rig, n);
+            for k in 0..3 {
+                c[k] += e[k] * reflect;
+            }
+        }
+    }
+    c
+}
+
+/// Bounds (min, max) of the parts' vertices.
+pub fn bounds(parts: &[Part]) -> ([f32; 3], [f32; 3]) {
     let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
     for p in parts {
         for v in &p.verts {
@@ -120,35 +220,52 @@ pub fn render(parts: &[Part], views: &[f32], h: usize) -> (usize, usize, Vec<u8>
             }
         }
     }
-    // AVDUMP_SPAN fixes the framing (metres across the view) so renders can be compared; the view then sits
-    // on y = 0 instead of the bounds centre.
-    let fixed: Option<f32> = std::env::var("AVDUMP_SPAN").ok().and_then(|v| v.parse().ok());
-    let span = fixed.unwrap_or((hi[1] - lo[1]).max(hi[0] - lo[0]).max(hi[2] - lo[2]).max(1e-6) * 1.08);
-    let (cx, cy, cz) = ((lo[0] + hi[0]) / 2.0, if fixed.is_some() { span * 0.46 } else { (lo[1] + hi[1]) / 2.0 }, (lo[2] + hi[2]) / 2.0);
-    let w1 = h;
-    let w = w1 * views.len();
-    let mut img = vec![0u8; w * h * 4];
-    for px in img.chunks_mut(4) {
-        px.copy_from_slice(&[52, 56, 82, 255]);
-    }
-    let key = {
-        let l = [-0.35f32, 0.55, 0.75];
-        let n = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt();
-        [l[0] / n, l[1] / n, l[2] / n]
-    };
-    for (vi, &yaw) in views.iter().enumerate() {
-        let (s, c) = yaw.to_radians().sin_cos();
-        let rot = |v: [f32; 3]| [v[0] * c + v[2] * s, v[1], -v[0] * s + v[2] * c];
-        let mut zb = vec![f32::MIN; w1 * h];
-        for p in parts {
-            let tv: Vec<([f32; 3], [f32; 3])> = p
-                .verts
+    (lo, hi)
+}
+
+/// An orthographic camera turned by `yaw` degrees about the vertical axis through `look`: `look` lands on
+/// pixel (`at_x`, `at_y`) of a `w` x `h` image, `ppm` pixels per metre.
+#[derive(Clone, Copy, Debug)]
+pub struct View {
+    pub yaw: f32,
+    pub look: [f32; 3],
+    pub ppm: f32,
+    pub at_x: f32,
+    pub at_y: f32,
+    pub w: usize,
+    pub h: usize,
+}
+
+/// Screen position (x, y, depth) and view-space normal of every vertex of every part.
+fn project(parts: &[Part], v: &View) -> Vec<Vec<([f32; 3], [f32; 3])>> {
+    let (s, c) = v.yaw.to_radians().sin_cos();
+    let rot = |p: [f32; 3]| [p[0] * c + p[2] * s, p[1], -p[0] * s + p[2] * c];
+    let [cx, cy, cz] = v.look;
+    parts
+        .iter()
+        .map(|p| {
+            p.verts
                 .iter()
-                .map(|v| {
-                    let q = rot([v.pos[0] - cx, v.pos[1] - cy, v.pos[2] - cz]);
-                    ([(q[0] / span + 0.5) * w1 as f32, (0.5 - q[1] / span) * h as f32, q[2]], rot(v.nrm))
+                .map(|vt| {
+                    let q = rot([vt.pos[0] - cx, vt.pos[1] - cy, vt.pos[2] - cz]);
+                    ([v.at_x + q[0] * v.ppm, v.at_y - q[1] * v.ppm, q[2]], rot(vt.nrm))
                 })
-                .collect();
+                .collect()
+        })
+        .collect()
+}
+
+/// Rasterizes rows `y0..y1` of the view into `img` (whose first row is row `y0`; `stride` pixels per row, the
+/// view starting at column `x0`) and `zb` (the same rows, `v.w` per row). Opaque parts first, then the
+/// transparent ones blended over them.
+#[allow(clippy::too_many_arguments)]
+fn raster(parts: &[Part], tv: &[Vec<([f32; 3], [f32; 3])>], v: &View, rig: &Rig, img: &mut [u8], zb: &mut [f32], stride: usize, x0: usize, y0: usize, y1: usize) {
+    let w1 = v.w;
+    for pass in 0..2 {
+        for (p, tv) in parts.iter().zip(tv) {
+            if p.mat.transparent() != (pass == 1) {
+                continue;
+            }
             for t in &p.tris {
                 let (a, b, cc) = (t[0] as usize, t[1] as usize, t[2] as usize);
                 if a >= tv.len() || b >= tv.len() || cc >= tv.len() {
@@ -159,13 +276,16 @@ pub fn render(parts: &[Part], views: &[f32], h: usize) -> (usize, usize, Vec<u8>
                 if area.abs() < 1e-9 {
                     continue;
                 }
-                let minx = pts.iter().map(|v| v[0]).fold(f32::MAX, f32::min).floor().max(0.0) as usize;
-                let maxx = pts.iter().map(|v| v[0]).fold(f32::MIN, f32::max).ceil().min(w1 as f32 - 1.0) as usize;
-                let miny = pts.iter().map(|v| v[1]).fold(f32::MAX, f32::min).floor().max(0.0) as usize;
-                let maxy = pts.iter().map(|v| v[1]).fold(f32::MIN, f32::max).ceil().min(h as f32 - 1.0) as usize;
-                if minx > maxx || miny > maxy {
+                let fminx = pts.iter().map(|q| q[0]).fold(f32::MAX, f32::min).floor().max(0.0);
+                let fmaxx = pts.iter().map(|q| q[0]).fold(f32::MIN, f32::max).ceil().min(w1 as f32 - 1.0);
+                let fminy = pts.iter().map(|q| q[1]).fold(f32::MAX, f32::min).floor().max(y0 as f32);
+                let fmaxy = pts.iter().map(|q| q[1]).fold(f32::MIN, f32::max).ceil().min(y1 as f32 - 1.0);
+                if fminx > fmaxx || fminy > fmaxy {
                     continue;
                 }
+                let (minx, maxx, miny, maxy) = (fminx as usize, fmaxx as usize, fminy as usize, fmaxy as usize);
+                let (va, vb, vc) = (&p.verts[a], &p.verts[b], &p.verts[cc]);
+                let nuv = va.uv.len().min(vb.uv.len()).min(vc.uv.len()).min(6);
                 for y in miny..=maxy {
                     for x in minx..=maxx {
                         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
@@ -176,31 +296,132 @@ pub fn render(parts: &[Part], views: &[f32], h: usize) -> (usize, usize, Vec<u8>
                             continue;
                         }
                         let z = l0 * pts[0][2] + l1 * pts[1][2] + l2 * pts[2][2];
-                        let zi = y * w1 + x;
+                        let zi = (y - y0) * w1 + x;
                         if z <= zb[zi] {
                             continue;
                         }
-                        let (va, vb, vc) = (&p.verts[a], &p.verts[b], &p.verts[cc]);
-                        let nuv = va.uv.len().min(vb.uv.len()).min(vc.uv.len());
-                        let uv: Vec<[f32; 2]> = (0..nuv)
-                            .map(|k| [0, 1].map(|j| l0 * va.uv[k][j] + l1 * vb.uv[k][j] + l2 * vc.uv[k][j]))
-                            .collect();
-                        let col = [0, 1, 2].map(|j| l0 * va.col[j] + l1 * vb.col[j] + l2 * vc.col[j]);
-                        let alb = albedo(&p.mat, &uv, col);
-                        let mut n = [0, 1, 2].map(|j| l0 * tv[a].1[j] + l1 * tv[b].1[j] + l2 * tv[cc].1[j]);
-                        let nl = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
-                        n = [n[0] / nl, n[1] / nl, n[2] / nl];
-                        let ndl = (n[0] * key[0] + n[1] * key[1] + n[2] * key[2]).max(0.0);
-                        let rim = (1.0 - n[2].abs().min(1.0)).powf(3.0) * 0.25;
-                        let lit = 0.42 + 0.7 * ndl;
-                        zb[zi] = z;
-                        let o = (y * w + vi * w1 + x) * 4;
-                        for k in 0..3 {
-                            img[o + k] = ((alb[k] * lit + rim) * 255.0).clamp(0.0, 255.0) as u8;
+                        let mut uv = [[0f32; 2]; 6];
+                        for k in 0..nuv {
+                            uv[k] = [0, 1].map(|j| l0 * va.uv[k][j] + l1 * vb.uv[k][j] + l2 * vc.uv[k][j]);
                         }
-                        img[o + 3] = 255;
+                        let col = [0, 1, 2].map(|j| l0 * va.col[j] + l1 * vb.col[j] + l2 * vc.col[j]);
+                        let valpha = l0 * va.alpha + l1 * vb.alpha + l2 * vc.alpha;
+                        let alb = albedo(&p.mat, &uv[..nuv], col, valpha);
+                        let n = norm([0, 1, 2].map(|j| l0 * tv[a].1[j] + l1 * tv[b].1[j] + l2 * tv[cc].1[j]));
+                        let c = light(rig, &p.mat, alb, n);
+                        let o = ((y - y0) * stride + x0 + x) * 4;
+                        if pass == 0 {
+                            zb[zi] = z;
+                            for k in 0..3 {
+                                img[o + k] = (c[k] * 255.0).clamp(0.0, 255.0) as u8;
+                            }
+                            img[o + 3] = 255;
+                        } else {
+                            // Blended over what is there, without hiding what is behind.
+                            let a = alb[3];
+                            let da = img[o + 3] as f32 / 255.0;
+                            let oa = a + da * (1.0 - a);
+                            for k in 0..3 {
+                                let src = (c[k] * 255.0).clamp(0.0, 255.0);
+                                let dst = img[o + k] as f32;
+                                img[o + k] = if oa > 0.0 { ((src * a + dst * da * (1.0 - a)) / oa).clamp(0.0, 255.0) as u8 } else { 0 };
+                            }
+                            img[o + 3] = (oa * 255.0) as u8;
+                        }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Draws the parts into `img` (RGBA, `stride` pixels per row, the view starting at column `x0`), keeping the
+/// nearest surface per pixel in `zb`, in horizontal bands across the CPU's cores.
+fn draw(parts: &[Part], v: &View, img: &mut [u8], stride: usize, x0: usize, zb: &mut [f32], threads: usize) {
+    let rig = Rig::default();
+    let tv = project(parts, v);
+    let threads = threads.clamp(1, 16);
+    let rows = v.h.div_ceil(threads).max(1);
+    std::thread::scope(|s| {
+        for (k, (ib, zbb)) in img.chunks_mut(rows * stride * 4).zip(zb.chunks_mut(rows * v.w)).enumerate() {
+            let (tv, rig) = (&tv, &rig);
+            let y0 = k * rows;
+            let y1 = (y0 + rows).min(v.h);
+            s.spawn(move || raster(parts, tv, v, rig, ib, zbb, stride, x0, y0, y1));
+        }
+    });
+}
+
+/// One view on a transparent background (RGBA, alpha 0 where nothing is drawn). With `ss` > 1 the view is
+/// drawn that many times larger and box-filtered down, for smooth edges.
+pub fn render_view(parts: &[Part], v: &View, ss: usize) -> Vec<u8> {
+    render_view_on(parts, v, ss, std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4))
+}
+
+/// `render_view` on at most `threads` threads.
+pub fn render_view_on(parts: &[Part], v: &View, ss: usize, threads: usize) -> Vec<u8> {
+    let ss = ss.max(1);
+    let big = View { ppm: v.ppm * ss as f32, at_x: v.at_x * ss as f32, at_y: v.at_y * ss as f32, w: v.w * ss, h: v.h * ss, ..*v };
+    let mut img = vec![0u8; big.w * big.h * 4];
+    let mut zb = vec![f32::MIN; big.w * big.h];
+    draw(parts, &big, &mut img, big.w, 0, &mut zb, threads);
+    if ss == 1 {
+        return img;
+    }
+    // Box filter with premultiplied colour, so the transparent background does not darken the edges.
+    let mut out = vec![0u8; v.w * v.h * 4];
+    let n = (ss * ss) as u32;
+    for y in 0..v.h {
+        for x in 0..v.w {
+            let mut acc = [0u32; 4];
+            for sy in 0..ss {
+                for sx in 0..ss {
+                    let o = ((y * ss + sy) * big.w + x * ss + sx) * 4;
+                    let a = img[o + 3] as u32;
+                    for k in 0..3 {
+                        acc[k] += img[o + k] as u32 * a / 255;
+                    }
+                    acc[3] += a;
+                }
+            }
+            let o = (y * v.w + x) * 4;
+            out[o + 3] = (acc[3] / n) as u8;
+            if acc[3] > 0 {
+                for k in 0..3 {
+                    out[o + k] = ((acc[k] * 255) / acc[3]).min(255) as u8;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Renders the parts from the given yaw angles side by side; returns RGBA (width = h * views).
+pub fn render(parts: &[Part], views: &[f32], h: usize) -> (usize, usize, Vec<u8>) {
+    let (lo, hi) = bounds(parts);
+    // AVDUMP_SPAN fixes the framing (metres across the view) so renders can be compared; the view then sits
+    // on y = 0 instead of the bounds centre.
+    let fixed: Option<f32> = std::env::var("AVDUMP_SPAN").ok().and_then(|v| v.parse().ok());
+    let span = fixed.unwrap_or((hi[1] - lo[1]).max(hi[0] - lo[0]).max(hi[2] - lo[2]).max(1e-6) * 1.08);
+    let look = [(lo[0] + hi[0]) / 2.0, if fixed.is_some() { span * 0.46 } else { (lo[1] + hi[1]) / 2.0 }, (lo[2] + hi[2]) / 2.0];
+    let mut out = Vec::new();
+    for &yaw in views {
+        let v = View { yaw, look, ppm: h as f32 / span, at_x: h as f32 / 2.0, at_y: h as f32 / 2.0, w: h, h };
+        out.push(render_view(parts, &v, 2));
+    }
+    // Side by side over the old dark blue backdrop.
+    let w = h * views.len();
+    let mut img = vec![0u8; w * h * 4];
+    for (vi, one) in out.iter().enumerate() {
+        for y in 0..h {
+            for x in 0..h {
+                let s = (y * h + x) * 4;
+                let d = (y * w + vi * h + x) * 4;
+                let a = one[s + 3] as u32;
+                for (k, bg) in [52u32, 56, 82].iter().enumerate() {
+                    img[d + k] = ((one[s + k] as u32 * a + bg * (255 - a)) / 255) as u8;
+                }
+                img[d + 3] = 255;
             }
         }
     }

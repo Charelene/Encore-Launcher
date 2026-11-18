@@ -15,6 +15,7 @@
 
 use crate::mesh::Bits;
 
+#[derive(Clone)]
 pub struct Patch {
     pub target: [u8; 16],
     pub target_index_bytes: u32,

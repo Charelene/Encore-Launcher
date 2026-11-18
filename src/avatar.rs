@@ -3,6 +3,7 @@
 //! skipped).
 
 use crate::{manifest, mesh, patch, shade, strb, texture, toc};
+use std::collections::HashMap;
 
 fn half(h: u16) -> f32 {
     let s = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
@@ -43,7 +44,7 @@ fn decode_tex(t: &texture::Texture, slice: usize) -> Option<shade::Tex> {
     if t.empty {
         return None;
     }
-    t.decode(slice).ok().map(|rgba| shade::Tex { w: t.width as usize, h: t.height as usize, rgba, border: false })
+    t.decode(slice).ok().map(|rgba| shade::Tex { w: t.width as usize, h: t.height as usize, rgba: std::sync::Arc::new(rgba), border: false })
 }
 
 pub struct Asset<'a> {
@@ -53,7 +54,7 @@ pub struct Asset<'a> {
     pub mask: u32,
 }
 
-fn stock<'a>(t: &toc::Toc<'a>, id: &[u8]) -> Option<Asset<'a>> {
+pub fn stock<'a>(t: &toc::Toc<'a>, id: &[u8]) -> Option<Asset<'a>> {
     if id.iter().all(|&b| b == 0) || id[8..16] != manifest::STOCK_TAIL {
         return None;
     }
@@ -66,6 +67,19 @@ fn stock<'a>(t: &toc::Toc<'a>, id: &[u8]) -> Option<Asset<'a>> {
     Some(Asset { index: idx, name: t.string(r.name_off(1)), blob: t.d.get(bo as usize..(bo + bs) as usize)?, mask: r.flags() })
 }
 
+/// One sub-mesh's material: its texture bindings and the shader constants that pick the shader. Element
+/// kind 3 is (id, four floats); id 0x19 is c213 `Transparency` (the body_transparent shaders) and 0x1A c214
+/// `Reflectivity` (the body_shiny shaders, which add a sphere-mapped reflection), as the shaders' constant
+/// tables name them. Glasses lenses carry both; the diamond ring and three hairstyles carry Reflectivity.
+#[derive(Clone)]
+pub struct Sub {
+    pub tris: std::ops::Range<usize>,
+    pub binds: Vec<(u32, u16)>,
+    pub reflect: f32,
+    pub transparency: Option<f32>,
+}
+
+#[derive(Clone)]
 /// A decoded mesh part before shading: vertices, triangles, texture bindings, textures and the byte offset of
 /// every vertex in the mesh's vertex region (patch records address vertices by that offset).
 pub struct Built {
@@ -76,6 +90,7 @@ pub struct Built {
     pub offsets: Vec<u32>,
     /// Per original triangle: still drawn (hiding templates clear it).
     pub alive: Vec<bool>,
+    pub subs: Vec<Sub>,
 }
 
 /// Mesh block `which` (0 = first) of an asset.
@@ -84,15 +99,18 @@ fn mesh_part(a: &Asset, which: usize) -> Result<Option<Built>, String> {
     let Some(b) = s.blocks()?.into_iter().filter(|b| b.kind == 3).nth(which) else { return Ok(None) };
     let raw = strb::unpack(&a.blob[b.data..b.data + b.len as usize])?;
     let m = mesh::parse(&raw)?;
-    let mut out = Built { verts: Vec::new(), tris: Vec::new(), binds: Vec::new(), texs: Vec::new(), offsets: Vec::new(), alive: Vec::new() };
+    let mut out =
+        Built { verts: Vec::new(), tris: Vec::new(), binds: Vec::new(), texs: Vec::new(), offsets: Vec::new(), alive: Vec::new(), subs: Vec::new() };
     let mut off = 0u32;
     for sm in &m.subs {
         let base = out.verts.len() as u32;
+        let t0 = out.tris.len();
         for (i, p) in sm.pos.iter().enumerate() {
             let f = sm.fields[i];
             let r = &sm.raw16[i];
             let uv = r.chunks(2).filter(|c| c.len() == 2).map(|c| [half(c[0]), half(c[1])]).collect();
-            out.verts.push(shade::Vert { pos: *p, nrm: normal(f[0]), uv, col: rgb(f[3]), skin: skin(f[1], f[2]) });
+            let alpha = (f[3] >> 24) as f32 / 255.0;
+            out.verts.push(shade::Vert { pos: *p, nrm: normal(f[0]), uv, col: rgb(f[3]), alpha, skin: skin(f[1], f[2]) });
             out.offsets.push(off);
             off += sm.stride;
         }
@@ -101,12 +119,23 @@ fn mesh_part(a: &Asset, which: usize) -> Result<Option<Built>, String> {
                 out.tris.push([t[0] + base, t[1] + base, t[2] + base]);
             }
         }
+        let mut sub = Sub { tris: t0..out.tris.len(), binds: Vec::new(), reflect: 0.0, transparency: None };
         for e in &sm.elements {
             let kind = u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
+            let id = u32::from_le_bytes([e[4], e[5], e[6], e[7]]);
             if kind == 1 {
-                out.binds.push((u32::from_le_bytes([e[4], e[5], e[6], e[7]]), u16::from_le_bytes([e[8], e[9]])));
+                sub.binds.push((id, u16::from_le_bytes([e[8], e[9]])));
+            } else if kind == 3 {
+                let x = f32::from_le_bytes([e[8], e[9], e[10], e[11]]);
+                match id {
+                    0x19 => sub.transparency = Some(x),
+                    0x1a => sub.reflect = x,
+                    _ => {}
+                }
             }
         }
+        out.binds.extend(sub.binds.iter().copied());
+        out.subs.push(sub);
     }
     out.alive = vec![true; out.tris.len()];
     let mut at = m.textures_at;
@@ -163,8 +192,106 @@ fn companion<'a>(t: &toc::Toc<'a>, index: usize, slot: usize) -> Option<Asset<'a
     stock(t, &r.raw[o..o + 16])
 }
 
+/// Decoded meshes, textures and patches by pack record, so an editor can rebuild an avatar after every change
+/// without unpacking the same assets again.
+#[derive(Default)]
+pub struct Cache {
+    meshes: HashMap<(usize, usize), Option<Built>>,
+    texs: HashMap<(usize, usize, usize), Option<shade::Tex>>,
+    patches: HashMap<usize, Vec<patch::Patch>>,
+    faces: HashMap<usize, (u32, u32, Option<shade::Tex>)>,
+}
+
+impl Cache {
+    fn mesh(&mut self, a: &Asset, which: usize) -> Result<Option<Built>, String> {
+        if let Some(b) = self.meshes.get(&(a.index, which)) {
+            return Ok(b.clone());
+        }
+        let b = mesh_part(a, which)?;
+        self.meshes.insert((a.index, which), b.clone());
+        Ok(b)
+    }
+
+    fn tex(&mut self, index: usize, which: usize, b: &Built, binds: &[(u32, u16)], bind: u32) -> Option<shade::Tex> {
+        let &(_, ti) = binds.iter().find(|x| x.0 == bind)?;
+        self.texs
+            .entry((index, which, ti as usize))
+            .or_insert_with(|| b.texs.get(ti as usize).and_then(|tx| decode_tex(tx, 0)))
+            .clone()
+    }
+
+    fn patches(&mut self, a: &Asset) -> Result<Vec<patch::Patch>, String> {
+        if let Some(p) = self.patches.get(&a.index) {
+            return Ok(p.clone());
+        }
+        let p = patches_of(a.blob)?;
+        self.patches.insert(a.index, p.clone());
+        Ok(p)
+    }
+
+    /// A face part: (asset kind, descriptor slot, its block-2 texture as a face layer).
+    fn face(&mut self, a: &Asset) -> Result<(u32, u32, Option<shade::Tex>), String> {
+        if let Some(f) = self.faces.get(&a.index) {
+            return Ok(f.clone());
+        }
+        let (_, _, kind, slot, _) = strb::descriptor(a.blob)?;
+        let mut layer = None;
+        if kind != 3 {
+            for (_, bk, _, tx) in texture::of_asset(a.blob)? {
+                if bk == 2 {
+                    layer = decode_tex(&tx, 0).map(|mut t| {
+                        t.border = true;
+                        t
+                    });
+                }
+            }
+        }
+        let f = (kind, slot, layer);
+        self.faces.insert(a.index, f.clone());
+        Ok(f)
+    }
+}
+
+/// Choices a manifest does not carry: the colour variant (palette) picked for each record that has several.
+#[derive(Default, Clone)]
+pub struct Look {
+    pub palettes: HashMap<usize, usize>,
+}
+
+/// A record's colour variants: byte 7's high nibble counts them, each three RGB colours (CustomColor1..3)
+/// from +8; the low nibble is how many of the three differ (reading: 1, 2 or 3, the editor's one-, two- and
+/// three-colour buttons).
+pub fn palettes(t: &toc::Toc, index: usize) -> Vec<[[u8; 3]; 3]> {
+    let r = t.rec(index);
+    let n = (r.raw[7] >> 4) as usize;
+    (0..n)
+        .filter_map(|p| {
+            let o = 8 + 9 * p;
+            let b = r.raw.get(o..o + 9)?;
+            Some([[b[0], b[1], b[2]], [b[3], b[4], b[5]], [b[6], b[7], b[8]]])
+        })
+        .collect()
+}
+
+/// The stock asset id of a pack record: {component mask}-{record index}-{body type}-tail, the body type being
+/// the record's tag byte 0 (1 male, 2 female, 3 both).
+pub fn id_of(t: &toc::Toc, index: usize) -> [u8; 16] {
+    let r = t.rec(index);
+    let mut id = [0u8; 16];
+    id[0..4].copy_from_slice(&r.flags().to_be_bytes());
+    id[4..6].copy_from_slice(&(index as u16).to_be_bytes());
+    id[6..8].copy_from_slice(&(r.raw[4] as u16).to_be_bytes());
+    id[8..16].copy_from_slice(&manifest::STOCK_TAIL);
+    id
+}
+
 /// Builds every part a manifest wears. Returns the parts and a line per part for the log.
 pub fn build(m: &[u8], t: &toc::Toc) -> Result<(Vec<shade::Part>, Vec<String>), String> {
+    build_with(m, t, &mut Cache::default(), &Look::default())
+}
+
+/// `build` with a decode cache and the colour variants picked outside the manifest.
+pub fn build_with(m: &[u8], t: &toc::Toc, cache: &mut Cache, look: &Look) -> Result<(Vec<shade::Part>, Vec<String>), String> {
     let colours: Vec<[f32; 3]> = (0..9)
         .map(|i| rgb(u32::from_be_bytes([m[0xfc + 4 * i], m[0xfd + 4 * i], m[0xfe + 4 * i], m[0xff + 4 * i]])))
         .collect();
@@ -182,23 +309,16 @@ pub fn build(m: &[u8], t: &toc::Toc) -> Result<(Vec<shade::Part>, Vec<String>), 
     for s in 0..15 {
         let o = 0x0c + 16 * s;
         let Some(a) = stock(t, &m[o..o + 16]) else { continue };
-        let (_, _, kind, slot, _) = strb::descriptor(a.blob)?;
+        let (kind, slot, layer) = cache.face(&a)?;
         if kind == 3 {
-            for p in patches_of(a.blob)? {
+            for p in cache.patches(&a)? {
                 patches.push((format!("#{} \"{}\"", a.index, a.name), p));
             }
             continue;
         }
-        for (_, bk, _, tx) in texture::of_asset(a.blob)? {
-            if bk == 2 {
-                if let Some(sampler) = slot_to_sampler.get(slot as usize) {
-                    face[*sampler] = decode_tex(&tx, 0).map(|mut t| {
-                        t.border = true;
-                        t
-                    });
-                    log.push(format!("face #{} \"{}\" -> head sampler {sampler}", a.index, a.name));
-                }
-            }
+        if let (Some(sampler), Some(layer)) = (slot_to_sampler.get(slot as usize), layer) {
+            face[*sampler] = Some(layer);
+            log.push(format!("face #{} \"{}\" -> head sampler {sampler}", a.index, a.name));
         }
     }
     // Worn parts; clothes bring their hiding template (companion slot 0, mask 0x01000000).
@@ -213,7 +333,7 @@ pub fn build(m: &[u8], t: &toc::Toc) -> Result<(Vec<shade::Part>, Vec<String>), 
     for (a, _) in &worn {
         if let Some(c) = companion(t, a.index, 0) {
             if c.mask == 0x0100_0000 {
-                for p in patches_of(c.blob)? {
+                for p in cache.patches(&c)? {
                     patches.push((format!("#{} \"{}\"", c.index, c.name), p));
                 }
             }
@@ -225,34 +345,26 @@ pub fn build(m: &[u8], t: &toc::Toc) -> Result<(Vec<shade::Part>, Vec<String>), 
         // block when the hat flag is set; GetAssetBinary merges the companion into the hair's STRB).
         let hat_hair = if hat && a.mask == 4 { companion(t, a.index, 0) } else { None };
         let src = hat_hair.as_ref().unwrap_or(a);
-        let Some(mut b) = mesh_part(src, 0)? else { continue };
+        let Some(mut b) = cache.mesh(src, 0)? else { continue };
         for (who, p) in &patches {
             if p.target[..] == id[..] && std::env::var("AVDUMP_NOPATCH").is_err() {
                 let (r, d) = apply(&mut b, p);
                 log.push(format!("  {who} patches #{}: {r} vertices replaced, {d} triangles dropped", a.index));
             }
         }
-        let tex = |bid: u32| b.binds.iter().find(|x| x.0 == bid).and_then(|x| b.texs.get(x.1 as usize)).and_then(|tx| decode_tex(tx, 0));
-        let mat = if a.mask == 1 {
-            shade::Mat::Head { tex: face.clone(), tones }
-        } else {
-            // CustomColor1..3 (ids 0x16..0x18): the body takes the skin colour, hair the hair colour
-            // (reading; XAM fills these in VMX128 code Ghidra cannot decode), other parts the record's first
-            // palette when it has one.
-            let cc = match a.mask {
-                2 => [colours[0], [0.0; 3], [0.0; 3]],
-                4 => [colours[1], [0.0; 3], [0.0; 3]],
-                _ => {
-                    let r = t.rec(a.index);
-                    let pal = (r.raw[7] >> 4) as usize;
-                    if pal > 0 {
-                        [0, 1, 2].map(|k| [r.raw[8 + 3 * k], r.raw[9 + 3 * k], r.raw[10 + 3 * k]].map(|v| v as f32 / 255.0))
-                    } else {
-                        [[1.0; 3]; 3]
-                    }
+        // CustomColor1..3 (ids 0x16..0x18): the body takes the skin colour, hair the hair colour (reading; XAM
+        // fills these in VMX128 code Ghidra cannot decode), other parts the record's palette picked in `look`
+        // (the first when none is).
+        let cc = match a.mask {
+            2 => [colours[0], [0.0; 3], [0.0; 3]],
+            4 => [colours[1], [0.0; 3], [0.0; 3]],
+            _ => {
+                let pals = palettes(t, a.index);
+                match pals.get(look.palettes.get(&a.index).copied().unwrap_or(0)).or(pals.first()) {
+                    Some(p) => p.map(|c| c.map(|v| v as f32 / 255.0)),
+                    None => [[1.0; 3]; 3],
                 }
-            };
-            shade::Mat::Body { colour: tex(1), intensity: tex(2), decal: tex(3), cc }
+            }
         };
         log.push(format!(
             "#{} \"{}\"{}: {} vertices, {} triangles, {} textures",
@@ -263,8 +375,33 @@ pub fn build(m: &[u8], t: &toc::Toc) -> Result<(Vec<shade::Part>, Vec<String>), 
             b.alive.iter().filter(|&&a| a).count(),
             b.texs.len()
         ));
-        let tris: Vec<[u32; 3]> = b.tris.iter().zip(&b.alive).filter(|(_, &a)| a).map(|(t, _)| *t).collect();
-        parts.push(shade::Part { verts: b.verts, tris, mat, mask: a.mask });
+        // One part per material: sub-meshes with the same textures and shader constants are drawn together.
+        let mut groups: Vec<(&Sub, Vec<[u32; 3]>)> = Vec::new();
+        for s in &b.subs {
+            let tris = s.tris.clone().filter(|&k| b.alive[k]).map(|k| b.tris[k]);
+            match groups.iter_mut().find(|g| g.0.binds == s.binds && g.0.reflect == s.reflect && g.0.transparency == s.transparency) {
+                Some(g) => g.1.extend(tris),
+                None => groups.push((s, tris.collect())),
+            }
+        }
+        for (s, tris) in groups {
+            if tris.is_empty() {
+                continue;
+            }
+            let mat = if a.mask == 1 {
+                shade::Mat::Head { tex: face.clone(), tones }
+            } else {
+                shade::Mat::Body {
+                    colour: cache.tex(src.index, 0, &b, &s.binds, 1),
+                    intensity: cache.tex(src.index, 0, &b, &s.binds, 2),
+                    decal: cache.tex(src.index, 0, &b, &s.binds, 3),
+                    cc,
+                    reflect: s.reflect,
+                    transparency: s.transparency,
+                }
+            };
+            parts.push(shade::Part { verts: b.verts.clone(), tris, mat, mask: a.mask });
+        }
     }
     Ok((parts, log))
 }

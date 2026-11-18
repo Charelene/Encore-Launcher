@@ -5,20 +5,7 @@
 //!                                       every import record (address, type, lib, ordinal, name) and every export
 //!                                       (address, 2, self, ordinal, name) as TSV; names from Xenia's *_table.inc
 
-mod manifest;
-mod mesh;
-mod anim;
-mod avatar;
-mod shade;
-mod skeleton;
-mod patch;
-mod png;
-mod stfs;
-mod strb;
-mod texture;
-mod toc;
-mod xenos;
-mod xex;
+use avatar_re::{anim, avatar, manifest, mesh, patch, png, shade, skeleton, stfs, strb, texture, toc, xenos, xex};
 
 
 /// Every texture of each STRB file, one PNG per slice: <stem>_b<block>_t<index>_s<slice>.png (RGBA).

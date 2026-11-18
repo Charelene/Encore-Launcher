@@ -21,7 +21,23 @@ nothing from a console is in it. The findings are written up in the Forza Wiki (
                                                 posed; --width / --height override body size, AVDUMP_SPAN fixes the framing
     avdump animorder|animraw|animscan|skinpair|dropcheck ...   checks used while decoding (see src/main.rs)
 
-Build (Git Bash): `PATH=/s/DevCache/cargo/bin:$PATH CARGO_TARGET_DIR=/s/DevCache/target/encore-avatar cargo build --release`.
+Build (Git Bash): `PATH=/s/DevCache/cargo/bin:$PATH CARGO_TARGET_DIR=/s/DevCache/target/encore-avatar cargo build --release`
+(builds `avdump` and `avedit`).
+
+## avedit
+
+An avatar editor laid out like the dashboard's: the editor's own scenes (EditorMain, GridMain, Grid2x3,
+HeightAndWidth, EditorStart), art, strings, colour palettes, body-size steps and idle animations, read at run
+time from the dump on this PC, with the stock asset pack. The avatar is drawn on the GPU (wgpu) with the
+avatar shaders' math; item previews and the starter lineup are rendered on the CPU.
+
+    avedit [--pack <AvatarAssetPack.toc>] [--dump <dump folder>] [--avatar <manifest>]
+    avedit --tour <out-dir>        walks through the screens and saves a screenshot of each
+    avedit --selftest <out-dir>    checks the manifest rules against the 12 presets, renders previews to PNGs
+
+`--dump` is the folder holding `AvatarEditor\`, `$flash_xam\` and `Guide.AvatarMiniCreator\`. `--avatar` is the
+manifest to start from and to write on Save and Exit; without one the editor starts at Choose New Avatar.
+Mouse, or arrows / Enter / Esc, Q and E to turn the avatar, Tab for an emote.
 
 ## ppcdis
 
@@ -43,9 +59,16 @@ decode (body size): `go build` there, then `ppcdis <image> <base> <start> <end> 
 - **XEXLoaderWV** by zeroKilo (Apache-2.0), https://github.com/zeroKilo/XEXLoaderWV: how XEX import records and
   `.pdata` are turned into Ghidra functions, which `XexSetup.java` follows.
 - **XB360_DASH** by Trinculo54 and **XUIHelper** by SGCSam (GPL-3.0): the XUIZ / XUIS / XUR readers in Encore's
-  `xurdump`, used here to unpack the editor's scenes, strings and sounds.
+  `xurdump`, used here to unpack the editor's scenes, strings and sounds; `avedit`'s string table reader
+  (`src/avedit/data.rs`) follows the XUIS layout XB360_DASH documents, as `xurdump` does.
 - **lzxd** by Lonami (MIT OR Apache-2.0), https://github.com/Lonami/lzxd: the LZX decoder `src/strb.rs` unpacks
   mesh, texture and prop blocks with.
+- **egui / eframe / egui-wgpu** by Emil Ernerfeldt and contributors (MIT OR Apache-2.0),
+  https://github.com/emilk/egui, and **wgpu** by the gfx-rs developers (MIT OR Apache-2.0),
+  https://github.com/gfx-rs/wgpu: `avedit`'s window, UI and GPU rendering.
+- **image** by the image-rs developers (MIT OR Apache-2.0), https://github.com/image-rs/image: reads the editor's
+  PNG and JPEG art for `avedit`.
+- **Segoe UI** (Microsoft): `avedit` loads it from the Windows fonts folder at run time; it is not included here.
 - **Ghidra** (NSA, Apache-2.0) and FH3MP's headless scripts (`ExportIndex.java`, `DecompAll.java`) for the exports.
 - **Xenia**'s `src/xenia/gpu/ucode.h` (BSD-3-Clause): the Xenos microcode instruction layouts and opcode names
   `src/xenos.rs` disassembles with.
