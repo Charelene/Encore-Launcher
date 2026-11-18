@@ -10,8 +10,15 @@ nothing from a console is in it. The findings are written up in the Forza Wiki (
     avdump toc <AvatarAssetPack.toc> [<dir>]    the stock asset pack's records; with <dir>, every STRB blob as a file
     avdump manifest <file>... [--toc <toc>]     1000-byte avatar manifests, ids resolved against the pack
     avdump strb <file>... [--unpack <dir>]      the blocks of STRB files; LZX blocks unpacked (and written with --unpack)
-    avdump mesh <file.strb> [<out.obj>]         the mesh blocks of an asset: sub-meshes, vertex elements, geometry as OBJ
-    avdump render <manifest> <toc> <out.bmp>    a manifest's stock body, head and worn meshes, bind pose, three views
+    avdump mesh <file.strb> [<out.obj>]         the mesh blocks of an asset: sub-meshes, vertex elements, textures, OBJ
+    avdump tex <file.strb>... <out-dir>         every mesh and face texture of assets, one PNG per slice
+    avdump patch <file.strb>...                 block-4 patches (head morphs, hiding templates): target, drops, vertices
+    avdump anim <file.strb>...                  animation blocks: header, track sets, frame sizes
+    avdump skeleton <xam.xex.image> [<body>]    XAM's 71-bone skeleton, next to a body mesh's weighted vertex centres
+    avdump shaders <image> <out-dir>            every embedded Xenos shader, constant table and microcode disassembled
+    avdump render <manifest> <toc> <out.png> [--head] [--only <mask>] [--xam <xam.xex.image> --anim <record> [--frame n]]
+                                                a manifest's avatar from the stock pack, textured, patched, optionally posed
+    avdump animorder|animraw|animscan|skinpair|dropcheck ...   checks used while decoding (see src/main.rs)
 
 Build (Git Bash): `PATH=/s/DevCache/cargo/bin:$PATH CARGO_TARGET_DIR=/s/DevCache/target/encore-avatar cargo build --release`.
 
@@ -34,3 +41,5 @@ Build (Git Bash): `PATH=/s/DevCache/cargo/bin:$PATH CARGO_TARGET_DIR=/s/DevCache
 - **lzxd** by Lonami (MIT OR Apache-2.0), https://github.com/Lonami/lzxd: the LZX decoder `src/strb.rs` unpacks
   mesh, texture and prop blocks with.
 - **Ghidra** (NSA, Apache-2.0) and FH3MP's headless scripts (`ExportIndex.java`, `DecompAll.java`) for the exports.
+- **Xenia**'s `src/xenia/gpu/ucode.h` (BSD-3-Clause): the Xenos microcode instruction layouts and opcode names
+  `src/xenos.rs` disassembles with.
