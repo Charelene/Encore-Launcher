@@ -160,6 +160,22 @@ fn selftest(paths: data::Paths, out: &Path) -> Result<(), String> {
     }
     println!("presets: {} differences", bad);
 
+    // The head's face-layer texture coordinates per side of the face (x < 0, x > 0), per UV set.
+    let hb = work::build(&data, &mut avatar::Cache::default(), 0, &data.presets[0], &avatar::Look::default());
+    if let Some(head) = hb.parts.iter().find(|p| p.mask == 1) {
+        for k in 0..6 {
+            let mut r = [[f32::MAX, f32::MIN, f32::MAX, f32::MIN]; 2];
+            for v in &head.verts {
+                if let Some(c) = v.uv.get(k) {
+                    if c[0] < -0.01 || c[0] > 1.01 || c[1] < -0.01 || c[1] > 1.01 { continue; }
+                    let s = if v.pos[0] < 0.0 { 0 } else { 1 };
+                    r[s] = [r[s][0].min(c[0]), r[s][1].max(c[0]), r[s][2].min(c[1]), r[s][3].max(c[1])];
+                }
+            }
+            println!("head uv{k}: x<0 u {:.2}..{:.2} v {:.2}..{:.2} | x>0 u {:.2}..{:.2} v {:.2}..{:.2}", r[0][0], r[0][1], r[0][2], r[0][3], r[1][0], r[1][1], r[1][2], r[1][3]);
+        }
+    }
+
     // Which way the look poses turn the head (bone 19): forward is +z, the screen's right +x.
     for (name, r) in [("left", 29usize), ("right", 31), ("up", 32), ("down", 28)] {
         if let Some(c) = data.record_clip(r) {
