@@ -1,5 +1,7 @@
 ![en-core (n), /ˈɑːnkɔːr/: an extra short performance given at the end of a concert or other performance; a request for this made by an audience calling out](assets/encore.webp)
 
+[![Crowdin](https://badges.crowdin.net/encore-launcher/localized.svg)](https://crowdin.com/project/encore-launcher)
+
 # Encore Launcher
 
 One launcher for the Forza games served by the FH2MP service, with the look of the Xbox 360 dashboard. Written in Rust (egui). It also
@@ -72,6 +74,7 @@ encore-launcher --cli setup          the Forza Horizon 2 setup, as a support req
 encore-launcher --cli session        every Play step up to starting the game (`--folder`, `--key-file` for a rig)
 encore-launcher --cli self-update    a newer Encore from the FH3MP releases: its installer downloaded, checked and started (`--check`)
 encore-launcher --screenshot a.png   draws the dash once and saves it
+encore-launcher --xb1               the Xbox One-style dash (or "dash": "xb1" in settings.json)
 ```
 
 One dash runs per channel (the dev launcher is a channel of its own): starting it again brings the running one to the front.
@@ -84,6 +87,12 @@ Microsoft's shader compiler into that prefix the first time (Wine's own does not
 Encore adds itself to the application menu (`~/.local/share/applications/encore.desktop`). The dash takes the first gamepad among
 `/dev/input/event*`, which systemd's uaccess rule lets the player read. On a Steam Deck, Steam holds the built-in controls while it runs
 and gives a pad only to what it starts: add Encore to Steam as a non-Steam game and start it from there.
+On the 360-style dash, A on a tile of the settings page opens its settings, as the 360's System Settings looks; Exit closes the
+launcher. Both dashes change the same settings, and picking the other Dashboard in either one switches to it at once. The Xbox One-style dash has Home and Settings (A on Home's Settings tile): Settings' pages change the launcher's own settings and save them
+to settings.json as they change. It plays the console's UI sounds (Focus, Invoke, GoBack, DashLoad) when they are in `xb1-sounds/` in the
+settings folder, as
+DashXB1Native's `tools/sounds_build.py` writes them (`<name>.raw`, 16-bit mono 48 kHz). They come from a console dump and are not shipped;
+without them the dash is silent.
 
 Encore keeps its settings in `%APPDATA%\Encore` (`~/.config/encore`); `ENCORE_HOME` puts everything in one folder. The account key stays
 where the FH2MP launcher keeps it (the system keyring, service `fh2mp-launcher`), so both launchers use the same account.
@@ -110,3 +119,11 @@ group. They are translated on Crowdin (`crowdin.yml`); `.github/workflows/crowdi
 `main` and brings finished translations back daily as a pull request into `locales/<locale>/`. A new locale folder is compiled in by the
 next build, and the language follows the system unless the player picks one. The workflow needs the secrets `CROWDIN_PROJECT_ID` and
 `CROWDIN_PERSONAL_TOKEN`.
+
+Translated by:
+
+- Japanese (`ja-JP`) and Chinese Simplified (`zh-CN`): Eisuke Fujisaki (A9t1tude on Crowdin)
+- Russian (`ru-RU`) and Ukrainian (`uk-UA`): TARDIZ (Tardiz159 on Crowdin) and Andrii Korablin
+
+Characters Segoe UI does not have come from the system's own fonts, chosen for the launcher's language (ja-JP and zh-CN draw the shared
+Han characters differently), through the egui project's `egui_system_font_provider`.

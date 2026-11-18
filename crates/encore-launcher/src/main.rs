@@ -4,6 +4,7 @@
 //! `--hover min|max|close` how its buttons look, `--carousel <n>` which picture the carousels show.
 //! One dash runs per channel: a later start (not `--cli`, not `--screenshot`) hands `--open` or `--quit` (or just "open") to the running one
 //! and exits; the running one comes to the front.
+//! `--xb1` opens the Xbox One-style dash (xb1.rs) whatever the `dash` setting says.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -36,10 +37,14 @@ mod sfx;
 mod social;
 mod socialnet;
 mod sound;
+mod sounds;
 mod theme;
 mod timeline;
 mod toast;
 mod window;
+mod xb1;
+mod xb1_draw;
+mod xb1_settings;
 
 use std::process::ExitCode;
 
@@ -134,6 +139,7 @@ fn main() -> ExitCode {
         maximized: args.iter().any(|a| a == "--maximized"),
         carousel: value("--carousel").and_then(|n| n.parse().ok()),
         instance,
+        xb1: args.iter().any(|a| a == "--xb1"),
     };
     match dash::run(options) {
         Ok(()) => ExitCode::SUCCESS,

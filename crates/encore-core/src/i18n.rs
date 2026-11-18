@@ -38,9 +38,10 @@ fn bundle(locale: &str) -> Option<Bundle> {
     any.then_some(b)
 }
 
-/// The locales the launcher has (`en-US` first).
+/// The locales the launcher has (`en-US` first). A locale with no translated message yet (Crowdin exports an empty file for every
+/// target language) is left out, so it is neither offered nor picked.
 pub fn available() -> Vec<&'static str> {
-    let mut v: Vec<&str> = LOCALES.iter().map(|(l, ..)| *l).collect();
+    let mut v: Vec<&str> = LOCALES.iter().map(|(l, ..)| *l).filter(|l| *l == SOURCE || !ids(l).is_empty()).collect();
     v.sort_by_key(|l| (*l != SOURCE, *l));
     v.dedup();
     v
@@ -59,6 +60,39 @@ pub fn pick(wanted: &str) -> &'static str {
         .into_iter()
         .find(|l| !lang.is_empty() && l.split('-').next().is_some_and(|x| x.eq_ignore_ascii_case(&lang)))
         .unwrap_or(SOURCE)
+}
+
+/// The locale the launcher shows for the Language setting `setting` ("" = the system's language).
+pub fn locale_for(setting: &str) -> &'static str {
+    if setting.is_empty() { pick(&system_locale()) } else { pick(setting) }
+}
+
+/// The language's own name for `locale`, as the Language setting lists it (every Crowdin target language of the project; the code for
+/// any other).
+pub fn name(locale: &str) -> &str {
+    match locale {
+        "en-US" => "English (United States)",
+        "en-GB" => "English (United Kingdom)",
+        "ar-SA" => "العربية",
+        "cs-CZ" => "Čeština",
+        "de-DE" => "Deutsch",
+        "es-ES" => "Español (España)",
+        "es-419" => "Español (Latinoamérica)",
+        "fr-FR" => "Français",
+        "he-IL" => "עברית",
+        "hu-HU" => "Magyar",
+        "it-IT" => "Italiano",
+        "ja-JP" => "日本語",
+        "ko-KR" => "한국어",
+        "nl-NL" => "Nederlands",
+        "pl-PL" => "Polski",
+        "pt-BR" => "Português (Brasil)",
+        "ru-RU" => "Русский",
+        "uk-UA" => "Українська",
+        "zh-CN" => "简体中文",
+        "zh-TW" => "繁體中文",
+        other => other,
+    }
 }
 
 /// The system's language: Windows' user locale, else LC_ALL / LC_MESSAGES / LANG.
@@ -88,8 +122,7 @@ pub struct Strings {
 impl Strings {
     /// `setting` is the player's choice ("" = the system's language).
     pub fn new(setting: &str) -> Strings {
-        let system = system_locale();
-        let locale = pick(if setting.is_empty() { &system } else { setting });
+        let locale = locale_for(setting);
         let english = bundle(SOURCE).expect("the English strings are compiled in");
         Strings {
             locale,
@@ -166,9 +199,29 @@ mod tests {
 
     #[test]
     fn locale_choice() {
-        assert_eq!(pick("en_GB.UTF-8"), "en-US");
+        assert_eq!(pick("en_US.UTF-8"), "en-US");
         assert_eq!(pick("xx-YY"), "en-US");
         assert_eq!(pick(""), "en-US");
         assert!(available()[0] == SOURCE);
+        assert_eq!(pick("ja"), "ja-JP");
+        assert_eq!(pick("ru_RU.UTF-8"), "ru-RU");
+        assert_eq!(pick("uk"), "uk-UA");
+        assert_eq!(pick("zh-Hans-CN"), "zh-CN");
+        assert_eq!(locale_for("ja-JP"), "ja-JP");
+    }
+
+    #[test]
+    fn translations_format() {
+        assert_eq!(Strings::new("ja-JP").tr("page-home"), "ホーム");
+        assert_eq!(Strings::new("ru-RU").tr("tile-exit"), "Выход");
+        assert_eq!(Strings::new("uk-UA").tr_args("friends-online", &[("count", 3.into())]), "3 онлайн");
+        assert_eq!(Strings::new("zh-CN").tr("page-settings"), "设置");
+    }
+
+    #[test]
+    fn every_language_offered_has_its_own_name() {
+        for l in available() {
+            assert_ne!(name(l), l, "{l} has no name in i18n::name");
+        }
     }
 }

@@ -43,6 +43,8 @@ pub struct Settings {
     pub setup_revision: u32,
     /// The launcher's language (a locale such as de-DE); "" = the system's.
     pub language: String,
+    /// The dash's look: `360` (default) or `xb1`.
+    pub dash: String,
     /// The game picked on Home (the canvas's disc in the tray): what Play Game starts.
     pub selected_game: String,
     /// The dash's and the Guide's colours, a Guide theme key: `xbox` (the default), `fh2mp`, `red`, `orange`, `yellow`, `green`, `blue`,
@@ -103,6 +105,7 @@ impl Default for Settings {
         Settings {
             setup_revision: 0,
             language: String::new(),
+            dash: "360".into(),
             selected_game: String::new(),
             theme: "fh2mp".into(),
             gamerpic: 0,

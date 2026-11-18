@@ -103,6 +103,10 @@ struct Dash {
     update_rx: Receiver<UpdateMsg>,
     /// The 360's system boxes and notifications over everything, Play's progress, what the servers say (dash/flow.rs).
     flow: flow::Flow,
+    /// The `dash` and language settings as last read: the window switches to the Xbox One dash on the one (Both), looks up the
+    /// system's fonts for the other.
+    dash_style: String,
+    language: String,
     /// Friends, Messages and Lobbies: the community thread and what it last read (dash/community.rs).
     community: community::State,
 }
@@ -196,6 +200,8 @@ pub struct Options {
     pub carousel: Option<usize>,
     /// This Encore is the one of its channel (main.rs): later starts hand their request to it.
     pub instance: Option<Server>,
+    /// `--xb1`: the Xbox One-style dash (xb1.rs) whatever the `dash` setting says.
+    pub xb1: bool,
 }
 
 /// The pack: `ENCORE_X360_DIR`, else the cache if it is complete; else None and `locate` fetches it on a thread.
@@ -253,50 +259,92 @@ pub fn run(mut o: Options) -> eframe::Result {
         title,
         options,
         Box::new(move |cc| {
-            let segoe = add_fonts(&cc.egui_ctx);
-            // text as XB360_DASH rasterizes it (FontAtlas.cpp, stb_truetype): unhinted, its coverage as the alpha
-            cc.egui_ctx.all_styles_mut(|st| {
-                st.visuals.text_options.font_hinting = false;
-                st.visuals.text_options.color_transfer_function = egui::epaint::FontColorTransferFunction::Off;
-            });
-            let pack = pack_now(dev);
-            let pending = if pack.is_none() {
-                let (tx, rx) = channel();
-                let ctx = cc.egui_ctx.clone();
-                let cache = encore_core::paths::cache_dir(dev);
-                std::thread::spawn(move || {
-                    let r = Pack::locate(&cache, &mut |_, _| {}, &|| false).map_err(|e| e.to_string());
-                    if let Err(e) = &r {
-                        tracing::warn!(target: "dash", error = %e, effect = "no pictures or sounds", "x360.pack_unavailable");
-                    }
-                    let _ = tx.send(r);
-                    ctx.request_repaint();
-                });
-                Some(rx)
+            system_fonts(&cc.egui_ctx, &settings.language);
+            let play = Arc::new(Mutex::new(PlayState::Idle));
+            if let Some(server) = instance {
+                serve_instance(server, cc.egui_ctx.clone(), play.clone());
+            }
+            let (last, language) = (settings.dash.clone(), settings.language.clone());
+            let shell = if o.xb1 || settings.dash == "xb1" {
+                let segoe = add_fonts(&cc.egui_ctx);
+                // ENCORE_XB1_SCREEN=settings[/<category>[/<page>[/<row>]]] opens on Settings (for screenshots)
+                let open = std::env::var("ENCORE_XB1_SCREEN").unwrap_or_default();
+                Shell::Xb1(Box::new(crate::xb1::Dash::new(
+                    settings,
+                    config,
+                    segoe,
+                    o.screenshot.clone(),
+                    strings,
+                    &open,
+                )))
             } else {
-                None
+                Shell::X360(Box::new(build(&cc.egui_ctx, o, settings, strings, play.clone())))
             };
-            let (dtx, drx) = channel();
-            let (ntx, nrx) = channel();
-            {
-                let wake = cc.egui_ctx.clone();
-                std::thread::spawn(move || {
-                    let api = encore_core::api::Api::for_channel(dev);
-                    match api.home() {
-                        Ok(h) => {
-                            let mut news: Vec<encore_core::home::Card> =
-                                encore_core::home::cards(&h, screens::unix_now(), "FH2MP", "https://forza.scuffed.af")
-                                    .into_iter()
-                                    .filter(|c| c.kind == "news")
-                                    .collect();
-                            // a post's picture is read from disk by the reader: fetched once into the cache, named by its address
-                            let dir = encore_core::paths::cache_dir(dev).join("news");
-                            for c in news.iter_mut().filter(|c| !c.image.is_empty()) {
-                                use std::hash::{Hash, Hasher};
-                                let mut hs = std::collections::hash_map::DefaultHasher::new();
-                                c.image.hash(&mut hs);
-                                let file = dir.join(format!("{:016x}", hs.finish()));
-                                let kept = file.is_file()
+            Ok(Box::new(Both {
+                shell,
+                dev,
+                play,
+                last,
+                language,
+            }))
+        }),
+    )
+}
+
+/// The 360 dash (the Xbox 360 and Encore themes) with everything it starts: the pack, the threads beside it, the first screen.
+fn build(
+    ctx: &egui::Context,
+    o: Options,
+    settings: encore_core::settings::Settings,
+    strings: encore_core::i18n::Strings,
+    play: Arc<Mutex<PlayState>>,
+) -> Dash {
+    let dev = o.dev;
+    let segoe = add_fonts(ctx);
+    let title = if dev { "Encore (dev)" } else { "Encore" };
+    // text as XB360_DASH rasterizes it (FontAtlas.cpp, stb_truetype): unhinted, its coverage as the alpha
+    ctx.all_styles_mut(|st| {
+        st.visuals.text_options.font_hinting = false;
+        st.visuals.text_options.color_transfer_function = egui::epaint::FontColorTransferFunction::Off;
+    });
+    let pack = pack_now(dev);
+    let pending = if pack.is_none() {
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        let cache = encore_core::paths::cache_dir(dev);
+        std::thread::spawn(move || {
+            let r = Pack::locate(&cache, &mut |_, _| {}, &|| false).map_err(|e| e.to_string());
+            if let Err(e) = &r {
+                tracing::warn!(target: "dash", error = %e, effect = "no pictures or sounds", "x360.pack_unavailable");
+            }
+            let _ = tx.send(r);
+            ctx.request_repaint();
+        });
+        Some(rx)
+    } else {
+        None
+    };
+    let (dtx, drx) = channel();
+    let (ntx, nrx) = channel();
+    {
+        let wake = ctx.clone();
+        std::thread::spawn(move || {
+            let api = encore_core::api::Api::for_channel(dev);
+            match api.home() {
+                Ok(h) => {
+                    let mut news: Vec<encore_core::home::Card> =
+                        encore_core::home::cards(&h, screens::unix_now(), "FH2MP", "https://forza.scuffed.af")
+                            .into_iter()
+                            .filter(|c| c.kind == "news")
+                            .collect();
+                    // a post's picture is read from disk by the reader: fetched once into the cache, named by its address
+                    let dir = encore_core::paths::cache_dir(dev).join("news");
+                    for c in news.iter_mut().filter(|c| !c.image.is_empty()) {
+                        use std::hash::{Hash, Hasher};
+                        let mut hs = std::collections::hash_map::DefaultHasher::new();
+                        c.image.hash(&mut hs);
+                        let file = dir.join(format!("{:016x}", hs.finish()));
+                        let kept = file.is_file()
                                     || api
                                         .image(&c.image, 8 << 20)
                                         .map_err(|e| e.to_string())
@@ -307,157 +355,258 @@ pub fn run(mut o: Options) -> eframe::Result {
                                             tracing::warn!(target: "dash", url = %c.image, error = %e, effect = "the post shows no picture", "dash.news_picture_unread")
                                         })
                                         .is_ok();
-                                c.image = if kept { file.display().to_string() } else { String::new() };
-                            }
-                            let _ = ntx.send(news);
-                            wake.request_repaint();
-                        }
-                        Err(e) => tracing::warn!(target: "dash", error = %e, "dash.home_unavailable"),
+                        c.image = if kept { file.display().to_string() } else { String::new() };
                     }
-                });
-            }
-            let (ptx, prx) = channel();
-            let wake = cc.egui_ctx.clone();
-            crate::pad::start(ptx, move || wake.request_repaint(), move || crate::pad::in_front(title));
-            let mut hub = Hub::new(crate::hub::pages(dev));
-            if let Some(p) = o.page.filter(|p| *p < hub.pages.len()) {
-                hub.start_at(Item::Tile(p, 0));
-            }
-            let mut stack = Vec::new();
-            let mut loading = 0;
-            if let Some(id) = o.screen.as_deref() {
-                let c = screens::Ctx {
-                    dev,
-                    strings: &strings,
-                    update: None,
-                };
-                let g = Game::chosen(&settings.selected_game);
-                let load = |g: Game| {
-                    let wake = cc.egui_ctx.clone();
-                    details::load(g, dev, dtx.clone(), move || wake.request_repaint());
-                };
-                // `details` or `details:<page>`, or a settings tile
-                let sc = if let Some(page) = id.strip_prefix("details") {
-                    load(g);
-                    loading += 1;
-                    let page = details::Page::named(page.trim_start_matches(':'));
-                    Some(Screen::Details(Box::new(details::Details::new(
-                        g,
-                        &strings,
-                        dev,
-                        &settings.gamertag,
-                        settings.gamerpic,
-                        page,
-                    ))))
-                } else if id == "theme" {
-                    Some(Screen::Form(Box::new(screens::theme_list(&c))))
-                } else if let Some(flow) = sample_flow(id, dev, &strings) {
-                    // the account flows on the HUD: `firstrun`, `firstrun:<scene>`, `rename`, `showcode` (over Account)
-                    if matches!(id, "rename" | "showcode") {
-                        stack.extend(screens::for_tile(&c, "account").map(|f| Screen::Form(Box::new(f))));
-                    }
-                    Some(flow)
-                } else if id == "recovery-question" {
-                    stack.extend(screens::for_tile(&c, "account").map(|f| Screen::Form(Box::new(f))));
-                    None
-                } else if id == "gamerpic" {
-                    Some(Screen::Form(Box::new(screens::gamerpic_grid(&c, &settings))))
-                } else if id == "news" || id.starts_with("reader:") {
-                    sample_news(&c, id)
-                } else if let Some(key) = id.strip_prefix("toggle:") {
-                    Some(Screen::Form(Box::new(screens::toggle_form(&c, &settings, key))))
-                } else {
-                    screens::for_tile(&c, id).map(|f| Screen::Form(Box::new(f)))
-                };
-                if let Some(sc) = sc {
-                    stack.push(sc);
+                    let _ = ntx.send(news);
+                    wake.request_repaint();
                 }
+                Err(e) => tracing::warn!(target: "dash", error = %e, "dash.home_unavailable"),
             }
-            if !stack.is_empty() {
-                hub.skip_intro();
-            }
-            // no account on this PC: the dash opens on the first run (Create Profile / Recover Profile)
-            if stack.is_empty() && o.screenshot.is_none() && !crate::account::has_key(dev) {
-                stack.push(Screen::Flow(Box::new(crate::firstrun::Flow::first_run(dev, &strings))));
-                hub.skip_intro();
-            }
-            let (utx, urx) = channel();
-            let play = Arc::new(Mutex::new(PlayState::Idle));
-            if let Some(server) = instance {
-                serve_instance(server, cc.egui_ctx.clone(), play.clone());
-            }
-            if o.screenshot.is_none() && selfupdate::supported() {
-                check_update(dev, utx.clone(), cc.egui_ctx.clone());
-            }
-            let mut dash = Dash {
-                art: Art::new(pack.clone(), segoe).with_art_dir(Some(art_dir(dev))),
-                sounds: Sounds::new(pack, settings.sounds && o.screenshot.is_none()),
-                hub,
-                theme: Theme::named(o.theme.as_deref().unwrap_or(&settings.theme)),
-                gamertag: settings.gamertag.clone(),
-                gamerpic: settings.gamerpic,
-                screenshot: o.screenshot,
-                frames: 0,
-                strings,
+        });
+    }
+    let (ptx, prx) = channel();
+    let wake = ctx.clone();
+    crate::pad::start(ptx, move || wake.request_repaint(), move || crate::pad::in_front(title));
+    let mut hub = Hub::new(crate::hub::pages(dev));
+    if let Some(p) = o.page.filter(|p| *p < hub.pages.len()) {
+        hub.start_at(Item::Tile(p, 0));
+    }
+    let mut stack = Vec::new();
+    let mut loading = 0;
+    if let Some(id) = o.screen.as_deref() {
+        let c = screens::Ctx {
+            dev,
+            strings: &strings,
+            update: None,
+        };
+        let g = Game::chosen(&settings.selected_game);
+        let load = |g: Game| {
+            let wake = ctx.clone();
+            details::load(g, dev, dtx.clone(), move || wake.request_repaint());
+        };
+        // `details` or `details:<page>`, or a settings tile
+        let sc = if let Some(page) = id.strip_prefix("details") {
+            load(g);
+            loading += 1;
+            let page = details::Page::named(page.trim_start_matches(':'));
+            Some(Screen::Details(Box::new(details::Details::new(
+                g,
+                &strings,
                 dev,
-                selected: Game::chosen(&settings.selected_game),
-                play,
-                pad: prx,
-                pack: pending,
-                art_rx: art_fetch(dev, cc.egui_ctx.clone()),
-                last_pointer: None,
-                wheel: 0.0,
-                stack,
-                fade: None,
-                theme_override: o.theme.clone(),
-                details_tx: dtx,
-                details_rx: drx,
-                news_rx: nrx,
-                news: Vec::new(),
-                clock: None,
-                home_games: Vec::new(),
-                all_titles: Vec::new(),
-                loading,
-                started: std::time::Instant::now(),
-                shot: false,
-                stats: FrameStats::from_env(),
-                preload: true,
-                window: window::State::default(),
-                hover: o.hover,
-                fullscreen: None,
-                update: None,
-                updating: false,
-                save_copy: None,
-                save_rx: None,
-                pic_rx: None,
-                pic_seen: 0,
-                update_row: None,
-                update_tx: utx,
-                update_rx: urx,
-                flow: flow::Flow::new(),
-                community: community::State::default(),
+                &settings.gamertag,
+                settings.gamerpic,
+                page,
+            ))))
+        } else if id == "theme" {
+            Some(Screen::Form(Box::new(screens::theme_list(&c))))
+        } else if let Some(flow) = sample_flow(id, dev, &strings) {
+            // the account flows on the HUD: `firstrun`, `firstrun:<scene>`, `rename`, `showcode` (over Account)
+            if matches!(id, "rename" | "showcode") {
+                stack.extend(screens::for_tile(&c, "account").map(|f| Screen::Form(Box::new(f))));
+            }
+            Some(flow)
+        } else if id == "recovery-question" {
+            stack.extend(screens::for_tile(&c, "account").map(|f| Screen::Form(Box::new(f))));
+            None
+        } else if id == "gamerpic" {
+            Some(Screen::Form(Box::new(screens::gamerpic_grid(&c, &settings))))
+        } else if id == "news" || id.starts_with("reader:") {
+            sample_news(&c, id)
+        } else if let Some(key) = id.strip_prefix("toggle:") {
+            Some(Screen::Form(Box::new(screens::toggle_form(&c, &settings, key))))
+        } else {
+            screens::for_tile(&c, id).map(|f| Screen::Form(Box::new(f)))
+        };
+        if let Some(sc) = sc {
+            stack.push(sc);
+        }
+    }
+    if !stack.is_empty() {
+        hub.skip_intro();
+    }
+    // no account on this PC: the dash opens on the first run (Create Profile / Recover Profile)
+    if stack.is_empty() && o.screenshot.is_none() && !crate::account::has_key(dev) {
+        stack.push(Screen::Flow(Box::new(crate::firstrun::Flow::first_run(dev, &strings))));
+        hub.skip_intro();
+    }
+    let (utx, urx) = channel();
+    if o.screenshot.is_none() && selfupdate::supported() {
+        check_update(dev, utx.clone(), ctx.clone());
+    }
+    let mut dash = Dash {
+        art: Art::new(pack.clone(), segoe).with_art_dir(Some(art_dir(dev))),
+        sounds: Sounds::new(pack, settings.sounds && o.screenshot.is_none()),
+        hub,
+        theme: Theme::named(o.theme.as_deref().unwrap_or(&settings.theme)),
+        gamertag: settings.gamertag.clone(),
+        gamerpic: settings.gamerpic,
+        screenshot: o.screenshot,
+        frames: 0,
+        strings,
+        dev,
+        selected: Game::chosen(&settings.selected_game),
+        play,
+        pad: prx,
+        pack: pending,
+        art_rx: art_fetch(dev, ctx.clone()),
+        last_pointer: None,
+        wheel: 0.0,
+        stack,
+        fade: None,
+        theme_override: o.theme.clone(),
+        details_tx: dtx,
+        details_rx: drx,
+        news_rx: nrx,
+        news: Vec::new(),
+        clock: None,
+        home_games: Vec::new(),
+        all_titles: Vec::new(),
+        loading,
+        started: std::time::Instant::now(),
+        shot: false,
+        stats: FrameStats::from_env(),
+        preload: true,
+        window: window::State::default(),
+        hover: o.hover,
+        fullscreen: None,
+        update: None,
+        updating: false,
+        save_copy: None,
+        save_rx: None,
+        pic_rx: None,
+        pic_seen: 0,
+        update_row: None,
+        update_tx: utx,
+        update_rx: urx,
+        flow: flow::Flow::new(),
+        community: community::State::default(),
+        dash_style: settings.dash.clone(),
+        language: settings.language.clone(),
+    };
+    dash.fill_carousels();
+    // the gamercard's texts for Settings > Profile
+    if dash.screenshot.is_none() && crate::account::has_key(dev) {
+        crate::account::load_profile(dev);
+    }
+    if let Some(n) = o.carousel {
+        dash.hub.carousels.values_mut().for_each(|c| c.show(n));
+    }
+    if o.screen.as_deref() == Some("mygames") {
+        let g = dash.my_games(None);
+        dash.hub.skip_intro();
+        dash.stack.push(Screen::MyGames(Box::new(g)));
+    }
+    if dash.screenshot.is_none() {
+        dash.start_flow(ctx);
+    } else if let Some(name) = o.screen.as_deref() {
+        dash.demo(name);
+    }
+    dash
+}
+
+/// The dash on screen: Encore's (the Xbox 360 and Encore themes) or the Xbox One one (xb1.rs, Trinculo54's).
+enum Shell {
+    X360(Box<Dash>),
+    Xb1(Box<crate::xb1::Dash>),
+}
+
+/// Holds whichever dash is showing (Trinculo54's wrapper, from the Xbox One dash's merge): when the `dash` setting is changed to the other
+/// one, that dash takes over at once, opened on its own settings, with the settings as they are.
+struct Both {
+    shell: Shell,
+    dev: bool,
+    play: Arc<Mutex<PlayState>>,
+    /// The `dash` setting as last seen: a change to it is what switches (`--xb1` with "360" saved stays until it is changed).
+    last: String,
+    /// The Language setting the system's fonts were last looked up for (system_fonts).
+    language: String,
+}
+
+impl Both {
+    /// (the `dash` setting, the language) as the dash showing has them.
+    fn wanted(&self) -> (String, String) {
+        match &self.shell {
+            Shell::X360(d) => (d.dash_style.clone(), d.language.clone()),
+            Shell::Xb1(d) => (d.settings().dash.clone(), d.settings().language.clone()),
+        }
+    }
+
+    fn follow_settings(&mut self, ctx: &egui::Context) {
+        let (dash, language) = self.wanted();
+        if language != self.language {
+            self.language = language;
+            system_fonts(ctx, &self.language);
+        }
+        if dash == self.last {
+            return;
+        }
+        self.last = dash.clone();
+        let to_xb1 = dash == "xb1";
+        if to_xb1 == matches!(self.shell, Shell::Xb1(_)) {
+            return;
+        }
+        let config = encore_core::paths::config_dir(self.dev);
+        let settings = encore_core::settings::Settings::load(&config, Some(&encore_core::keystore::config_dir(self.dev)), self.dev);
+        let strings = encore_core::i18n::Strings::new(&settings.language);
+        tracing::info!(target: "dash", dash = %dash, "dash.switched");
+        self.shell = if to_xb1 {
+            let cats = crate::xb1_settings::categories();
+            let open = crate::xb1_settings::find(&cats, "setting-dash").map_or("settings".into(), |(c, p, r)| format!("settings/{c}/{p}/{r}"));
+            Shell::Xb1(Box::new(crate::xb1::Dash::new(settings, config, add_fonts(ctx), None, strings, &open)))
+        } else {
+            let o = Options {
+                dev: self.dev,
+                screenshot: None,
+                theme: None,
+                page: Some(3),
+                screen: Some("preferences".into()),
+                size: None,
+                hover: None,
+                maximized: false,
+                carousel: None,
+                instance: None,
+                xb1: false,
             };
-            dash.fill_carousels();
-            // the gamercard's texts for Settings > Profile
-            if dash.screenshot.is_none() && crate::account::has_key(dev) {
-                crate::account::load_profile(dev);
-            }
-            if let Some(n) = o.carousel {
-                dash.hub.carousels.values_mut().for_each(|c| c.show(n));
-            }
-            if o.screen.as_deref() == Some("mygames") {
-                let g = dash.my_games(None);
-                dash.hub.skip_intro();
-                dash.stack.push(Screen::MyGames(Box::new(g)));
-            }
-            if dash.screenshot.is_none() {
-                dash.start_flow(&cc.egui_ctx);
-            } else if let Some(name) = o.screen.as_deref() {
-                dash.demo(name);
-            }
-            Ok(Box::new(dash))
-        }),
-    )
+            Shell::X360(Box::new(build(ctx, o, settings, strings, self.play.clone())))
+        };
+        ctx.request_repaint();
+    }
+}
+
+impl eframe::App for Both {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        match &self.shell {
+            Shell::X360(d) => d.clear_color(visuals),
+            Shell::Xb1(d) => d.clear_color(visuals),
+        }
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        match &mut self.shell {
+            Shell::X360(d) => d.logic(ctx, frame),
+            Shell::Xb1(d) => d.logic(ctx, frame),
+        }
+        self.follow_settings(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        match &mut self.shell {
+            Shell::X360(d) => d.ui(ui, frame),
+            Shell::Xb1(d) => d.ui(ui, frame),
+        }
+        self.follow_settings(ui.ctx());
+    }
+}
+
+/// Characters Segoe UI does not have (Japanese, Chinese, Korean, ...) come from the system's own fonts, found as eframe's system font
+/// fallback finds them (egui_system_font_provider, the egui project's, MIT / Apache-2.0) but for the launcher's language rather than
+/// Windows': Japanese and Chinese share the Han characters and draw them differently, so ja-JP gets a Japanese font and zh-CN a Chinese one.
+/// (Trinculo54's, from the translations' merge.)
+fn system_fonts(ctx: &egui::Context, language_setting: &str) {
+    let locale = encore_core::i18n::locale_for(language_setting);
+    ctx.set_font_providers(vec![Arc::new(
+        egui_system_font_provider::SystemFontProvider::new().with_locale(Some(locale)),
+    )]);
 }
 
 /// `--screen` for the account flows (screenshots): `firstrun`, `firstrun:<keyboard|keyboard-typed|keyboard-error|working|code|done>`,
@@ -545,7 +694,7 @@ const MATERIAL_ICONS: &[u8] = include_bytes!("../../../guide/third_party/materia
 fn add_fonts(ctx: &egui::Context) -> bool {
     let dir = std::env::var("WINDIR").map(|w| PathBuf::from(w).join("Fonts")).unwrap_or_default();
     let mut found = true;
-    for (file, family) in [("segoeuil.ttf", "light"), ("segoeui.ttf", "regular")] {
+    for (file, family) in [("segoeuil.ttf", "light"), ("segoeui.ttf", "regular"), ("seguisb.ttf", "semibold")] {
         match std::fs::read(dir.join(file)) {
             Ok(bytes) => ctx.add_font(FontInsert::new(
                 file,
@@ -1154,6 +1303,8 @@ impl Dash {
         self.fullscreen = Some(s.fullscreen);
         self.gamerpic = s.gamerpic;
         self.gamertag = s.gamertag.clone();
+        self.dash_style = s.dash.clone();
+        self.language = s.language.clone();
         if encore_core::i18n::pick(&s.language) != self.strings.locale {
             self.strings = encore_core::i18n::Strings::new(&s.language);
         }
@@ -1902,7 +2053,7 @@ impl eframe::App for Dash {
     }
 }
 
-fn save_png(path: &std::path::Path, image: &Arc<egui::ColorImage>) {
+pub(crate) fn save_png(path: &std::path::Path, image: &Arc<egui::ColorImage>) {
     let [w, h] = image.size;
     let bytes: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
     match image::RgbaImage::from_raw(w as u32, h as u32, bytes).map(|img| img.save(path)) {

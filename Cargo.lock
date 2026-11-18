@@ -1453,6 +1453,7 @@ dependencies = [
  "chrono",
  "cpal",
  "eframe",
+ "egui_system_font_provider",
  "embed-resource",
  "encore-core",
  "encore-fh2",
