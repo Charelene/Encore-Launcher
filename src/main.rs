@@ -441,31 +441,40 @@ fn render_cmd(args: &[String]) -> Result<(), String> {
     for l in log {
         println!("{l}");
     }
-    if let (Some(xam), Some(ai)) = (arg(args, "--xam"), arg(args, "--anim")) {
+    if let Some(xam) = arg(args, "--xam") {
         let bones = xam_skeleton(Path::new(xam))?;
-        let idx: usize = ai.parse().map_err(|_| "--anim takes a record index")?;
-        let (bo, bs) = t.rec(idx).blob();
-        let blob = &td[bo as usize..(bo + bs) as usize];
-        let s = strb::Strb::open(blob)?;
-        let b = s.blocks()?.into_iter().find(|b| b.kind == 1).ok_or("that record has no animation block")?;
-        let data = &blob[b.data..b.data + b.len as usize];
-        let a = anim::parse(data)?;
-        let frame: usize = arg(args, "--frame").and_then(|f| f.parse().ok()).unwrap_or(0).min(a.sets[0].first.saturating_sub(1) as usize);
-        let section = &data[0x28..0x28 + a.header[6] as usize];
-        let ts = &a.sets[0];
-        let mut rot = Vec::new();
-        let mut dt = Vec::new();
-        for bi in 0..bones.len().min(ts.bones) {
-            let c = ts.sample(section, frame, bi);
-            dt.push(c[0]);
-            rot.push(skeleton::quat(c[1]));
+        let mut rot = vec![[0.0, 0.0, 0.0, 1.0]; bones.len()];
+        let mut dt = vec![[0.0; 3]; bones.len()];
+        if let Some(ai) = arg(args, "--anim") {
+            let idx: usize = ai.parse().map_err(|_| "--anim takes a record index")?;
+            let (bo, bs) = t.rec(idx).blob();
+            let blob = &td[bo as usize..(bo + bs) as usize];
+            let s = strb::Strb::open(blob)?;
+            let b = s.blocks()?.into_iter().find(|b| b.kind == 1).ok_or("that record has no animation block")?;
+            let data = &blob[b.data..b.data + b.len as usize];
+            let a = anim::parse(data)?;
+            let frame: usize = arg(args, "--frame").and_then(|f| f.parse().ok()).unwrap_or(0).min(a.sets[0].first.saturating_sub(1) as usize);
+            let section = &data[0x28..0x28 + a.header[6] as usize];
+            let ts = &a.sets[0];
+            for bi in 0..bones.len().min(ts.bones) {
+                let c = ts.sample(section, frame, bi);
+                dt[bi] = c[0];
+                rot[bi] = skeleton::quat(c[1]);
+            }
+            println!("animation #{idx} \"{}\": frame {frame} of {}, {} fps", t.string(t.rec(idx).name_off(1)), ts.first, f32::from_bits(a.header[1]));
         }
-        println!("animation #{idx} \"{}\": frame {frame} of {}, {} fps", t.string(t.rec(idx).name_off(1)), ts.first, f32::from_bits(a.header[1]));
+        // Body size from the manifest (+0x04 width, +0x08 height); --width / --height override them.
+        let fl = |o: usize| f32::from_bits(u32::from_be_bytes([m[o], m[o + 1], m[o + 2], m[o + 3]]));
+        let width = arg(args, "--width").and_then(|v| v.parse().ok()).unwrap_or(fl(4));
+        let height = arg(args, "--height").and_then(|v| v.parse().ok()).unwrap_or(fl(8));
+        let female = u16::from_be_bytes([m[0x124], m[0x125]]) == 1;
+        let (scale, root_pos) = skeleton::body_size(width, height, female);
+        println!("body size: width {width}, height {height}, {}", if female { "female" } else { "male" });
         let bind = skeleton::bind_positions(&bones);
-        let posed = skeleton::pose(&bones, &rot, &dt);
+        let posed = skeleton::pose_scaled(&bones, &rot, &dt, &scale, root_pos);
         for p in parts.iter_mut() {
             for v in p.verts.iter_mut() {
-                let (pos, n) = skeleton::skin(&bind, &posed, &v.skin, v.pos, v.nrm);
+                let (pos, n) = skeleton::skin_m(&bind, &posed, &v.skin, v.pos, v.nrm);
                 v.pos = pos;
                 v.nrm = n;
             }

@@ -120,8 +120,11 @@ pub fn render(parts: &[Part], views: &[f32], h: usize) -> (usize, usize, Vec<u8>
             }
         }
     }
-    let span = (hi[1] - lo[1]).max(hi[0] - lo[0]).max(hi[2] - lo[2]).max(1e-6) * 1.08;
-    let (cx, cy, cz) = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0);
+    // AVDUMP_SPAN fixes the framing (metres across the view) so renders can be compared; the view then sits
+    // on y = 0 instead of the bounds centre.
+    let fixed: Option<f32> = std::env::var("AVDUMP_SPAN").ok().and_then(|v| v.parse().ok());
+    let span = fixed.unwrap_or((hi[1] - lo[1]).max(hi[0] - lo[0]).max(hi[2] - lo[2]).max(1e-6) * 1.08);
+    let (cx, cy, cz) = ((lo[0] + hi[0]) / 2.0, if fixed.is_some() { span * 0.46 } else { (lo[1] + hi[1]) / 2.0 }, (lo[2] + hi[2]) / 2.0);
     let w1 = h;
     let w = w1 * views.len();
     let mut img = vec![0u8; w * h * 4];

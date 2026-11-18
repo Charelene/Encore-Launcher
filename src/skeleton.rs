@@ -91,39 +91,103 @@ pub fn bind_positions(bones: &[Bone]) -> Vec<[f32; 3]> {
     bones.iter().map(|b| b.t).collect()
 }
 
-/// Poses the skeleton: per bone a local rotation (quaternion) and a translation delta added to the bind
-/// offset from the parent. Returns world (rotation, position) per bone.
-pub fn pose(bones: &[Bone], rot: &[Quat], dt: &[[f32; 3]]) -> Vec<(Quat, [f32; 3])> {
+/// Per-bone scale from the manifest's body size, as the avatar library builds it (0x92151358):
+/// height (+0x08) and width (+0x04) are -1..1; each side has a per-bone target table and the bone's scale is
+/// multiplied by 1 + |value| * (target - 1) (0x92150610). Tables from AvatarEditor.xex 0x92017F30..0x9201E2E0;
+/// the heavier tables are first damped to 1 + 0.6 * (t - 1) (constant 0x92085D18); the thinner ones are the
+/// skeleton-version-2 set. Height also scales bone 0's position (the hips move with the legs).
+pub fn body_size(width: f32, height: f32, female: bool) -> (Vec<[f32; 3]>, f32) {
+    let mut s = vec![[1f32; 3]; 72];
+    let blend = |s: &mut Vec<[f32; 3]>, table: &[(usize, [f32; 3])], amount: f32, damp: f32| {
+        let a = amount.clamp(0.0, 1.0);
+        for &(b, t) in table {
+            for k in 0..3 {
+                let t = 1.0 + damp * (t[k] - 1.0);
+                s[b][k] *= 1.0 + a * (t - 1.0);
+            }
+        }
+    };
+    // Height: bone 0 (everything below the hips' transform) and the head, counter-scaled.
+    let (root, head) = if height >= 0.0 { (1.1, 0.9) } else { (0.9, 1.05) };
+    blend(&mut s, &[(0, [root; 3]), (19, [head; 3])], height.abs(), 1.0);
+    let root_pos = 1.0 + height.abs().clamp(0.0, 1.0) * (root - 1.0);
+    // Width: arm bones, leg bones, neck, chest, spine, lower spine.
+    let arms = [26usize, 27, 29, 30, 32, 35];
+    let legs = [7usize, 9, 13, 17];
+    let (a, l, neck, chest, spine, low, damp) = match (width >= 0.0, female) {
+        (true, false) => ([1.0, 1.5, 1.5], [1.5, 1.0, 1.5], [1.9, 1.0, 1.5], [1.5, 1.0, 1.4], [1.8, 1.0, 1.9], [1.6, 1.6, 2.2], 0.6),
+        (true, true) => ([1.0, 1.6, 1.6], [1.6, 1.0, 1.6], [2.0, 1.0, 1.6], [1.6, 1.0, 1.6], [1.6, 1.0, 2.0], [1.5, 1.5, 2.0], 0.6),
+        (false, false) => ([1.0, 0.76, 0.76], [0.76, 1.0, 0.76], [0.76, 1.0, 0.76], [0.92, 1.0, 0.84], [0.68, 1.0, 0.68], [0.84, 1.0, 0.92], 1.0),
+        (false, true) => ([1.0, 0.82, 0.82], [0.82, 1.0, 0.82], [0.82, 1.0, 0.82], [0.88, 1.0, 0.82], [0.82, 1.0, 0.7], [0.79, 1.0, 0.82], 1.0),
+    };
+    let mut table: Vec<(usize, [f32; 3])> = arms.iter().map(|&b| (b, a)).collect();
+    table.extend(legs.iter().map(|&b| (b, l)));
+    table.extend([(24, neck), (18, chest), (10, spine), (4, low)]);
+    blend(&mut s, &table, width.abs(), damp);
+    (s, root_pos)
+}
+
+type M3 = [[f32; 3]; 3];
+
+fn m_of_q(q: Quat) -> M3 {
+    let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
+    [
+        [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+        [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+        [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+    ]
+}
+
+fn mm(a: &M3, b: &M3) -> M3 {
+    let mut r = [[0f32; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            r[i][j] = (0..3).map(|k| a[i][k] * b[k][j]).sum();
+        }
+    }
+    r
+}
+
+fn mv(a: &M3, v: [f32; 3]) -> [f32; 3] {
+    [0, 1, 2].map(|i| a[i][0] * v[0] + a[i][1] * v[1] + a[i][2] * v[2])
+}
+
+/// Like `pose`, with a local scale per bone that carries down to the children (local = T * R * S).
+/// Returns world (linear part, position) per bone.
+pub fn pose_scaled(bones: &[Bone], rot: &[Quat], dt: &[[f32; 3]], scale: &[[f32; 3]], root_pos: f32) -> Vec<(M3, [f32; 3])> {
     let p = bind_positions(bones);
-    let mut w: Vec<(Quat, [f32; 3])> = vec![([0.0, 0.0, 0.0, 1.0], [0.0; 3]); bones.len()];
+    let id: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let mut w: Vec<(M3, [f32; 3])> = vec![(id, [0.0; 3]); bones.len()];
     for i in 0..bones.len() {
         let d = dt.get(i).copied().unwrap_or([0.0; 3]);
-        let r = rot.get(i).copied().unwrap_or([0.0, 0.0, 0.0, 1.0]);
+        let r = m_of_q(rot.get(i).copied().unwrap_or([0.0, 0.0, 0.0, 1.0]));
+        let s = scale.get(i).copied().unwrap_or([1.0; 3]);
+        let sm: M3 = [[s[0], 0.0, 0.0], [0.0, s[1], 0.0], [0.0, 0.0, s[2]]];
+        let local = mm(&r, &sm);
         w[i] = match bones[i].parent {
             Some(pa) if pa < i => {
                 let off = [p[i][0] - p[pa][0] + d[0], p[i][1] - p[pa][1] + d[1], p[i][2] - p[pa][2] + d[2]];
-                let (pr, pt) = w[pa];
-                let o = qrot(pr, off);
-                (qmul(pr, r), [pt[0] + o[0], pt[1] + o[1], pt[2] + o[2]])
+                let (pm, pt) = w[pa];
+                let o = mv(&pm, off);
+                (mm(&pm, &local), [pt[0] + o[0], pt[1] + o[1], pt[2] + o[2]])
             }
-            _ => (r, [p[i][0] + d[0], p[i][1] + d[1], p[i][2] + d[2]]),
+            _ => (local, [p[i][0] * root_pos + d[0], p[i][1] * root_pos + d[1], p[i][2] * root_pos + d[2]]),
         };
     }
     w
 }
 
-/// Linear blend skinning of one position and normal: sum of w * (R_b (v - P_b) + W_b).
-pub fn skin(bind: &[[f32; 3]], posed: &[(Quat, [f32; 3])], skin: &[(u8, f32); 4], v: [f32; 3], n: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+/// Linear blend skinning with full linear parts: sum of w * (M_b (v - P_b) + W_b); normals by the same M.
+pub fn skin_m(bind: &[[f32; 3]], posed: &[(M3, [f32; 3])], skin: &[(u8, f32); 4], v: [f32; 3], n: [f32; 3]) -> ([f32; 3], [f32; 3]) {
     let (mut pv, mut pn, mut tw) = ([0f32; 3], [0f32; 3], 0f32);
     for &(b, wt) in skin {
         let b = b as usize;
         if wt <= 0.0 || b >= posed.len() {
             continue;
         }
-        let (r, t) = posed[b];
-        let local = [v[0] - bind[b][0], v[1] - bind[b][1], v[2] - bind[b][2]];
-        let x = qrot(r, local);
-        let nn = qrot(r, n);
+        let (m, t) = &posed[b];
+        let x = mv(m, [v[0] - bind[b][0], v[1] - bind[b][1], v[2] - bind[b][2]]);
+        let nn = mv(m, n);
         for k in 0..3 {
             pv[k] += wt * (x[k] + t[k]);
             pn[k] += wt * nn[k];
