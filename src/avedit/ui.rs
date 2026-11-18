@@ -564,6 +564,9 @@ pub struct App {
     hist: Vec<(u8, f32)>,
     spring_t: f32,
     spin_sfx_t: Option<f32>,
+    /// The two idle look timers (+0x18768, +0x1876c): while one runs the avatar looks at the focused button.
+    look_t: [f32; 2],
+    look_screen: usize,
     face_acc: f32,
     rs_held: bool,
     /// The focus of each screen under the top one.
@@ -679,6 +682,8 @@ impl App {
             hist: Vec::new(),
             spring_t: 0.0,
             spin_sfx_t: None,
+            look_t: [0.0; 2],
+            look_screen: 0,
             face_acc: 0.0,
             rs_held: false,
             focus_back: Vec::new(),
@@ -839,7 +844,8 @@ impl App {
                     let s = if self.female() { crate::data::IDLES_F[self.rand(16)] } else { crate::data::IDLES_M[self.rand(16)] };
                     self.play_slot(s);
                 }
-                _ => {}
+                // The other two start 5..9 s of looking at the focused button ("ItemButton%i", 0x920c9ae8).
+                k => self.look_t[k] = (self.rand(5) + 5) as f32,
             }
         }
         if self.clip_t >= self.clip.duration() {
@@ -2677,7 +2683,24 @@ impl App {
         // Right stick: the avatar looks that way (XInput's right-stick dead zone 8689, smoothed 8 a second, as
         // 0x920ca618 does).
         let dz = |v: f32| if v.abs() < 8689.0 / 32767.0 { 0.0 } else { v };
-        let target = [dz(pad.rx), dz(pad.ry)];
+        let stick = [dz(pad.rx), dz(pad.ry)];
+        let mut target = stick;
+        // The idle look timers (0x920c9ae8): the avatar looks at the focused button until they run out, the stick
+        // moves or the screen changes. How far the head turns for a given offset is my estimate (the editor
+        // projects the button through the scene's transforms): the offset from the avatar over half the canvas.
+        if stick != [0.0, 0.0] || self.stack.len() != self.look_screen {
+            self.look_t = [0.0; 2];
+            self.look_screen = self.stack.len();
+        }
+        if self.look_t.iter().any(|&t| t > 0.0) {
+            for t in &mut self.look_t {
+                *t = (*t - dt).max(0.0);
+            }
+            if let (Some(c), Some(h)) = (self.cam, self.hits.get(self.focus)) {
+                let (bx, by) = (h.0[0] + h.0[2] / 2.0, h.0[1] + h.0[3] / 2.0);
+                target = [((bx - c.x) / (W / 2.0)).clamp(-1.0, 1.0), ((c.y - by) / (H / 2.0)).clamp(-1.0, 1.0)];
+            }
+        }
         let k = (dt * 8.0).min(1.0);
         for i in 0..2 {
             self.gaze[i] += (target[i] - self.gaze[i]) * k;
@@ -2726,7 +2749,7 @@ impl App {
         }
         let active = pad.buttons != 0
             || turn != 0.0
-            || target != [0.0, 0.0]
+            || stick != [0.0, 0.0]
             || held.is_some()
             || keys.iter().any(|&k| k)
             || ctx.input(|i| i.pointer.is_moving() || i.pointer.any_down());
