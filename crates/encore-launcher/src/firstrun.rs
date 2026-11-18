@@ -54,6 +54,27 @@ pub enum Field {
     Rename,
     /// One of the profile's texts (account::PROFILE_FIELDS).
     Profile(&'static str),
+    /// A setting of this PC typed on the keyboard (SETTING_FIELDS: Linux's launch command), saved here, not on the server.
+    Setting(&'static str),
+}
+
+/// The settings of this PC typed on the keyboard: (setting, its row's words, how long it may be). The launch command is the FH2MP
+/// launcher's Settings > Command (dialogs.py), which had no limit; 300 is mine.
+pub const SETTING_FIELDS: [(&str, &str, usize); 1] = [("custom_command", "row-launch-command", 300)];
+
+/// A typed setting into the settings (the command as typed: the keyboard trims its ends).
+fn set_setting(s: &mut encore_core::settings::Settings, key: &str, text: &str) {
+    if key == "custom_command" {
+        s.custom_command = text.to_string();
+    }
+}
+
+/// A setting's value now, for the keyboard's line.
+fn setting_value(s: &encore_core::settings::Settings, key: &str) -> String {
+    match key {
+        "custom_command" => s.custom_command.clone(),
+        _ => String::new(),
+    }
 }
 
 enum Scene {
@@ -261,6 +282,29 @@ impl Flow {
     }
 
     /// One of the profile's texts (motto, name, location, bio), the current one in the line, at most as long as the server takes.
+    /// A setting of this PC (SETTING_FIELDS) on the keyboard, the current one in the line; Done saves it and closes.
+    pub fn setting_text(dev: bool, strings: &Strings, key: &'static str) -> Flow {
+        let mut f = Flow::new(Mode::Rename, dev, strings, Scene::Choose, Blade::Full);
+        let now = setting_value(&crate::screens::settings_of(dev), key);
+        let kb = f.keyboard(Field::Setting(key)).with_text(&now);
+        f.scene = Scene::Keys(Box::new(kb), Field::Setting(key));
+        f.from_keys = true;
+        f
+    }
+
+    /// The typed setting saved; the settings under the flow are taken up again (`changed`) and it closes.
+    fn save_setting(&mut self, key: &'static str, text: &str) {
+        let config = encore_core::paths::config_dir(self.dev);
+        let mut s = crate::screens::settings_of(self.dev);
+        set_setting(&mut s, key, text);
+        match s.save(&config) {
+            Ok(()) => tracing::info!(target: "settings", setting = key, value = %text, "settings.changed"),
+            Err(e) => tracing::warn!(target: "settings", setting = key, error = %e, "settings.not_saved"),
+        }
+        self.changed = true;
+        self.close();
+    }
+
     pub fn profile_text(dev: bool, strings: &Strings, field: &'static str) -> Flow {
         let mut f = Flow::new(Mode::Rename, dev, strings, Scene::Choose, Blade::Full);
         let kb = f.keyboard(Field::Profile(field)).with_text(&account::cached(field));
@@ -323,6 +367,16 @@ impl Flow {
 
     fn keyboard(&self, field: Field) -> Keyboard {
         let (title, purpose, upper) = match field {
+            Field::Setting(key) => {
+                let (_, id, max) = SETTING_FIELDS
+                    .iter()
+                    .find(|(k, _, _)| *k == key)
+                    .copied()
+                    .unwrap_or((key, "row-launch-command", 300));
+                let mut k = Keyboard::new(self.words.strings.tr(id), Purpose::Text, false, self.names.clone()).with_max(max);
+                k.gamerpic = self.gamerpic;
+                return k;
+            }
             Field::Gamertag | Field::Rename => (&self.words.gamertag, Purpose::Gamertag, false),
             Field::Recovery => (&self.words.recovery_code, Purpose::Text, true),
             Field::Invite => (&self.words.invite_code, Purpose::Text, false),
@@ -531,6 +585,8 @@ impl Flow {
             }
             Field::Rename => Job::Rename { gamertag: text },
             Field::Profile(field) => Job::Profile { field, text },
+            // saved by `save_setting` before anything is sent
+            Field::Setting(_) => return,
         };
         account::start(job, self.dev, self.account_tx.clone(), || {});
     }
@@ -615,6 +671,14 @@ impl Flow {
         if edited {
             self.check_in = Some(CHECK_AFTER);
         }
+        // a setting of this PC is saved here and the flow closes; the rest goes to the account thread
+        let sent = match sent {
+            Some((text, Field::Setting(key))) => {
+                self.save_setting(key, &text);
+                None
+            }
+            other => other,
+        };
         if let Some((text, field)) = sent {
             self.check_in = None;
             let words = match field {
@@ -839,6 +903,19 @@ fn gamer_card(s: &Surface, th: &Theme, x: f32, y: f32, gamertag: &str, gamerpic:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The launch command (dialogs.py Settings > Command) is a setting of this PC: what is typed is what is kept, and it opens on the
+    /// one there is.
+    #[test]
+    fn the_launch_command_is_typed_into_the_settings() {
+        let mut s = encore_core::settings::Settings::default();
+        set_setting(&mut s, "custom_command", "gamescope -- wine {exe}");
+        assert_eq!(s.custom_command, "gamescope -- wine {exe}");
+        assert_eq!(setting_value(&s, "custom_command"), "gamescope -- wine {exe}");
+        set_setting(&mut s, "custom_command", "");
+        assert_eq!(s.custom_command, "", "an empty line clears it");
+        assert_eq!(SETTING_FIELDS[0], ("custom_command", "row-launch-command", 300));
+    }
 
     fn strings() -> Strings {
         Strings::new("en-US")

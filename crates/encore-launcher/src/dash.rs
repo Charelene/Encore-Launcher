@@ -1238,6 +1238,7 @@ impl Dash {
             A::Restore => Flow::first_run_at(self.dev, &self.strings, Field::Recovery),
             A::Rename => Flow::rename(self.dev, &self.strings),
             A::ProfileText(field) => Flow::profile_text(self.dev, &self.strings, field),
+            A::SettingText(key) => Flow::setting_text(self.dev, &self.strings, key),
             A::AskCode => {
                 let b = self.message(
                     "recovery-code",

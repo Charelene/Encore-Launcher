@@ -22,6 +22,8 @@ use crate::form::{Form, Kind, Row};
 pub enum AccountFlow {
     /// One of the profile's texts (account::PROFILE_FIELDS), typed on the keyboard.
     ProfileText(&'static str),
+    /// A setting of this PC typed on the keyboard (firstrun.rs SETTING_FIELDS: Linux's launch command).
+    SettingText(&'static str),
     /// No account: straight to the keyboard for a new gamertag, or for a recovery code.
     Create,
     Restore,
@@ -127,7 +129,7 @@ fn opens_list(key: &str) -> bool {
     ["open:", "az:", "eo:", "game-"].iter().any(|p| key.starts_with(p))
         || matches!(
             key,
-            "theme" | "type" | "color" | "language" | "channel" | "gamerpic" | "proton" | "prefix" | "azimuth"
+            "theme" | "type" | "color" | "language" | "channel" | "gamerpic" | "proton" | "prefix" | "azimuth" | "run-with"
         )
 }
 
@@ -181,6 +183,27 @@ fn proton_name(c: &Ctx, p: &str) -> String {
     };
     dir.file_name()
         .map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Linux's Run With (the FH2MP launcher's Settings, dialogs.py): Automatic (the Proton found, or the launch command when there is one),
+/// Proton, Wine (only when asked for: distro Wine fails Azimuth, launch.py build_command), or the launch command.
+fn run_with_choices(c: &Ctx) -> Vec<(String, String)> {
+    [
+        ("auto", "value-automatic"),
+        ("proton", "run-proton"),
+        ("wine", "run-wine"),
+        ("custom", "run-custom"),
+    ]
+    .into_iter()
+    .map(|(k, id)| (k.to_string(), c.tr(id)))
+    .collect()
+}
+
+fn run_with_name(c: &Ctx, mode: &str) -> String {
+    run_with_choices(c)
+        .into_iter()
+        .find(|(k, _)| k == mode)
+        .map_or_else(|| c.tr("value-automatic"), |(_, n)| n)
 }
 
 /// Every Proton found on this PC as a choice (its script, its folder's name), Automatic first.
@@ -550,8 +573,12 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
                 .icon("ico_32x_No.png")
                 .enabled(crate::art::OWN_PICTURE.load(std::sync::atomic::Ordering::Relaxed)),
         ],
-        // Linux: the Proton the games start with and its prefix (encore-core launch.rs proton_target), Encore's choice unless set
+        // Linux: what the games start with (encore-core launch.rs build_command): Proton, Wine or the player's own command; the Proton and
+        // its prefix (proton_target), Encore's choice unless set; the command with {exe} and {dir} for Azimuth and its folder
         "proton" => vec![
+            Row::new("run-with", c.tr("row-run-with"))
+                .icon("ico_32x_app.png")
+                .value(run_with_name(c, &s.launch_mode)),
             Row::new("proton", c.tr("row-proton-version"))
                 .icon("ico_32x_systemSet.png")
                 .value(proton_name(c, &s.proton)),
@@ -562,6 +589,14 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
                 } else {
                     s.prefix.clone()
                 }),
+            Row::new("command", c.tr("row-launch-command"))
+                .icon("ico_32x_systemSet.png")
+                .value(if s.custom_command.trim().is_empty() {
+                    c.tr("value-not-set")
+                } else {
+                    s.custom_command.clone()
+                })
+                .note(c.tr("note-launch-command")),
         ],
         "storage" => vec![
             Row::new("data-folder", c.tr("row-data-folder"))
@@ -770,6 +805,7 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
             "color" => s.theme = crate::theme::colored(&s.theme, &r.key),
             "language" => s.language = r.key.clone(),
             "channel" => s.channel = r.key.clone(),
+            "launch_mode" => s.launch_mode = r.key.clone(),
             // a Proton of the player's: the games start with it (mode "proton" also passes over a custom launch command); Automatic:
             // the newest found
             "proton" => {
@@ -924,6 +960,8 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
         }
         "remove" => Outcome::RemovePicture,
         "proton" => open(choices(c, "proton", &label, proton_choices(c), &s.proton)),
+        "run-with" => open(choices(c, "launch_mode", &label, run_with_choices(c), &s.launch_mode)),
+        "command" => Outcome::Account(AccountFlow::SettingText("custom_command")),
         "prefix" => {
             let start = (!s.prefix.is_empty()).then(|| PathBuf::from(&s.prefix));
             open(folder_list(c, "prefix", start.as_deref()))
@@ -1201,7 +1239,7 @@ mod tests {
             &["open:folders", "open:storage", "version"]
         };
         assert_eq!(rows("system"), system, "no test servers for a player");
-        assert_eq!(rows("proton"), ["proton", "prefix"]);
+        assert_eq!(rows("proton"), ["run-with", "proton", "prefix", "command"]);
         assert_eq!(rows("folders"), ["azimuth", "game-fh2", "game-fh3"]);
         assert_eq!(rows("storage"), ["data-folder", "logs-folder"]);
         assert!(rows("profile").starts_with(&["gamerpic".to_string()]) && rows("profile").ends_with(&["open:account".to_string()]));
@@ -1231,6 +1269,38 @@ mod tests {
         assert!(matches!(decide(&c, s, &storage, 1).0, Outcome::Reveal(p) if p == encore_core::paths::cache_dir(false)));
     }
 
+    /// dialogs.py Settings (not on Windows): Run With is Automatic, Proton, Wine or the launch command, which is typed on the keyboard;
+    /// launch.py build_command reads them (encore-core launch.rs, tested there).
+    #[test]
+    fn run_with_picks_proton_wine_or_the_launch_command_which_is_typed() {
+        let strings = Strings::new("en-US");
+        let c = ctx(&strings, false);
+        let s = Settings::default();
+        let list = build(&c, &s, "proton").unwrap();
+        let Outcome::Open(modes) = decide(&c, s.clone(), &list, 0).0 else {
+            panic!("Run With opens its choices")
+        };
+        let labels: Vec<&str> = modes.rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["Automatic", "Proton", "Wine", "Launch Command"]);
+        assert_eq!((modes.tag.as_str(), modes.focus), ("choice:launch_mode", 0));
+        let (o, saved) = decide(&c, s.clone(), &modes, 2);
+        assert!(matches!(o, Outcome::Back));
+        let wine = saved.unwrap();
+        assert_eq!(wine.launch_mode, "wine");
+        assert_eq!(build(&c, &wine, "proton").unwrap().rows[0].value.as_deref(), Some("Wine"));
+        assert!(matches!(
+            decide(&c, s.clone(), &list, 3).0,
+            Outcome::Account(AccountFlow::SettingText("custom_command"))
+        ));
+        let own = Settings {
+            custom_command: "gamescope -- wine {exe}".into(),
+            ..s
+        };
+        let row = &build(&c, &own, "proton").unwrap().rows[3];
+        assert_eq!(row.value.as_deref(), Some("gamescope -- wine {exe}"));
+        assert_eq!(row.note.as_deref(), Some("{exe} is Azimuth, {dir} its folder."));
+    }
+
     #[test]
     fn proton_version_is_automatic_or_a_chosen_proton_which_the_games_then_start_with() {
         let strings = Strings::new("en-US");
@@ -1244,17 +1314,17 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let s = Settings::default();
-        assert_eq!(values(&s), ["Automatic", "Automatic"]);
+        assert_eq!(values(&s), ["Automatic", "Automatic", "Automatic", "Not set"]);
         let own = Settings {
             proton: "/home/a/.steam/steam/compatibilitytools.d/GE-Proton10-25/proton".into(),
             prefix: "/home/a/Games/prefix".into(),
             ..Settings::default()
         };
-        assert_eq!(values(&own), ["GE-Proton10-25", "/home/a/Games/prefix"]);
+        assert_eq!(values(&own), ["Automatic", "GE-Proton10-25", "/home/a/Games/prefix", "Not set"]);
         assert_eq!(proton_name(&c, "/opt/Proton 11.0"), "Proton 11.0", "a folder works as well as its script");
 
         let list = build(&c, &s, "proton").unwrap();
-        let Outcome::Open(versions) = decide(&c, s.clone(), &list, 0).0 else {
+        let Outcome::Open(versions) = decide(&c, s.clone(), &list, 1).0 else {
             panic!("Proton Version opens its choices")
         };
         assert_eq!((versions.tag.as_str(), versions.rows[0].label.as_str()), ("choice:proton", "Automatic"));

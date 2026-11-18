@@ -257,6 +257,14 @@ row-logs-folder = Logs Folder
 row-version = Version
 # Settings > System > Proton (Linux): which Proton build starts the games
 row-proton-version = Proton Version
+# Linux: what the games start with
+row-run-with = Run With
+run-proton = Proton
+run-wine = Wine
+run-custom = Launch Command
+row-launch-command = Launch Command
+# Under the launch command: the two words it may hold
+note-launch-command = {"{"}exe{"}"} is Azimuth, {"{"}dir{"}"} its folder.
 # Settings > System > Proton (Linux): the folder Proton keeps its Windows files in (STEAM_COMPAT_DATA_PATH)
 row-proton-prefix = Prefix
 # A Proton setting left to Encore: the newest Proton, the prefix that holds the game or Encore's own
