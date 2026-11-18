@@ -123,6 +123,10 @@ impl Ini {
         atomic_write(&p, &self.bytes(), 0o644, false)
     }
 
+    pub fn has_section(&self, name: &str) -> bool {
+        self.section(name).is_some()
+    }
+
     fn section(&self, name: &str) -> Option<(usize, usize)> {
         let head = format!("[{}]", name.to_lowercase());
         let start = self.lines.iter().position(|l| l.trim().to_lowercase() == head)?;
@@ -502,17 +506,60 @@ pub fn set_player_name(folder: &Path, name: &str) -> std::io::Result<bool> {
     Ok(true)
 }
 
-/// Writes [launcher] keys (Azimuth's own game settings: resolution, frame_rate, ...), keeping everything else.
-pub fn set_launcher_settings(folder: &Path, values: &[(&str, &str)]) -> std::io::Result<()> {
+/// The keys Azimuth 1.0 keeps in [launcher] (its default azimuth.ini, settings_version=6, plus wheel_*). Every other setting is the game's
+/// own, in [title-<id>]: Azimuth 1.0.0 moved them there ("the game settings under [launcher] became each added game's own") and reads
+/// them nowhere else, so a resolution or aspect written into [launcher] changes nothing.
+const LAUNCHER_KEYS: &[&str] = &[
+    "game",
+    "display",
+    "hdr_peak",
+    "hdr_paper_white",
+    "hdr_black",
+    "player_name",
+    "look_in",
+    "shown",
+    "whats_new",
+    "settings_version",
+];
+
+/// The section Azimuth reads `key` from for `title`.
+pub fn setting_section(title: &Title, key: &str) -> String {
+    if LAUNCHER_KEYS.contains(&key) || key.starts_with("wheel_") {
+        "launcher".into()
+    } else {
+        format!("title-{}", title.id)
+    }
+}
+
+/// One of Azimuth's settings for `title`, from the section Azimuth reads it from.
+pub fn get_setting(ini: &Ini, title: &Title, key: &str) -> Option<String> {
+    ini.get(&setting_section(title, key), key)
+}
+
+/// Whether Azimuth has a place for `key` of `title`: [launcher] always; a game setting only once the game is added ([title-<id>] is
+/// there), as a section of a key alone is no game Azimuth knows.
+pub fn can_set(ini: &Ini, title: &Title, key: &str) -> bool {
+    ini.has_section(&setting_section(title, key))
+}
+
+/// Writes Azimuth's settings of `title` (resolution, aspect, display, ...) each into the section Azimuth reads it from, keeping everything
+/// else.
+pub fn set_settings(folder: &Path, title: &Title, values: &[(&str, &str)]) -> std::io::Result<()> {
     let mut ini = Ini::read(folder)?;
     for (k, v) in values {
-        ini.set("launcher", k, v);
+        if !can_set(&ini, title, k) {
+            return Err(std::io::Error::other(format!(
+                "{} is not added in Azimuth yet. Press Play once first.",
+                title.name
+            )));
+        }
+        ini.set(&setting_section(title, k), k, v);
     }
     ini.write(folder)
 }
 
-/// Azimuth's settings a player may change: key -> (label, [(shown, value)]); the values are what Azimuth writes itself.
-/// One of Azimuth's settings: (key, label, [(shown, value)]).
+/// One of Azimuth's settings a player may change: (key, label, [(shown, value)]); the values are what Azimuth 1.0.4 writes itself.
+/// frame_pacing is not one: Azimuth 1.0.0 dropped it ("every game runs at real time").
 pub type Choice = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
 
 pub const SETTING_CHOICES: &[Choice] = &[
@@ -521,12 +568,12 @@ pub const SETTING_CHOICES: &[Choice] = &[
         "Resolution",
         &[("720p", "720"), ("900p", "900"), ("1080p", "1080"), ("1440p", "1440"), ("4K", "2160")],
     ),
+    ("aspect", "Aspect ratio", &[("16:9", "16:9"), ("16:10", "16:10"), ("21:9", "21:9")]),
     (
         "frame_rate",
         "Frame rate",
         &[("30", "30"), ("60", "60"), ("90", "90"), ("120", "120"), ("144", "144")],
     ),
-    ("frame_pacing", "Frame pacing", &[("Real-time", "real-time"), ("Fixed", "fixed")]),
     ("vsync", "V-Sync", &[("On", "on"), ("Off", "off")]),
     ("display", "Display", &[("Windowed", "windowed"), ("Fullscreen", "fullscreen")]),
     ("antialiasing", "Anti-aliasing", &[("MSAA 2x", "msaax2"), ("MSAA 4x", "msaax4")]),
@@ -703,6 +750,33 @@ mod tests {
         .unwrap();
         assert_eq!(other_game_name(&FH2, &game), "Forza Horizon 3 (Opus 1.0.125.0)");
         assert!(!has_game_configured(&az, &FH2) && !is_game_dir(&FH2, &game));
+        std::fs::remove_dir_all(&az).ok();
+    }
+
+    #[test]
+    fn game_settings_go_into_the_games_own_section_as_azimuth_1_0_reads_them() {
+        let az = tmp("settings");
+        // as Azimuth 1.0.4 leaves it: its own keys in [launcher], the game's settings in its section
+        std::fs::write(
+            ini_path(&az),
+            utf16("[launcher]\r\ndisplay=windowed\r\nsettings_version=6\r\ngame=1a96545b\r\n[title-1a96545b]\r\nfolder=S:\\FH2\r\nresolution=720\r\nantialiasing=msaax2\r\n"),
+        )
+        .unwrap();
+        set_settings(&az, &FH2, &[("resolution", "1440"), ("aspect", "21:9"), ("display", "fullscreen")]).unwrap();
+        let ini = Ini::read(&az).unwrap();
+        assert_eq!(get_setting(&ini, &FH2, "resolution").as_deref(), Some("1440"));
+        assert_eq!(ini.get("title-1a96545b", "aspect").as_deref(), Some("21:9"));
+        assert_eq!(ini.get("launcher", "display").as_deref(), Some("fullscreen"));
+        assert_eq!(ini.get("launcher", "resolution"), None, "nothing Azimuth 1.0 would not read");
+        assert_eq!(ini.get("launcher", "aspect"), None);
+        // the frame pacing Azimuth 1.0.0 dropped is not offered; the aspect ratios it has are
+        assert!(SETTING_CHOICES.iter().all(|c| c.0 != "frame_pacing"));
+        assert!(SETTING_CHOICES.iter().any(|c| c.0 == "aspect" && c.2.iter().any(|o| o.1 == "21:9")));
+        // a game not added in Azimuth gets no section of a key alone
+        let fh3 = Title { id: "4ce1dfab", ..FH2 };
+        assert!(!can_set(&ini, &fh3, "aspect") && can_set(&ini, &fh3, "display"));
+        assert!(set_settings(&az, &fh3, &[("aspect", "21:9")]).is_err());
+        assert!(!Ini::read(&az).unwrap().has_section("title-4ce1dfab"));
         std::fs::remove_dir_all(&az).ok();
     }
 

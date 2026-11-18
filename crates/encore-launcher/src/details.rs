@@ -48,6 +48,13 @@ impl Game {
             Game::Fh3 => encore_fh3::NAME,
         }
     }
+    /// The game as Azimuth knows it (its [title-<id>] in azimuth.ini).
+    pub fn title(self) -> &'static encore_core::azimuth::Title {
+        match self {
+            Game::Fh2 => &encore_fh2::TITLE,
+            Game::Fh3 => &encore_fh3::TITLE,
+        }
+    }
     fn title_dir(self) -> &'static str {
         match self {
             Game::Fh2 => encore_fh2::TITLE_DIR,
