@@ -7,6 +7,7 @@
 
 use crate::data::{blend, Clip, Data, Pose};
 use crate::edit;
+use crate::pad;
 use crate::work::{self, Builder, Framing, Renderer, Shot, Shots, Size};
 use avatar_re::{avatar, shade};
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Key, Pos2, Rect, Stroke, TextureHandle, TextureId, TextureOptions, Vec2};
@@ -321,7 +322,7 @@ fn rgb(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Cell {
     Remove,
     Item(usize),
@@ -340,7 +341,7 @@ enum Screen {
     NewAvatar { first: usize },
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Act {
     Open(usize),
     Cell(Cell),
@@ -398,6 +399,16 @@ pub struct App {
     last: HashMap<u32, usize>,
     time: f64,
     ptr_last: Option<Pos2>,
+    press_at: Option<Pos2>,
+    wheel: f32,
+    pad: pad::Pad,
+    pad_prev: u16,
+    pad_dir: Option<(u8, f64)>,
+    beam: (usize, f64),
+    /// Events and controller states the tour feeds in, one batch per frame.
+    inject: std::collections::VecDeque<Vec<egui::Event>>,
+    pad_fake: std::collections::VecDeque<pad::State>,
+    cv_last: Canvas,
     tour: Option<Tour>,
     gpu: Option<crate::gpu::Gpu>,
 }
@@ -454,7 +465,7 @@ impl App {
             thumbs: HashMap::new(),
             asked: HashSet::new(),
             stack: vec![if have { Screen::Menu { menu: &ROOT } } else { Screen::NewAvatar { first: 0 } }],
-            focus: 0,
+            focus: if have { 0 } else { 2 },
             hits: Vec::new(),
             exit: false,
             dialog: None,
@@ -468,6 +479,15 @@ impl App {
             last: HashMap::new(),
             time: 0.0,
             ptr_last: None,
+            press_at: None,
+            wheel: 0.0,
+            pad: pad::Pad::new(),
+            pad_prev: 0,
+            pad_dir: None,
+            beam: (usize::MAX, 0.0),
+            inject: Default::default(),
+            pad_fake: Default::default(),
+            cv_last: Canvas { o: Pos2::ZERO, k: 1.0 },
             gpu: cc.wgpu_render_state.as_ref().map(crate::gpu::Gpu::new),
             tour: tour.map(|dir| Tour { dir, step: 0, since: -1.0, shot: Arc::new(std::sync::Mutex::new(None)), asked: false, frames: 0 }),
         };
@@ -795,6 +815,9 @@ impl App {
     }
 
     fn back(&mut self) {
+        if self.tour.is_some() {
+            eprintln!("back at {:.2}s", self.time);
+        }
         if self.dialog.take().is_some() {
             return;
         }
@@ -833,7 +856,11 @@ impl App {
                 let was = edit::size(&self.m);
                 self.push(Screen::BodySize { was });
             }
-            Go::NewAvatar => self.push(Screen::NewAvatar { first: 0 }),
+            Go::NewAvatar => {
+                self.push(Screen::NewAvatar { first: 0 });
+                // EditorStart's default focus: the middle avatar (AvatarButton3).
+                self.focus = 2;
+            }
             Go::SaveExit => self.save_exit(),
         }
     }
@@ -934,6 +961,9 @@ impl App {
     }
 
     fn act(&mut self, a: Act) {
+        if self.tour.is_some() {
+            eprintln!("act {:?} at {:.2}s, focus {}", a, self.time, self.focus);
+        }
         match a {
             Act::Back => self.back(),
             Act::Emote => self.emote(),
@@ -1393,18 +1423,23 @@ impl App {
             }
         }
         let _ = focus_preset;
+        // The beam's timeline restarts whenever the focus moves to another avatar.
+        let sel_now = sel_slot.unwrap_or(usize::MAX);
+        if self.beam.0 != sel_now {
+            self.beam = (sel_now, self.time);
+        }
+        let frames = ((self.time - self.beam.1) * 30.0) as f32;
         for &s in &order {
             let Some(&(_, k, r)) = slots.iter().find(|x| x.0 == s) else { continue };
             let sel = sel_slot == Some(s);
             let edge = s == 0 || s == 6;
             let female = edit::female(&self.data.presets[k]);
-            let a = if sel { 1.0 } else if edge { 0.35 } else { 0.7 };
-            let beam = [r[0], r[1] - 22.5, 207.0, 525.0];
-            self.img(ctx, p, cv, if female { "avatar_selection_beam_female.png" } else { "avatar_selection_beam.png" }, beam, Color32::from_white_alpha((a * 255.0) as u8));
+            if sel {
+                self.draw_beam(ctx, p, cv, r, female, frames);
+            }
             let shot = self.preset_shot(k);
             if let Some(id) = self.want_thumb(shot) {
-                let rr = if sel { grow(r, 1.06) } else { r };
-                p.image(id, cv.rr(rr), FULL_UV, Color32::from_white_alpha(if edge { 120 } else { 255 }));
+                p.image(id, cv.rr(r), FULL_UV, Color32::from_white_alpha(if edge { 110 } else { 255 }));
             }
         }
         let prev = [96.05, 350.0, 57.0 * 0.8, 54.0 * 0.8];
@@ -1414,6 +1449,60 @@ impl App {
         if let Some(id) = self.image(ctx, "page_turn_handle_radon_right.png") {
             p.image(id, cv.rr(next), FULL_UV, Color32::WHITE);
             p.image(id, cv.rr(prev), FLIP_UV, Color32::WHITE);
+        }
+    }
+
+    /// EditorSkin's AvatarSelectButton(Female) visual in its focus state, `f` frames (30 a second) after the
+    /// avatar took the focus: the beam (256 x 508, scaled 1.2 tall from 263.5 above the visual and pulsing in
+    /// width around its middle) fades in over frames 1-10, then eight star sparks rise and stretch inside it on
+    /// a loop from frame 30 to 270. The visual blends additively (BlendMode 5); the female one at 0.8 opacity.
+    fn draw_beam(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, r: [f32; 4], female: bool, f: f32) {
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t.clamp(0.0, 1.0);
+        let opacity = if f < 1.0 { 0.0 } else { lerp(0.0, 1.0, (f - 1.0) / 9.0) };
+        let sx = if f < 10.0 {
+            lerp(0.0, 0.6, (f - 1.0) / 9.0)
+        } else if f < 20.0 {
+            lerp(0.6, 0.8, (f - 10.0) / 10.0)
+        } else if f < 30.0 {
+            lerp(0.8, 0.75, (f - 20.0) / 10.0)
+        } else {
+            let g = (f - 30.0) % 60.0;
+            if g < 30.0 { lerp(0.75, 0.7, g / 30.0) } else { lerp(0.7, 0.75, (g - 30.0) / 30.0) }
+        };
+        let visual = if female { 0.8 } else { 1.0 };
+        let (ox, oy) = (r[0], r[1] - 22.5);
+        let add = |a: f32| {
+            let v = (255.0 * a.clamp(0.0, 1.0)) as u8;
+            Color32::from_rgba_premultiplied(v, v, v, 0)
+        };
+        let cx = ox - 27.2 + 128.0;
+        let beam = [cx - 128.0 * sx, oy - 263.5, 256.0 * sx, 508.0 * 1.2];
+        if let Some(id) = self.image(ctx, if female { "avatar_selection_beam_female.png" } else { "avatar_selection_beam.png" }) {
+            p.image(id, cv.rr(beam), FULL_UV, add(opacity * visual));
+        }
+        // Sparks: (start frame, end frame, x, start y, end y, opacity), from the visual's timelines.
+        const SPARKS: [(f32, f32, f32, f32, f32, f32); 9] = [
+            (30.0, 80.0, 115.0, -25.0, -200.0, 0.6),
+            (172.0, 270.0, 115.0, -25.0, -150.0, 0.7),
+            (56.0, 106.0, 75.0, -120.0, -259.0, 0.6),
+            (104.0, 170.0, 97.0, -100.0, -275.0, 0.6),
+            (220.0, 270.0, 99.0, -93.0, -258.0, 0.6),
+            (45.0, 120.0, 60.0, -50.0, -241.0, 0.6),
+            (80.0, 195.0, 72.0, -130.0, -279.0, 0.6),
+            (174.0, 224.0, 105.0, -100.0, -250.0, 0.6),
+            (196.0, 259.0, 80.0, -106.0, -274.5, 0.6),
+        ];
+        let lf = if f < 270.0 { f } else { 30.0 + (f - 30.0) % 240.0 };
+        if let Some(star) = self.image(ctx, "bg_star.png") {
+            for &(f0, f1, x, y0, y1, op) in &SPARKS {
+                if lf < f0 || lf > f1 {
+                    continue;
+                }
+                let t = (lf - f0) / (f1 - f0);
+                let (w, h) = (32.0 * 0.7, 32.0 * lerp(0.7, 5.0, t));
+                let (px, py) = (ox + x + 16.0, oy + lerp(y0, y1, t) + 16.0);
+                p.image(star, cv.r(px - w / 2.0, py - h / 2.0, w, h), FULL_UV, add(lerp(op, 0.0, t) * visual));
+            }
         }
     }
 
@@ -1528,13 +1617,13 @@ impl App {
     }
 
     fn input(&mut self, ctx: &egui::Context, cv: Canvas, dt: f32, lt: [f32; 4], rt: [f32; 4]) {
-        let (hover, clicked, down, origin, delta, keys) = ctx.input(|i| {
+        let (hover, pressed, released, down, delta, wheel, keys) = ctx.input(|i| {
             let k = |key: Key| i.key_pressed(key);
             let keys = [
-                k(Key::ArrowLeft),
-                k(Key::ArrowRight),
-                k(Key::ArrowUp),
-                k(Key::ArrowDown),
+                k(Key::ArrowLeft) || k(Key::A),
+                k(Key::ArrowRight) || k(Key::D),
+                k(Key::ArrowUp) || k(Key::W),
+                k(Key::ArrowDown) || k(Key::S),
                 k(Key::Enter) || k(Key::Space),
                 k(Key::Escape) || k(Key::Backspace),
                 k(Key::Tab),
@@ -1543,45 +1632,124 @@ impl App {
                 i.key_down(Key::Q),
                 i.key_down(Key::E),
             ];
-            (i.pointer.hover_pos(), i.pointer.primary_clicked(), i.pointer.primary_down(), i.pointer.press_origin(), i.pointer.delta(), keys)
+            (
+                i.pointer.hover_pos(),
+                i.pointer.primary_pressed(),
+                i.pointer.primary_released(),
+                i.pointer.primary_down(),
+                i.pointer.delta(),
+                i.smooth_scroll_delta.y,
+                keys,
+            )
         });
+        let [mut left, mut right, mut up, mut dn, mut enter, mut esc, mut tab, pgup, pgdn, q, e] = keys;
+
+        // Controller: the D-pad or left stick moves (repeating while held), A selects, B goes back, LB plays
+        // an emote, the triggers or the right stick turn the avatar.
+        let now = self.time;
+        let pad = match self.pad_fake.pop_front() {
+            Some(s) => s,
+            None => self.pad.poll().unwrap_or_default(),
+        };
+        let edge = pad.buttons & !self.pad_prev;
+        self.pad_prev = pad.buttons;
+        enter |= edge & pad::A != 0;
+        esc |= edge & pad::B != 0;
+        tab |= edge & pad::LB != 0;
+        let held = if pad.buttons & pad::DPAD_LEFT != 0 || pad.lx < -0.5 {
+            Some(0)
+        } else if pad.buttons & pad::DPAD_RIGHT != 0 || pad.lx > 0.5 {
+            Some(1)
+        } else if pad.buttons & pad::DPAD_UP != 0 || pad.ly > 0.5 {
+            Some(2)
+        } else if pad.buttons & pad::DPAD_DOWN != 0 || pad.ly < -0.5 {
+            Some(3)
+        } else {
+            None
+        };
+        let fire = match (held, self.pad_dir) {
+            (Some(d), Some((p, _))) if d != p => {
+                self.pad_dir = Some((d, now + 0.4));
+                Some(d)
+            }
+            (Some(d), None) => {
+                self.pad_dir = Some((d, now + 0.4));
+                Some(d)
+            }
+            (Some(d), Some((_, at))) if now >= at => {
+                self.pad_dir = Some((d, now + 0.12));
+                Some(d)
+            }
+            (None, _) => {
+                self.pad_dir = None;
+                None
+            }
+            _ => None,
+        };
+        match fire {
+            Some(0) => left = true,
+            Some(1) => right = true,
+            Some(2) => up = true,
+            Some(3) => dn = true,
+            _ => {}
+        }
+        self.yaw += (pad.rt - pad.lt + pad.rx) * 150.0 * dt;
+        if pad.buttons != 0 || held.is_some() {
+            // The controller takes over from the mouse until the mouse moves again.
+            self.ptr_last = ctx.input(|i| i.pointer.hover_pos()).map(|h| cv.back(h));
+        }
+
+        // Mouse: hovering focuses, a press and release on the same button selects, dragging elsewhere turns
+        // the avatar, the wheel turns pages.
         let hv = hover.map(|h| cv.back(h));
         let moved = hv != self.ptr_last;
         self.ptr_last = hv;
-        if let Some(h) = hv {
-            if moved {
-                if let Some(i) = self.hits.iter().position(|x| x.2 && inside(x.0, h)) {
-                    self.focus = i;
-                }
+        if let (Some(h), true) = (hv, moved) {
+            if let Some(i) = self.hits.iter().position(|x| x.2 && inside(x.0, h)) {
+                self.focus = i;
             }
         }
-        let on_hit = |p: Option<Pos2>, hits: &[([f32; 4], Act, bool)]| p.and_then(|p| hits.iter().rev().find(|x| inside(x.0, cv.back(p))).map(|x| x.1));
-        if clicked {
-            if let Some(a) = on_hit(origin, &self.hits) {
-                self.act(a);
-                return;
-            }
+        let hit_at = |p: Pos2, hits: &[([f32; 4], Act, bool)]| hits.iter().rev().find(|x| inside(x.0, p)).map(|x| x.1);
+        if pressed {
+            self.press_at = hv;
         }
-        // Dragging along the body size rails moves the clasp.
-        if down && self.dialog.is_none() {
-            if let (Some(o), Some(h)) = (origin, hv) {
-                if let Some(Act::Step(axis, _)) = on_hit(Some(o), &self.hits) {
-                    if let Some(a) = self.hits.iter().find(|x| matches!(x.1, Act::Step(ax, _) if ax == axis) && inside_band(x.0, h, axis)).map(|x| x.1) {
+        if released {
+            if let (Some(a0), Some(h)) = (self.press_at.take(), hv) {
+                if let Some(a) = hit_at(a0, &self.hits) {
+                    if hit_at(h, &self.hits) == Some(a) {
                         self.act(a);
-                    }
-                } else if on_hit(Some(o), &self.hits).is_none() {
-                    let o = cv.back(o);
-                    if inside(lt, o) {
-                        self.yaw -= 120.0 * dt;
-                    } else if inside(rt, o) {
-                        self.yaw += 120.0 * dt;
-                    } else {
-                        self.yaw += delta.x / cv.k * 0.5;
+                        return;
                     }
                 }
             }
         }
-        let [left, right, up, dn, enter, esc, tab, pgup, pgdn, q, e] = keys;
+        if down && self.dialog.is_none() {
+            if let (Some(o), Some(h)) = (self.press_at, hv) {
+                match hit_at(o, &self.hits) {
+                    // Dragging along the body size rails moves the clasp.
+                    Some(Act::Step(axis, _)) => {
+                        if let Some(a) = self.hits.iter().find(|x| matches!(x.1, Act::Step(ax, _) if ax == axis) && inside_band(x.0, h, axis)).map(|x| x.1) {
+                            self.act(a);
+                        }
+                    }
+                    None if inside(lt, o) => self.yaw -= 120.0 * dt,
+                    None if inside(rt, o) => self.yaw += 120.0 * dt,
+                    None => self.yaw += delta.x / cv.k * 0.5,
+                    _ => {}
+                }
+            }
+        }
+        self.wheel += wheel;
+        if self.wheel.abs() >= 40.0 {
+            let d = if self.wheel > 0.0 { -1 } else { 1 };
+            self.wheel = 0.0;
+            if let Some(Screen::NewAvatar { .. }) = self.stack.last() {
+                self.act(Act::Scroll(d));
+            } else {
+                self.act(Act::Page(d));
+            }
+        }
+
         if q {
             self.yaw -= 120.0 * dt;
         }
@@ -1590,6 +1758,7 @@ impl App {
         }
         if esc {
             self.back();
+            return;
         }
         if tab && self.dialog.is_none() {
             self.emote();
@@ -1637,6 +1806,12 @@ fn inside_band(r: [f32; 4], p: Pos2, axis: usize) -> bool {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(ev) = self.inject.pop_front() {
+            raw.events.extend(ev);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
@@ -1651,6 +1826,7 @@ impl eframe::App for App {
         let win = ui.max_rect();
         let k = (win.width() / W).min(win.height() / H);
         let cv = Canvas { o: win.center() - Vec2::new(W * k / 2.0, H * k / 2.0), k };
+        self.cv_last = cv;
         let p = ui.painter().clone();
         p.rect_filled(win, 0.0, Color32::from_rgb(110, 170, 60));
         if let Some(bg) = self.image(&ctx, "background.jpg") {
@@ -1699,8 +1875,13 @@ type Step = (&'static str, fn(&mut App));
 
 const TOUR: &[Step] = &[
     ("01_choose_new_avatar", |_| {}),
-    ("02_root", |a| a.take_preset(0)),
-    ("03_my_features", |a| a.open(Go::Menu(&FEATURES))),
+    // Input, through egui's own event path: keys move the focus two to the right, Enter takes that avatar,
+    // a mouse click opens My Features, the controller moves down a row and A opens that tile, B goes back.
+    ("02_keys_right_twice", |a| a.inject_keys(&[Key::ArrowRight, Key::ArrowRight])),
+    ("03_enter_takes_it", |a| a.inject_keys(&[Key::Enter])),
+    ("03b_click_my_features", |a| a.inject_click(192.76 + 0.88 * (280.0 + 85.0), 67.0 + 0.88 * (66.77 + 126.0))),
+    ("03c_pad_down_a", |a| a.inject_pad(&[pad::DPAD_DOWN, pad::A])),
+    ("03d_pad_b", |a| a.inject_pad(&[pad::B])),
     ("04_hairstyles", |a| a.open(Go::Items(&HAIR))),
     ("05_hair_colours", |a| {
         a.back();
@@ -1761,6 +1942,31 @@ const TOUR: &[Step] = &[
 ];
 
 impl App {
+    fn inject_keys(&mut self, keys: &[Key]) {
+        for &key in keys {
+            for pressed in [true, false] {
+                self.inject.push_back(vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }]);
+            }
+        }
+    }
+
+    /// A left click at a canvas position: move there, press, release, each on its own frame.
+    fn inject_click(&mut self, x: f32, y: f32) {
+        let p = self.cv_last.p(x, y);
+        self.inject.push_back(vec![egui::Event::PointerMoved(p)]);
+        for pressed in [true, false] {
+            self.inject.push_back(vec![egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+        }
+    }
+
+    /// Controller buttons pressed one after another, each held a frame then let go.
+    fn inject_pad(&mut self, buttons: &[u16]) {
+        for &b in buttons {
+            self.pad_fake.push_back(pad::State { buttons: b, ..Default::default() });
+            self.pad_fake.push_back(pad::State::default());
+        }
+    }
+
     /// Runs the tour: each step, then 2.5 s for renders and previews, then a screenshot.
     fn tour(&mut self, ctx: &egui::Context, now: f64) {
         let Some(t) = &mut self.tour else { return };

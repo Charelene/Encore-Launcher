@@ -16,6 +16,7 @@
 mod data;
 mod edit;
 mod gpu;
+mod pad;
 mod ui;
 mod work;
 

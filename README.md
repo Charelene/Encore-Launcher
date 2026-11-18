@@ -37,7 +37,8 @@ avatar shaders' math; item previews and the starter lineup are rendered on the C
 
 `--dump` is the folder holding `AvatarEditor\`, `$flash_xam\` and `Guide.AvatarMiniCreator\`. `--avatar` is the
 manifest to start from and to write on Save and Exit; without one the editor starts at Choose New Avatar.
-Mouse, or arrows / Enter / Esc, Q and E to turn the avatar, Tab for an emote.
+Mouse (wheel turns pages), keyboard (arrows or WASD, Enter, Esc, Q and E to turn, Tab for an emote) or an Xbox
+controller through XInput (D-pad or stick, A, B, LB for an emote, triggers or right stick to turn).
 
 ## ppcdis
 
