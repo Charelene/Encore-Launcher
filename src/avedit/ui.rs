@@ -32,6 +32,11 @@ pub enum Go {
     /// Props (0x1c) and My Outfits (0x1f): the editor first checks there is something to show (0x920ef518).
     Props,
     Outfits,
+    /// Awards (0x10): the earned awards, or with none only the first-visit introduction (0x920ef518).
+    Awards,
+    /// Avatar Store and Gamer Picture: without an Xbox Live profile both stop with error 0xe, "This feature is
+    /// only available with an Xbox Live profile." (0x920e2d38, 0x920e24e8; table 0x92006cd8).
+    Live,
 }
 
 pub struct Tile {
@@ -268,10 +273,15 @@ static STYLE: Menu = Menu {
 static ROOT: Menu = Menu {
     title: NONE,
     tiles: &[
+        // The top menu (0x920ea1a8, getter 0x920ea150): My Features and My Style (male pictures for male
+        // avatars), Avatar Store, Save and Exit; Awards, Gamer Picture, Choose New Avatar.
         tile!(164, "goto_creator_male", Go::Menu(&FEATURES), 164, "goto_creator", Go::Menu(&FEATURES)),
-        tile!(162, "goto_closet_male", Go::Menu(&STYLE), 162, "goto_closet", Go::Menu(&STYLE)),
-        tile!(12, "goto_startover", Go::NewAvatar),
+        tile!(163, "goto_closet_male", Go::Menu(&STYLE), 163, "goto_closet", Go::Menu(&STYLE)),
+        tile!(183, "goto_marketplace", Go::Live),
         tile!(23, "goto_saveandexit", Go::SaveExit),
+        tile!(116, "awardables", Go::Awards),
+        tile!(186, "photobooth", Go::Live),
+        tile!(12, "goto_startover", Go::NewAvatar),
     ],
 };
 
@@ -521,6 +531,11 @@ pub struct App {
     audio: crate::audio::Audio,
     music_want: Option<(&'static str, bool)>,
     editing_music: bool,
+    /// The start screen's music (its theme, then the title theme and silence), its deck, and the editor's gap
+    /// between tracks.
+    start_music: bool,
+    start_deck: Vec<usize>,
+    gap_t: Option<f64>,
     /// The editing tracks still to play, shuffled (the music director pops from the end, 0x920adcd0).
     deck: Vec<usize>,
     /// (screen depth, page, focus) last frame, and when the focus last moved (the focus pop starts then).
@@ -653,8 +668,11 @@ impl App {
             pad_fake: Default::default(),
             cv_last: Canvas::new(Pos2::ZERO, 1.0),
             audio: crate::audio::Audio::new(&data_media, &data_cache, &data_ffmpeg),
-            music_want: Some(if have { ("avatar_steve_burke_ver3_intro_main_screen", false) } else { ("avatar_steve_burke_ver3_intro_selection_screen", true) }),
+            music_want: Some(if have { ("avatar_steve_burke_ver3_intro_main_screen", false) } else { ("avatar_steve_burke_ver3_intro_selection_screen", false) }),
             editing_music: have,
+            start_music: !have,
+            start_deck: Vec::new(),
+            gap_t: None,
             deck: Vec::new(),
             focus_key: (usize::MAX, 0, 0),
             focus_t: 0.0,
@@ -873,18 +891,24 @@ impl App {
     /// second moved on by one when both are the same; tracks taken from the end).
     fn next_track(&mut self) -> usize {
         if self.deck.is_empty() {
-            let n = TRACKS.len();
-            self.deck = (0..n).collect();
-            for _ in 0..2 * n {
-                let a = self.rand(n);
-                let mut b = self.rand(n);
-                if a == b {
-                    b = (b + 1) % n;
-                }
-                self.deck.swap(a, b);
-            }
+            self.deck = self.shuffled(TRACKS.len());
         }
         self.deck.pop().unwrap_or(0)
+    }
+
+    /// The music director's shuffle (0x920ad5f8): the list in order, then 2n swaps of two random places, the
+    /// second moved on by one when both are the same; tracks are taken from the end.
+    fn shuffled(&mut self, n: usize) -> Vec<usize> {
+        let mut v: Vec<usize> = (0..n).collect();
+        for _ in 0..2 * n {
+            let a = self.rand(n);
+            let mut b = self.rand(n);
+            if a == b {
+                b = (b + 1) % n;
+            }
+            v.swap(a, b);
+        }
+        v
     }
 
     /// The idle check of 0x920ca618, once a frame at 60 a second: an idle starts when random(20) + 10 is
@@ -1390,10 +1414,11 @@ impl App {
             }
             Some(Screen::NewAvatar { .. }) if !self.have_avatar => return,
             Some(Screen::NewAvatar { .. }) => {
-                // Back to the editor: its music again.
+                // Back to the editor: its music state again, intro first and a fresh shuffle.
                 self.editing_music = true;
-                let t = self.next_track();
-                self.music_want = Some((TRACKS[t], false));
+                self.start_music = false;
+                self.deck.clear();
+                self.music_want = Some(("avatar_steve_burke_ver3_intro_main_screen", false));
             }
             // B on the top menu saves and leaves (0x920c59e0 opens the Saving screen there).
             Some(Screen::Menu { menu }) if std::ptr::eq(menu, &ROOT) => {
@@ -1448,7 +1473,10 @@ impl App {
                 self.push(Screen::NewAvatar { first: 0 });
                 self.audio.sfx("avatars_run_in");
                 self.editing_music = false;
-                self.music_want = Some(("avatar_steve_burke_ver3_intro_selection_screen", true));
+                self.start_music = true;
+                self.start_deck.clear();
+                self.gap_t = None;
+                self.music_want = Some(("avatar_steve_burke_ver3_intro_selection_screen", false));
                 // EditorStart's default focus: the middle avatar (AvatarButton3).
                 self.focus = 2;
             }
@@ -1467,6 +1495,11 @@ impl App {
             Go::Outfits => {
                 self.push(Screen::Outfits { page: 0 });
                 self.introduce(198, 197);
+            }
+            Go::Awards => self.introduce(8, 7),
+            Go::Live => {
+                self.audio.sfx("popup_appearing");
+                self.dialog = Some(Dialog::Message(self.data.s(22).to_string()));
             }
         }
     }
@@ -1494,6 +1527,8 @@ impl App {
                 // The outro: the avatar runs off (Turn_Right_Run_Off) to the outro music; the window closes after.
                 self.exiting = Some(self.time);
                 self.editing_music = false;
+                self.start_music = false;
+                self.gap_t = None;
                 self.music_want = Some(("avatar_steve_burke_ver3_outro_music", false));
                 self.play_named("turn_right_run_off");
             }
@@ -1870,6 +1905,8 @@ impl App {
             self.audio.sfx("transition_select_to_editor");
             self.music_want = Some(("avatar_steve_burke_ver3_intro_main_screen", false));
             self.editing_music = true;
+            self.start_music = false;
+            self.deck.clear();
             self.leaving = None;
             self.trans = Some((Trans::Forward, self.time));
         }
@@ -2984,13 +3021,32 @@ impl eframe::App for App {
                 self.music_want = None;
             }
         }
-        if self.editing_music && self.music_want.is_none() && self.audio.music_ended() {
-            let t = self.next_track();
-            self.music_want = Some((TRACKS[t], false));
+        // EditorBG's music director (0x920adeb0, states 0x920016d8): the start screen plays its theme once, then
+        // the title theme and a silence track shuffled; the editor its intro, then the editing tracks shuffled, the
+        // next starting a second after one ends (0x920adbd0).
+        let ended = self.music_want.is_none() && self.audio.music_ended();
+        if ended && self.start_music {
+            if self.start_deck.is_empty() {
+                self.start_deck = self.shuffled(2);
+            }
+            let k = self.start_deck.pop().unwrap_or(0);
+            self.music_want = Some((["avatars2_title", "silence"][k], false));
+        }
+        if ended && self.editing_music {
+            self.gap_t = Some(self.time);
+        }
+        if let Some(t) = self.gap_t {
+            if self.time - t > 1.0 {
+                self.gap_t = None;
+                if self.editing_music {
+                    let t = self.next_track();
+                    self.music_want = Some((TRACKS[t], false));
+                }
+            }
         }
         if let Some(t0) = self.exiting {
             let waited = self.time - t0;
-            if (self.music_want.is_none() && self.audio.music_ended()) || waited > 15.0 || (self.music_want.is_some() && waited > 3.0) {
+            if ended || waited > 15.0 || (self.music_want.is_some() && waited > 3.0) {
                 self.exit = true;
             }
         }
