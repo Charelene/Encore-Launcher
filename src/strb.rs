@@ -74,6 +74,19 @@ pub fn unpack(d: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// The asset descriptor (block 8): (version, body type, asset kind, slot or component mask, skeleton version).
+pub fn descriptor(blob: &[u8]) -> Result<(u8, u8, u32, u32, u8), String> {
+    let s = Strb::open(blob)?;
+    let b = s.blocks()?.into_iter().find(|b| b.kind == 8).ok_or("no descriptor block")?;
+    let d = &blob[b.data..b.data + b.len as usize];
+    if d.len() < 14 {
+        return Err("descriptor too short".into());
+    }
+    let bits = crate::mesh::Bits::new(&d[1..]);
+    let skel = if d[0] >= 2 { bits.get(104, 8) as u8 } else { 1 };
+    Ok((d[0], bits.get(0, 8) as u8, bits.get(8, 32) as u32, bits.get(40, 32) as u32, skel))
+}
+
 pub const AVATAR_FORMAT: [u8; 16] = [
     0x59, 0xbd, 0xe0, 0x8b, 0x49, 0x09, 0x4e, 0xe4, 0xb9, 0x91, 0xad, 0xa8, 0x7b, 0x7c, 0x0b, 0x6b,
 ];

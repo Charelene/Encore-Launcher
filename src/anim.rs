@@ -1,0 +1,113 @@
+//! Avatar animations (STRB block type 1), as the avatar library in AvatarEditor.xex reads them
+//! (0x92146790 header and sections, 0x921458d8 / 0x921456b8 track sets, 0x92144208 channel quantizers).
+//!
+//!   header 0x28 bytes, ten little-endian u32:
+//!     [0..5]  (stored at +0x5964..+0x5978 of the animation object)
+//!     [6] end of section 1   [7] end of section 3   [8] end of section 2   [9] total size
+//!   section 1 = [0, end1) and section 2 = [end1, end2): track sets
+//!     32-bit bone count, then per bone three channel quantizers of 0x92 bits each (scale f32, offset xyz f32,
+//!     widths xyz 6 bits: the HCP lattice of the mesh positions); frame data follows
+//!   section 3 = [end2, end3), section 4 = [end3, total): read by 0x921453d0 and 0x92144fd8
+
+use crate::mesh::Bits;
+
+#[derive(Debug, Clone)]
+pub struct Quant {
+    pub scale: f32,
+    pub off: [f32; 3],
+    pub w: [usize; 3],
+}
+
+impl Quant {
+    pub fn bits(&self) -> usize {
+        self.w.iter().sum()
+    }
+    pub fn decode(&self, b: &Bits, at: usize) -> [f32; 3] {
+        let (sx, sy, sz) = (self.scale * 2.0, self.scale * 2.0 * (6f32).sqrt() / 3.0, self.scale * (3f32).sqrt());
+        let qx = b.get(at, self.w[0]) as u32;
+        let qy = b.get(at + self.w[0], self.w[1]) as u32;
+        let qz = b.get(at + self.w[0] + self.w[1], self.w[2]) as u32;
+        let y = sy * qy as f32 + self.off[1];
+        let mut z = qz as f32 * sz + self.off[2];
+        if qy & 1 != 0 {
+            z += sz / 3.0;
+        }
+        let mut x = qx as f32 * sx + self.off[0];
+        if (qz ^ qy) & 1 != 0 {
+            x += sx * 0.5;
+        }
+        [x, y, z]
+    }
+}
+
+pub struct TrackSet {
+    /// The 32-bit value in front of the bone count (stored at +0 of the track set).
+    pub first: u32,
+    pub bones: usize,
+    /// Per bone, three channel quantizers.
+    pub q: Vec<[Quant; 3]>,
+    pub frame_bits: usize,
+    /// Bit offset in the section where frame data starts.
+    pub data_bit: usize,
+}
+
+fn quant(b: &Bits, at: usize) -> Quant {
+    let f = |o: usize| f32::from_bits(b.get(at + o, 32) as u32);
+    Quant { scale: f(0), off: [f(0x20), f(0x40), f(0x60)], w: [b.get(at + 0x80, 6) as usize, b.get(at + 0x86, 6) as usize, b.get(at + 0x8c, 6) as usize] }
+}
+
+pub fn track_set(d: &[u8]) -> TrackSet {
+    let b = Bits::new(d);
+    let first = b.get(0, 32) as u32;
+    let bones = (b.get(0x20, 32) as usize).min(72);
+    let mut q = Vec::with_capacity(bones);
+    let mut at = 0x40;
+    for _ in 0..bones {
+        q.push([quant(&b, at), quant(&b, at + 0x92), quant(&b, at + 0x124)]);
+        at += 0x1b6;
+    }
+    // 0x921456b8 walks the headers from the last bone down to bone 0: the first header is bone count-1.
+    q.reverse();
+    let frame_bits = q.iter().map(|c| c.iter().map(Quant::bits).sum::<usize>()).sum();
+    // The set always reserves 72 bone headers (0x921456b8 reads a 0xF6E-byte block: 0x40 + 72 * 0x1B6 bits),
+    // so frame data starts after all 72 whatever the bone count.
+    let _ = at;
+    TrackSet { first, bones, q, frame_bits, data_bit: 0x40 + 72 * 0x1b6 }
+}
+
+impl TrackSet {
+    /// One frame of one bone: (translation, rotation, scale) channels, each a decoded vec3. Frame data is
+    /// bone after bone, each bone its three channels in order (reading: the sampler is VMX128 code).
+    pub fn sample(&self, section: &[u8], frame: usize, bone: usize) -> [[f32; 3]; 3] {
+        let b = Bits::new(section);
+        let mut at = self.data_bit + frame * self.frame_bits;
+        for q in self.q.iter().take(bone) {
+            at += q.iter().map(Quant::bits).sum::<usize>();
+        }
+        let q = &self.q[bone];
+        let c0 = q[0].decode(&b, at);
+        let c1 = q[1].decode(&b, at + q[0].bits());
+        let c2 = q[2].decode(&b, at + q[0].bits() + q[1].bits());
+        [c0, c1, c2]
+    }
+}
+
+pub struct Anim {
+    pub header: [u32; 10],
+    pub sets: Vec<TrackSet>,
+}
+
+pub fn parse(d: &[u8]) -> Result<Anim, String> {
+    if d.len() < 0x28 {
+        return Err("animation block shorter than its header".into());
+    }
+    let mut header = [0u32; 10];
+    for (i, h) in header.iter_mut().enumerate() {
+        *h = u32::from_le_bytes([d[4 * i], d[4 * i + 1], d[4 * i + 2], d[4 * i + 3]]);
+    }
+    let body = &d[0x28..];
+    let (e1, e2) = (header[6] as usize, header[8] as usize);
+    let s1 = body.get(0..e1).ok_or("section 1 past the end")?;
+    let s2 = body.get(e1..e2).ok_or("section 2 past the end")?;
+    Ok(Anim { header, sets: vec![track_set(s1), track_set(s2)] })
+}

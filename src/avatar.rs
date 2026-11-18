@@ -1,0 +1,270 @@
+//! Assembles an avatar from a manifest and the stock pack: body, head, worn parts, face textures, head shape
+//! patches and the clothes' hiding templates, ready for `shade::render`. Stock assets only (marketplace ids are
+//! skipped).
+
+use crate::{manifest, mesh, patch, shade, strb, texture, toc};
+
+fn half(h: u16) -> f32 {
+    let s = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let e = ((h >> 10) & 0x1f) as i32;
+    let m = (h & 0x3ff) as f32;
+    s * match e {
+        0 => m * 2f32.powi(-24),
+        31 => f32::INFINITY,
+        _ => (1.0 + m / 1024.0) * 2f32.powi(e - 15),
+    }
+}
+
+/// The packed normal at vertex +0x0C: x 11 bits, y 11 bits, z 10 bits, signed normalized (XAM negates the
+/// top 10 bits together with z for right-handed space, 0x819747d8).
+fn normal(p: u32) -> [f32; 3] {
+    let sx = |v: u32, bits: u32| {
+        let m = 1u32 << (bits - 1);
+        let v = v & ((1 << bits) - 1);
+        let s = if v & m != 0 { v as i32 - (1 << bits) as i32 } else { v as i32 };
+        (s as f32 / (m - 1) as f32).clamp(-1.0, 1.0)
+    };
+    let n = [sx(p, 11), sx(p >> 11, 11), sx(p >> 22, 10)];
+    let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
+    [n[0] / l, n[1] / l, n[2] / l]
+}
+
+/// Bone weights (four bytes, little-endian order, summing to 255) and bone indices (four bytes).
+fn skin(weights: u32, bones: u32) -> [(u8, f32); 4] {
+    let (w, b) = (weights.to_le_bytes(), bones.to_le_bytes());
+    [0, 1, 2, 3].map(|k| (b[k], w[k] as f32 / 255.0))
+}
+
+fn rgb(argb: u32) -> [f32; 3] {
+    [((argb >> 16) & 0xff) as f32 / 255.0, ((argb >> 8) & 0xff) as f32 / 255.0, (argb & 0xff) as f32 / 255.0]
+}
+
+fn decode_tex(t: &texture::Texture, slice: usize) -> Option<shade::Tex> {
+    if t.empty {
+        return None;
+    }
+    t.decode(slice).ok().map(|rgba| shade::Tex { w: t.width as usize, h: t.height as usize, rgba, border: false })
+}
+
+pub struct Asset<'a> {
+    pub index: usize,
+    pub name: String,
+    pub blob: &'a [u8],
+    pub mask: u32,
+}
+
+fn stock<'a>(t: &toc::Toc<'a>, id: &[u8]) -> Option<Asset<'a>> {
+    if id.iter().all(|&b| b == 0) || id[8..16] != manifest::STOCK_TAIL {
+        return None;
+    }
+    let idx = u16::from_be_bytes([id[4], id[5]]) as usize;
+    if idx >= t.count {
+        return None;
+    }
+    let r = t.rec(idx);
+    let (bo, bs) = r.blob();
+    Some(Asset { index: idx, name: t.string(r.name_off(1)), blob: t.d.get(bo as usize..(bo + bs) as usize)?, mask: r.flags() })
+}
+
+/// A decoded mesh part before shading: vertices, triangles, texture bindings, textures and the byte offset of
+/// every vertex in the mesh's vertex region (patch records address vertices by that offset).
+pub struct Built {
+    pub verts: Vec<shade::Vert>,
+    pub tris: Vec<[u32; 3]>,
+    pub binds: Vec<(u32, u16)>,
+    pub texs: Vec<texture::Texture>,
+    pub offsets: Vec<u32>,
+    /// Per original triangle: still drawn (hiding templates clear it).
+    pub alive: Vec<bool>,
+}
+
+/// Mesh block `which` (0 = first) of an asset.
+fn mesh_part(a: &Asset, which: usize) -> Result<Option<Built>, String> {
+    let s = strb::Strb::open(a.blob)?;
+    let Some(b) = s.blocks()?.into_iter().filter(|b| b.kind == 3).nth(which) else { return Ok(None) };
+    let raw = strb::unpack(&a.blob[b.data..b.data + b.len as usize])?;
+    let m = mesh::parse(&raw)?;
+    let mut out = Built { verts: Vec::new(), tris: Vec::new(), binds: Vec::new(), texs: Vec::new(), offsets: Vec::new(), alive: Vec::new() };
+    let mut off = 0u32;
+    for sm in &m.subs {
+        let base = out.verts.len() as u32;
+        for (i, p) in sm.pos.iter().enumerate() {
+            let f = sm.fields[i];
+            let r = &sm.raw16[i];
+            let uv = r.chunks(2).filter(|c| c.len() == 2).map(|c| [half(c[0]), half(c[1])]).collect();
+            out.verts.push(shade::Vert { pos: *p, nrm: normal(f[0]), uv, col: rgb(f[3]), skin: skin(f[1], f[2]) });
+            out.offsets.push(off);
+            off += sm.stride;
+        }
+        for t in sm.idx.chunks(3) {
+            if t.len() == 3 {
+                out.tris.push([t[0] + base, t[1] + base, t[2] + base]);
+            }
+        }
+        for e in &sm.elements {
+            let kind = u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
+            if kind == 1 {
+                out.binds.push((u32::from_le_bytes([e[4], e[5], e[6], e[7]]), u16::from_le_bytes([e[8], e[9]])));
+            }
+        }
+    }
+    out.alive = vec![true; out.tris.len()];
+    let mut at = m.textures_at;
+    for _ in 0..m.header[6] {
+        let (t, next) = texture::read(&raw, at, true)?;
+        out.texs.push(t);
+        at = next;
+    }
+    Ok(Some(out))
+}
+
+/// The block-4 patches of an asset.
+fn patches_of(blob: &[u8]) -> Result<Vec<patch::Patch>, String> {
+    let s = strb::Strb::open(blob)?;
+    let mut v = Vec::new();
+    for b in s.blocks()?.iter().filter(|b| b.kind == 4) {
+        v.push(patch::parse(&blob[b.data..b.data + b.len as usize])?);
+    }
+    Ok(v)
+}
+
+/// Applies a patch: replaced vertices take the patch's position and packed fields (normal, colour; texture
+/// coordinates stay), dropped triangles go. Returns (vertices replaced, triangles dropped).
+fn apply(b: &mut Built, p: &patch::Patch) -> (usize, usize) {
+    let mut replaced = 0;
+    for (off, pos, f) in &p.vertices {
+        if let Ok(i) = b.offsets.binary_search(off) {
+            let v = &mut b.verts[i];
+            v.pos = *pos;
+            v.nrm = normal(f[0]);
+            v.col = rgb(f[3]);
+            v.skin = skin(f[1], f[2]);
+            replaced += 1;
+        }
+    }
+    // Triangle numbers refer to the original index list, so drops are marked and removed at the end; several
+    // templates (top, bottoms, shoes) patch the same body.
+    let mut dropped = 0;
+    for &t in &p.dropped {
+        if let Some(alive) = b.alive.get_mut(t as usize) {
+            if *alive {
+                *alive = false;
+                dropped += 1;
+            }
+        }
+    }
+    (replaced, dropped)
+}
+
+/// The record a companion slot of a record names (+0x9C, +0xAC), as an asset.
+fn companion<'a>(t: &toc::Toc<'a>, index: usize, slot: usize) -> Option<Asset<'a>> {
+    let r = t.rec(index);
+    let o = 0x9c + 16 * slot;
+    stock(t, &r.raw[o..o + 16])
+}
+
+/// Builds every part a manifest wears. Returns the parts and a line per part for the log.
+pub fn build(m: &[u8], t: &toc::Toc) -> Result<(Vec<shade::Part>, Vec<String>), String> {
+    let colours: Vec<[f32; 3]> = (0..9)
+        .map(|i| rgb(u32::from_be_bytes([m[0xfc + 4 * i], m[0xfd + 4 * i], m[0xfe + 4 * i], m[0xff + 4 * i]])))
+        .collect();
+    let mut tones = [[1.0f32; 3]; 9];
+    for (i, c) in colours.iter().enumerate() {
+        tones[i] = *c;
+    }
+    let mut log = Vec::new();
+    let mut patches: Vec<(String, patch::Patch)> = Vec::new();
+    // Face textures: each face part's block 2 goes to the head sampler its descriptor slot names
+    // (XAM table 0x81632f08: 0 mouth, 1 eyes, 2 eyebrows, 3 facial hair, 4 eye shadow, 5 face paint).
+    // Face shapes (kind 3: chin, nose, ears) are block-4 patches of the head.
+    let slot_to_sampler = [4usize, 3, 2, 1, 5, 0];
+    let mut face: [Option<shade::Tex>; 6] = Default::default();
+    for s in 0..15 {
+        let o = 0x0c + 16 * s;
+        let Some(a) = stock(t, &m[o..o + 16]) else { continue };
+        let (_, _, kind, slot, _) = strb::descriptor(a.blob)?;
+        if kind == 3 {
+            for p in patches_of(a.blob)? {
+                patches.push((format!("#{} \"{}\"", a.index, a.name), p));
+            }
+            continue;
+        }
+        for (_, bk, _, tx) in texture::of_asset(a.blob)? {
+            if bk == 2 {
+                if let Some(sampler) = slot_to_sampler.get(slot as usize) {
+                    face[*sampler] = decode_tex(&tx, 0).map(|mut t| {
+                        t.border = true;
+                        t
+                    });
+                    log.push(format!("face #{} \"{}\" -> head sampler {sampler}", a.index, a.name));
+                }
+            }
+        }
+    }
+    // Worn parts; clothes bring their hiding template (companion slot 0, mask 0x01000000).
+    let mut worn = Vec::new();
+    for i in 0..15 {
+        let o = 0x120 + 32 * i;
+        if let Some(a) = stock(t, &m[o..o + 16]) {
+            worn.push((a, m[o..o + 16].to_vec()));
+        }
+    }
+    let hat = worn.iter().any(|(a, _)| a.mask & 0x40 != 0);
+    for (a, _) in &worn {
+        if let Some(c) = companion(t, a.index, 0) {
+            if c.mask == 0x0100_0000 {
+                for p in patches_of(c.blob)? {
+                    patches.push((format!("#{} \"{}\"", c.index, c.name), p));
+                }
+            }
+        }
+    }
+    let mut parts = Vec::new();
+    for (a, id) in &worn {
+        // Under headwear, hair is drawn with its "(Hat)" companion (XAM 0x819669a0 takes the hair's second mesh
+        // block when the hat flag is set; GetAssetBinary merges the companion into the hair's STRB).
+        let hat_hair = if hat && a.mask == 4 { companion(t, a.index, 0) } else { None };
+        let src = hat_hair.as_ref().unwrap_or(a);
+        let Some(mut b) = mesh_part(src, 0)? else { continue };
+        for (who, p) in &patches {
+            if p.target[..] == id[..] && std::env::var("AVDUMP_NOPATCH").is_err() {
+                let (r, d) = apply(&mut b, p);
+                log.push(format!("  {who} patches #{}: {r} vertices replaced, {d} triangles dropped", a.index));
+            }
+        }
+        let tex = |bid: u32| b.binds.iter().find(|x| x.0 == bid).and_then(|x| b.texs.get(x.1 as usize)).and_then(|tx| decode_tex(tx, 0));
+        let mat = if a.mask == 1 {
+            shade::Mat::Head { tex: face.clone(), tones }
+        } else {
+            // CustomColor1..3 (ids 0x16..0x18): the body takes the skin colour, hair the hair colour
+            // (reading; XAM fills these in VMX128 code Ghidra cannot decode), other parts the record's first
+            // palette when it has one.
+            let cc = match a.mask {
+                2 => [colours[0], [0.0; 3], [0.0; 3]],
+                4 => [colours[1], [0.0; 3], [0.0; 3]],
+                _ => {
+                    let r = t.rec(a.index);
+                    let pal = (r.raw[7] >> 4) as usize;
+                    if pal > 0 {
+                        [0, 1, 2].map(|k| [r.raw[8 + 3 * k], r.raw[9 + 3 * k], r.raw[10 + 3 * k]].map(|v| v as f32 / 255.0))
+                    } else {
+                        [[1.0; 3]; 3]
+                    }
+                }
+            };
+            shade::Mat::Body { colour: tex(1), intensity: tex(2), decal: tex(3), cc }
+        };
+        log.push(format!(
+            "#{} \"{}\"{}: {} vertices, {} triangles, {} textures",
+            a.index,
+            a.name,
+            if hat_hair.is_some() { format!(" as #{}", src.index) } else { String::new() },
+            b.verts.len(),
+            b.alive.iter().filter(|&&a| a).count(),
+            b.texs.len()
+        ));
+        let tris: Vec<[u32; 3]> = b.tris.iter().zip(&b.alive).filter(|(_, &a)| a).map(|(t, _)| *t).collect();
+        parts.push(shade::Part { verts: b.verts, tris, mat, mask: a.mask });
+    }
+    Ok((parts, log))
+}

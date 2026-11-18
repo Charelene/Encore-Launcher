@@ -7,60 +7,50 @@
 
 mod manifest;
 mod mesh;
-mod render;
+mod anim;
+mod avatar;
+mod shade;
+mod skeleton;
+mod patch;
+mod png;
 mod stfs;
+mod strb;
+mod texture;
+mod toc;
+mod xenos;
+mod xex;
 
-/// Renders the stock meshes a manifest wears (body, head, worn assets), from the pack, in the bind pose.
-fn render_cmd(manifest_path: &Path, toc_path: &Path, out: &Path) -> Result<(), String> {
-    let m = std::fs::read(manifest_path).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
-    let td = std::fs::read(toc_path).map_err(|e| format!("{}: {e}", toc_path.display()))?;
-    let t = toc::Toc::open(&td)?;
-    let mut parts = Vec::new();
-    let palette = [
-        [0.85, 0.66, 0.50],
-        [0.90, 0.75, 0.60],
-        [0.35, 0.25, 0.20],
-        [0.30, 0.45, 0.80],
-        [0.25, 0.30, 0.45],
-        [0.80, 0.80, 0.80],
-        [0.75, 0.30, 0.35],
-        [0.40, 0.70, 0.40],
-    ];
-    // Body, head and the worn list (entries 0..14 from 0x120); the second list from 0x300 is not worn.
-    for i in 0..15 {
-        let o = 0x120 + 32 * i;
-        let id = &m[o..o + 16];
-        if id.iter().all(|&b| b == 0) || id[8..16] != manifest::STOCK_TAIL {
-            continue;
-        }
-        let idx = u16::from_be_bytes([id[4], id[5]]) as usize;
-        if idx >= t.count {
-            continue;
-        }
-        let (bo, bs) = t.rec(idx).blob();
-        let blob = &td[bo as usize..(bo + bs) as usize];
-        let s = strb::Strb::open(blob)?;
-        let mut tris = Vec::new();
-        // Hair carries a second mesh for wearing a hat; draw only the first.
-        if let Some(b) = s.blocks()?.iter().find(|b| b.kind == 3) {
-            let raw = strb::unpack(&blob[b.data..b.data + b.len as usize])?;
-            let mesh = mesh::parse(&raw)?;
-            for sm in &mesh.subs {
-                for f in sm.idx.chunks(3) {
-                    if f.len() == 3 {
-                        tris.push([sm.pos[f[0] as usize], sm.pos[f[1] as usize], sm.pos[f[2] as usize]]);
-                    }
+
+/// Every texture of each STRB file, one PNG per slice: <stem>_b<block>_t<index>_s<slice>.png (RGBA).
+fn tex_cmd(args: &[String]) -> Result<(), String> {
+    let (out, files) = args.split_last().ok_or("tex needs files and an output folder")?;
+    let out = Path::new(out);
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    for f in files {
+        let d = std::fs::read(f).map_err(|e| format!("{f}: {e}"))?;
+        let stem = Path::new(f).file_stem().and_then(|s| s.to_str()).unwrap_or("x").to_string();
+        for (bi, kind, k, t) in texture::of_asset(&d).map_err(|e| format!("{f}: {e}"))? {
+            println!(
+                "{stem}\tblock {bi} (type {kind})\ttex {k}\t{:08x}\t{}x{}\tslices {}\tempty {}\tlinear {}",
+                t.format, t.width, t.height, t.slices, t.empty, t.linear
+            );
+            if t.empty {
+                continue;
+            }
+            for s in 0..t.slices as usize {
+                let rgba = t.decode(s)?;
+                let n = (rgba.len() / 4).max(1) as u64;
+                let avg: Vec<u64> = (0..4).map(|c| rgba.iter().skip(c).step_by(4).map(|&v| v as u64).sum::<u64>() / n).collect();
+                if s == 0 {
+                    println!("\t\tslice 0 average rgba {:?}", avg);
                 }
+                let name = out.join(format!("{stem}_b{bi}_t{k}_s{s}.png"));
+                std::fs::write(&name, png::rgba(t.width as usize, t.height as usize, &rgba)).map_err(|e| e.to_string())?;
             }
         }
-        println!("#{idx} \"{}\": {} triangles", t.string(t.rec(idx).name_off(1)), tris.len());
-        parts.push(render::Part { tris, rgb: palette[parts.len() % palette.len()] });
     }
-    std::fs::write(out, render::bmp(&parts, &[0.0, 90.0, 180.0], 640)).map_err(|e| format!("{}: {e}", out.display()))
+    Ok(())
 }
-mod strb;
-mod toc;
-mod xex;
 
 /// Every mesh block (type 3) of one STRB file: header, sub-meshes, vertex elements; with <out.obj>, the geometry.
 fn mesh_cmd(p: &Path, out: Option<&Path>) -> Result<(), String> {
@@ -96,6 +86,23 @@ fn mesh_cmd(p: &Path, out: Option<&Path>) -> Result<(), String> {
             }
         }
         println!("  texture records start at 0x{:x} of 0x{:x}", m.textures_at, raw.len());
+        let mut at = m.textures_at;
+        for k in 0..m.header[6] {
+            match texture::read(&raw, at, true) {
+                Ok((t, next)) => {
+                    println!(
+                        "  tex {k}: off 0x{:x} size 0x{:x} fmt {:08x} {}x{} size 0x{:x} slice 0x{:x} x{} empty {} linear {} row {} x {} -> data {} bytes",
+                        t.offset, t.size_prefix, t.format, t.width, t.height, t.size, t.slice_size, t.slices, t.empty, t.linear, t.row_bytes, t.rows, t.data.len()
+                    );
+                    at = next;
+                }
+                Err(e) => {
+                    println!("  tex {k}: {e}");
+                    break;
+                }
+            }
+        }
+        println!("  after textures: 0x{at:x} of 0x{:x}", raw.len());
         objs.push_str(&mesh::obj(&m));
     }
     if let Some(o) = out {
@@ -280,7 +287,17 @@ fn main() -> ExitCode {
         Some("manifest") if args.len() >= 2 => manifest_cmd(&args[1..]),
         Some("strb") if args.len() >= 2 => strb_cmd(&args[1..]),
         Some("mesh") if args.len() >= 2 => mesh_cmd(Path::new(&args[1]), args.get(2).map(Path::new)),
-        Some("render") if args.len() >= 4 => render_cmd(Path::new(&args[1]), Path::new(&args[2]), Path::new(&args[3])),
+        Some("tex") if args.len() >= 3 => tex_cmd(&args[1..]),
+        Some("patch") if args.len() >= 2 => patch_cmd(&args[1..]),
+        Some("anim") if args.len() >= 2 => anim_cmd(&args[1..]),
+        Some("animorder") if args.len() >= 2 => animorder_cmd(Path::new(&args[1])),
+        Some("animraw") if args.len() >= 3 => animraw_cmd(Path::new(&args[1]), args[2].parse().unwrap_or(0)),
+        Some("animscan") if args.len() >= 3 => animscan_cmd(Path::new(&args[1]), args[2].parse().unwrap_or(8)),
+        Some("skinpair") if args.len() >= 3 => skinpair_cmd(Path::new(&args[1]), Path::new(&args[2])),
+        Some("dropcheck") if args.len() >= 3 => dropcheck_cmd(Path::new(&args[1]), Path::new(&args[2])),
+        Some("skeleton") if args.len() >= 2 => skeleton_cmd(Path::new(&args[1]), args.get(2).map(Path::new)),
+        Some("shaders") if args.len() >= 3 => shaders_cmd(Path::new(&args[1]), Path::new(&args[2])),
+        Some("render") if args.len() >= 4 => render_cmd(&args[1..]),
         _ => Err("usage: avdump stfs <package> [<out-dir>] | imports <xex> <image> <tables-dir> | toc <AvatarAssetPack.toc> [<blob-dir>]".into()),
     };
     match r {
@@ -290,4 +307,343 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Every embedded Xenos shader of an image, disassembled into <out-dir>/<name>.txt.
+fn shaders_cmd(img: &Path, out: &Path) -> Result<(), String> {
+    let d = std::fs::read(img).map_err(|e| format!("{}: {e}", img.display()))?;
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let mut seen = std::collections::HashMap::new();
+    for s in xenos::find(&d) {
+        let n = seen.entry(s.name.clone()).or_insert(0);
+        let file = if *n == 0 { format!("{}.txt", s.name) } else { format!("{}_{}.txt", s.name, n) };
+        *n += 1;
+        println!("0x{:x}\t{}\t{}\t{} constants\t{} literals\t{} dwords", s.at, if s.pixel { "ps" } else { "vs" }, file, s.consts.len(), s.literals.len(), s.micro.len());
+        std::fs::write(out.join(&file), s.disasm()).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Renders what a manifest wears from the stock pack, textured with the avatar shaders' colour math, bind pose,
+/// three views side by side, as PNG.
+
+/// The block-4 patches of STRB files: target, dropped triangles, replaced vertices.
+fn patch_cmd(files: &[String]) -> Result<(), String> {
+    for f in files {
+        let d = std::fs::read(f).map_err(|e| format!("{f}: {e}"))?;
+        let s = strb::Strb::open(&d)?;
+        for b in s.blocks()?.iter().filter(|b| b.kind == 4) {
+            let p = patch::parse(&d[b.data..b.data + b.len as usize]).map_err(|e| format!("{f}: {e}"))?;
+            let maxd = p.dropped.iter().max().copied().unwrap_or(0);
+            let maxv = p.vertices.iter().map(|v| v.0).max().unwrap_or(0);
+            println!(
+                "{f}\ttarget {}\tindex bytes 0x{:x}\tdrops {} (max {maxd})\tvertex bytes 0x{:x}\treplaces {} (max {maxv})",
+                toc::guid(&p.target), p.target_index_bytes, p.dropped.len(), p.target_vertex_bytes, p.vertices.len()
+            );
+            println!("		dropped: {:?}", &p.dropped[..p.dropped.len().min(60)]);
+            for v in p.vertices.iter().take(3) {
+                println!("\t\tv{} {:?} {:08x?}", v.0, v.1, v.2);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Animation blocks (type 1): header, track sets, frame sizes.
+fn anim_cmd(files: &[String]) -> Result<(), String> {
+    for f in files {
+        let d = std::fs::read(f).map_err(|e| format!("{f}: {e}"))?;
+        let s = strb::Strb::open(&d)?;
+        for b in s.blocks()?.iter().filter(|b| b.kind == 1) {
+            let data = &d[b.data..b.data + b.len as usize];
+            let a = anim::parse(data)?;
+            println!("{f}\tlen {}\theader {:?}", b.len, a.header);
+            let bounds = [(0usize, a.header[6] as usize), (a.header[6] as usize, a.header[8] as usize)];
+            for (k, ts) in a.sets.iter().enumerate() {
+                let bits = (bounds[k].1 - bounds[k].0) * 8;
+                let frames = if ts.frame_bits > 0 { (bits.saturating_sub(ts.data_bit)) as f64 / ts.frame_bits as f64 } else { 0.0 };
+                println!("\tset {k}: first {}, {} bones, {} bits per frame, data at bit {}, section {} bits -> {:.3} frames", ts.first, ts.bones, ts.frame_bits, ts.data_bit, bits, frames);
+                for (bi, q) in ts.q.iter().enumerate().take(std::env::var("AVDUMP_BONES").ok().and_then(|v| v.parse().ok()).unwrap_or(3)) {
+                    println!("\t\tbone {bi}: {:?}", q.iter().map(|c| (c.scale, c.off, c.w)).collect::<Vec<_>>());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// XAM's skeleton (version 2 at 0x81633D98, 538 bytes) from an unpacked xam.xex image; with a body STRB, each
+/// bone's bind position next to the weighted centre of the vertices it moves.
+fn skeleton_cmd(xam: &Path, body: Option<&Path>) -> Result<(), String> {
+    let img = std::fs::read(xam).map_err(|e| format!("{}: {e}", xam.display()))?;
+    let base = 0x815f_0000usize;
+    let blob = img.get(0x8163_3d98 - base..0x8163_3d98 - base + 0x21a).ok_or("image too small")?;
+    let bones = skeleton::parse(blob)?;
+    let lr: Vec<skeleton::Quat> = bones.iter().map(|b| skeleton::quat(b.r)).collect();
+    let lt: Vec<[f32; 3]> = bones.iter().map(|b| b.t).collect();
+    let w = skeleton::world(&bones, &lr, &lt);
+    let mut cent = vec![([0f64; 3], 0f64); bones.len()];
+    if let Some(bp) = body {
+        let d = std::fs::read(bp).map_err(|e| format!("{}: {e}", bp.display()))?;
+        let s = strb::Strb::open(&d)?;
+        if let Some(b) = s.blocks()?.into_iter().find(|b| b.kind == 3) {
+            let raw = strb::unpack(&d[b.data..b.data + b.len as usize])?;
+            let m = mesh::parse(&raw)?;
+            for sm in &m.subs {
+                for (i, p) in sm.pos.iter().enumerate() {
+                    let (wt, ix) = (sm.fields[i][1].to_le_bytes(), sm.fields[i][2].to_le_bytes());
+                    for k in 0..4 {
+                        let bi = ix[k] as usize;
+                        if wt[k] > 0 && bi < cent.len() {
+                            let f = wt[k] as f64 / 255.0;
+                            for c in 0..3 {
+                                cent[bi].0[c] += p[c] as f64 * f;
+                            }
+                            cent[bi].1 += f;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("{} bones", bones.len());
+    for (i, b) in bones.iter().enumerate() {
+        let c = if cent[i].1 > 0.0 { format!("{:.3} {:.3} {:.3} (w {:.0})", cent[i].0[0] / cent[i].1, cent[i].0[1] / cent[i].1, cent[i].0[2] / cent[i].1, cent[i].1) } else { "-".into() };
+        println!(
+            "{i:2} parent {:>2}  t {:7.3} {:7.3} {:7.3}  r {:6.3} {:6.3} {:6.3}  world {:6.3} {:6.3} {:6.3}  verts {c}",
+            b.parent.map(|p| p.to_string()).unwrap_or("-".into()),
+            b.t[0], b.t[1], b.t[2], b.r[0], b.r[1], b.r[2], w[i].1[0], w[i].1[1], w[i].1[2]
+        );
+    }
+    Ok(())
+}
+
+fn arg<'a>(args: &'a [String], name: &str) -> Option<&'a String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1))
+}
+
+/// XAM's version-2 skeleton (0x81633D98, 538 bytes) from an unpacked xam.xex image.
+fn xam_skeleton(path: &Path) -> Result<Vec<skeleton::Bone>, String> {
+    let img = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let at = 0x8163_3d98 - 0x815f_0000;
+    skeleton::parse(img.get(at..at + 0x21a).ok_or("image too small")?)
+}
+
+/// Renders what a manifest wears from the stock pack, textured with the avatar shaders' colour math, four views
+/// side by side, as PNG. Options: --head (head, hair and headwear only), --xam <xam.xex.image> --anim <record>
+/// [--frame <n>] (pose with a stock animation on XAM's skeleton).
+fn render_cmd(args: &[String]) -> Result<(), String> {
+    let (manifest_path, toc_path, out) = (Path::new(&args[0]), Path::new(&args[1]), Path::new(&args[2]));
+    let m = std::fs::read(manifest_path).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+    let td = std::fs::read(toc_path).map_err(|e| format!("{}: {e}", toc_path.display()))?;
+    let t = toc::Toc::open(&td)?;
+    let (mut parts, log) = avatar::build(&m, &t)?;
+    for l in log {
+        println!("{l}");
+    }
+    if let (Some(xam), Some(ai)) = (arg(args, "--xam"), arg(args, "--anim")) {
+        let bones = xam_skeleton(Path::new(xam))?;
+        let idx: usize = ai.parse().map_err(|_| "--anim takes a record index")?;
+        let (bo, bs) = t.rec(idx).blob();
+        let blob = &td[bo as usize..(bo + bs) as usize];
+        let s = strb::Strb::open(blob)?;
+        let b = s.blocks()?.into_iter().find(|b| b.kind == 1).ok_or("that record has no animation block")?;
+        let data = &blob[b.data..b.data + b.len as usize];
+        let a = anim::parse(data)?;
+        let frame: usize = arg(args, "--frame").and_then(|f| f.parse().ok()).unwrap_or(0).min(a.sets[0].first.saturating_sub(1) as usize);
+        let section = &data[0x28..0x28 + a.header[6] as usize];
+        let ts = &a.sets[0];
+        let mut rot = Vec::new();
+        let mut dt = Vec::new();
+        for bi in 0..bones.len().min(ts.bones) {
+            let c = ts.sample(section, frame, bi);
+            dt.push(c[0]);
+            rot.push(skeleton::quat(c[1]));
+        }
+        println!("animation #{idx} \"{}\": frame {frame} of {}, {} fps", t.string(t.rec(idx).name_off(1)), ts.first, f32::from_bits(a.header[1]));
+        let bind = skeleton::bind_positions(&bones);
+        let posed = skeleton::pose(&bones, &rot, &dt);
+        for p in parts.iter_mut() {
+            for v in p.verts.iter_mut() {
+                let (pos, n) = skeleton::skin(&bind, &posed, &v.skin, v.pos, v.nrm);
+                v.pos = pos;
+                v.nrm = n;
+            }
+        }
+    }
+    if let Some(only) = arg(args, "--only").and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()) {
+        parts.retain(|p| p.mask == only);
+    }
+    if args.iter().any(|a| a == "--head") {
+        parts.retain(|p| p.mask == 1 || p.mask == 4 || p.mask == 0x40);
+    }
+    let (w, h, rgba) = shade::render(&parts, &[0.0, 30.0, 90.0, 180.0], 640);
+    std::fs::write(out, png::rgba(w, h, &rgba)).map_err(|e| format!("{}: {e}", out.display()))
+}
+
+/// Scores data orderings of an animation by how smooth the decoded channels are frame to frame.
+fn animorder_cmd(file: &Path) -> Result<(), String> {
+    let d = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let s = strb::Strb::open(&d)?;
+    let b = s.blocks()?.into_iter().find(|b| b.kind == 1).ok_or("no animation block")?;
+    let data = &d[b.data..b.data + b.len as usize];
+    let a = anim::parse(data)?;
+    let ts = &a.sets[0];
+    let sec = &data[0x28..0x28 + a.header[6] as usize];
+    let bits = mesh::Bits::new(sec);
+    let frames = ts.first as usize;
+    let bone_bits: Vec<[usize; 3]> = ts.q.iter().map(|q| [q[0].bits(), q[1].bits(), q[2].bits()]).collect();
+    // offset of (frame, bone, channel) under each layout
+    let layouts: Vec<(&str, Box<dyn Fn(usize, usize, usize) -> usize>)> = vec![
+        ("frame/bone/channel", Box::new(|f, b, c| {
+            ts.data_bit + f * ts.frame_bits + bone_bits[..b].iter().map(|x| x.iter().sum::<usize>()).sum::<usize>() + bone_bits[b][..c].iter().sum::<usize>()
+        })),
+        ("frame/channel/bone", Box::new(|f, b, c| {
+            let before_ch: usize = (0..c).map(|cc| bone_bits.iter().map(|x| x[cc]).sum::<usize>()).sum();
+            ts.data_bit + f * ts.frame_bits + before_ch + bone_bits[..b].iter().map(|x| x[c]).sum::<usize>()
+        })),
+        ("bone/frame/channel", Box::new(|f, b, c| {
+            ts.data_bit + bone_bits[..b].iter().map(|x| x.iter().sum::<usize>() * frames).sum::<usize>() + f * bone_bits[b].iter().sum::<usize>() + bone_bits[b][..c].iter().sum::<usize>()
+        })),
+        ("channel/bone/frame", Box::new(|f, b, c| {
+            let before_ch: usize = (0..c).map(|cc| bone_bits.iter().map(|x| x[cc]).sum::<usize>() * frames).sum();
+            ts.data_bit + before_ch + bone_bits[..b].iter().map(|x| x[c] * frames).sum::<usize>() + f * bone_bits[b][c]
+        })),
+    ];
+    for (name, off) in &layouts {
+        let mut total = 0f64;
+        let mut n = 0usize;
+        for bo in 0..ts.bones {
+            if bone_bits[bo][1] == 0 {
+                continue;
+            }
+            let mut prev = None;
+            for f in 0..frames {
+                let v = ts.q[bo][1].decode(&bits, off(f, bo, 1));
+                if let Some(p) = prev {
+                    let p: [f32; 3] = p;
+                    total += ((v[0] - p[0]).abs() + (v[1] - p[1]).abs() + (v[2] - p[2]).abs()) as f64;
+                    n += 1;
+                }
+                prev = Some(v);
+            }
+        }
+        println!("{name:20} mean frame-to-frame change of rotation channels {:.5}", total / n.max(1) as f64);
+    }
+    Ok(())
+}
+
+/// Raw quantized integers of one bone's rotation channel over frames (frame/bone/channel layout).
+fn animraw_cmd(file: &Path, bone: usize) -> Result<(), String> {
+    let d = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let s = strb::Strb::open(&d)?;
+    let b = s.blocks()?.into_iter().find(|b| b.kind == 1).ok_or("no animation block")?;
+    let data = &d[b.data..b.data + b.len as usize];
+    let a = anim::parse(data)?;
+    let ts = &a.sets[0];
+    let sec = &data[0x28..0x28 + a.header[6] as usize];
+    let bits = mesh::Bits::new(sec);
+    let q = &ts.q[bone];
+    println!("bone {bone}: widths {:?} {:?} {:?}", q[0].w, q[1].w, q[2].w);
+    let pre: usize = ts.q[..bone].iter().map(|x| x.iter().map(|c| c.bits()).sum::<usize>()).sum();
+    for f in 0..(ts.first as usize).min(24) {
+        let at = ts.data_bit + f * ts.frame_bits + pre + q[0].bits();
+        let w = q[1].w;
+        let (x, y, z) = (bits.get(at, w[0]), bits.get(at + w[0], w[1]), bits.get(at + w[0] + w[1], w[2]));
+        let v = q[1].decode(&bits, at);
+        println!("f{f:3}  q {x:6} {y:6} {z:6}   v {:8.4} {:8.4} {:8.4}", v[0], v[1], v[2]);
+    }
+    Ok(())
+}
+
+/// For every bit offset inside a frame, how smooth a `width`-bit read is across frames (mean |delta| / range).
+fn animscan_cmd(file: &Path, width: usize) -> Result<(), String> {
+    let d = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let s = strb::Strb::open(&d)?;
+    let b = s.blocks()?.into_iter().find(|b| b.kind == 1).ok_or("no animation block")?;
+    let data = &d[b.data..b.data + b.len as usize];
+    let a = anim::parse(data)?;
+    let ts = &a.sets[0];
+    let sec = &data[0x28..0x28 + a.header[6] as usize];
+    let bits = mesh::Bits::new(sec);
+    let frames = ts.first as usize;
+    let mut line = String::new();
+    for o in 0..ts.frame_bits.saturating_sub(width) {
+        let vals: Vec<f64> = (0..frames).map(|f| bits.get(ts.data_bit + f * ts.frame_bits + o, width) as f64).collect();
+        let mean_d = vals.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f64>() / (frames - 1) as f64;
+        let score = mean_d / (1u64 << width) as f64;
+        line.push(if score < 0.01 { '#' } else if score < 0.05 { '+' } else if score < 0.15 { '.' } else { ' ' });
+    }
+    for (i, c) in line.as_bytes().chunks(100).enumerate() {
+        println!("{:4} {}", i * 100, String::from_utf8_lossy(c));
+    }
+    Ok(())
+}
+
+/// For vertices with several bone weights, how far the weighted bones' joints are from the vertex under the two
+/// possible pairings of weight bytes and index bytes (same order, or one reversed). Smaller is right.
+fn skinpair_cmd(xam: &Path, body: &Path) -> Result<(), String> {
+    let bones = xam_skeleton(xam)?;
+    let bind = skeleton::bind_positions(&bones);
+    let d = std::fs::read(body).map_err(|e| format!("{}: {e}", body.display()))?;
+    let s = strb::Strb::open(&d)?;
+    let b = s.blocks()?.into_iter().find(|b| b.kind == 3).ok_or("no mesh")?;
+    let raw = strb::unpack(&d[b.data..b.data + b.len as usize])?;
+    let m = mesh::parse(&raw)?;
+    let (mut same, mut rev, mut n) = (0f64, 0f64, 0usize);
+    for sm in &m.subs {
+        for (i, p) in sm.pos.iter().enumerate() {
+            let (w, ix) = (sm.fields[i][1].to_le_bytes(), sm.fields[i][2].to_le_bytes());
+            if w.iter().filter(|&&x| x > 0).count() < 2 {
+                continue;
+            }
+            let dist = |bi: u8| {
+                let q = bind.get(bi as usize).copied().unwrap_or([0.0; 3]);
+                (((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)) as f64).sqrt()
+            };
+            for k in 0..4 {
+                let wf = w[k] as f64 / 255.0;
+                same += wf * dist(ix[k]);
+                rev += wf * dist(ix[3 - k]);
+            }
+            n += 1;
+        }
+    }
+    println!("{n} blended vertices: weighted joint distance same order {:.4}, reversed {:.4}", same / n as f64, rev / n as f64);
+    Ok(())
+}
+
+/// Where a template's dropped triangles sit on its target body: centroid bounds under a few index readings.
+fn dropcheck_cmd(template: &Path, body: &Path) -> Result<(), String> {
+    let td = std::fs::read(template).map_err(|e| format!("{}: {e}", template.display()))?;
+    let ts = strb::Strb::open(&td)?;
+    let tb = ts.blocks()?.into_iter().find(|b| b.kind == 4).ok_or("no patch")?;
+    let p = patch::parse(&td[tb.data..tb.data + tb.len as usize])?;
+    let d = std::fs::read(body).map_err(|e| format!("{}: {e}", body.display()))?;
+    let s = strb::Strb::open(&d)?;
+    let b = s.blocks()?.into_iter().find(|b| b.kind == 3).ok_or("no mesh")?;
+    let raw = strb::unpack(&d[b.data..b.data + b.len as usize])?;
+    let m = mesh::parse(&raw)?;
+    let sm = &m.subs[0];
+    let tri = |t: usize| -> Option<[f32; 3]> {
+        let i = sm.idx.get(3 * t..3 * t + 3)?;
+        let a = [sm.pos[i[0] as usize], sm.pos[i[1] as usize], sm.pos[i[2] as usize]];
+        Some([0, 1, 2].map(|k| (a[0][k] + a[1][k] + a[2][k]) / 3.0))
+    };
+    let report = |name: &str, ids: Vec<usize>| {
+        let cs: Vec<[f32; 3]> = ids.iter().filter_map(|&t| tri(t)).collect();
+        let n = cs.len().max(1) as f32;
+        let mean = [0, 1, 2].map(|k| cs.iter().map(|c| c[k]).sum::<f32>() / n);
+        let ymin = cs.iter().map(|c| c[1]).fold(f32::MAX, f32::min);
+        let ymax = cs.iter().map(|c| c[1]).fold(f32::MIN, f32::max);
+        let xabs = cs.iter().map(|c| c[0].abs()).fold(0f32, f32::max);
+        println!("{name:28} n {:4}  mean {:6.3} {:6.3} {:6.3}  y {:6.3}..{:6.3}  max|x| {:5.3}", cs.len(), mean[0], mean[1], mean[2], ymin, ymax, xabs);
+    };
+    let ids: Vec<usize> = p.dropped.iter().map(|&v| v as usize).collect();
+    report("as triangle index", ids.clone());
+    report("as index position / 3", ids.iter().map(|v| v / 3).collect());
+    let ntri = sm.idx.len() / 3;
+    report("as triangle, reversed", ids.iter().map(|v| ntri - 1 - v).collect());
+    report("all triangles", (0..ntri).collect());
+    Ok(())
 }
