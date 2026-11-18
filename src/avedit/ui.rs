@@ -521,7 +521,8 @@ pub struct App {
     audio: crate::audio::Audio,
     music_want: Option<(&'static str, bool)>,
     editing_music: bool,
-    track: usize,
+    /// The editing tracks still to play, shuffled (the music director pops from the end, 0x920adcd0).
+    deck: Vec<usize>,
     /// (screen depth, page, focus) last frame, and when the focus last moved (the focus pop starts then).
     focus_key: (usize, usize, usize),
     focus_t: f64,
@@ -654,7 +655,7 @@ impl App {
             audio: crate::audio::Audio::new(&data_media, &data_cache, &data_ffmpeg),
             music_want: Some(if have { ("avatar_steve_burke_ver3_intro_main_screen", false) } else { ("avatar_steve_burke_ver3_intro_selection_screen", true) }),
             editing_music: have,
-            track: 0,
+            deck: Vec::new(),
             focus_key: (usize::MAX, 0, 0),
             focus_t: 0.0,
             trans: None,
@@ -865,6 +866,25 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The next editing track (EditorBG's Editing1..8 after its intro): the music director plays the eight in a
+    /// shuffled order and shuffles again when they run out (0x920ad5f8: 2n swaps of two random places, the
+    /// second moved on by one when both are the same; tracks taken from the end).
+    fn next_track(&mut self) -> usize {
+        if self.deck.is_empty() {
+            let n = TRACKS.len();
+            self.deck = (0..n).collect();
+            for _ in 0..2 * n {
+                let a = self.rand(n);
+                let mut b = self.rand(n);
+                if a == b {
+                    b = (b + 1) % n;
+                }
+                self.deck.swap(a, b);
+            }
+        }
+        self.deck.pop().unwrap_or(0)
     }
 
     /// The idle check of 0x920ca618, once a frame at 60 a second: an idle starts when random(20) + 10 is
@@ -1372,8 +1392,8 @@ impl App {
             Some(Screen::NewAvatar { .. }) => {
                 // Back to the editor: its music again.
                 self.editing_music = true;
-                self.track = self.rand(TRACKS.len());
-                self.music_want = Some((TRACKS[self.track], false));
+                let t = self.next_track();
+                self.music_want = Some((TRACKS[t], false));
             }
             // B on the top menu saves and leaves (0x920c59e0 opens the Saving screen there).
             Some(Screen::Menu { menu }) if std::ptr::eq(menu, &ROOT) => {
@@ -2965,8 +2985,8 @@ impl eframe::App for App {
             }
         }
         if self.editing_music && self.music_want.is_none() && self.audio.music_ended() {
-            self.track = (self.track + 1 + self.rand(7)) % TRACKS.len();
-            self.music_want = Some((TRACKS[self.track], false));
+            let t = self.next_track();
+            self.music_want = Some((TRACKS[t], false));
         }
         if let Some(t0) = self.exiting {
             let waited = self.time - t0;
