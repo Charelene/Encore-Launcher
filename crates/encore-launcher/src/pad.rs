@@ -194,9 +194,19 @@ impl Reader {
     }
 }
 
+/// Whether the player turned the pad off: `ENCORE_NO_GAMEPAD=1`, or the FH2MP launcher's own `FH2MP_NO_GAMEPAD=1` (gamepad.py), so the
+/// switch players already set keeps working. `var` reads an environment variable.
+fn switched_off(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    ["ENCORE_NO_GAMEPAD", "FH2MP_NO_GAMEPAD"].iter().any(|k| var(k).is_some_and(|v| v == "1"))
+}
+
 /// Starts the reader thread; events go to `tx`, and `wake` is called after each batch (egui's request_repaint). `open` reads whether the
 /// Guide is showing.
 pub fn start(tx: Sender<PadEvent>, wake: impl Fn() + Send + 'static, open: impl Fn() -> bool + Send + 'static) {
+    if switched_off(|k| std::env::var_os(k)) {
+        tracing::info!(target: "pad", "pad.off");
+        return;
+    }
     #[cfg(windows)]
     win::start(tx, wake, open);
     #[cfg(target_os = "linux")]
@@ -565,6 +575,17 @@ mod win {
 mod tests {
     use super::bits::*;
     use super::*;
+
+    /// gamepad.py: `FH2MP_NO_GAMEPAD=1` turns pad control off; Encore takes that and its own name, and only the value 1.
+    #[test]
+    fn the_pad_is_off_with_either_switch_at_1() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.into());
+        assert!(switched_off(env(&[("ENCORE_NO_GAMEPAD", "1")])));
+        assert!(switched_off(env(&[("FH2MP_NO_GAMEPAD", "1")])));
+        assert!(!switched_off(env(&[("ENCORE_NO_GAMEPAD", "0")])));
+        assert!(!switched_off(env(&[("FH2MP_NO_GAMEPAD", "yes")])));
+        assert!(!switched_off(env(&[])));
+    }
 
     #[test]
     fn the_right_stick_turns_once_then_repeats_while_held() {

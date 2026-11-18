@@ -54,6 +54,12 @@ struct Dash {
     pack: Option<Receiver<Result<Pack, String>>>,
     /// The art pack being fetched (art_fetch): true once its pictures are in the cache.
     art_rx: Option<Receiver<bool>>,
+    /// The account key being read (read_key): whether there is one; when it was asked for; whether the wait was told; whether the first
+    /// run may open when there is none (no screen was asked for at the start).
+    key_rx: Option<Receiver<Result<bool, String>>>,
+    key_asked: std::time::Instant,
+    key_wait_told: bool,
+    first_run_ok: bool,
     last_pointer: Option<egui::Pos2>,
     /// Wheel movement not yet turned into steps.
     wheel: f32,
@@ -428,11 +434,9 @@ fn build(
     if !stack.is_empty() {
         hub.skip_intro();
     }
-    // no account on this PC: the dash opens on the first run (Create Profile / Recover Profile)
-    if stack.is_empty() && o.screenshot.is_none() && !crate::account::has_key(dev) {
-        stack.push(Screen::Flow(Box::new(crate::firstrun::Flow::first_run(dev, &strings))));
-        hub.skip_intro();
-    }
+    // the account key is read on a thread once the window is up (read_key): with none on this PC the first run opens then, over Home
+    let first_run_ok = stack.is_empty() && o.screenshot.is_none();
+    let key_rx = o.screenshot.is_none().then(|| read_key(dev, ctx.clone()));
     let (utx, urx) = channel();
     if o.screenshot.is_none() && selfupdate::supported() {
         check_update(dev, utx.clone(), ctx.clone());
@@ -453,6 +457,10 @@ fn build(
         pad: prx,
         pack: pending,
         art_rx: art_fetch(dev, ctx.clone()),
+        key_rx,
+        key_asked: std::time::Instant::now(),
+        key_wait_told: false,
+        first_run_ok,
         last_pointer: None,
         wheel: 0.0,
         stack,
@@ -489,10 +497,7 @@ fn build(
         language: settings.language.clone(),
     };
     dash.fill_carousels();
-    // the gamercard's texts for Settings > Profile
-    if dash.screenshot.is_none() && crate::account::has_key(dev) {
-        crate::account::load_profile(dev);
-    }
+
     if let Some(n) = o.carousel {
         dash.hub.carousels.values_mut().for_each(|c| c.show(n));
     }
@@ -673,6 +678,31 @@ fn art_dir(dev: bool) -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| encore_core::x360::ART.dir(&encore_core::paths::cache_dir(dev)))
 }
+
+/// The account key read on a thread (main_window.py start, 438-450): a locked system keyring can wait for the player's password, and the
+/// window shows meanwhile instead of after it. -> whether there is a key, or why it could not be read.
+fn read_key(dev: bool, ctx: egui::Context) -> Receiver<Result<bool, String>> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let r = encore_core::keystore::load(dev).map(|k| k.is_some());
+        let _ = tx.send(r);
+        ctx.request_repaint();
+    });
+    rx
+}
+
+/// What the key's answer leads to: (the gamer card's texts read, the keyring's failure said, the first run) (main_window.py start:
+/// `loaded` goes on to the wizard when there is no identity, `failed` says why and goes on the same way).
+fn after_key(r: &Result<bool, String>) -> (bool, Option<String>, bool) {
+    match r {
+        Ok(true) => (true, None, false),
+        Ok(false) => (false, None, true),
+        Err(e) => (false, Some(e.clone()), true),
+    }
+}
+
+/// How long the key may take before the dash says it waits for the keyring (mine: a keyring that answers at once says nothing).
+const KEY_WAIT_TOLD_AFTER: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// The art pack fetched from the mirror on a thread when the cache does not hold it complete (not with `ENCORE_ART_DIR`). -> its result.
 fn art_fetch(dev: bool, ctx: egui::Context) -> Option<Receiver<bool>> {
@@ -1316,6 +1346,50 @@ impl Dash {
         }
     }
 
+    /// The account key's answer (read_key). A key: the gamer card's texts for Settings > Profile. None: the first run. A keyring that
+    /// could not be read: said, and then the first run, as the FH2MP launcher goes on to its wizard (main_window.py `failed`). While it
+    /// waits past KEY_WAIT_TOLD_AFTER, the dash says it waits for the keyring.
+    fn key_logic(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.key_rx else { return };
+        let r = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                if !self.key_wait_told {
+                    if self.key_asked.elapsed() >= KEY_WAIT_TOLD_AFTER {
+                        self.key_wait_told = true;
+                        let (t, d) = (self.strings.tr("keyring-waiting"), self.strings.tr("keyring-unlock"));
+                        self.flow.toasts.push(crate::toast::ToastKind::Info, t, d, crate::guideui::I_SETTINGS);
+                    } else {
+                        ctx.request_repaint_after(KEY_WAIT_TOLD_AFTER);
+                    }
+                }
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the keyring thread stopped".into()),
+        };
+        self.key_rx = None;
+        tracing::info!(target: "auth", key = ?r, "account.key_read");
+        let (profile, failed, first_run) = after_key(&r);
+        if profile {
+            crate::account::load_profile(self.dev);
+        }
+        if let Some(e) = failed {
+            let t = self.strings.tr("keyring-failed");
+            self.flow.toasts.push(crate::toast::ToastKind::Warning, t, e, crate::guideui::I_SETTINGS);
+        }
+        if first_run {
+            self.first_run();
+        }
+    }
+
+    /// No account on this PC: the first run over Home (Create Profile / Recover Profile), unless a screen was asked for at the start.
+    fn first_run(&mut self) {
+        if self.first_run_ok && !self.stack.iter().any(|s| matches!(s, Screen::Flow(_))) {
+            self.stack
+                .push(Screen::Flow(Box::new(crate::firstrun::Flow::first_run(self.dev, &self.strings))));
+        }
+    }
+
     fn apply_settings(&mut self) {
         let c = screens::Ctx {
             dev: self.dev,
@@ -1813,6 +1887,7 @@ impl eframe::App for Dash {
                 self.sounds = Sounds::new(Some(p), on);
             }
         }
+        self.key_logic(ctx);
         // the game art arrived: pictures read again (the ones looked for before were remembered as missing), the carousels refilled
         if let Some(rx) = &self.art_rx
             && let Ok(ok) = rx.try_recv()
@@ -2130,6 +2205,15 @@ pub(crate) fn save_png(path: &std::path::Path, image: &Arc<egui::ColorImage>) {
 
 #[cfg(test)]
 mod tests {
+    /// main_window.py start: a key reads the profile; none opens the first run; a keyring that failed is said, then the first run.
+    #[test]
+    fn the_keys_answer_opens_the_profile_or_the_first_run() {
+        use super::after_key;
+        assert_eq!(after_key(&Ok(true)), (true, None, false));
+        assert_eq!(after_key(&Ok(false)), (false, None, true));
+        assert_eq!(after_key(&Err("locked".into())), (false, Some("locked".to_string()), true));
+    }
+
     #[test]
     fn every_word_on_the_dash_is_in_the_english_strings() {
         let english = encore_core::i18n::ids(encore_core::i18n::SOURCE);
@@ -2141,6 +2225,9 @@ mod tests {
             "play-running",
             "row-update-encore",
             "update-game-running",
+            "keyring-waiting",
+            "keyring-unlock",
+            "keyring-failed",
         ];
         for p in crate::hub::pages(true) {
             used.push(p.name);
