@@ -17,10 +17,16 @@ nothing from a console is in it. The findings are written up in the Forza Wiki (
     avdump skeleton <xam.xex.image> [<body>]    XAM's 71-bone skeleton, next to a body mesh's weighted vertex centres
     avdump shaders <image> <out-dir>            every embedded Xenos shader, constant table and microcode disassembled
     avdump render <manifest> <toc> <out.png> [--head] [--only <mask>] [--xam <xam.xex.image> --anim <record> [--frame n]]
-                                                a manifest's avatar from the stock pack, textured, patched, optionally posed
+                                                a manifest's avatar from the stock pack, textured, patched, optionally
+                                                posed; --width / --height override body size, AVDUMP_SPAN fixes the framing
     avdump animorder|animraw|animscan|skinpair|dropcheck ...   checks used while decoding (see src/main.rs)
 
 Build (Git Bash): `PATH=/s/DevCache/cargo/bin:$PATH CARGO_TARGET_DIR=/s/DevCache/target/encore-avatar cargo build --release`.
+
+## ppcdis
+
+`tools/ppcdis` (Go) disassembles PowerPC and VMX128 code from a memory image, for the vector code Ghidra cannot
+decode (body size): `go build` there, then `ppcdis <image> <base> <start> <end> <ppc_opcode_table_gen.cc>`.
 
 ## Ghidra
 
@@ -43,3 +49,6 @@ Build (Git Bash): `PATH=/s/DevCache/cargo/bin:$PATH CARGO_TARGET_DIR=/s/DevCache
 - **Ghidra** (NSA, Apache-2.0) and FH3MP's headless scripts (`ExportIndex.java`, `DecompAll.java`) for the exports.
 - **Xenia**'s `src/xenia/gpu/ucode.h` (BSD-3-Clause): the Xenos microcode instruction layouts and opcode names
   `src/xenos.rs` disassembles with.
+- **Xenia**'s `src/xenia/cpu/ppc/ppc_opcode_lookup_gen.cc`, `ppc_opcode_table_gen.cc` and `ppc_decode_data.h`
+  (BSD-3-Clause): `tools/ppcdis/lookup.go` is generated from the lookup table, and the VMX128 operand fields follow
+  the decode data.
