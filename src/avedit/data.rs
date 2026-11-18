@@ -102,6 +102,9 @@ pub fn blend(a: &Pose, b: &Pose, t: f32) -> Pose {
 }
 
 pub struct Data {
+    /// The editor's picture table (0x92002558, 193 entries walked by 0x920b4e20): a name, the file it is loaded
+    /// from, and whether shader_unselected_icons is run over it (the "_unselected" pictures are made this way).
+    pub pictures: HashMap<String, (String, bool)>,
     pub toc: toc::Toc<'static>,
     pub bones: Vec<skeleton::Bone>,
     pub bind: Vec<[f32; 3]>,
@@ -230,6 +233,7 @@ impl Data {
         let bind = skeleton::bind_positions(&bones);
         let editor = read(&paths.editor)?;
         let palettes = tables(&editor, 0x92051f30, 18)?;
+        let pictures = picture_table(&editor);
         let st = tables(&editor, 0x92051a70, 2)?;
         let steps = [st[0].iter().map(|&v| f32::from_bits(v)).collect(), st[1].iter().map(|&v| f32::from_bits(v)).collect()];
         let strings = xus(&read(&paths.media.join("Strings.xus"))?)?;
@@ -256,7 +260,7 @@ impl Data {
         let companions = (0..toc.count)
             .filter_map(|i| avatar_re::avatar::stock(&toc, &toc.rec(i).raw[0x9c..0xac]).filter(|a| a.mask == toc.rec(i).flags()).map(|a| a.index))
             .collect();
-        Ok(Data { toc, bones, bind, strings, palettes, steps, presets, clips, companions, media: paths.media.clone(), paths })
+        Ok(Data { toc, bones, bind, strings, palettes, steps, presets, clips, companions, pictures, media: paths.media.clone(), paths })
     }
 
     pub fn s(&self, id: u16) -> &str {
@@ -394,3 +398,48 @@ pub const IDLES_F: [usize; 16] = [20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
 /// The right stick's look poses ("Animation Creator Look ..." records 28-36): neutral, up, down, left, right,
 /// up-left, up-right, down-left, down-right.
 pub const LOOKS: [usize; 9] = [30, 32, 28, 29, 31, 35, 36, 33, 34];
+
+/// A big-endian UTF-16 string at an editor address.
+fn utf16_at(img: &[u8], at: u32) -> Option<String> {
+    let mut o = at.checked_sub(EDITOR_BASE)? as usize;
+    let mut s = Vec::new();
+    loop {
+        let c = u16::from_be_bytes([*img.get(o)?, *img.get(o + 1)?]);
+        if c == 0 {
+            break;
+        }
+        s.push(c);
+        o += 2;
+    }
+    String::from_utf16(&s).ok()
+}
+
+/// The editor's picture table at 0x92002558: (name, source file, made with shader_unselected_icons) x 193.
+fn picture_table(img: &[u8]) -> HashMap<String, (String, bool)> {
+    let mut out = HashMap::new();
+    for k in 0..193usize {
+        let o = (0x9200_2558 - EDITOR_BASE) as usize + 12 * k;
+        let (Some(a), Some(b), Some(f)) = (be32(img, o), be32(img, o + 4), be32(img, o + 8)) else { break };
+        if let (Some(name), Some(src)) = (utf16_at(img, a), utf16_at(img, b)) {
+            out.insert(name.to_lowercase(), (src, f != 0));
+        }
+    }
+    out
+}
+
+/// The editor's shader_unselected_icons pixel shader (run over pictures by 0x920b49d8): lum = min(0.4 (r + g + b),
+/// 1); a pixel not bluish (blue below lum, blended across 0.05) becomes (lum, lum, min(1.3 lum, 1)), a bluish one
+/// keeps its blue with red and green at 0.75 lum; alpha stays.
+pub fn unselected_icon(rgba: &mut [u8]) {
+    for px in rgba.chunks_mut(4) {
+        let (r, g, b) = (px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0);
+        let lum = (0.4 * (r + g + b)).min(1.0);
+        let d = b - lum;
+        let t = if d.abs() < 0.05 { 0.5 - 10.0 * d } else if d < 0.0 { 1.0 } else { 0.0 };
+        let rg = 0.75 * lum + 0.25 * lum * t;
+        let bb = b + ((1.3 * lum).min(1.0) - b) * t;
+        px[0] = (rg.clamp(0.0, 1.0) * 255.0).round() as u8;
+        px[1] = px[0];
+        px[2] = (bb.clamp(0.0, 1.0) * 255.0).round() as u8;
+    }
+}

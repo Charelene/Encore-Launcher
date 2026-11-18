@@ -238,6 +238,9 @@ pub struct Gpu {
     mat_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     dummy: wgpu::TextureView,
+    /// Uploaded textures by their pixels' address, kept across builds (the decode cache shares them), with the
+    /// pixels held so an address is not reused for other pixels.
+    texs: HashMap<usize, (Arc<Vec<u8>>, wgpu::TextureView)>,
     mesh: Option<(Arc<Vec<shade::Part>>, Mesh)>,
     target: Option<Target>,
     pub texture: Option<egui::TextureId>,
@@ -353,7 +356,7 @@ impl Gpu {
             ..Default::default()
         });
         let dummy = Self::upload(rs, 1, 1, 1, &[255, 255, 255, 255]);
-        Gpu { rs: rs.clone(), opaque, blend, frame_buf, frame_bind, mat_layout, sampler, dummy, mesh: None, target: None, texture: None }
+        Gpu { rs: rs.clone(), opaque, blend, frame_buf, frame_bind, mat_layout, sampler, dummy, texs: HashMap::new(), mesh: None, target: None, texture: None }
     }
 
     fn upload(rs: &egui_wgpu::RenderState, w: u32, h: u32, layers: u32, rgba: &[u8]) -> wgpu::TextureView {
@@ -386,7 +389,9 @@ impl Gpu {
         let mut vb = Vec::new();
         let mut ib: Vec<u8> = Vec::new();
         let mut out = Vec::new();
-        let mut texs: HashMap<usize, wgpu::TextureView> = HashMap::new();
+        if self.texs.len() > 512 {
+            self.texs.clear();
+        }
         let mut vcount = 0u32;
         for p in parts.iter() {
             for v in &p.verts {
@@ -448,7 +453,11 @@ impl Gpu {
             let views: Vec<wgpu::TextureView> = slots
                 .iter()
                 .map(|s| match s {
-                    Some(t) => texs.entry(Arc::as_ptr(&t.rgba) as usize).or_insert_with(|| Self::upload(&self.rs, t.w as u32, t.h as u32, t.layers as u32, &t.rgba)).clone(),
+                    Some(t) => {
+                        let rs = &self.rs;
+                        let e = self.texs.entry(Arc::as_ptr(&t.rgba) as usize);
+                        e.or_insert_with(|| (t.rgba.clone(), Self::upload(rs, t.w as u32, t.h as u32, t.layers as u32, &t.rgba))).1.clone()
+                    }
                     None => self.dummy.clone(),
                 })
                 .collect();

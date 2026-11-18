@@ -966,12 +966,18 @@ impl App {
         }
         if !self.images.contains_key(name) {
             // "dash/..." names the dashboard's own pictures in Encore's 360 pack (the button legend glyphs).
+            // The editor's own pictures go through its picture table: a name may load another file, and the
+            // "_unselected" ones are that file run through shader_unselected_icons.
+            let (file, made) = self.data.pictures.get(&name.to_lowercase()).cloned().unwrap_or_else(|| (name.to_string(), false));
             let p = match name.strip_prefix("dash/") {
                 Some(rest) => self.data.paths.x360pack.join("pictures").join("dash").join(rest),
-                None => self.data.media.join(name),
+                None => self.data.media.join(&file),
             };
             let t = image::open(&p).ok().map(|i| {
-                let i = i.to_rgba8();
+                let mut i = i.to_rgba8();
+                if made {
+                    crate::data::unselected_icon(&mut i);
+                }
                 let img = egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw());
                 ctx.load_texture(name, img, TextureOptions::LINEAR)
             });
