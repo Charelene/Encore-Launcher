@@ -100,7 +100,13 @@ pub fn categories() -> Vec<Category> {
                             label: "setting-dash",
                             get: |s| s.dash.clone(),
                             set: |s, v| s.dash = v,
-                            options: || vec![("360".into(), "setting-dash-360".into()), ("xb1".into(), "setting-dash-xb1".into())],
+                            options: || {
+                                vec![
+                                    ("360".into(), "setting-dash-360".into()),
+                                    ("xb1".into(), "setting-dash-xb1".into()),
+                                    ("encore".into(), "setting-dash-encore".into()),
+                                ]
+                            },
                         },
                     ],
                     note: Some("setting-restart-note"),
@@ -716,6 +722,8 @@ mod tests {
         st.nav(&cats, Nav::Down, &mut s); // Dashboard
         assert!(st.nav(&cats, Nav::A, &mut s).changed);
         assert_eq!(s.dash, "xb1");
+        st.nav(&cats, Nav::A, &mut s);
+        assert_eq!(s.dash, "encore");
         st.nav(&cats, Nav::A, &mut s);
         assert_eq!(s.dash, "360", "round again");
 

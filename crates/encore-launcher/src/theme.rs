@@ -1,10 +1,14 @@
-//! The dash's themes: the in-game Guide's own (guide/src/theme.h, theme.cpp), so a player's theme looks the same in the dash and in the
+//! The dash's colours: the in-game Guide's own (guide/src/theme.h, theme.cpp), so a player's colour looks the same in the dash and in the
 //! Guide. Eight presets in the Guide's order, each an accent, a bright and a dark of it and the ink for text on the accent; the six colours
-//! also come as "<key>-plastic", every neutral tinted by the accent's hue (theme.cpp plastic_of). Xbox is the default.
+//! also come as "<key>-plastic", every neutral tinted by the accent's hue (theme.cpp plastic_of).
 //!
-//! Key "xbox" is the 360's own look as XB360_DASH measured it off the console (hub_build.py: the backdrop, the tiles' fills, the panel) and
-//! as the 360's skin files have it (skin.xur's light settings panels); every other key maps
-//! the Guide's colours onto the dash's surfaces the way the Guide paints its own (see `Theme::guide`).
+//! Preferences has them apart (the user, 2026-11-17): Theme is the dash's layout (the `dash` setting: Xbox 360, Xbox One, Encore), Type is
+//! Normal or Plastic and Color is the preset; Type and Color together are the `theme` setting's key ("red-plastic"). Encore is the FH2MP
+//! Guide's own flat look for the whole dash (`Theme::encore`); its preset, the Guide's "fh2mp", is called Encore here and keyed "encore".
+//!
+//! In the Xbox 360 theme, colour "xbox" is the 360's own look as XB360_DASH measured it off the console (hub_build.py: the backdrop, the
+//! tiles' fills, the panel) and as the 360's skin files have it (skin.xur's light settings panels); every other key maps the Guide's
+//! colours onto the dash's surfaces the way the Guide paints its own (see `Theme::guide`).
 
 use std::sync::LazyLock;
 
@@ -24,7 +28,7 @@ pub struct Preset {
     #[allow(dead_code)]
     pub dark: Rgba,
     pub ink: Rgba,
-    /// The colours have a plastic version, Xbox and FH2MP do not.
+    /// The colours have a plastic version, Xbox and Encore do not.
     pub plastic_too: bool,
 }
 
@@ -40,10 +44,10 @@ const fn p(key: &'static str, name: &'static str, accent: u32, bright: u32, dark
     }
 }
 
-/// theme.cpp g_presets, in the canvas' order.
+/// theme.cpp g_presets, in the canvas' order (the Guide's "fh2mp" is "encore" here).
 pub const PRESETS: [Preset; 8] = [
     p("xbox", "Xbox", 0x108A10, 0x8ED61E, 0x0A4F0A, 0xFFFFFF, false),
-    p("fh2mp", "FH2MP", 0xC9A0F7, 0xFF9F6E, 0x2E2A48, 0x1A1630, false),
+    p("encore", "Encore", 0xC9A0F7, 0xFF9F6E, 0x2E2A48, 0x1A1630, false),
     p("red", "Red", 0xC4262E, 0xFF6B6B, 0x5C0F13, 0xFFFFFF, true),
     p("orange", "Orange", 0xC2500A, 0xFFA347, 0x5E2604, 0xFFFFFF, true),
     p("yellow", "Yellow", 0xE0A100, 0xFFD84A, 0x5C4300, 0x14120A, true),
@@ -105,8 +109,8 @@ const fn n(
 pub const BASE: Neutrals = n(
     0x2a2b2e, 0x1e1f22, 0x3a3b3f, 0x45474c, 0x34363a, 0xb4b6bb, 0x9c9fa5, 0xc9ccd2, 0xd4d6da, 0x6e7076, 0x2f3034, 0x48494e,
 );
-/// theme.cpp FH2MP: FH2MP's neutrals.
-pub const FH2MP: Neutrals = n(
+/// theme.cpp FH2MP: Encore's neutrals (the FH2MP Guide's).
+pub const ENCORE: Neutrals = n(
     0x242740, 0x1f2134, 0x31344e, 0x363a54, 0x2a2e4a, 0xb5bad8, 0xa3a8c8, 0xc9cdea, 0xd5d9f5, 0x6e7394, 0x2f3350, 0x3a3e5c,
 );
 
@@ -176,10 +180,11 @@ pub fn is_plastic(key: &str) -> bool {
 }
 
 /// theme.cpp theme_preset: the preset of a key ("red-plastic" -> Red); Xbox for "" or a key it does not know (the dash's old "xbox360"
-/// among them).
+/// among them). The Guide's and older Encore builds' "fh2mp" is Encore.
 pub fn preset(key: &str) -> &'static Preset {
     let plastic = is_plastic(key);
     let base = if plastic { &key[..key.len() - "-plastic".len()] } else { key };
+    let base = if base == "fh2mp" { "encore" } else { base };
     PRESETS
         .iter()
         .find(|t| t.key == base && (!plastic || t.plastic_too))
@@ -196,12 +201,6 @@ pub fn canonical(key: &str) -> String {
     }
 }
 
-/// theme.cpp theme_name: what the Guide calls it, "Red", "Red Plastic". Proper names; the Guide does not translate them.
-pub fn name(key: &str) -> String {
-    let t = preset(key);
-    format!("{}{}", t.name, if is_plastic(key) && t.plastic_too { " Plastic" } else { "" })
-}
-
 /// Every theme in the Guide's order (theme_page.cpp theme_keys): its Themes tab (the eight), then its Plastic tab (the six colours).
 pub fn keys() -> Vec<String> {
     let mut out: Vec<String> = PRESETS.iter().map(|t| t.key.to_string()).collect();
@@ -209,22 +208,64 @@ pub fn keys() -> Vec<String> {
     out
 }
 
-/// theme.cpp theme_apply's neutrals for a key: plastic ones, FH2MP's, or BASE.
+/// theme.cpp theme_apply's neutrals for a key: plastic ones, Encore's, or BASE.
 pub fn neutrals(key: &str) -> Neutrals {
     let t = preset(key);
     if is_plastic(key) && t.plastic_too {
         plastic_of(t.accent)
-    } else if t.key == "fh2mp" {
-        FH2MP
+    } else if t.key == "encore" {
+        ENCORE
     } else {
         BASE
     }
 }
 
-/// Colours of a theme. `x360`: the 360's look (its tiles' flash, its list rows' shadow, a flat backdrop).
+/// The key with its type changed (Preferences > Type): "red" -> "red-plastic" and back; Xbox and Encore have no plastic and stay.
+pub fn typed(key: &str, plastic: bool) -> String {
+    let t = preset(key);
+    if plastic && t.plastic_too {
+        format!("{}-plastic", t.key)
+    } else {
+        t.key.to_string()
+    }
+}
+
+/// The key with its colour changed (Preferences > Color), keeping Plastic where the new colour has it.
+pub fn colored(key: &str, color: &str) -> String {
+    typed(color, is_plastic(&canonical(key)))
+}
+
+/// The Guide's colours of a key as the Guide paints with them (theme.h ThemeDef and Neutrals), for the Encore theme's screens.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Guide {
+    pub accent: Rgba,
+    pub bright: Rgba,
+    pub dark: Rgba,
+    /// Text on the accent.
+    pub ink: Rgba,
+    pub n: Neutrals,
+}
+
+impl Guide {
+    pub fn of(key: &str) -> Guide {
+        let t = preset(key);
+        Guide {
+            accent: t.accent,
+            bright: t.bright,
+            dark: t.dark,
+            ink: t.ink,
+            n: neutrals(key),
+        }
+    }
+}
+
+/// Colours of a theme. `x360`: the 360's look (its tiles' flash, its list rows' shadow, a flat backdrop). `encore`: the Encore theme's
+/// flat layout, painted with `guide`.
 pub struct Theme {
     pub backdrop: Vec<(f32, Rgba)>,
     pub x360: bool,
+    pub encore: bool,
+    pub guide: Guide,
     /// A tile at rest (top to bottom), focused (from its top-left corner, faded in over the resting fill), and focused while disabled
     /// (empty: the focused fill at the disabled tile's weaker highlight).
     pub tile_rest: &'static [(f32, Rgba)],
@@ -289,13 +330,12 @@ const fn flat(c: Rgba) -> [(f32, Rgba); 2] {
 static FILLS: LazyLock<Vec<Fills>> = LazyLock::new(|| {
     keys()
         .into_iter()
-        .filter(|k| k != "xbox")
         .map(|key| {
             let (t, n) = (preset(&key), neutrals(&key));
             Fills {
-                // FH2MP: the canvas's focused tile (approved), the wordmark's gradient; the other themes take the same shape from their own
+                // Encore: the canvas's focused tile (approved), the wordmark's gradient; the other themes take the same shape from their own
                 // colours, bright into accent (my mapping)
-                focus: if key == "fh2mp" {
+                focus: if key == "encore" {
                     vec![(0.0, hex(0xFF9F6E)), (0.5, hex(0xF5BDE6)), (1.0, hex(0xC78CF7))]
                 } else {
                     vec![(0.0, t.bright), (1.0, t.accent)]
@@ -310,10 +350,22 @@ static FILLS: LazyLock<Vec<Fills>> = LazyLock::new(|| {
 });
 
 impl Theme {
-    /// The theme of a settings value or `--theme`: the Guide's keys; anything else is Xbox, as in the Guide.
+    /// The theme of the `dash` and `theme` settings: Encore in that colour, or the Xbox 360 theme in it.
+    pub fn of(dash: &str, key: &str) -> Theme {
+        if dash == "encore" { Theme::encore(key) } else { Theme::named(key) }
+    }
+
+    /// The Xbox 360 theme in the colour of a settings value or `--theme`: the Guide's keys; anything else is Xbox, as in the Guide.
     pub fn named(key: &str) -> Theme {
         let key = canonical(key);
         if key == "xbox" { Theme::xbox360() } else { Theme::guide(&key) }
+    }
+
+    /// The Encore theme in a colour: the FH2MP Guide's flat look; Xbox among the colours is the Guide's own green, not the 360's glass.
+    pub fn encore(key: &str) -> Theme {
+        let mut t = Theme::guide(&canonical(key));
+        t.encore = true;
+        t
     }
 
     /// Xbox: the 360's own look, as XB360_DASH measured it and as its skin files have it.
@@ -321,6 +373,8 @@ impl Theme {
         Theme {
             backdrop: BACKDROP_CAPTURED.iter().map(|&(p, c)| (p, rgb(c[0], c[1], c[2]))).collect(),
             x360: true,
+            encore: false,
+            guide: Guide::of("xbox"),
             tile_rest: X360_TILE,
             tile_focus: X360_TILE_FOCUS,
             tile_focus_disabled: X360_TILE_FOCUS_DISABLED,
@@ -345,7 +399,7 @@ impl Theme {
         }
     }
 
-    /// FH2MP, the six colours and their plastic versions: flat tiles (no glass), the Guide's colours where the Guide paints them.
+    /// Encore, the six colours and their plastic versions (and, in the Encore theme, Xbox): flat tiles (no glass), the Guide's colours where the Guide paints them.
     /// Copied from the Guide (ui.h, guide.cpp, messages.cpp): a resting tile is an unselected blade tab (TAB, TAB_TEXT on it); focus is the
     /// accent bar with INK on it (option_list), flat; a settings list has WHITE rows, LINE rules, the ACCENT bar with INK on it, and its
     /// description half is the darker PANE beside the list (the Messages page); header text is WHITE.
@@ -357,13 +411,15 @@ impl Theme {
         let (t, n) = (preset(key), neutrals(key));
         let f = FILLS.iter().find(|f| f.key == key).expect("every Guide key has its fills");
         const WHITE: Rgba = rgb(255, 255, 255);
-        // FH2MP keeps the canvas's inks (approved): #ebebeb on the page, #d5d9f5 on tiles and in lists
-        let fh2mp = key == "fh2mp";
-        let page_text = if fh2mp { hex(0xEBEBEB) } else { WHITE };
-        let list_ink = if fh2mp { hex(0xD5D9F5) } else { WHITE };
+        // Encore keeps the canvas's inks (approved): #ebebeb on the page, #d5d9f5 on tiles and in lists
+        let encore = key == "encore";
+        let page_text = if encore { hex(0xEBEBEB) } else { WHITE };
+        let list_ink = if encore { hex(0xD5D9F5) } else { WHITE };
         Theme {
             backdrop: vec![(0.0, n.pane), (0.35, n.panel), (1.0, n.panel)],
             x360: false,
+            encore: false,
+            guide: Guide::of(key),
             tile_rest: &f.rest,
             tile_focus: &f.focus,
             tile_focus_disabled: &[],
@@ -395,7 +451,7 @@ mod tests {
         // theme.cpp g_presets, value for value
         let want: [(&str, &str, u32, u32, u32, u32, bool); 8] = [
             ("xbox", "Xbox", 0x108A10, 0x8ED61E, 0x0A4F0A, 0xFFFFFF, false),
-            ("fh2mp", "FH2MP", 0xC9A0F7, 0xFF9F6E, 0x2E2A48, 0x1A1630, false),
+            ("encore", "Encore", 0xC9A0F7, 0xFF9F6E, 0x2E2A48, 0x1A1630, false),
             ("red", "Red", 0xC4262E, 0xFF6B6B, 0x5C0F13, 0xFFFFFF, true),
             ("orange", "Orange", 0xC2500A, 0xFFA347, 0x5E2604, 0xFFFFFF, true),
             ("yellow", "Yellow", 0xE0A100, 0xFFD84A, 0x5C4300, 0x14120A, true),
@@ -413,7 +469,7 @@ mod tests {
             (rgb(0x2a, 0x2b, 0x2e), rgb(0x1e, 0x1f, 0x22), rgb(0x48, 0x49, 0x4e))
         );
         assert_eq!(
-            (FH2MP.panel, FH2MP.tab, FH2MP.tab_text),
+            (ENCORE.panel, ENCORE.tab, ENCORE.tab_text),
             (rgb(0x24, 0x27, 0x40), rgb(0x36, 0x3a, 0x54), rgb(0xd5, 0xd9, 0xf5))
         );
     }
@@ -436,7 +492,7 @@ mod tests {
         assert_eq!(n.disabled, rgb(166, 89, 93));
         assert_eq!(neutrals("red-plastic"), n);
         assert_eq!(neutrals("red"), BASE);
-        assert_eq!(neutrals("fh2mp"), FH2MP);
+        assert_eq!((neutrals("encore"), neutrals("fh2mp")), (ENCORE, ENCORE), "the Guide's key is Encore's");
     }
 
     #[test]
@@ -445,7 +501,7 @@ mod tests {
             keys(),
             [
                 "xbox",
-                "fh2mp",
+                "encore",
                 "red",
                 "orange",
                 "yellow",
@@ -460,20 +516,19 @@ mod tests {
                 "pink-plastic"
             ]
         );
-        assert_eq!(name("red-plastic"), "Red Plastic");
-        assert_eq!(name("fh2mp"), "FH2MP");
-        // no plastic Xbox or FH2MP, and an unknown key is Xbox
         assert_eq!(
-            (canonical("fh2mp-plastic"), name("fh2mp-plastic")),
-            ("xbox".to_string(), "Xbox".to_string())
+            (preset("red-plastic").name, preset("encore").name, preset("fh2mp").name),
+            ("Red", "Encore", "Encore")
         );
+        // no plastic Xbox or Encore, and an unknown key is Xbox
+        assert_eq!(canonical("fh2mp-plastic"), "xbox");
         assert_eq!(canonical("-plastic"), "xbox");
         assert_eq!(canonical("xbox360"), "xbox");
         assert_eq!(canonical("blue-plastic"), "blue-plastic");
     }
 
     #[test]
-    fn xbox_is_the_360s_look_and_fh2mp_takes_the_guides_colours() {
+    fn xbox_is_the_360s_look_and_encore_takes_the_guides_colours() {
         let x = Theme::named("xbox");
         assert!(x.x360);
         assert_eq!((x.tile_rest[0].1, x.form_bar), (rgb(25, 120, 25), rgb(0, 138, 0)));
@@ -483,10 +538,33 @@ mod tests {
         assert!(!f.x360);
         assert_eq!(
             (f.tile_rest[0].1, f.ink, f.ink_focus, f.panel),
-            (FH2MP.tab, FH2MP.tab_text, hex(0x1A1630), FH2MP.pane)
+            (ENCORE.tab, ENCORE.tab_text, hex(0x1A1630), ENCORE.pane)
         );
-        assert_eq!((f.form_bar, f.form_rule, f.tile_focus[0].1), (hex(0xC9A0F7), FH2MP.line, hex(0xFF9F6E)));
+        assert_eq!((f.form_bar, f.form_rule, f.tile_focus[0].1), (hex(0xC9A0F7), ENCORE.line, hex(0xFF9F6E)));
         let p = Theme::named("green-plastic");
         assert_eq!((p.tile_rest[0].1, p.form_bar), (plastic_of(hex(0x00875A)).tab, hex(0x00875A)));
+    }
+
+    /// The user, 2026-11-17: "Theme (xb1, xb360, encore) section and then for each Type (normal, plastic), and then Color".
+    #[test]
+    fn type_and_color_change_one_half_of_the_key_and_encore_is_its_own_layout() {
+        assert_eq!(typed("red", true), "red-plastic");
+        assert_eq!(typed("red-plastic", false), "red");
+        assert_eq!(typed("encore", true), "encore", "Encore has no plastic");
+        assert_eq!(typed("xbox", true), "xbox");
+        assert_eq!(colored("red-plastic", "blue"), "blue-plastic", "the type stays");
+        assert_eq!(colored("red-plastic", "encore"), "encore", "a colour without plastic is Normal");
+        assert_eq!(colored("encore", "pink"), "pink");
+        assert_eq!(colored("fh2mp", "green"), "green");
+
+        let e = Theme::of("encore", "encore");
+        assert!(e.encore && !e.x360);
+        assert_eq!((e.guide.accent, e.guide.ink, e.guide.n), (hex(0xC9A0F7), hex(0x1A1630), ENCORE));
+        let x = Theme::of("encore", "xbox");
+        assert!(x.encore && !x.x360, "Xbox in Encore is the Guide's flat green, not the 360's glass");
+        assert_eq!((x.guide.accent, x.guide.n, x.form_bar), (hex(0x108A10), BASE, hex(0x108A10)));
+        assert!(Theme::of("360", "xbox").x360);
+        assert!(!Theme::of("360", "encore").encore, "the Encore colour on the 360's layout");
+        assert_eq!(Theme::of("360", "red-plastic").guide.n, plastic_of(hex(0xC4262E)));
     }
 }

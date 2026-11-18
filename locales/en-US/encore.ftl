@@ -7,6 +7,11 @@ page-home = home
 page-social = social
 page-games = games
 page-settings = settings
+# The Encore theme's blades (the same pages, as the FH2MP Guide's blades)
+blade-home = Home
+blade-social = Social
+blade-games = Games
+blade-settings = Settings
 
 ## Tiles on the home page
 
@@ -81,6 +86,8 @@ setting-language-system = Same as Windows
 setting-dash = Dashboard
 setting-dash-360 = Xbox 360
 setting-dash-xb1 = Xbox One
+# The FH2MP Guide's own flat look, for the whole dash
+setting-dash-encore = Encore
 setting-restart-note = The language and the dashboard change as soon as you pick them.
 setting-check-updates = Check for updates
 setting-crash-report-ask = Offer to send a report after a crash
@@ -198,6 +205,11 @@ game-not-available = Not available
 
 current-setting = Current Setting
 row-theme = Theme
+# Preferences > Type: the colour plain or tinted through (the Guide's plastic themes)
+row-type = Type
+row-color = Color
+type-normal = Normal
+type-plastic = Plastic
 row-language = Language
 # The language Windows (or the system) uses
 language-system = System language
@@ -247,9 +259,6 @@ row-proton-version = Proton Version
 row-proton-prefix = Prefix
 # A Proton setting left to Encore: the newest Proton, the prefix that holds the game or Encore's own
 value-automatic = Automatic
-# Theme lists: the Guide's plain colours and its plastic ones
-theme-colours = Colours
-theme-plastic = Plastic
 # Under FH2 Extra Options: online play does not start without it
 note-needed-online = Needed for online play
 # Under Connect over TCP

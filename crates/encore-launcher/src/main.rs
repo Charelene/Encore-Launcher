@@ -4,7 +4,7 @@
 //! `--hover min|max|close` how its buttons look, `--carousel <n>` which picture the carousels show.
 //! One dash runs per channel: a later start (not `--cli`, not `--screenshot`) hands `--open` or `--quit` (or just "open") to the running one
 //! and exits; the running one comes to the front.
-//! `--xb1` opens the Xbox One-style dash (xb1.rs) whatever the `dash` setting says.
+//! `--dash 360|xb1|encore` opens that theme whatever the `dash` setting says (`--xb1` is `--dash xb1`, the Xbox One-style dash, xb1.rs).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -16,6 +16,7 @@ mod cli;
 mod dash;
 mod desktop;
 mod details;
+mod encore;
 mod firstrun;
 mod form;
 mod games;
@@ -139,7 +140,7 @@ fn main() -> ExitCode {
         maximized: args.iter().any(|a| a == "--maximized"),
         carousel: value("--carousel").and_then(|n| n.parse().ok()),
         instance,
-        xb1: args.iter().any(|a| a == "--xb1"),
+        dash: value("--dash").or_else(|| args.iter().any(|a| a == "--xb1").then(|| "xb1".to_string())),
     };
     match dash::run(options) {
         Ok(()) => ExitCode::SUCCESS,

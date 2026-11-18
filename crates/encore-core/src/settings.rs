@@ -43,12 +43,13 @@ pub struct Settings {
     pub setup_revision: u32,
     /// The launcher's language (a locale such as de-DE); "" = the system's.
     pub language: String,
-    /// The dash's look: `360` (default) or `xb1`.
+    /// The dash's theme (Preferences > Theme): `360` (default, Xbox 360), `xb1` (Xbox One) or `encore` (the FH2MP Guide's flat look).
     pub dash: String,
     /// The game picked on Home (the canvas's disc in the tray): what Play Game starts.
     pub selected_game: String,
-    /// The dash's and the Guide's colours, a Guide theme key: `xbox` (the default), `fh2mp`, `red`, `orange`, `yellow`, `green`, `blue`,
-    /// `pink`, or one of the six colours with `-plastic`. The dash's old `xbox360` reads as `xbox`.
+    /// The dash's colours (Preferences > Type and Color), a Guide theme key: `encore` (the default; the Guide's `fh2mp`), `xbox`, `red`,
+    /// `orange`, `yellow`, `green`, `blue`, `pink`, or one of the six colours with `-plastic`. Older builds' `xbox360` reads as `xbox`,
+    /// `fh2mp` as `encore`.
     pub theme: String,
     /// Which of the 360's stock gamer pictures the player wears (0-12; 0 is the Xbox logo).
     pub gamerpic: u32,
@@ -107,7 +108,7 @@ impl Default for Settings {
             language: String::new(),
             dash: "360".into(),
             selected_game: String::new(),
-            theme: "fh2mp".into(),
+            theme: "encore".into(),
             gamerpic: 0,
             sounds: true,
             fullscreen: false,
@@ -210,10 +211,12 @@ impl Settings {
         s
     }
 
-    /// Values older Encore builds wrote: the dash's own theme key `xbox360` is the Guide's `xbox`.
+    /// Values older Encore builds wrote: the dash's own theme key `xbox360` is the Guide's `xbox`, and the FH2MP colour is Encore's.
     fn migrate(&mut self) {
         if self.theme == "xbox360" {
             self.theme = "xbox".into();
+        } else if self.theme == "fh2mp" {
+            self.theme = "encore".into();
         }
     }
 
@@ -369,7 +372,9 @@ mod tests {
         assert_eq!(Settings::load(&d, None, false).theme, "xbox");
         std::fs::write(d.join("settings.json"), r#"{"theme": "pink-plastic"}"#).unwrap();
         assert_eq!(Settings::load(&d, None, false).theme, "pink-plastic");
-        assert_eq!(Settings::default().theme, "fh2mp", "FH2MP is the theme a new install opens in");
+        std::fs::write(d.join("settings.json"), r#"{"theme": "fh2mp"}"#).unwrap();
+        assert_eq!(Settings::load(&d, None, false).theme, "encore", "the FH2MP colour is Encore's");
+        assert_eq!(Settings::default().theme, "encore", "Encore is the colour a new install opens in");
     }
 
     #[test]
@@ -391,7 +396,7 @@ mod tests {
     #[test]
     fn a_file_written_without_the_fh2mp_settings_takes_the_folder_and_account_from_them() {
         let (enc, old) = (dir("repair-encore"), dir("repair-fh2mp"));
-        let written = r#"{"azimuth_dir": "", "gamertag": "", "xuid": 0, "theme": "fh2mp", "crash_handled": 5.0}"#;
+        let written = r#"{"azimuth_dir": "", "gamertag": "", "xuid": 0, "theme": "red", "crash_handled": 5.0}"#;
         std::fs::write(enc.join("settings.json"), written).unwrap();
         let fh2mp = r#"{"azimuth_dir": "C:/Games/Azimuth", "gamertag": "Charelene", "xuid": 9007199254740993}"#;
         std::fs::write(old.join("settings.json"), fh2mp).unwrap();
@@ -400,7 +405,7 @@ mod tests {
             (s.azimuth_dir.as_str(), s.gamertag.as_str(), s.xuid),
             ("C:/Games/Azimuth", "Charelene", 9007199254740993)
         );
-        assert_eq!((s.theme.as_str(), s.crash_handled), ("fh2mp", 5.0), "what Encore saved itself stays");
+        assert_eq!((s.theme.as_str(), s.crash_handled), ("red", 5.0), "what Encore saved itself stays");
     }
 
     /// A folder or account Encore holds itself is never replaced by the FH2MP launcher's.

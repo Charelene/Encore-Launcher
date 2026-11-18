@@ -212,7 +212,7 @@ pub fn blade_shadow(s: &Surface, p0: Pos2, p1: Pos2, u: f32, op: f32) {
     }
 }
 
-fn font(s: &Surface, family: &str, px: f32) -> FontId {
+pub(crate) fn font(s: &Surface, family: &str, px: f32) -> FontId {
     let fam = if s.art.segoe || family == ICONS {
         FontFamily::Name(family.into())
     } else {

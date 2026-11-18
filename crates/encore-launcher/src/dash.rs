@@ -60,8 +60,9 @@ struct Dash {
     /// The screens open over the hub, the top one in front.
     stack: Vec<Screen>,
     fade: Option<Fade>,
-    /// `--theme`: that theme whatever the settings say.
+    /// `--theme`, `--dash`: that colour and that theme whatever the settings say.
     theme_override: Option<String>,
+    dash_override: Option<String>,
     /// Game Details' threads report here.
     details_tx: std::sync::mpsc::Sender<details::Msg>,
     details_rx: Receiver<details::Msg>,
@@ -187,7 +188,7 @@ pub struct Options {
     pub screenshot: Option<PathBuf>,
     pub theme: Option<String>,
     pub page: Option<usize>,
-    /// `--screen <tile>`: a settings screen open from the start; `theme` (Preferences > Theme's list), `mygames`, `details`,
+    /// `--screen <tile>`: a settings screen open from the start; `theme`, `type`, `color` (Preferences' lists), `mygames`, `details`,
     /// `details:<page>` (options, saves, setup); `msgbox`, `msgbox:<1-3 buttons>`, `toast`, `progress`, `running`, `online` (dash/flow.rs, for
     /// screenshots).
     pub screen: Option<String>,
@@ -200,8 +201,8 @@ pub struct Options {
     pub carousel: Option<usize>,
     /// This Encore is the one of its channel (main.rs): later starts hand their request to it.
     pub instance: Option<Server>,
-    /// `--xb1`: the Xbox One-style dash (xb1.rs) whatever the `dash` setting says.
-    pub xb1: bool,
+    /// `--dash 360|xb1|encore` (`--xb1` is `--dash xb1`): that theme whatever the `dash` setting says; xb1 is the Xbox One dash (xb1.rs).
+    pub dash: Option<String>,
 }
 
 /// The pack: `ENCORE_X360_DIR`, else the cache if it is complete; else None and `locate` fetches it on a thread.
@@ -265,7 +266,7 @@ pub fn run(mut o: Options) -> eframe::Result {
                 serve_instance(server, cc.egui_ctx.clone(), play.clone());
             }
             let (last, language) = (settings.dash.clone(), settings.language.clone());
-            let shell = if o.xb1 || settings.dash == "xb1" {
+            let shell = if o.dash.as_deref().unwrap_or(&settings.dash) == "xb1" {
                 let segoe = add_fonts(&cc.egui_ctx);
                 // ENCORE_XB1_SCREEN=settings[/<category>[/<page>[/<row>]]] opens on Settings (for screenshots)
                 let open = std::env::var("ENCORE_XB1_SCREEN").unwrap_or_default();
@@ -367,7 +368,9 @@ fn build(
     let (ptx, prx) = channel();
     let wake = ctx.clone();
     crate::pad::start(ptx, move || wake.request_repaint(), move || crate::pad::in_front(title));
+    let theme = Theme::of(o.dash.as_deref().unwrap_or(&settings.dash), o.theme.as_deref().unwrap_or(&settings.theme));
     let mut hub = Hub::new(crate::hub::pages(dev));
+    hub.set_encore(theme.encore);
     if let Some(p) = o.page.filter(|p| *p < hub.pages.len()) {
         hub.start_at(Item::Tile(p, 0));
     }
@@ -397,8 +400,8 @@ fn build(
                 settings.gamerpic,
                 page,
             ))))
-        } else if id == "theme" {
-            Some(Screen::Form(Box::new(screens::theme_list(&c))))
+        } else if matches!(id, "theme" | "type" | "color") {
+            Some(Screen::Form(Box::new(screens::theme_list(&c, id))))
         } else if let Some(flow) = sample_flow(id, dev, &strings) {
             // the account flows on the HUD: `firstrun`, `firstrun:<scene>`, `rename`, `showcode` (over Account)
             if matches!(id, "rename" | "showcode") {
@@ -437,7 +440,7 @@ fn build(
         art: Art::new(pack.clone(), segoe).with_art_dir(Some(art_dir(dev))),
         sounds: Sounds::new(pack, settings.sounds && o.screenshot.is_none()),
         hub,
-        theme: Theme::named(o.theme.as_deref().unwrap_or(&settings.theme)),
+        theme,
         gamertag: settings.gamertag.clone(),
         gamerpic: settings.gamerpic,
         screenshot: o.screenshot,
@@ -454,6 +457,7 @@ fn build(
         stack,
         fade: None,
         theme_override: o.theme.clone(),
+        dash_override: o.dash.clone(),
         details_tx: dtx,
         details_rx: drx,
         news_rx: nrx,
@@ -565,7 +569,7 @@ impl Both {
                 maximized: false,
                 carousel: None,
                 instance: None,
-                xb1: false,
+                dash: None,
             };
             Shell::X360(Box::new(build(ctx, o, settings, strings, self.play.clone())))
         };
@@ -962,6 +966,23 @@ impl Dash {
         self.home_games.get(i).copied().unwrap_or(self.selected)
     }
 
+    /// What an Encore blade row says on its right (hub/blades.rs, board 14): Play Game the game's name, Game Details its players online
+    /// (or that it runs), Friends those online, Messages the unread ones.
+    fn blade_value(&self, it: Item) -> String {
+        let count = |id: &str, n: i64| self.strings.tr_args(id, &[("count", FluentValue::from(n))]);
+        let data = self.community.data.as_ref();
+        match (it, self.hub.tile_id(it)) {
+            (_, Some("play")) => self.home_game().name().to_string(),
+            (Item::Panel(0), None) => self.caption_second_line(self.home_game()),
+            (_, Some("friends")) => data.map(|d| count("friends-online", d.online() as i64)).unwrap_or_default(),
+            (_, Some("messages")) => data
+                .filter(|d| d.unread() > 0)
+                .map(|d| count("messages-new", d.unread()))
+                .unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
+
     /// The caption of page `p`'s panel: the shown game's name, always; on Home a second line under it (dash/flow.rs: the game running,
     /// or its players online).
     fn panel_caption(&self, p: usize) -> [String; 2] {
@@ -976,6 +997,11 @@ impl Dash {
     fn act(&mut self, it: Item, ctx: &egui::Context) {
         match self.hub.tile_id(it) {
             Some("play") if it.page() == 0 => self.play_shown(ctx),
+            // the Encore theme's Game Details row (hub/blades.rs) is Home's panel; on the 360's Home the panel plays
+            None if it == Item::Panel(0) && self.hub.encore => {
+                let g = self.home_game();
+                self.open_details(g, ctx);
+            }
             None if it == Item::Panel(0) => self.play_shown(ctx),
             None if it == Item::Panel(2) => {
                 let shown = self.hub.carousels.get(&2).map_or(0, |c| c.shown());
@@ -1296,9 +1322,11 @@ impl Dash {
             update: self.update_row.clone(),
         };
         let s = c.settings();
-        if self.theme_override.is_none() {
-            self.theme = Theme::named(&s.theme);
-        }
+        self.theme = Theme::of(
+            self.dash_override.as_deref().unwrap_or(&s.dash),
+            self.theme_override.as_deref().unwrap_or(&s.theme),
+        );
+        self.hub.set_encore(self.theme.encore);
         self.sounds.on = s.sounds && self.screenshot.is_none();
         self.fullscreen = Some(s.fullscreen);
         self.gamerpic = s.gamerpic;
@@ -1615,6 +1643,12 @@ impl Dash {
                         sc.click(i);
                     }
                 }
+                // the Encore theme's blade labels: a click opens that blade
+                (Hit::Hub(Item::Twist(p)), None) if self.hub.encore => {
+                    if clicked {
+                        self.hub.open_blade(p);
+                    }
+                }
                 (Hit::Hub(h), None) => {
                     if moved {
                         self.hub.set_focus(h);
@@ -1638,6 +1672,12 @@ impl Dash {
             Some(_) => 1.0,
             None => self.hub.intro_now().0,
         };
+        if self.theme.encore && self.stack.is_empty() {
+            let words: Vec<(&str, String)> = items.iter().map(|(k, id)| (*k, self.strings.tr(id))).collect();
+            let (x, cy) = crate::hub::BLADES_LEGEND;
+            crate::encore::legend(s, &self.theme.guide, &words, x, cy, alpha);
+            return;
+        }
         let mut x = LEGEND_X;
         for (pic, id) in items {
             s.image(pic, r(x - 6.0, LEGEND_Y, LEGEND_GLYPH, LEGEND_GLYPH), rgb(255, 255, 255), alpha);
@@ -1978,7 +2018,19 @@ impl eframe::App for Dash {
             // runs from the window's top to its bottom (it is flat across, xur_cook.py BACKDROP_STOPS)
             let arrive = if self.stack.is_empty() { self.hub.intro_now().0 } else { 1.0 };
             s.gradient(view, &self.theme.backdrop, -90.0, arrive);
-            if !self.theme.x360 {
+            if self.theme.encore {
+                // boards 14-18: the game's art under the Guide, blurred 6 and a little larger than the window so its edges stay out of
+                // view, under black at 60 %
+                let art = format!("blur:art:splash-{}", self.home_game().id());
+                let grown = R {
+                    x: view.x - view.w * 0.02,
+                    y: view.y - view.h * 0.02,
+                    w: view.w * 1.04,
+                    h: view.h * 1.04,
+                };
+                s.photo(&art, grown, arrive);
+                s.fill(view, [0, 0, 0, 153], arrive);
+            } else if !self.theme.x360 {
                 // the canvas's vignette over the backdrop: clear to half way, black at 38 % at the far corners, about (640, 396) of the
                 // canvas; the window's own corners here. Not on Xbox: the console's backdrop is flat across (xur_cook.py).
                 s.radial(
@@ -1994,8 +2046,10 @@ impl eframe::App for Dash {
             }
             let tr = |id: &str| self.strings.tr(id);
             let caption = |p: usize| self.panel_caption(p);
+            let value = |it: Item| self.blade_value(it);
             let current = self.stack.last().map(Layer::Screen).unwrap_or(Layer::Hub);
             let draw = |l: Layer, scale: f32, alpha: f32| match l {
+                Layer::Hub if self.theme.encore => self.hub.draw_blades(&s, &self.theme, &tr, self.gamerpic, &value, (scale, alpha)),
                 Layer::Hub => self
                     .hub
                     .draw(&s, &self.theme, &tr, &self.gamertag, self.gamerpic, &caption, (scale, alpha)),

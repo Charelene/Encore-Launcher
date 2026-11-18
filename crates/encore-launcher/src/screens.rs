@@ -121,15 +121,26 @@ fn on_off(c: &Ctx, on: bool) -> String {
     c.tr(if on { "value-on" } else { "value-off" })
 }
 
-/// Every theme in the Guide's order under the Guide's name for it (theme.rs).
-fn theme_choices() -> Vec<(String, String)> {
-    crate::theme::keys()
+/// Preferences > Theme's choices: the dash's three looks (the `dash` setting), by their own names.
+fn theme_choices(c: &Ctx) -> Vec<(String, String)> {
+    ["360", "xb1", "encore"]
         .into_iter()
-        .map(|k| {
-            let name = crate::theme::name(&k);
-            (k, name)
-        })
+        .map(|d| (d.to_string(), c.tr(&format!("setting-dash-{d}"))))
         .collect()
+}
+
+/// What Preferences calls the `dash` setting's value; an unknown one is the Xbox 360 dash, as the dash itself reads it.
+fn theme_name(c: &Ctx, dash: &str) -> String {
+    let d = if matches!(dash, "xb1" | "encore") { dash } else { "360" };
+    c.tr(&format!("setting-dash-{d}"))
+}
+
+fn type_name(c: &Ctx, key: &str) -> String {
+    c.tr(if crate::theme::is_plastic(&crate::theme::canonical(key)) {
+        "type-plastic"
+    } else {
+        "type-normal"
+    })
 }
 
 fn server_name(c: &Ctx, ch: &str) -> String {
@@ -391,10 +402,18 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
         ],
         // the dash: how it looks and sounds
         "preferences" => {
+            // Theme, Type and Color apart (the user, 2026-11-17); Xbox and Encore come in no plastic, so their Type is Normal and stays
             let mut rows = vec![
                 Row::new("theme", c.tr("row-theme"))
+                    .icon("ico_32x_home.png")
+                    .value(theme_name(c, &s.dash)),
+                Row::new("type", c.tr("row-type"))
+                    .icon("ico_32x_aspect.png")
+                    .value(type_name(c, &s.theme))
+                    .enabled(crate::theme::preset(&s.theme).plastic_too),
+                Row::new("color", c.tr("row-color"))
                     .icon("ico_32x_changeTheme.png")
-                    .value(crate::theme::name(&s.theme)),
+                    .value(crate::theme::preset(&s.theme).name),
                 toggle_row(c, s, "fullscreen", toggle_label(c, "fullscreen"), "ico_32x_FullScreen.png"),
                 toggle_row(c, s, "sounds", toggle_label(c, "sounds"), "ico_32x_volume.png"),
             ];
@@ -542,39 +561,31 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
     Some(c.form(tile, &title, rows))
 }
 
-/// Preferences > Theme: Xbox and FH2MP, then the Guide's colours and its plastic colours each as a list of their own (`group`: None for
-/// the top list, "colours" or "plastic"), opening on the theme in use, whose name is the right panel's value.
-pub fn theme_form(c: &Ctx, current: &str, group: Option<&str>) -> Form {
-    let current = crate::theme::canonical(current);
-    let all = theme_choices();
-    let in_group = |k: &str, g: &str| match g {
-        "plastic" => k.ends_with("-plastic"),
-        _ => !k.ends_with("-plastic") && k != "xbox" && k != "fh2mp",
-    };
-    let options: Vec<(String, String)> = match group {
-        Some(g) => all.iter().filter(|(k, _)| in_group(k, g)).cloned().collect(),
-        None => {
-            let mut o: Vec<(String, String)> = all.iter().filter(|(k, _)| k == "xbox" || k == "fh2mp").cloned().collect();
-            o.push(("group:colours".into(), c.tr("theme-colours")));
-            o.push(("group:plastic".into(), c.tr("theme-plastic")));
-            o
+/// Preferences > Theme, Type or Color (`which`): its choices, opening on the one in use, whose name is the right panel's value. Theme is
+/// the dash (Xbox 360, Xbox One, Encore); Type is Normal or Plastic; Color is the Guide's eight presets in its order.
+pub fn theme_form(c: &Ctx, s: &Settings, which: &str) -> Form {
+    let key = crate::theme::canonical(&s.theme);
+    let (title, options, at) = match which {
+        "type" => (
+            c.tr("row-type"),
+            vec![("normal".to_string(), c.tr("type-normal")), ("plastic".to_string(), c.tr("type-plastic"))],
+            if crate::theme::is_plastic(&key) { "plastic" } else { "normal" }.to_string(),
+        ),
+        "color" => (
+            c.tr("row-color"),
+            crate::theme::PRESETS.iter().map(|p| (p.key.to_string(), p.name.to_string())).collect(),
+            crate::theme::preset(&key).key.to_string(),
+        ),
+        _ => {
+            let at = if matches!(s.dash.as_str(), "xb1" | "encore") {
+                s.dash.clone()
+            } else {
+                "360".into()
+            };
+            (c.tr("row-theme"), theme_choices(c), at)
         }
     };
-    // the row the list opens on: the theme in use, or the group that holds it
-    let at = if options.iter().any(|(k, _)| *k == current) {
-        current.clone()
-    } else if in_group(&current, "plastic") {
-        "group:plastic".into()
-    } else {
-        "group:colours".into()
-    };
-    let title = match group {
-        Some(g) => c.tr(&format!("theme-{g}")),
-        None => c.tr("row-theme"),
-    };
-    let mut f = choices(c, "theme", &title, options, &at);
-    f.setting = Some(crate::theme::name(&current));
-    f
+    choices(c, which, &title, options, &at)
 }
 
 pub fn gamerpic(n: u32) -> String {
@@ -609,9 +620,9 @@ pub fn gamerpic_grid(c: &Ctx, s: &Settings) -> Form {
     f
 }
 
-/// Preferences > Theme: every Guide theme, opening on the one in use.
-pub fn theme_list(c: &Ctx) -> Form {
-    theme_form(c, &c.settings().theme, None)
+/// Preferences > Theme (`--screen theme`), Type or Color (`--screen color`), opening on the one in use.
+pub fn theme_list(c: &Ctx, which: &str) -> Form {
+    theme_form(c, &c.settings(), which)
 }
 
 /// Seconds since 1970, now.
@@ -734,8 +745,10 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
     if let Some(key) = form.tag.strip_prefix("choice:") {
         let mut s = s;
         match key {
-            "theme" if r.key.starts_with("group:") => return (open(theme_form(c, &s.theme, Some(&r.key["group:".len()..]))), None),
-            "theme" => s.theme = r.key.clone(),
+            // Theme: the dash; Xbox One takes over at once (dash.rs Both), Encore and Xbox 360 swap the look of this one
+            "theme" => s.dash = r.key.clone(),
+            "type" => s.theme = crate::theme::typed(&s.theme, r.key == "plastic"),
+            "color" => s.theme = crate::theme::colored(&s.theme, &r.key),
             "language" => s.language = r.key.clone(),
             "channel" => s.channel = r.key.clone(),
             // a Proton of the player's: the games start with it (mode "proton" also passes over a custom launch command); Automatic:
@@ -829,7 +842,7 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
     let label = r.label.clone();
     let opts = |pairs: &[(&str, &str)]| pairs.iter().map(|(v, id)| (v.to_string(), c.tr(id))).collect::<Vec<_>>();
     let o = match r.key.as_str() {
-        "theme" => open(theme_form(c, &s.theme, None)),
+        k @ ("theme" | "type" | "color") => open(theme_form(c, &s, k)),
         k if k.starts_with("open:") => build(c, &s, &k["open:".len()..]).map_or(Outcome::Nothing, open),
         "logs-folder" => Outcome::Reveal(encore_core::paths::cache_dir(c.dev)),
         k if k.starts_with("az:") => {
@@ -1161,7 +1174,7 @@ mod tests {
         let rows = |tile: &str| keys(&build(&player, &s, tile).unwrap()).iter().map(|k| k.to_string()).collect::<Vec<_>>();
         let english_only = encore_core::i18n::available().len() == 1;
         if english_only {
-            assert_eq!(rows("preferences"), ["theme", "fullscreen", "sounds"]);
+            assert_eq!(rows("preferences"), ["theme", "type", "color", "fullscreen", "sounds"]);
         }
         let system: &[&str] = if LINUX {
             &["open:folders", "open:storage", "open:proton", "version"]
@@ -1283,42 +1296,54 @@ mod tests {
         assert!(matches!(decide(&c, s, &f, i).0, Outcome::SelfUpdate));
     }
 
-    /// The user, 2026-11-16: "you can literally group those into Theme and color subsections".
+    /// The user, 2026-11-17: "why dont we make Theme (xb1,xb360,encore) section and then for each Type (normal, plastic), and then Color
+    /// (with bunch-a-colors)".
     #[test]
-    fn the_theme_list_is_xbox_fh2mp_and_two_groups_opening_on_the_theme_in_use() {
+    fn preferences_has_theme_type_and_color_apart_each_opening_on_the_one_in_use() {
         let strings = Strings::new("en-US");
         let c = ctx(&strings, true);
         let labels = |f: &Form| f.rows.iter().map(|r| r.label.clone()).collect::<Vec<_>>();
-        let top = theme_form(&c, "fh2mp", None);
-        assert_eq!(labels(&top), ["Xbox", "FH2MP", "Colours", "Plastic"]);
-        assert_eq!((top.focus, top.setting.as_deref()), (1, Some("FH2MP")));
+        let mut s = Settings::default();
+        let prefs = build(&c, &s, "preferences").unwrap();
+        let value = |f: &Form, k: &str| f.rows.iter().find(|r| r.key == k).and_then(|r| r.value.clone()).unwrap();
+        assert_eq!(
+            (value(&prefs, "theme"), value(&prefs, "type"), value(&prefs, "color")),
+            ("Xbox 360".to_string(), "Normal".to_string(), "Encore".to_string())
+        );
+        assert!(!prefs.rows[1].enabled, "Encore comes in no plastic");
+
+        let theme = theme_form(&c, &s, "theme");
+        assert_eq!(labels(&theme), ["Xbox 360", "Xbox One", "Encore"]);
+        assert_eq!((theme.focus, theme.setting.as_deref()), (0, Some("Xbox 360")));
         assert!(
-            top.rows.iter().all(|r| r.icon.is_none() && r.value.is_none() && !r.checked),
+            theme.rows.iter().all(|r| r.icon.is_none() && r.value.is_none() && !r.checked),
             "no check, no per-row value"
         );
-        // a plastic theme in use: the top list opens on Plastic, the Plastic list on that theme
-        let top = theme_form(&c, "red-plastic", None);
-        assert_eq!((top.focus, top.setting.as_deref()), (3, Some("Red Plastic")));
-        let Outcome::Open(plastic) = decide(&c, Settings::default(), &top, 3).0 else {
-            panic!("Plastic opens its list")
-        };
-        assert_eq!(
-            labels(&plastic),
-            [
-                "Red Plastic",
-                "Orange Plastic",
-                "Yellow Plastic",
-                "Green Plastic",
-                "Blue Plastic",
-                "Pink Plastic"
-            ]
-        );
-        let colours = theme_form(&c, "blue", Some("colours"));
-        assert_eq!(labels(&colours), ["Red", "Orange", "Yellow", "Green", "Blue", "Pink"]);
-        assert_eq!(colours.focus, 4);
-        let (o, saved) = decide(&c, Settings::default(), &colours, 0);
+        let (o, saved) = decide(&c, s.clone(), &theme, 2);
         assert!(matches!(o, Outcome::Back));
-        assert_eq!(saved.unwrap().theme, "red");
+        assert_eq!(saved.unwrap().dash, "encore");
+
+        let color = theme_form(&c, &s, "color");
+        assert_eq!(labels(&color), ["Xbox", "Encore", "Red", "Orange", "Yellow", "Green", "Blue", "Pink"]);
+        assert_eq!(color.focus, 1);
+        s = decide(&c, s, &color, 2).1.unwrap();
+        assert_eq!(s.theme, "red");
+        let prefs = build(&c, &s, "preferences").unwrap();
+        assert!(prefs.rows[1].enabled, "Red comes in plastic");
+
+        let ty = theme_form(&c, &s, "type");
+        assert_eq!((labels(&ty), ty.focus), (vec!["Normal".to_string(), "Plastic".to_string()], 0));
+        s = decide(&c, s, &ty, 1).1.unwrap();
+        assert_eq!(s.theme, "red-plastic");
+        assert_eq!(theme_form(&c, &s, "type").focus, 1);
+        let color = theme_form(&c, &s, "color");
+        assert_eq!(color.focus, 2, "Red, whatever its type");
+        assert_eq!(
+            decide(&c, s.clone(), &color, 6).1.unwrap().theme,
+            "blue-plastic",
+            "the type stays with a new colour"
+        );
+        assert_eq!(decide(&c, s, &color, 1).1.unwrap().theme, "encore", "Encore is Normal");
     }
 
     /// Game Details > options > Extra Options (the user's list, 2026-11-16): its groups, each setting with its value from the player's
