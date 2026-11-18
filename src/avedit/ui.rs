@@ -557,12 +557,17 @@ pub struct App {
     /// The face: this frame's expression slices, the eye shadow page's open-eyes timer and its 60 Hz checks,
     /// the right stick's click and last direction.
     face: [u8; 5],
-    peek_t: f32,
+    /// An expression held for a time (0x18754 / 0x18758 of the control loop), the stick history, the turn-back
+    /// timer (+0x1875c), and the delayed spin sound.
+    expr_held: u8,
+    expr_t: f32,
+    hist: Vec<(u8, f32)>,
+    spring_t: f32,
+    spin_sfx_t: Option<f32>,
     face_acc: f32,
     rs_held: bool,
     /// The focus of each screen under the top one.
     focus_back: Vec<usize>,
-    stick_dir: usize,
     tour: Option<Tour>,
     gpu: Option<crate::gpu::Gpu>,
 }
@@ -669,11 +674,14 @@ impl App {
             seen: HashSet::new(),
             outfits: Vec::new(),
             face: [0; 5],
-            peek_t: 0.0,
+            expr_held: 0,
+            expr_t: 0.0,
+            hist: Vec::new(),
+            spring_t: 0.0,
+            spin_sfx_t: None,
             face_acc: 0.0,
             rs_held: false,
             focus_back: Vec::new(),
-            stick_dir: 4,
             gpu: cc.wgpu_render_state.as_ref().map(crate::gpu::Gpu::new),
             tour: tour.map(|dir| Tour { dir, step: 0, since: -1.0, shot: Arc::new(std::sync::Mutex::new(None)), asked: false, frames: 0 }),
         };
@@ -818,6 +826,10 @@ impl App {
                 }
                 r -= x;
             }
+            // An idle that plays turns the avatar back to the front for 0.2 s.
+            if kind >= 2 {
+                self.spring_t = 0.2;
+            }
             match kind {
                 3 => {
                     let s = [51, 52, 53][self.rand(3)];
@@ -863,14 +875,16 @@ impl App {
         false
     }
 
-    /// The face for this frame (0x920ca618, its expression handed to 0x920ac670): on Eye Shadow Color the eyes
-    /// stay shut (expression 7), and each frame there is a 1 in 200 chance they open for 0.2 to 0.69 s; the
-    /// right stick's click, held, is expression 9.
+    /// The face for this frame (0x920ca618, its expression handed to 0x920ac670). An expression set with a
+    /// timer (the stick gestures, the eye shadow page's peeks) holds while the timer runs; otherwise Eye Shadow
+    /// Color keeps the eyes shut (expression 7) with a 1 in 200 chance each frame of opening them for 0.2 to
+    /// 0.69 s. The right stick's click, held, is expression 9.
     fn update_face(&mut self, dt: f32) {
         let mut e = 0u8;
         let shadow_page = matches!(self.stack.last(), Some(Screen::Colours { tone: 5, .. })) && self.dialog.is_none();
-        if self.peek_t > 0.0 {
-            self.peek_t -= dt;
+        if self.expr_t > 0.0 {
+            self.expr_t -= dt;
+            e = self.expr_held;
         } else if shadow_page {
             e = 7;
             // The editor checks once a frame, at 60 a second.
@@ -878,7 +892,8 @@ impl App {
             while self.face_acc >= 1.0 / 60.0 {
                 self.face_acc -= 1.0 / 60.0;
                 if self.rand(200) == 0 {
-                    self.peek_t = self.rand(50) as f32 * 0.01 + 0.2;
+                    self.expr_held = 0;
+                    self.expr_t = self.rand(50) as f32 * 0.01 + 0.2;
                     e = 0;
                     self.face_acc = 0.0;
                 }
@@ -888,13 +903,109 @@ impl App {
             e = 9;
         }
         self.face = expression_slices(e, self.time as f32);
+        // Sound request 8 plays through EditorBG's scnPlaySoundSpin, whose timeline starts the sound 51 frames in.
+        if let Some(t) = &mut self.spin_sfx_t {
+            *t -= dt;
+            if *t <= 0.0 {
+                self.spin_sfx_t = None;
+                self.audio.sfx("character_spinning_on_spot");
+            }
+        }
+    }
+
+    /// The right stick's history (0x920c7ea0, every frame): the stick's 3 x 3 cell (past 12000 of 32767 on an
+    /// axis; row 0 up, column 0 left) and how long it has stayed there, newest first, 32 kept.
+    fn record_stick(&mut self, rx: f32, ry: f32, dt: f32) {
+        let t = 12000.0 / 32767.0;
+        let mut d = 4i32;
+        if rx < -t {
+            d = 3;
+        }
+        if rx > t {
+            d += 1;
+        }
+        if ry > t {
+            d -= 3;
+        }
+        if ry < -t {
+            d += 3;
+        }
+        let d = d as u8;
+        match self.hist.first_mut() {
+            Some(h) if h.0 == d => h.1 += dt,
+            _ => {
+                self.hist.insert(0, (d, 0.0));
+                self.hist.truncate(32);
+            }
+        }
+    }
+
+    /// The right stick's gestures (0x920c7f98), read from its history (skipping a fresh centre entry):
+    /// left-right waggles hold expression 2 for a second, up-down waggles expression 1, three quick circles
+    /// expression 10 for four seconds; holding a side over a second and flicking across spins the avatar
+    /// (closet_spin / _mirrored, sound request 8, 1.2 s turning back to the front) and clears the history.
+    fn gestures(&mut self) {
+        let h = self.hist.clone();
+        let n = h.len();
+        let b = usize::from(n >= 1 && h[0].0 == 4 && h[0].1 <= 1.0);
+        // A history entry against a code: 0..8 a cell, 9..11 a column, 12..14 a row; within `max` seconds.
+        let ok = |i: usize, code: u8, max: f32| -> bool {
+            let Some(&(d, dur)) = h.get(i) else { return false };
+            let hit = match code {
+                9..=11 => d % 3 == code - 9,
+                12..=14 => d / 3 == code - 12,
+                c => d == c,
+            };
+            hit && (max == 0.0 || dur <= max)
+        };
+        // 0x920c7a58: the table against entries start.., or else (the flag) against them in reverse.
+        let seq = |start: usize, table: &[u8], max: f32| -> bool {
+            let m = table.len();
+            (0..m).all(|k| ok(start + k, table[k], max)) || (0..m).all(|k| ok(start + m - 1 - k, table[k], max))
+        };
+        if seq(b, &[9, 10, 11, 10, 9, 10, 11], 1.0) {
+            self.expr_held = 2;
+            self.expr_t = 1.0;
+        }
+        if seq(b, &[12, 13, 14, 13, 12, 13, 14], 1.0) {
+            self.expr_held = 1;
+            self.expr_t = 1.0;
+        }
+        if (0..3).all(|k| seq(b + 8 * k, &[2, 1, 0, 3, 6, 7, 8, 5], 0.5)) {
+            self.expr_held = 10;
+            self.expr_t = 4.0;
+        }
+        let col = |i: usize| h.get(i).map(|e| e.0 % 3);
+        let dur = |i: usize| h.get(i).map(|e| e.1).unwrap_or(0.0);
+        // Held on one side over a second, then across: through the centre within 0.1 s, or straight over.
+        let flick = |from: u8, to: u8| {
+            let main = col(b + 2) == Some(from) && dur(b + 2) > 1.0 && col(b + 1) == Some(1) && dur(b + 1) <= 0.1 && col(b) == Some(to);
+            main || (col(b + 1) == Some(from) && dur(b + 1) > 1.0 && col(b) == Some(to))
+        };
+        let spin = if flick(2, 0) {
+            Some(16)
+        } else if flick(0, 2) {
+            Some(15)
+        } else {
+            None
+        };
+        if let Some(s) = spin {
+            if std::env::var_os("AVEDIT_LOG").is_some() {
+                eprintln!("gesture spin slot {s} at {:.2}s", self.time);
+            }
+            self.play_slot(s);
+            self.spring_t = 1.2;
+            self.spin_sfx_t = Some(51.0 / 30.0);
+            self.hist.clear();
+        }
     }
 
     /// The right stick's click: a belch (sound requests 1..7, EditorBG's scnPlayAvatarSound frames) picked by
-    /// the stick's last direction: up the highest, down the lowest (0x920c8a38's tables, female 5 4 3 2 1, male
-    /// 7 6 5 4 3, indexed down / left / centre / right / up).
+    /// where the stick is now (its history's newest cell): up the highest, down the lowest (0x920c8a38's tables,
+    /// female 5 4 3 2 1, male 7 6 5 4 3, indexed down / left / centre / right / up).
     fn belch(&mut self) {
-        let k = match self.stick_dir {
+        let Some(&(d, _)) = self.hist.first() else { return };
+        let k = match d {
             0..=2 => 4,
             6..=8 => 0,
             3 => 1,
@@ -928,6 +1039,8 @@ impl App {
         if let Some(c) = self.data.slot(n) {
             self.audio.sfx("emote_trigger");
             self.play(c);
+            // An emote turns the avatar back to the front for 0.2 s (0x920c8bc0).
+            self.spring_t = 0.2;
         }
     }
 
@@ -2580,8 +2693,18 @@ impl App {
             turn += 1.0;
         }
         let turn = turn.clamp(-1.0, 1.0);
-        self.accel = if turn.abs() > 0.8 { (self.accel + dt).min(3.0) } else { (self.accel - dt).max(1.0) };
-        self.yaw += turn * 180.0 * self.accel * dt;
+        // While the turn-back timer runs (after idles, emotes and stick spins) the avatar turns back towards the
+        // front at -(8 |yaw| + 1) yaw half-turns a second (yaw in half-turns), and the triggers wait.
+        if self.spring_t > 0.0 && {
+            self.spring_t -= dt;
+            self.spring_t > 0.0
+        } {
+            let y = (self.yaw / 180.0 + 1.0).rem_euclid(2.0) - 1.0;
+            self.yaw = (y - (8.0 * y.abs() + 1.0) * y * dt) * 180.0;
+        } else {
+            self.accel = if turn.abs() > 0.8 { (self.accel + dt).min(3.0) } else { (self.accel - dt).max(1.0) };
+            self.yaw += turn * 180.0 * self.accel * dt;
+        }
         let balance = self.accel > 2.0;
         if balance != self.balancing {
             self.balancing = balance;
@@ -2591,16 +2714,15 @@ impl App {
                 self.audio.sfx("wobble");
             }
         }
-        // The right stick's last direction on a 3 x 3 grid (row 0 up, column 0 left), and its click: held, the
-        // face is expression 9; pressed, a belch whose pitch follows that direction (0x920c8a38).
-        if target != [0.0, 0.0] {
-            let col = if target[0] < 0.0 { 0 } else if target[0] > 0.0 { 2 } else { 1 };
-            let row = if target[1] > 0.0 { 0 } else if target[1] < 0.0 { 2 } else { 1 };
-            self.stick_dir = row * 3 + col;
-        }
+        // The right stick's history, its click (held: expression 9; pressed: a belch by where the stick is) and,
+        // without the click, its gestures.
+        self.record_stick(pad.rx, pad.ry, dt);
         self.rs_held = pad.buttons & pad::RS != 0;
         if edge & pad::RS != 0 {
             self.belch();
+        }
+        if !self.rs_held {
+            self.gestures();
         }
         let active = pad.buttons != 0
             || turn != 0.0
@@ -3039,5 +3161,10 @@ const NAV_TOUR: &[Step] = &[
     ("n09_up_enter_hair", |a| a.inject_keys(&[Key::ArrowUp, Key::ArrowLeft, Key::ArrowLeft, Key::ArrowLeft, Key::Enter])),
     ("n10_right_down", |a| a.inject_keys(&[Key::ArrowRight, Key::ArrowDown])),
     ("n11_esc", |a| a.inject_keys(&[Key::Escape])),
-    ("n12_esc_root", |a| a.inject_keys(&[Key::Escape])),
+    ("n12_spin_right_then_left", |a| {
+        a.inject_hold(pad::State { rx: 1.0, ..Default::default() }, 260);
+        a.inject_hold(pad::State { rx: -1.0, ..Default::default() }, 20);
+    }),
+    ("n13_click_right_stick", |a| a.inject_pad(&[pad::RS])),
+    ("n14_esc_root", |a| a.inject_keys(&[Key::Escape])),
 ];
