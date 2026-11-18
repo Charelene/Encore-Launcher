@@ -171,11 +171,15 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 impl Default for Rig {
     fn default() -> Rig {
+        // The editor's renderer keeps one light (defaults at 0x92018480, stored by 0x92140b60 at +0x3a0, +0x3b0
+        // with z negated, +0x3c0): ambient 0.4, direction (-0.5, -0.6123, -0.6123) and colour 0.55. Taken here
+        // as ambient, a light shining from the upper right towards the viewer's side, and no second or third
+        // light or rim (my reading of which shader constants those three fill).
         Rig {
-            dirs: [norm([-0.45, 0.55, 0.7]), norm([0.75, 0.1, 0.6]), norm([0.1, 0.9, -0.45])],
-            cols: [[0.74, 0.72, 0.68], [0.26, 0.28, 0.33], [0.32, 0.32, 0.32]],
-            ambient: [0.3, 0.31, 0.34],
-            rim: [0.3, 0.32, 0.36],
+            dirs: [norm([0.5, 0.6123, 0.6123]), [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+            cols: [[0.55; 3], [0.0; 3], [0.0; 3]],
+            ambient: [0.4; 3],
+            rim: [0.0; 3],
             rim_pow: 3.0,
         }
     }
