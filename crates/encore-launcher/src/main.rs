@@ -33,6 +33,8 @@ mod savecopy;
 mod screen;
 mod screens;
 mod sfx;
+mod social;
+mod socialnet;
 mod sound;
 mod theme;
 mod timeline;

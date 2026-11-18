@@ -552,16 +552,31 @@ const LEGEND: [(char, f32, &str); 4] = [
 
 /// The legend: `items` are (button letter, caption); a button not named is not shown.
 pub fn legend(s: &Surface, at: (f32, f32), items: &[(char, String)], alpha: f32) {
+    let slots: Vec<(char, f32, String)> = LEGEND
+        .iter()
+        .filter_map(|(b, x, _)| items.iter().find(|(c, _)| c == b).map(|(_, t)| (*b, *x, t.clone())))
+        .collect();
+    draw_legend(s, at, &slots, alpha);
+}
+
+/// The legend with the buttons named one after another in the places hudbkgnd.xur gives the first ones (the canvas's Guide pages:
+/// A, B, then Y where X would be when there is no X).
+pub fn legend_packed(s: &Surface, at: (f32, f32), items: &[(char, String)], alpha: f32) {
+    let slots: Vec<(char, f32, String)> = items.iter().zip(LEGEND).map(|((b, t), (_, x, _))| (*b, x, t.clone())).collect();
+    draw_legend(s, at, &slots, alpha);
+}
+
+fn draw_legend(s: &Surface, at: (f32, f32), slots: &[(char, f32, String)], alpha: f32) {
     if alpha <= 0.0 {
         return;
     }
-    for (b, x, pic) in LEGEND {
-        let Some((_, caption)) = items.iter().find(|(c, _)| *c == b) else {
+    for (b, x, caption) in slots {
+        let Some((_, _, pic)) = LEGEND.iter().find(|(c, _, _)| c == b) else {
             continue;
         };
         let (gx, gy) = (at.0 + x, at.1);
         s.image(pic, r(gx, gy + 1.0, 18.0, 18.0), rgb(255, 255, 255), alpha);
-        glyph_letter(s, b, gx + 1.0, gy + 2.0, alpha);
+        glyph_letter(s, *b, gx + 1.0, gy + 2.0, alpha);
         s.text(
             caption,
             r(gx + 24.0, gy, 200.0, 18.0),

@@ -5,6 +5,7 @@ pub mod api;
 pub mod azimuth;
 pub mod azimuth_install;
 pub mod chat;
+pub mod community;
 pub mod crashreport;
 pub mod download;
 pub mod home;

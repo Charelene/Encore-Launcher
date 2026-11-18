@@ -103,8 +103,11 @@ struct Dash {
     update_rx: Receiver<UpdateMsg>,
     /// The 360's system boxes and notifications over everything, Play's progress, what the servers say (dash/flow.rs).
     flow: flow::Flow,
+    /// Friends, Messages and Lobbies: the community thread and what it last read (dash/community.rs).
+    community: community::State,
 }
 
+mod community;
 mod flow;
 
 /// What the update threads report.
@@ -432,6 +435,7 @@ pub fn run(mut o: Options) -> eframe::Result {
                 update_tx: utx,
                 update_rx: urx,
                 flow: flow::Flow::new(),
+                community: community::State::default(),
             };
             dash.fill_carousels();
             // the gamercard's texts for Settings > Profile
@@ -840,6 +844,7 @@ impl Dash {
                 let f = screens::news_form(&c, &self.news_items(), screens::unix_now());
                 self.open(Screen::Form(Box::new(f)));
             }
+            Some(id @ ("friends" | "messages")) => self.open_social(community::tab_of(id).unwrap_or(crate::social::FRIENDS)),
             Some("mygames") => {
                 let g = self.my_games(None);
                 self.open(Screen::MyGames(Box::new(g)));
@@ -942,8 +947,7 @@ impl Dash {
 
     /// Back one screen (the same movement played backwards). A HUD scene takes B itself: back a scene, or its blade closes.
     fn back(&mut self) {
-        if let Some(flow) = self.stack.last_mut().and_then(Screen::flow_mut) {
-            flow.back();
+        if self.stack.last_mut().is_some_and(Screen::hud_back) {
             return;
         }
         let Some(f) = self.stack.pop() else { return };
@@ -1273,8 +1277,8 @@ impl Dash {
         let boxed = self.flow.box_up();
         // the on-screen keyboard takes the physical one: what is typed or pasted goes into its line, Backspace deletes, Enter is Done,
         // Escape is B
-        let typing = !boxed && self.stack.last_mut().and_then(Screen::flow_mut).is_some_and(|f| f.typing());
-        if typing && let Some(flow) = self.stack.last_mut().and_then(Screen::flow_mut) {
+        let typing = !boxed && self.stack.last().is_some_and(Screen::typing);
+        if typing && let Some(flow) = self.stack.last_mut() {
             ctx.input(|i| {
                 for ev in &i.events {
                     match ev {
@@ -1433,6 +1437,11 @@ impl Dash {
                     self.open_details(g, ctx);
                 }
                 // Start plays Home's game from any page of the hub (gamepad.py: Start = Play)
+                // Y opens Friends (gamepad.py: Y = friends panel)
+                PadEvent::Y if !self.hub.arriving() => {
+                    self.sounds.play("cue/snd_buttonselect"); // legend_Y
+                    self.open_social(crate::social::FRIENDS);
+                }
                 PadEvent::Start if !self.hub.arriving() && !self.busy() => {
                     self.sounds.play("cue/snd_buttonselect");
                     self.play_shown(ctx);
@@ -1665,7 +1674,7 @@ impl eframe::App for Dash {
                     launch = g.activated.take().and_then(|i| g.titles[i].game);
                     details_of = g.details.take().and_then(|i| g.titles[i].game);
                 }
-                Screen::Flow(_) => {}
+                Screen::Flow(_) | Screen::Social(_) => {}
                 Screen::Progress(_) => {}
             }
         }
@@ -1763,6 +1772,7 @@ impl eframe::App for Dash {
         self.details_messages();
         self.update_messages(ctx);
         moving |= self.flow_logic(ctx);
+        moving |= self.community_logic();
         if let Ok(news) = self.news_rx.try_recv() {
             self.news = news;
             self.refresh_news();

@@ -8,6 +8,7 @@ use crate::form::Form;
 use crate::games::Games;
 use crate::pad::PadEvent;
 use crate::progress::Progress;
+use crate::social::Social;
 use crate::theme::Theme;
 
 pub enum Screen {
@@ -17,6 +18,8 @@ pub enum Screen {
     Flow(Box<Flow>),
     /// Play preparing (progress.rs).
     Progress(Box<Progress>),
+    /// Friends, Messages and Lobbies on the HUD (social.rs).
+    Social(Box<Social>),
 }
 
 impl Screen {
@@ -27,13 +30,14 @@ impl Screen {
             Screen::MyGames(_) => "mygames".into(),
             Screen::Flow(_) => "flow".into(),
             Screen::Progress(_) => "progress".into(),
+            Screen::Social(_) => "social".into(),
         }
     }
 
     /// A HUD scene: drawn over the screen under it (or the hub), with its own blade opening and closing instead of the dash's screen
     /// change.
     pub fn overlay(&self) -> bool {
-        matches!(self, Screen::Flow(_))
+        matches!(self, Screen::Flow(_) | Screen::Social(_))
     }
 
     pub fn flow_mut(&mut self) -> Option<&mut Flow> {
@@ -41,6 +45,49 @@ impl Screen {
             Screen::Flow(f) => Some(f.as_mut()),
             _ => None,
         }
+    }
+
+    /// A HUD scene's keyboard has the keys: the dash sends what is typed on the physical one there.
+    pub fn typing(&self) -> bool {
+        match self {
+            Screen::Flow(f) => f.typing(),
+            Screen::Social(p) => p.typing(),
+            _ => false,
+        }
+    }
+
+    pub fn type_text(&mut self, t: &str) {
+        match self {
+            Screen::Flow(f) => f.type_text(t),
+            Screen::Social(p) => p.type_text(t),
+            _ => {}
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        match self {
+            Screen::Flow(f) => f.backspace(),
+            Screen::Social(p) => p.backspace(),
+            _ => {}
+        }
+    }
+
+    pub fn enter(&mut self) {
+        match self {
+            Screen::Flow(f) => f.enter(),
+            Screen::Social(p) => p.enter(),
+            _ => {}
+        }
+    }
+
+    /// B on a HUD scene: it goes back itself (a scene, or its blade closes). -> whether this screen took it.
+    pub fn hud_back(&mut self) -> bool {
+        match self {
+            Screen::Flow(f) => f.back(),
+            Screen::Social(p) => p.back(),
+            _ => return false,
+        }
+        true
     }
 
     pub fn form(&self) -> Option<&Form> {
@@ -64,6 +111,7 @@ impl Screen {
             Screen::MyGames(g) => g.tick(dt),
             Screen::Flow(f) => f.tick(dt),
             Screen::Progress(_) => false,
+            Screen::Social(p) => p.tick(dt),
         }
     }
 
@@ -74,6 +122,7 @@ impl Screen {
             Screen::MyGames(g) => g.draw(s, th, alpha),
             Screen::Flow(f) => f.draw(s, th, alpha),
             Screen::Progress(p) => p.draw(s, th, alpha),
+            Screen::Social(p) => p.draw(s, th, alpha),
         }
     }
 
@@ -86,6 +135,7 @@ impl Screen {
             Screen::MyGames(g) => g.legend(),
             Screen::Flow(_) => Vec::new(),
             Screen::Progress(p) => p.legend(),
+            Screen::Social(_) => Vec::new(),
         }
     }
 
@@ -97,6 +147,7 @@ impl Screen {
             Screen::MyGames(g) => &mut g.sounds,
             Screen::Flow(f) => &mut f.sounds,
             Screen::Progress(p) => &mut p.sounds,
+            Screen::Social(p) => &mut p.sounds,
         })
     }
 
@@ -108,6 +159,7 @@ impl Screen {
             Screen::MyGames(g) => g.hit(x, y),
             Screen::Flow(f) => f.hit(x, y),
             Screen::Progress(_) => None,
+            Screen::Social(p) => p.hit(x, y),
         }
     }
 
@@ -118,6 +170,7 @@ impl Screen {
             Screen::Details(d) => d.hover(i),
             Screen::MyGames(g) => g.set_focus(i),
             Screen::Flow(f) => f.hover(i),
+            Screen::Social(p) => p.hover(i),
             Screen::Progress(_) => {}
         }
     }
@@ -133,6 +186,7 @@ impl Screen {
             Screen::Details(d) => d.click(i),
             Screen::MyGames(g) => g.click(i),
             Screen::Flow(f) => f.click(i),
+            Screen::Social(p) => p.click(i),
             Screen::Progress(_) => {}
         }
     }
@@ -151,6 +205,7 @@ impl Screen {
             Screen::Details(d) => d.pad(e),
             Screen::MyGames(g) => g.pad(e),
             Screen::Flow(f) => f.pad(e),
+            Screen::Social(p) => p.pad(e),
             Screen::Progress(_) => {}
         }
     }

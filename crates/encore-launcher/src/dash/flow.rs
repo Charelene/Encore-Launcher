@@ -135,6 +135,7 @@ impl Dash {
         notices::start(self.dev, self.flow.info_tx.clone(), move || wake.request_repaint());
         let dev = self.dev;
         std::thread::spawn(move || play::clear_leftover_sessions(dev));
+        self.start_community(ctx);
         self.check_crash(ctx);
     }
 
@@ -177,6 +178,7 @@ impl Dash {
                 self.closing(true);
             }
             "new-server" => self.play_refused(g, "unknown_account", String::new()),
+            "friends" | "messages" | "chat" => self.demo_social(name),
             "toast" => self
                 .flow
                 .toasts
@@ -432,6 +434,10 @@ impl Dash {
                 let g = Game::from_id(&t["logs:".len()..]);
                 let settings = crate::details::load_settings(self.dev);
                 super::reveal(&encore_core::crashreport::logs_dir(&crate::details::folder(g, &settings, self.dev)));
+            }
+            // Friends: a request accepted, declined or cancelled from its box (dash/community.rs)
+            (t, Answer::Button(b)) if t.starts_with("friend-") => {
+                self.community_answer(t, b);
             }
             ("update", Answer::Button(0)) => self.update_from_box(ctx),
             // Settings > Account > Recovery Code: Yes shows the code

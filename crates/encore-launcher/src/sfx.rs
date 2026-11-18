@@ -200,9 +200,9 @@ mod hub_tests {
         assert_eq!(after(&mut h, |h| h.go(Dir::Right)), vec!["cue/slot_roll_on"]);
         h.set_focus(Item::Tile(0, 0));
         assert_eq!(after(&mut h, |h| h.go(Dir::Down)), vec!["cue/btn_InactiveFocus"]);
-        // off the page's edge: the focus sound and the page sound (Friends does nothing yet: its focus sound is InactiveFocus)
+        // off the page's edge: the focus sound and the page sound (Friends opens its page: its focus sound is slot_roll_on)
         h.set_focus(Item::Panel(0));
-        assert_eq!(after(&mut h, |h| h.go(Dir::Right)), vec!["cue/btn_InactiveFocus", "cue/snd_channelup"]);
+        assert_eq!(after(&mut h, |h| h.go(Dir::Right)), vec!["cue/slot_roll_on", "cue/snd_channelup"]);
         assert_eq!(h.focus.page(), 1);
         // LB / RB: the page sound alone
         assert_eq!(after(&mut h, |h| h.shoulder(true)), vec!["cue/snd_channelup"]);

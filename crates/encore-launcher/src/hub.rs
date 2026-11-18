@@ -150,9 +150,9 @@ pub fn pages(dev: bool) -> Vec<PageDef> {
             column_x: 207.0,
             panel: false,
             tiles: vec![
-                off(t("friends", "tile-friends", "ico_64x_friend.png")),
+                t("friends", "tile-friends", "ico_64x_friend.png"),
                 off(t("party", "tile-party", "ico_64x_StartParty.png")),
-                off(t("messages", "tile-messages", "ico_64x_Messages.png")),
+                t("messages", "tile-messages", "ico_64x_Messages.png"),
                 off(t("lobbies", "tile-lobbies", "ico_64x_xboxlive.png")),
             ],
         },
@@ -1129,7 +1129,7 @@ mod tests {
     fn tiles_with_nothing_behind_them_are_disabled_and_news_opens_once_there_are_headlines() {
         let mut h = hub();
         let off: Vec<&str> = h.pages.iter().flat_map(|p| p.tiles.iter().filter(|t| !t.enabled).map(|t| t.id)).collect();
-        assert_eq!(off, ["lobbies", "news", "friends", "party", "messages", "lobbies", "browse", "search"]);
+        assert_eq!(off, ["lobbies", "news", "party", "lobbies", "browse", "search"]);
         h.set_focus(Item::Tile(0, 2));
         assert_eq!(h.sounds.last().map(String::as_str), Some("cue/btn_InactiveFocus"));
         h.set_news(vec![("FH2MP v1.4.4".into(), 0)]);

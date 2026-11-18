@@ -91,7 +91,8 @@ where the FH2MP launcher keeps it (the system keyring, service `fh2mp-launcher`)
 ## Credits
 
 - Trinculo54: the Guide's Xbox 360 and Xbox One layouts, its notifications, message box and on-screen keyboard. The dash's message box,
-  notification and keyboard are ports of his Guide code (`msgbox.rs`, `toast.rs`, `keyboard.rs`, `guideui.rs`).
+  notification and keyboard are ports of his Guide code (`msgbox.rs`, `toast.rs`, `keyboard.rs`, `guideui.rs`), and the Friends and
+  Messages page takes its order, words and page frame from his Guide's Community page (`social.rs`, from `guide/src/community.cpp`).
 - The AppImage project: appimagetool and the type 2 runtime (MIT, github.com/AppImage) build and start the Linux AppImage
   (`packaging/linux/build-appimage.sh` downloads pinned releases of both; the runtime is part of every AppImage).
 - The Linux kernel's input subsystem (GPL-2.0): the Linux pad reader (`pad/evdev.rs`) follows its evdev interface (`linux/input.h`,

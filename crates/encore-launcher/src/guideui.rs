@@ -20,6 +20,8 @@ pub const DIM: u8 = 178;
 pub const I_TROPHY: u32 = 0xea23;
 pub const I_SETTINGS: u32 = 0xe8b8;
 pub const I_FLAG: u32 = 0xe153;
+pub const I_PERSON_ADD: u32 = 0xe7fe;
+pub const I_MAIL: u32 = 0xe158;
 
 /// The Xbox 360 theme (theme.cpp: the preset "xbox360" and the XBOX360 neutrals, as theme_apply hands them out).
 pub mod x360 {

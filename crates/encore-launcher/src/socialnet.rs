@@ -1,0 +1,241 @@
+//! The community on a thread of its own (the Guide's net.cpp worker, in the launcher): signed in with this PC's account key, it reads
+//! `/v1/community` every 30 s (every 5 s while a social screen is open, at once on a change), runs the player's actions, reads a
+//! conversation when asked, and keeps the players' pictures in the cache (`<cache>/gamerpics/<xuid>-<version>.png`). The dash only takes
+//! copies of what it reports.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::{Duration, Instant};
+
+use encore_core::api::{Api, ApiError, friendly};
+use encore_core::community::{Card, Community, Message, Snapshot};
+use encore_core::identity::Identity;
+use encore_core::{keystore, paths};
+
+/// How often the community is read (net.cpp: every 30 s while the Guide is closed, 5 s while it is open).
+pub const EVERY: Duration = Duration::from_secs(30);
+pub const EVERY_OPEN: Duration = Duration::from_secs(5);
+
+/// What the dash asks.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cmd {
+    /// A social screen opened (true) or closed: the community is read more often while one is open, and at once on opening.
+    Open(bool),
+    AddFriend(String),
+    Accept(u64),
+    /// Declines their request, or cancels this player's own.
+    Decline(u64),
+    /// Reads conversation `chat` (a friend's xuid, or "club").
+    LoadChat(String),
+    Send(String, String),
+    MarkRead(String, i64),
+}
+
+/// What an action was, for the dash's answer to it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Act {
+    AddFriend(String),
+    Accept(u64),
+    Decline(u64),
+    Send(String),
+}
+
+/// What the thread reports.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Snapshot(Box<Snapshot>),
+    /// A conversation's messages, oldest first.
+    Chat(String, Vec<Message>),
+    /// An action's end: Ok, or the server's words.
+    Done(Act, Result<(), String>),
+    /// The community could not be read: no account on this PC, or the server's words.
+    Unavailable(String),
+    /// A player's picture is in the cache now.
+    Picture(u64),
+}
+
+pub struct Net {
+    tx: Sender<Cmd>,
+    pub rx: Receiver<Event>,
+}
+
+impl Net {
+    pub fn send(&self, c: Cmd) {
+        let _ = self.tx.send(c);
+    }
+}
+
+/// Where a player's picture of version `version` is kept.
+pub fn picture_path(dev: bool, xuid: u64, version: f64) -> PathBuf {
+    paths::cache_dir(dev).join("gamerpics").join(format!("{xuid:x}-{}.png", version as u64))
+}
+
+/// The name the dash draws a player's picture by: their own from the server when there is one in the cache, else None (the stock one).
+pub fn picture_name(dev: bool, c: &Card) -> Option<String> {
+    if c.gamerpic_version <= 0.0 {
+        return None;
+    }
+    let p = picture_path(dev, c.xuid, c.gamerpic_version);
+    p.is_file().then(|| format!("file:{}", p.display()))
+}
+
+/// Starts the thread; `wake` asks the dash for a frame.
+pub fn start(dev: bool, wake: impl Fn() + Send + 'static) -> Net {
+    let (tx, crx) = channel();
+    let (etx, rx) = channel();
+    std::thread::spawn(move || {
+        let send = |e: Event| {
+            let _ = etx.send(e);
+            wake();
+        };
+        let mut w = Worker {
+            dev,
+            com: None,
+            open: false,
+            pics: HashMap::new(),
+        };
+        let mut next = Instant::now();
+        loop {
+            let wait = next.saturating_duration_since(Instant::now());
+            let cmd = match crx.recv_timeout(wait) {
+                Ok(c) => Some(c),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
+            let mut read_now = cmd.is_none();
+            if let Some(c) = cmd {
+                if let Cmd::Open(o) = c {
+                    w.open = o;
+                    read_now = o;
+                } else {
+                    read_now = w.run(c, &send);
+                }
+            }
+            if read_now {
+                w.read(&send);
+                next = Instant::now() + if w.open { EVERY_OPEN } else { EVERY };
+            }
+        }
+    });
+    Net { tx, rx }
+}
+
+struct Worker {
+    dev: bool,
+    com: Option<Community>,
+    open: bool,
+    /// The picture version fetched for each player (0: they have none).
+    pics: HashMap<u64, f64>,
+}
+
+/// A refusal that means the sign-in is no longer good (net.cpp: 401 drops the session).
+fn signed_out(e: &ApiError) -> bool {
+    e.status() == 401 || matches!(e.code(), "token_expired" | "invalid_token" | "not_signed_in")
+}
+
+impl Worker {
+    /// Signs in with this PC's key when not signed in. -> why not.
+    fn sign_in(&mut self) -> Result<&Community, String> {
+        if self.com.is_none() {
+            let (k, _) = keystore::load(self.dev)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "No account key on this PC.".to_string())?;
+            let mut api = Api::for_channel(self.dev);
+            let r = api.login(&Identity::from_key(k), &crate::account::client()).map_err(|e| friendly(&e))?;
+            let token = r["token"].as_str().unwrap_or("").to_string();
+            tracing::info!(target: "social", "social.signed_in");
+            self.com = Some(Community::new(api, token));
+        }
+        Ok(self.com.as_ref().expect("signed in"))
+    }
+
+    /// Runs `f` signed in, once more after a fresh sign-in when the old one has expired.
+    fn with<T>(&mut self, f: impl Fn(&Community) -> Result<T, ApiError>) -> Result<T, String> {
+        for _ in 0..2 {
+            let c = self.sign_in()?;
+            match f(c) {
+                Err(e) if signed_out(&e) => self.com = None,
+                r => return r.map_err(|e| friendly(&e)),
+            }
+        }
+        Err("Signed out.".into())
+    }
+
+    /// An action. -> whether the community should be read again now (its lists changed).
+    fn run(&mut self, c: Cmd, send: &impl Fn(Event)) -> bool {
+        let (act, r) = match c {
+            Cmd::Open(_) => return false,
+            Cmd::LoadChat(chat) => {
+                match self.with(|com| com.messages(&chat, 0)) {
+                    Ok(m) => send(Event::Chat(chat, m)),
+                    Err(e) => tracing::warn!(target: "social", chat = %chat, error = %e, "social.chat_unread"),
+                }
+                return false;
+            }
+            Cmd::MarkRead(chat, id) => {
+                if let Err(e) = self.with(|com| com.mark_read(&chat, id)) {
+                    tracing::warn!(target: "social", chat = %chat, error = %e, "social.read_mark_failed");
+                }
+                return true;
+            }
+            Cmd::Send(chat, text) => {
+                let r = self.with(|com| com.send(&chat, &text));
+                if r.is_ok()
+                    && let Ok(m) = self.with(|com| com.messages(&chat, 0))
+                {
+                    send(Event::Chat(chat.clone(), m));
+                }
+                (Act::Send(chat), r)
+            }
+            Cmd::AddFriend(p) => (Act::AddFriend(p.clone()), self.with(|com| com.add_friend(&p))),
+            Cmd::Accept(x) => (Act::Accept(x), self.with(|com| com.accept_friend(x))),
+            Cmd::Decline(x) => (Act::Decline(x), self.with(|com| com.decline_friend(x))),
+        };
+        match &r {
+            Ok(()) => tracing::info!(target: "social", act = ?act, "social.done"),
+            Err(e) => tracing::warn!(target: "social", act = ?act, error = %e, "social.refused"),
+        }
+        send(Event::Done(act, r));
+        true
+    }
+
+    fn read(&mut self, send: &impl Fn(Event)) {
+        match self.with(|com| com.snapshot()) {
+            Ok(s) => {
+                let cards: Vec<Card> = std::iter::once(&s.me)
+                    .chain(&s.friends)
+                    .chain(&s.incoming)
+                    .chain(&s.outgoing)
+                    .cloned()
+                    .collect();
+                send(Event::Snapshot(Box::new(s)));
+                self.pictures(&cards, send);
+            }
+            Err(e) => send(Event::Unavailable(e)),
+        }
+    }
+
+    /// The pictures of `cards` that changed since they were fetched (net.cpp: by gamerpicVersion).
+    fn pictures(&mut self, cards: &[Card], send: &impl Fn(Event)) {
+        for c in cards {
+            if c.gamerpic_version <= 0.0 || self.pics.get(&c.xuid) == Some(&c.gamerpic_version) {
+                continue;
+            }
+            let p = picture_path(self.dev, c.xuid, c.gamerpic_version);
+            if !p.is_file() {
+                let Ok(png) = self.with(|com| com.picture(c.xuid)) else { break };
+                if !png.starts_with(b"\x89PNG") {
+                    self.pics.insert(c.xuid, c.gamerpic_version);
+                    continue;
+                }
+                if let Err(e) = paths::atomic_write(&p, &png, 0o644, false) {
+                    tracing::warn!(target: "social", error = %e, "social.picture_not_kept");
+                    continue;
+                }
+            }
+            self.pics.insert(c.xuid, c.gamerpic_version);
+            send(Event::Picture(c.xuid));
+        }
+    }
+}

@@ -217,7 +217,7 @@ pub fn save_code(code: &str) -> Result<std::path::PathBuf, String> {
     Ok(path)
 }
 
-fn client() -> String {
+pub(crate) fn client() -> String {
     format!("launcher/{} {}", encore_core::version(), std::env::consts::OS)
 }
 

@@ -1,0 +1,254 @@
+//! The dash's side of Friends, Messages and Lobbies (social.rs): the community thread (socialnet.rs) started with the dash, its reports
+//! handed to the page when one is open, the page's commands sent to it, the boxes it asks for raised, and the Guide's notifications for
+//! what arrives (net.cpp: a friend request, a message; nothing on the first read, which holds what was there before Encore started).
+
+use std::collections::{HashMap, HashSet};
+
+use eframe::egui;
+use encore_core::community::Snapshot;
+use encore_core::i18n::FluentValue;
+
+use super::Dash;
+use crate::guideui as gui;
+use crate::screen::Screen;
+use crate::social::{self, Social};
+use crate::socialnet::{self, Cmd, Event};
+use crate::toast::ToastKind;
+
+#[derive(Default)]
+pub struct State {
+    net: Option<socialnet::Net>,
+    /// The community as last read, and why there is none.
+    pub data: Option<Snapshot>,
+    pub why: Option<String>,
+    /// What the notifications have told already (net.cpp seen_requests, the last message told per conversation).
+    told_requests: HashSet<u64>,
+    told_messages: HashMap<String, i64>,
+    read_once: bool,
+}
+
+impl Dash {
+    /// The community thread, from the dash's start.
+    pub(super) fn start_community(&mut self, ctx: &egui::Context) {
+        let wake = ctx.clone();
+        self.community.net = Some(socialnet::start(self.dev, move || wake.request_repaint()));
+    }
+
+    /// The Friends (`tab` social::FRIENDS) or Messages page over what is open.
+    pub(super) fn open_social(&mut self, tab: usize) {
+        if self.stack.iter().any(|s| matches!(s, Screen::Social(_))) {
+            return;
+        }
+        let page = Social::new(
+            self.dev,
+            &self.strings,
+            tab,
+            self.gamerpic,
+            self.community.data.clone(),
+            self.community.why.clone(),
+        );
+        self.open(Screen::Social(Box::new(page)));
+    }
+
+    fn social_page(&mut self) -> Option<&mut Social> {
+        self.stack.iter_mut().find_map(|s| match s {
+            Screen::Social(p) => Some(p.as_mut()),
+            _ => None,
+        })
+    }
+
+    /// One frame: what the thread reported, what the page asked. -> whether something is on its way (the page waits for it).
+    pub(super) fn community_logic(&mut self) -> bool {
+        let events: Vec<Event> = self.community.net.as_ref().map(|n| n.rx.try_iter().collect()).unwrap_or_default();
+        for e in events {
+            match e {
+                Event::Snapshot(s) => {
+                    self.notify_new(&s);
+                    self.community.data = Some(*s);
+                    self.community.why = None;
+                    let (d, w) = (self.community.data.clone(), None);
+                    if let Some(p) = self.social_page() {
+                        p.set_data(d, w);
+                    }
+                }
+                Event::Unavailable(why) => {
+                    tracing::info!(target: "social", why = %why, "social.unavailable");
+                    self.community.why = Some(why.clone());
+                    let d = self.community.data.clone();
+                    if let Some(p) = self.social_page() {
+                        p.set_data(d, Some(why));
+                    }
+                }
+                Event::Chat(id, msgs) => {
+                    if let Some(p) = self.social_page() {
+                        p.chat_loaded(&id, msgs);
+                    }
+                }
+                Event::Done(act, r) => {
+                    let mut taken = false;
+                    if let Some(p) = self.social_page() {
+                        p.done(&act, &r);
+                        taken = matches!(act, socialnet::Act::AddFriend(_) | socialnet::Act::Send(_));
+                    }
+                    // an answer from a box (accept, decline, cancel): only a refusal is worth a word
+                    if !taken && let Err(why) = r {
+                        let b = self.message("refused", self.strings.tr("tile-friends"), why, &["button-ok"]);
+                        self.flow.raise(b);
+                    }
+                }
+                Event::Picture(_) => {}
+            }
+        }
+        let clock = chrono::Local::now().format("%-I:%M %p").to_string();
+        let (mut cmds, mut ask, mut note, mut closed) = (vec![], None, None, false);
+        if let Some(p) = self.social_page() {
+            p.clock = clock;
+            cmds = std::mem::take(&mut p.cmds);
+            ask = p.ask.take();
+            note = p.note.take();
+            closed = p.closed();
+        }
+        if let Some(net) = &self.community.net {
+            for c in cmds {
+                net.send(c);
+            }
+        }
+        if let Some(a) = ask {
+            let b = self.message(&a.tag, a.title, a.text, &a.buttons);
+            self.flow.raise(b);
+        }
+        if let Some(n) = note {
+            self.flow
+                .toasts
+                .push(ToastKind::Info, self.strings.tr("tile-friends"), n, gui::I_PERSON_ADD);
+        }
+        if closed {
+            self.stack.retain(|s| !matches!(s, Screen::Social(_)));
+            self.rebuild_top();
+        }
+        false
+    }
+
+    /// A box the page raised was answered (dash/flow.rs answered): a friend request accepted or declined, a request of this player's
+    /// cancelled.
+    pub(super) fn community_answer(&mut self, tag: &str, button: usize) -> bool {
+        let cmd = if let Some(x) = tag.strip_prefix("friend-request:").and_then(|x| x.parse().ok()) {
+            match button {
+                0 => Some(Cmd::Accept(x)),
+                1 => Some(Cmd::Decline(x)),
+                _ => None,
+            }
+        } else if let Some(x) = tag.strip_prefix("friend-sent:").and_then(|x| x.parse().ok()) {
+            (button == 0).then_some(Cmd::Decline(x))
+        } else {
+            return tag == "message";
+        };
+        if let (Some(c), Some(net)) = (cmd, &self.community.net) {
+            net.send(c);
+        }
+        true
+    }
+
+    /// The Guide's notifications for what is new since the last read (net.cpp: GotRequest, GotText; nothing on the first read).
+    fn notify_new(&mut self, s: &Snapshot) {
+        let first = !self.community.read_once;
+        self.community.read_once = true;
+        for c in &s.incoming {
+            if self.community.told_requests.insert(c.xuid) && !first {
+                let text = self
+                    .strings
+                    .tr_args("friend-request-from", &[("gamertag", FluentValue::from(c.gamertag.clone()))]);
+                self.flow.toasts.push(ToastKind::Info, c.gamertag.clone(), text, gui::I_PERSON_ADD);
+            }
+        }
+        for c in &s.chats {
+            let told = self
+                .community
+                .told_messages
+                .insert(c.id.clone(), c.last_incoming)
+                .unwrap_or(c.last_incoming);
+            if !first && c.last_incoming > told && c.unread > 0 {
+                self.flow.toasts.push(ToastKind::Info, c.title.clone(), c.last.clone(), gui::I_MAIL);
+            }
+        }
+    }
+}
+
+/// The tabs the hub's tiles open.
+pub fn tab_of(tile: &str) -> Option<usize> {
+    match tile {
+        "friends" => Some(social::FRIENDS),
+        "messages" => Some(social::MESSAGES),
+        _ => None,
+    }
+}
+
+impl Dash {
+    /// `--screen friends`, `messages`, `chat` (screenshots): the page over sample players, the names the canvas uses.
+    pub(super) fn demo_social(&mut self, name: &str) {
+        use encore_core::community::{Card, Chat, Lobby, Message, Presence};
+        let card = |x: u64, tag: &str, state: Presence| Card {
+            xuid: 0x0009_0000_0000_0000 + x,
+            gamertag: tag.into(),
+            state,
+            level: 12,
+            ..Default::default()
+        };
+        let mut wolf = card(2, "Pixelwolf21378", Presence::Playing);
+        wolf.lobby = Some(Lobby {
+            kind: "freeroam".into(),
+            ..Default::default()
+        });
+        let mut away = card(5, "Ridgeline07", Presence::Offline);
+        away.last_seen_ago = Some(3 * 3600);
+        let s = Snapshot {
+            me: card(1, &self.gamertag, Presence::Online),
+            friends: vec![wolf, card(3, "Maplefox21378", Presence::Online), away],
+            incoming: vec![card(4, "Coastline88", Presence::Online)],
+            outgoing: vec![card(6, "Harbourlight", Presence::Offline)],
+            chats: vec![
+                Chat {
+                    id: "club".into(),
+                    title: "[FOX] Fox Racing".into(),
+                    last: "Maplefox21378: meet at the festival at 8".into(),
+                    unread: 2,
+                    last_incoming: 41,
+                },
+                Chat {
+                    id: (0x0009_0000_0000_0003u64).to_string(),
+                    title: "Maplefox21378".into(),
+                    last: "see you on the coast road".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        self.community.data = Some(s);
+        self.open_social(if name == "friends" { social::FRIENDS } else { social::MESSAGES });
+        let now = crate::screens::unix_now();
+        if let Some(p) = self.social_page() {
+            p.settle();
+            p.clock = chrono::Local::now().format("%-I:%M %p").to_string();
+            if name == "chat" {
+                p.pad(crate::pad::PadEvent::Down);
+                p.pad(crate::pad::PadEvent::A);
+                let m = |id: i64, x: u64, tag: &str, body: &str, ago: f64| Message {
+                    id,
+                    sender: 0x0009_0000_0000_0000 + x,
+                    gamertag: tag.into(),
+                    body: body.into(),
+                    created: now - ago,
+                };
+                let me = p.my_tag();
+                p.chat_loaded(
+                    &(0x0009_0000_0000_0003u64).to_string(),
+                    vec![
+                        m(30, 3, "Maplefox21378", "are you on tonight?", 90_000.0),
+                        m(31, 1, &me, "after dinner", 89_000.0),
+                        m(40, 3, "Maplefox21378", "see you on the coast road", 600.0),
+                    ],
+                );
+            }
+        }
+    }
+}

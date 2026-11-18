@@ -322,3 +322,36 @@ kb-caps = Caps
 kb-backspace = Backspace
 kb-space = Space
 kb-done = Done
+
+## Friends, Messages and Lobbies (the Guide's three-tab page) and a conversation
+
+# Legend: Y opens the keyboard to ask a player, by gamertag or player ID, to be a friend
+button-add-friend = Add Friend
+# Legend in a conversation: Y opens the keyboard to write in it
+button-reply = Reply
+button-accept = Accept
+button-decline = Decline
+button-cancel-request = Cancel Request
+# A row of the Friends tab: this player asked you to be friends
+friend-request = Friend Request
+# A row of the Friends tab: you asked this player to be friends
+friend-request-sent = Friend Request Sent
+# $gamertag: the player who asked
+friend-request-from = { $gamertag } wants to be your friend.
+# $gamertag: the player asked; also the note once a request went out
+friend-request-sent-to = Friend request sent to { $gamertag }.
+presence-online = Online
+presence-offline = Offline
+presence-playing = Playing
+# What a friend in a game is doing: the game's lobby kind
+lobby-in-freeroam = In Free Roam
+lobby-on-roadtrip = On a Road Trip
+# In a conversation, your own messages are from
+chat-you = You
+# A conversation's row: how many messages you have not read
+chat-unread = { $count } new
+friends-none = No friends yet.
+chats-none = No conversations.
+lobbies-none = No lobbies open.
+chat-empty = No messages this week.
+social-loading = Signing in…
