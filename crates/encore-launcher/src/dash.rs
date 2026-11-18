@@ -6,7 +6,7 @@
 //! is over and clicks A; the window has no frame of its own (window.rs).
 
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Color32, FontFamily, Key, epaint::text::FontInsert, epaint::text::InsertFontFamily};
@@ -23,10 +23,11 @@ use crate::screen::Screen;
 use crate::screens;
 use crate::sound::Sounds;
 use crate::theme::Theme;
+use crate::updater::Status;
 use crate::window;
 use encore_core::i18n::FluentValue;
 use encore_core::instance::{Request, Server};
-use encore_core::selfupdate::{self, InstallError, Update};
+use encore_core::selfupdate::{self, InstallError};
 
 /// xur_cook.py: the legend row (LegendScene.xur: origin x 96, the button picture 6 units left of the item, its caption 30 right, 14 pt,
 /// white with a 50 % black shadow one unit down and right; the next item 22 units after the caption).
@@ -97,19 +98,17 @@ struct Dash {
     hover: Option<window::Button>,
     /// Full screen as the settings want it, to be applied on the next frame (the setting changed, or F11 / Alt+Enter).
     fullscreen: Option<bool>,
-    /// Encore's own update (selfupdate.rs): what the start's check found, whether its installer is on its way, and the Update Encore
-    /// row's value (Settings > Preferences).
-    update: Option<Update>,
-    updating: bool,
+    /// Encore's own update (updater.rs, shared with the window around both dashes), the Update Encore row it makes (Settings > System),
+    /// and the version a notification already announced, or whose failure a note already showed.
+    updater: Option<crate::updater::Updater>,
+    update_row: Option<screens::UpdateRow>,
+    update_told: Option<String>,
     /// The save manager: the copy a box asks about (from, to, the game), and the copy running.
     save_copy: Option<(std::path::PathBuf, std::path::PathBuf, Game)>,
     save_rx: Option<Receiver<crate::savecopy::Done>>,
     /// The gamer picture being uploaded or removed, and the picture's version last drawn (art::PICTURE_VERSION).
     pic_rx: Option<Receiver<crate::account::Done>>,
     pic_seen: u32,
-    update_row: Option<String>,
-    update_tx: Sender<UpdateMsg>,
-    update_rx: Receiver<UpdateMsg>,
     /// The 360's system boxes and notifications over everything, Play's progress, what the servers say (dash/flow.rs).
     flow: flow::Flow,
     /// The `dash` and language settings as last read: the window switches to the Xbox One dash on the one (Both), looks up the
@@ -122,15 +121,6 @@ struct Dash {
 
 mod community;
 mod flow;
-
-/// What the update threads report.
-enum UpdateMsg {
-    Found(Update),
-    Progress(u64, u64),
-    Failed(InstallError),
-    /// The installer runs: Encore closes for it.
-    Started,
-}
 
 /// `ENCORE_FRAME_STATS=1`: one `dash.frame_stats` line a second in launcher.log, with the frames drawn in it, the time between them and
 /// the time the dash spent on them (eframe's cpu_usage: the frame without the wait for the display). `=walk`: the hub's focus also steps
@@ -211,6 +201,8 @@ pub struct Options {
     pub instance: Option<Server>,
     /// `--dash 360|xb1|encore` (`--xb1` is `--dash xb1`): that theme whatever the `dash` setting says; xb1 is the Xbox One dash (xb1.rs).
     pub dash: Option<String>,
+    /// Encore's own update (updater.rs): started with the window, whichever dash shows.
+    pub updater: Option<crate::updater::Updater>,
 }
 
 /// The pack: `ENCORE_X360_DIR`, else the cache if it is complete; else None and `locate` fetches it on a thread.
@@ -269,6 +261,11 @@ pub fn run(mut o: Options) -> eframe::Result {
         options,
         Box::new(move |cc| {
             system_fonts(&cc.egui_ctx, &settings.language);
+            // Encore's own update runs beside whichever dash shows (not for screenshots)
+            let mut o = o;
+            let mark_started = o.screenshot.is_none();
+            o.updater = (mark_started && selfupdate::supported()).then(|| crate::updater::Updater::start(dev, cc.egui_ctx.clone()));
+            let updater = o.updater.clone();
             let play = Arc::new(Mutex::new(PlayState::Idle));
             if let Some(server) = instance {
                 serve_instance(server, cc.egui_ctx.clone(), play.clone());
@@ -295,6 +292,8 @@ pub fn run(mut o: Options) -> eframe::Result {
                 play,
                 last,
                 language,
+                updater,
+                mark_started,
             }))
         }),
     )
@@ -439,10 +438,6 @@ fn build(
     // the account key is read on a thread once the window is up (read_key): with none on this PC the first run opens then, over Home
     let first_run_ok = stack.is_empty() && o.screenshot.is_none();
     let key_rx = o.screenshot.is_none().then(|| read_key(dev, ctx.clone()));
-    let (utx, urx) = channel();
-    if o.screenshot.is_none() && selfupdate::supported() {
-        check_update(dev, utx.clone(), ctx.clone());
-    }
     let mut dash = Dash {
         art: Art::new(pack.clone(), segoe).with_art_dir(Some(art_dir(dev))),
         sounds: Sounds::new(pack, settings.sounds && o.screenshot.is_none()),
@@ -485,15 +480,13 @@ fn build(
         window: window::State::default(),
         hover: o.hover,
         fullscreen: None,
-        update: None,
-        updating: false,
+        updater: o.updater.clone(),
+        update_row: None,
+        update_told: None,
         save_copy: None,
         save_rx: None,
         pic_rx: None,
         pic_seen: 0,
-        update_row: None,
-        update_tx: utx,
-        update_rx: urx,
         flow: flow::Flow::new(),
         community: community::State::default(),
         dash_style: settings.dash.clone(),
@@ -533,6 +526,10 @@ struct Both {
     last: String,
     /// The Language setting the system's fonts were last looked up for (system_fonts).
     language: String,
+    /// Encore's own update (updater.rs), handed to each dash the window switches to.
+    updater: Option<crate::updater::Updater>,
+    /// The first frame is still to be drawn: then this version is proven for the stub (selfupdate::app_started).
+    mark_started: bool,
 }
 
 impl Both {
@@ -579,6 +576,7 @@ impl Both {
                 carousel: None,
                 instance: None,
                 dash: None,
+                updater: self.updater.clone(),
             };
             Shell::X360(Box::new(build(ctx, o, settings, strings, self.play.clone())))
         };
@@ -608,6 +606,10 @@ impl eframe::App for Both {
             Shell::Xb1(d) => d.ui(ui, frame),
         }
         self.follow_settings(ui.ctx());
+        if std::mem::take(&mut self.mark_started) {
+            // the first frame is drawn: in Setup's layout this version is proven, and older ones are tidied, off the window's thread
+            std::thread::spawn(selfupdate::app_started);
+        }
     }
 }
 
@@ -807,130 +809,103 @@ fn serve_instance(server: Server, ctx: egui::Context, play: Arc<Mutex<PlayState>
     });
 }
 
-/// Encore's update check at start, on a thread: a newer Encore in the FH3MP releases goes to the dash (selfupdate.rs logs the check).
-fn check_update(dev: bool, tx: Sender<UpdateMsg>, wake: egui::Context) {
-    std::thread::spawn(move || {
-        if let Ok(Some(u)) = selfupdate::check_saved(&encore_fh3::releases(), dev, encore_core::VERSION) {
-            let _ = tx.send(UpdateMsg::Found(u));
-            wake.request_repaint();
-        }
-    });
-}
-
 impl Dash {
-    /// Play is starting or running a game, or Encore's update is on its way: nothing else starts.
+    /// Play is starting or running a game: nothing else starts.
     fn busy(&self) -> bool {
-        self.updating || game_running(&self.play)
+        game_running(&self.play)
     }
 
-    /// Update Encore was pressed (row `row` of the top screen): its installer is downloaded and started on a thread, unless a game Encore
-    /// started is running.
+    /// Restart to Update was pressed (row `row` of the top screen): Encore restarts into the version the updater has ready, unless a game
+    /// Encore started is running. While it still downloads the press does nothing.
     fn self_update(&mut self, row: usize, ctx: &egui::Context) {
-        let Some(u) = self.update.clone() else { return };
-        if self.updating {
-            return;
-        }
-        if game_running(&self.play) {
+        let Some(updater) = self.updater.clone() else { return };
+        if !self.update_row.as_ref().is_some_and(|u| u.ready) {
             self.sounds.play("xam/btn_InactiveFocus");
-            let note = self.strings.tr("update-game-running");
-            if let Some(r) = self.stack.last_mut().and_then(Screen::form_mut).and_then(|f| f.rows.get_mut(row)) {
-                r.note = Some(note);
-            }
-            tracing::warn!(target: "update", version = %u.version, reason = "a game Encore started is running", "update.not_started");
             return;
         }
-        self.updating = true;
-        self.update_row = Some(self.strings.tr_args("install-progress", &[("percent", FluentValue::from(0))]));
-        self.show_update(Some(String::new()));
-        let (tx, wake, play, dir) = (
-            self.update_tx.clone(),
-            ctx.clone(),
-            self.play.clone(),
-            encore_core::paths::cache_dir(self.dev).join("encore"),
-        );
-        std::thread::spawn(move || {
-            let mut last = 0;
-            let mut progress = |done: u64, total: u64| {
-                let pct = (done * 100).checked_div(total).unwrap_or(0);
-                if pct != last {
-                    last = pct;
-                    let _ = tx.send(UpdateMsg::Progress(done, total));
-                    wake.request_repaint();
+        let play = self.play.clone();
+        match updater.restart(self.dev, &|| game_running(&play)) {
+            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => {
+                self.sounds.play("xam/btn_InactiveFocus");
+                let note = match e {
+                    InstallError::GameRunning => self.strings.tr("update-game-running"),
+                    e => e.to_string(),
+                };
+                if let Some(r) = self.stack.last_mut().and_then(Screen::form_mut).and_then(|f| f.rows.get_mut(row)) {
+                    r.note = Some(note);
                 }
-            };
-            let r = selfupdate::install(
-                &encore_fh3::releases(),
-                &u,
-                &dir,
-                &mut progress,
-                &|| false,
-                &|| game_running(&play),
-                &mut |p, flags| selfupdate::start_update(&u, p, flags),
-            );
-            let _ = tx.send(match r {
-                Ok(_) => UpdateMsg::Started,
-                Err(e) => UpdateMsg::Failed(e),
-            });
-            wake.request_repaint();
-        });
+            }
+        }
     }
 
-    /// The Update Encore row of every open Preferences list takes `update_row` (and `note`, when given: "" clears it).
-    fn show_update(&mut self, note: Option<String>) {
+    /// The Update Encore row from the updater's status: the version's download, then Restart to Update with a notification once it is
+    /// ready, or the version with why it failed as the row's note. Open System lists follow: rebuilt when the row comes, goes or turns
+    /// into Restart to Update, else only its value moves.
+    fn update_status(&mut self) {
+        let Some(updater) = &self.updater else { return };
+        let mut note = None;
+        let row = match updater.status() {
+            Status::None => None,
+            Status::Downloading { percent, .. } => Some(screens::UpdateRow {
+                ready: false,
+                value: self
+                    .strings
+                    .tr_args("install-progress", &[("percent", FluentValue::from(percent as i64))]),
+            }),
+            Status::Ready(p) => {
+                let v = p.update.version;
+                if self.update_told.as_deref() != Some(v.as_str()) {
+                    self.update_told = Some(v.clone());
+                    let title = self.strings.tr("update-title");
+                    self.flow
+                        .toasts
+                        .push(crate::toast::ToastKind::Info, title, v.clone(), crate::guideui::I_SETTINGS);
+                }
+                Some(screens::UpdateRow { ready: true, value: v })
+            }
+            Status::Failed { version, error } => {
+                if self.update_told.as_deref() != Some(version.as_str()) {
+                    self.update_told = Some(version.clone());
+                    note = Some(error);
+                }
+                Some(screens::UpdateRow {
+                    ready: false,
+                    value: version,
+                })
+            }
+        };
+        if row == self.update_row && note.is_none() {
+            return;
+        }
+        let rebuild = row.as_ref().map(|r| r.ready) != self.update_row.as_ref().map(|r| r.ready);
+        self.update_row = row;
+        if rebuild {
+            let c = screens::Ctx {
+                dev: self.dev,
+                strings: &self.strings,
+                update: self.update_row.clone(),
+            };
+            for sc in self.stack.iter_mut() {
+                if sc.tag() == "system"
+                    && let Some(focus) = sc.form().map(|f| f.focus)
+                    && let Some(mut f) = screens::for_tile(&c, "system")
+                {
+                    f.set_focus(focus);
+                    f.sounds.clear();
+                    f.snap();
+                    *sc = Screen::Form(Box::new(f));
+                }
+            }
+        }
         for sc in self.stack.iter_mut() {
             if let Some(f) = sc.form_mut().filter(|f| f.tag == "system")
                 && let Some(r) = f.rows.iter_mut().find(|r| r.key == "update")
             {
-                r.value = self.update_row.clone();
+                r.value = self.update_row.as_ref().map(|u| u.value.clone());
                 if let Some(n) = &note {
-                    r.note = (!n.is_empty()).then(|| n.clone());
+                    r.note = Some(n.clone());
                 }
-            }
-        }
-    }
-
-    /// What the update threads reported.
-    fn update_messages(&mut self, ctx: &egui::Context) {
-        let msgs: Vec<UpdateMsg> = self.update_rx.try_iter().collect();
-        for m in msgs {
-            match m {
-                UpdateMsg::Found(u) => {
-                    self.update_row = Some(u.version.clone());
-                    self.update = Some(u);
-                    // an open Preferences list gains the row
-                    let c = screens::Ctx {
-                        dev: self.dev,
-                        strings: &self.strings,
-                        update: self.update_row.clone(),
-                    };
-                    for sc in self.stack.iter_mut() {
-                        if sc.tag() == "system"
-                            && let Some(focus) = sc.form().map(|f| f.focus)
-                            && let Some(mut f) = screens::for_tile(&c, "system")
-                        {
-                            f.set_focus(focus);
-                            f.sounds.clear();
-                            f.snap();
-                            *sc = Screen::Form(Box::new(f));
-                        }
-                    }
-                }
-                UpdateMsg::Progress(done, total) => {
-                    let pct = (done * 100).checked_div(total).unwrap_or(0) as i64;
-                    self.update_row = Some(self.strings.tr_args("install-progress", &[("percent", FluentValue::from(pct))]));
-                    self.show_update(None);
-                }
-                UpdateMsg::Failed(e) => {
-                    self.updating = false;
-                    self.update_row = self.update.as_ref().map(|u| u.version.clone());
-                    let note = match e {
-                        InstallError::GameRunning => self.strings.tr("update-game-running"),
-                        e => e.to_string(),
-                    };
-                    self.sounds.play("xam/btn_InactiveFocus");
-                    self.show_update(Some(note));
-                }
-                UpdateMsg::Started => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             }
         }
     }
@@ -2125,7 +2100,7 @@ impl eframe::App for Dash {
             self.details_act(g, a, ctx);
         }
         self.details_messages();
-        self.update_messages(ctx);
+        self.update_status();
         moving |= self.flow_logic(ctx);
         moving |= self.community_logic(ctx);
         if let Ok(news) = self.news_rx.try_recv() {

@@ -277,6 +277,8 @@ pad-connected = Connected
 pad-not-connected = Not connected
 # Settings > Preferences, when a newer Encore is released; its value is the new version
 row-update-encore = Update Encore
+# The same row once the newer Encore is downloaded: a press restarts Encore into it
+row-restart-update = Restart to Update
 # Under Update Encore: the update waits until the game Encore started has ended
 update-game-running = A game is running
 # In a folder list: the folder that contains this one

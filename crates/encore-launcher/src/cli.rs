@@ -15,8 +15,11 @@
 //!   account-new <gamertag> [invite]   makes an account as Settings > Account does (the key goes where the dash keeps it)
 //!   account-restore <code>          brings an account back from its recovery code
 //!   account-rename <gamertag>       gives the account on this PC a new gamertag, as Settings > Account > Gamertag does
-//!   self-update   a newer Encore in the FH3MP releases (the settings' channel): downloads its installer, checks it, starts it and exits
-//!                 (`--check`: only says what there is). Refused while a game runs from an Azimuth folder of the settings.
+//!   self-update   a newer Encore in Encore's own releases (the settings' channel): gets it ready as the dash does (Setup's layout: unpacked
+//!                 into versions\; the AppImage: in place; else the installer), then restarts into it and exits (`--check`: only says
+//!                 what there is; `--prepare`: gets it ready, no restart). The restart is refused while a game runs from an Azimuth
+//!                 folder of the settings.
+//!   release-key   the public key this build trusts for its own updates (the Signer checks it against the key it signs with)
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -44,8 +47,12 @@ pub fn run(dev: bool, args: &[String]) -> ExitCode {
         "fh3-play" => fh3_session(dev, args, true),
         "account-new" | "account-restore" | "account-rename" | "account-profile" => account_cli(dev, cmd, args),
         "self-update" => self_update(dev, args),
+        "release-key" => {
+            println!("{}", encore_core::selfupdate::release_pubkey());
+            Ok(())
+        }
         "save-copy" => crate::savecopy::cli(args),
-        _ => Err("commands: status, key, chat, manifest, pins, mods, home, setup, session, fh3-manifest, fh3-setup, fh3-session, fh3-play, account-new, account-restore, account-rename, self-update".to_string()),
+        _ => Err("commands: status, key, chat, manifest, pins, mods, home, setup, session, fh3-manifest, fh3-setup, fh3-session, fh3-play, account-new, account-restore, account-rename, self-update, release-key".to_string()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -455,10 +462,10 @@ recovery code: {code}"
     }
 }
 
-/// A newer Encore from the FH3MP releases, installed the way the dash's Update Encore row does it.
+/// A newer Encore from Encore's own releases, made ready and restarted into the way the dash's updater and Restart to Update do it.
 fn self_update(dev: bool, args: &[String]) -> Result<(), String> {
     use encore_core::selfupdate;
-    let feed = encore_fh3::releases();
+    let feed = selfupdate::feed();
     let have = encore_core::VERSION;
     let Some(u) = selfupdate::check_saved(&feed, dev, have)? else {
         println!("Encore {have} is the newest on this channel");
@@ -471,6 +478,19 @@ fn self_update(dev: bool, args: &[String]) -> Result<(), String> {
     if !selfupdate::supported() {
         return Err("this Encore does not update itself: on Linux only the AppImage does".into());
     }
+    let p = selfupdate::prepare(
+        &feed,
+        &u,
+        &paths::cache_dir(dev).join("encore"),
+        selfupdate::place(u.kind).as_deref(),
+        &mut |_, _| {},
+        &|| false,
+    )
+    .map_err(|e| e.to_string())?;
+    println!("ready: {}", p.path.display());
+    if args.iter().any(|a| a == "--prepare") {
+        return Ok(());
+    }
     let config = paths::config_dir(dev);
     let s = encore_core::settings::Settings::load(&config, Some(&keystore::config_dir(dev)), dev);
     let fh3 = fh3(dev, &[])?;
@@ -481,18 +501,11 @@ fn self_update(dev: bool, args: &[String]) -> Result<(), String> {
             .filter(|f| !f.as_os_str().is_empty())
             .any(|f| !encore_core::launch::game_processes(f).is_empty())
     };
-    let p = selfupdate::install(
-        &feed,
-        &u,
-        &paths::cache_dir(dev).join("encore"),
-        &mut |_, _| {},
-        &|| false,
-        &running,
-        &mut |p, flags| selfupdate::start_update(&u, p, flags),
-    )
-    .map_err(|e| e.to_string())?;
+    let extra = if dev { vec!["--dev".to_string()] } else { Vec::new() };
+    selfupdate::restart(&p, &extra, &running, &mut selfupdate::start_prepared).map_err(|e| e.to_string())?;
     match u.kind {
-        selfupdate::Kind::Installer => println!("started {}; it closes Encore, installs and starts it again", p.display()),
+        selfupdate::Kind::App => println!("Encore {} starts once this one has exited", u.version),
+        selfupdate::Kind::Installer => println!("started {}; it closes Encore, installs and starts it again", p.path.display()),
         selfupdate::Kind::AppImage => println!("Encore {} took the AppImage's place; it starts when this Encore exits", u.version),
     }
     Ok(())

@@ -354,7 +354,9 @@ impl Dash {
     fn play_refused(&mut self, g: Game, code: &str, message: String) {
         let b = match code {
             "cancelled" => return,
-            "launcher_outdated" if self.update.is_some() => self.message("update", self.tr("update-title"), message, &["button-update", "button-ok"]),
+            "launcher_outdated" if self.update_row.is_some() => {
+                self.message("update", self.tr("update-title"), message, &["button-update", "button-ok"])
+            }
             "launcher_outdated" => self.message("refused", self.tr("update-title"), message, &["button-ok"]),
             "maintenance" => self.message("refused", self.tr("maintenance-title"), message, &["button-ok"]),
             // the key is this PC's, the server has no account for it (a new server, a reset realm): a gamertag for the same key

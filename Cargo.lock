@@ -1389,6 +1389,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "ed25519-dalek",
+ "encore-stub",
  "encore-version",
  "fh2mp-mtproto",
  "fluent-bundle",

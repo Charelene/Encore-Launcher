@@ -1,25 +1,52 @@
-//! Encore updating itself. A signed release manifest may carry an entry `{version, name, sha256, size}` for each way Encore updates:
+//! Encore updating itself, from its own signed releases ([`feed`]: the public releases of Charelene/Encore, signed by the Signer with
+//! Encore's own key). A release's manifest carries an entry `{version, name, sha256, size}` for each way Encore updates:
 //!
+//! - `encore-app` (Windows, installed by Setup with the stub, encore-stub): the zip `Encore-<version>-windows-x64.zip`, whose entry also
+//!   lists its `files` `[{name, sha256, size}]`. It is unpacked beside the running Encore into `versions\<version>\` and every file
+//!   checked; the stub starts the newest healthy version, so the update is a restart.
 //! - `encore`: the Windows installer `EncoreSetup-<version>.exe` (Inno Setup, per user), started with [`INSTALLER_FLAGS`]: it closes
-//!   Encore, installs, and starts the new Encore.
+//!   Encore, installs, and starts the new Encore. For an Encore that does not run from Setup's layout.
 //! - `encore-linux`: the AppImage `Encore-<version>-x86_64.AppImage` (packaging/linux). It takes the place of the AppImage this Encore
 //!   runs from (a rename: the running Encore keeps its open copy; the file takes the new version's name when it had this version's), and
 //!   is started once this Encore has exited. An Encore not started from an AppImage (a cargo build) does not update itself.
 //!
-//! When the entry's version is newer than this build's, its file is downloaded into the cache (size and SHA-256 checked as every
-//! download is, and again on disk before it is used). Never while a game Encore started is running.
-//!
-//! Nothing here names a game or a repository: the feed is given (Encore's releases are FH3MP's, `encore_fh3::releases()`). The dev
-//! channel reads the highest tag, the stable one GitHub's latest release, and a manifest older than one the channel already served is
-//! refused (manifest.rs `refuse_replay`).
+//! An update is ready in two steps, Battle.net's way: [`prepare`] downloads and puts it in place while Encore runs (sizes and SHA-256
+//! checked as every download is, and every unpacked file again), then [`restart`] starts it, never while a game Encore started is
+//! running. The dev channel reads the highest tag, the stable one GitHub's latest release, and a manifest older than one the channel
+//! already served is refused (manifest.rs `refuse_replay`).
 
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::download::{DownloadError, Entry, sha256_file};
+use crate::download::{DownloadError, Entry, plain_name, sha256_file};
 use crate::manifest::{ManifestError, Releases, entry, refuse_replay};
 use crate::version::{newer, vkey};
+
+/// Where Encore's releases are: a public repository of releases only (the source repository is private).
+pub const RELEASES_REPO: &str = "Charelene/Encore";
+/// The public half of Encore's release key. The private half exists only in the Signer's protected environment (encore-signer) and,
+/// offline, in the maintainer's password manager. Empty until the key is made: then no manifest verifies and Encore offers nothing.
+/// `ENCORE_RELEASE_PUBKEY` replaces it for tests.
+pub const RELEASE_PUBKEY_B64: &str = "";
+
+/// The key this build trusts for its own updates (what `--cli release-key` prints, for the Signer's check).
+pub fn release_pubkey() -> String {
+    std::env::var("ENCORE_RELEASE_PUBKEY").unwrap_or_else(|_| RELEASE_PUBKEY_B64.to_string())
+}
+
+/// Encore's own releases. `ENCORE_RELEASES_URL` (a local release server, `scrutineer serve`) replaces GitHub for tests: releases at
+/// `<url>/<repo>/releases/...`, the API at `<url>/api`.
+pub fn feed() -> Releases {
+    let mut r = Releases::github(RELEASES_REPO);
+    r.pubkey = release_pubkey();
+    if let Ok(url) = std::env::var("ENCORE_RELEASES_URL") {
+        let url = url.trim_end_matches('/');
+        r.base = url.to_string();
+        r.api = format!("{url}/api");
+    }
+    r
+}
 
 /// How Encore runs its installer: silent, no message boxes, no reboot, Encore closed for it and started again after it.
 pub const INSTALLER_FLAGS: [&str; 5] = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/RELAUNCH"];
@@ -27,16 +54,24 @@ pub const INSTALLER_FLAGS: [&str; 5] = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NO
 /// What an Encore updates itself with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// Windows: the installer.
+    /// Windows outside Setup's layout: the installer.
     Installer,
     /// Linux: the AppImage.
     AppImage,
+    /// Windows as Setup installs it (the stub and `versions\`): the app's zip, unpacked beside the running Encore.
+    App,
 }
 
 impl Kind {
-    /// The kind of this system (whether or not this Encore can use it: [`supported`]).
+    /// The kind of this Encore (whether or not it can use it: [`supported`]).
     pub fn here() -> Kind {
-        if cfg!(windows) { Kind::Installer } else { Kind::AppImage }
+        if !cfg!(windows) {
+            Kind::AppImage
+        } else if app_layout().is_some() {
+            Kind::App
+        } else {
+            Kind::Installer
+        }
     }
 
     /// The manifest's entry for it.
@@ -44,6 +79,7 @@ impl Kind {
         match self {
             Kind::Installer => "encore",
             Kind::AppImage => "encore-linux",
+            Kind::App => "encore-app",
         }
     }
 
@@ -52,6 +88,7 @@ impl Kind {
         match self {
             Kind::Installer => installer_name(version),
             Kind::AppImage => appimage_name(version),
+            Kind::App => app_zip_name(version),
         }
     }
 
@@ -59,9 +96,88 @@ impl Kind {
     pub fn flags(self) -> &'static [&'static str] {
         match self {
             Kind::Installer => &INSTALLER_FLAGS,
-            Kind::AppImage => &[],
+            Kind::AppImage | Kind::App => &[],
         }
     }
+}
+
+/// The app's zip for `version` (release.yml).
+pub fn app_zip_name(version: &str) -> String {
+    format!("Encore-{version}-windows-x64.zip")
+}
+
+/// Setup's layout around `exe` (an app's path): `<install folder>\versions\<version>\` with the stub as `<install folder>\Encore.exe`.
+/// -> (the install folder, the version's folder).
+pub fn layout_of(exe: &Path) -> Option<(PathBuf, PathBuf)> {
+    let vdir = exe.parent()?;
+    let versions = vdir.parent()?;
+    let name = vdir.file_name()?.to_str()?;
+    if versions.file_name()? != encore_stub::VERSIONS || vkey(name) == vkey("") || name.ends_with(encore_stub::PARTIAL) {
+        return None;
+    }
+    let root = versions.parent()?;
+    root.join(encore_stub::APP).is_file().then(|| (root.to_path_buf(), vdir.to_path_buf()))
+}
+
+/// Setup's layout around this Encore ([`layout_of`] its own exe).
+pub fn app_layout() -> Option<(PathBuf, PathBuf)> {
+    layout_of(&std::env::current_exe().ok()?)
+}
+
+/// This Encore drew its first frame: in Setup's layout its version is proven for the stub (`.started`), and of the older versions only
+/// the newest proven one stays, as the stub's fallback ([`prune`]).
+pub fn app_started() {
+    let Some((root, vdir)) = app_layout() else { return };
+    match encore_stub::mark_started(&vdir) {
+        Ok(()) => {
+            let removed = prune(&root, &vdir.file_name().unwrap_or_default().to_string_lossy());
+            tracing::info!(target: "update", version = crate::VERSION, removed = %removed.join(" "), "update.version_proven");
+        }
+        Err(e) => tracing::warn!(target: "update", version = crate::VERSION, error = %e, "update.not_marked_started"),
+    }
+}
+
+/// Of the versions older than `current` under `root\versions`, the newest proven one stays (the stub's fallback) and the others go.
+/// Newer ones (an update not yet started) stay; a newer bad one keeps only its `.bad`, so it is not fetched again. -> what went.
+pub fn prune(root: &Path, current: &str) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(root.join(encore_stub::VERSIONS)) else {
+        return Vec::new();
+    };
+    let mut older: Vec<(String, PathBuf)> = Vec::new();
+    let mut removed = Vec::new();
+    for e in rd.flatten().filter(|e| e.path().is_dir()) {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.ends_with(encore_stub::PARTIAL) || vkey(&name) == vkey("") || name == current {
+            continue;
+        }
+        let dir = e.path();
+        if newer(&name, current) {
+            if dir.join(encore_stub::BAD).exists() {
+                for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                    if f.file_name() != encore_stub::BAD {
+                        let p = f.path();
+                        let _ = if p.is_dir() {
+                            std::fs::remove_dir_all(p)
+                        } else {
+                            std::fs::remove_file(p)
+                        };
+                    }
+                }
+            }
+            continue;
+        }
+        older.push((name, dir));
+    }
+    older.sort_by_key(|(n, _)| std::cmp::Reverse(vkey(n)));
+    let keep = older
+        .iter()
+        .position(|(_, d)| encore_stub::proven(d) && !d.join(encore_stub::BAD).exists());
+    for (i, (name, dir)) in older.into_iter().enumerate() {
+        if Some(i) != keep && std::fs::remove_dir_all(&dir).is_ok() {
+            removed.push(name);
+        }
+    }
+    removed
 }
 
 /// This Encore can update itself: on Windows, and on Linux when it runs from an AppImage ([`running_appimage`]).
@@ -98,9 +214,10 @@ fn is_appimage(path: &Path) -> bool {
     std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head[..4] == *b"\x7fELF" && head[8..] == *b"AI\x02"
 }
 
-/// Where the settings remember the newest tag a channel served Encore's update from.
+/// Where the settings remember the newest tag a channel served Encore's update from (`encore-releases:`: Encore's own releases;
+/// `encore:` held the tags of the FH3MP releases that carried Encore before).
 pub fn seen_key(channel: &str) -> String {
-    format!("encore:{channel}")
+    format!("encore-releases:{channel}")
 }
 
 /// A newer Encore in a signed release.
@@ -111,6 +228,25 @@ pub struct Update {
     pub tag: String,
     pub entry: Entry,
     pub kind: Kind,
+    /// [`Kind::App`]: the files in the zip, each checked once unpacked.
+    pub files: Vec<Entry>,
+}
+
+/// The `files` of an `encore-app` entry: relative paths of plain names joined by `/` (no `..`, no drive), each once, the app among them.
+fn app_files(e: &Value) -> Result<Vec<Entry>, String> {
+    let list = e.get("files").and_then(Value::as_array).ok_or("the release's app entry lists no files")?;
+    let mut files = Vec::new();
+    for f in list {
+        let ent = entry(f).ok_or("a file of the release's app entry is not readable")?;
+        if !ent.name.split('/').all(plain_name) || files.iter().any(|x: &Entry| x.name.eq_ignore_ascii_case(&ent.name)) {
+            return Err(format!("the release's app entry names the file {:?}", ent.name));
+        }
+        files.push(ent);
+    }
+    if !files.iter().any(|f| f.name == encore_stub::APP) {
+        return Err(format!("the release's app entry has no {}", encore_stub::APP));
+    }
+    Ok(files)
 }
 
 /// Where releases come from: GitHub's (`Releases`), or a test's.
@@ -155,6 +291,7 @@ pub fn offered(m: &Value, have: &str, kind: Kind) -> Result<Option<Update>, Stri
     if vkey(version) == vkey("") || ent.name != kind.file_name(version) {
         return Err(format!("the release's Encore entry names {} for version {version:?}", ent.name));
     }
+    let files = if kind == Kind::App { app_files(e)? } else { Vec::new() };
     if !newer(version, have) {
         return Ok(None);
     }
@@ -163,6 +300,7 @@ pub fn offered(m: &Value, have: &str, kind: Kind) -> Result<Option<Update>, Stri
         tag: m["tag"].as_str().unwrap_or("").to_string(),
         entry: ent,
         kind,
+        files,
     }))
 }
 
@@ -212,13 +350,17 @@ pub fn check_saved(feed: &dyn Feed, dev: bool, have: &str) -> Result<Option<Upda
     Ok(c.update)
 }
 
-/// Why an update did not start.
+/// Why an update is not ready or did not start.
 #[derive(Debug, PartialEq)]
 pub enum InstallError {
     /// A game Encore started is running.
     GameRunning,
     Download(DownloadError),
-    /// The installer could not be started.
+    /// The app's zip did not unpack into exactly its signed files.
+    Unpack(String),
+    /// The stub already found this version broken (its `.bad`): it is not fetched again.
+    Bad(String),
+    /// The update could not be put in place or started.
     Start(String),
 }
 
@@ -227,6 +369,8 @@ impl std::fmt::Display for InstallError {
         match self {
             InstallError::GameRunning => f.write_str("a game is running"),
             InstallError::Download(e) => e.fmt(f),
+            InstallError::Unpack(e) => write!(f, "the update is not as signed ({e})"),
+            InstallError::Bad(v) => write!(f, "Encore {v} did not start on this PC before"),
             InstallError::Start(e) => write!(f, "the update did not start ({e})"),
         }
     }
@@ -239,26 +383,54 @@ fn matches(path: &Path, e: &Entry) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.len() == e.size) && sha256_file(path).is_ok_and(|h| h.eq_ignore_ascii_case(&e.sha256))
 }
 
-/// Downloads the update's file into `dir`, checks it, and starts it with its kind's flags ([`INSTALLER_FLAGS`] for the installer)
-/// through `run` (the real one is [`start_update`]). `game_running` is asked before the download and again just before the start. ->
-/// the downloaded file's path; the caller exits next.
-pub fn install(
+/// Where this Encore's update goes ([`prepare`]'s `place`): the install folder in Setup's layout, the running AppImage, nothing for the
+/// installer.
+pub fn place(kind: Kind) -> Option<PathBuf> {
+    match kind {
+        Kind::App => app_layout().map(|(root, _)| root),
+        Kind::AppImage => running_appimage(),
+        Kind::Installer => None,
+    }
+}
+
+/// An update in place, waiting for [`restart`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Prepared {
+    pub update: Update,
+    /// App: its version's folder under `versions\`; Installer: the downloaded Setup; AppImage: the new AppImage where the old one was.
+    pub path: PathBuf,
+}
+
+/// Gets the update ready while Encore keeps running: downloads its file into `cache` and checks it against the signed entry, then
+/// - App: unpacks it into `<place>\versions\<version>.partial`, checks every file against the entry's `files` (nothing more, nothing
+///   less), and renames the folder to `<place>\versions\<version>`. A version already there whole is not fetched again; one the stub
+///   marked bad is refused.
+/// - AppImage: puts it in the place of `place`, the running AppImage ([`replace_appimage`]).
+/// - Installer: leaves it in the cache.
+pub fn prepare(
     feed: &dyn Feed,
     u: &Update,
-    dir: &Path,
+    cache: &Path,
+    place: Option<&Path>,
     progress: &mut dyn FnMut(u64, u64),
     cancelled: &dyn Fn() -> bool,
-    game_running: &dyn Fn() -> bool,
-    run: &mut dyn FnMut(&Path, &[&str]) -> std::io::Result<()>,
-) -> Result<PathBuf, InstallError> {
-    let refuse = |when: &str| {
-        tracing::warn!(target: "update", version = %u.version, when, reason = "a game Encore started is running", "update.not_started");
-        Err(InstallError::GameRunning)
+) -> Result<Prepared, InstallError> {
+    let ready = |path: PathBuf| {
+        tracing::info!(target: "update", version = %u.version, entry = u.kind.key(), path = %path.display(), "update.ready");
+        Ok(Prepared { update: u.clone(), path })
     };
-    if game_running() {
-        return refuse("before the download");
+    let need_place = || place.ok_or_else(|| InstallError::Start("this Encore does not run from a place it can update".into()));
+    if u.kind == Kind::App {
+        let target = need_place()?.join(encore_stub::VERSIONS).join(&u.version);
+        if target.join(encore_stub::BAD).exists() {
+            tracing::warn!(target: "update", version = %u.version, reason = "the stub marked it bad", "update.refused");
+            return Err(InstallError::Bad(u.version.clone()));
+        }
+        if u.files.iter().all(|f| matches(&target.join(&f.name), f)) {
+            return ready(target);
+        }
     }
-    let path = feed.download(&u.tag, &u.entry, dir, progress, cancelled).map_err(|e| {
+    let path = feed.download(&u.tag, &u.entry, cache, progress, cancelled).map_err(|e| {
         tracing::warn!(target: "update", version = %u.version, name = %u.entry.name, error = %e, "update.download_failed");
         InstallError::Download(e)
     })?;
@@ -269,31 +441,148 @@ pub fn install(
         return Err(InstallError::Download(DownloadError::Mismatch));
     }
     tracing::info!(target: "update", version = %u.version, tag = %u.tag, path = %path.display(), size = u.entry.size, "update.downloaded");
-    if game_running() {
-        return refuse("after the download");
+    match u.kind {
+        Kind::Installer => ready(path),
+        Kind::AppImage => {
+            let current = need_place()?;
+            let new = replace_appimage(&path, current, &u.entry, crate::VERSION, &u.version).map_err(|e| InstallError::Start(e.to_string()))?;
+            tracing::info!(target: "update", from = %current.display(), to = %new.display(), version = %u.version, "update.appimage_replaced");
+            ready(new)
+        }
+        Kind::App => {
+            let r = unpack(&path, need_place()?, u);
+            let _ = std::fs::remove_file(&path);
+            ready(r?)
+        }
     }
-    let flags = u.kind.flags();
-    run(&path, flags).map_err(|e| {
-        tracing::warn!(target: "update", path = %path.display(), error = %e, "update.installer_failed");
-        InstallError::Start(e.to_string())
-    })?;
-    tracing::info!(target: "update", version = %u.version, path = %path.display(), flags = %flags.join(" "),
-        effect = "Encore exits for the update", "update.installer_started");
-    Ok(path)
 }
 
-/// The real `run` of [`install`]: the installer started on Windows; on Linux the AppImage put in the place of the one this Encore runs
-/// from ([`replace_appimage`]) and started once this Encore has exited.
-pub fn start_update(u: &Update, path: &Path, flags: &[&str]) -> std::io::Result<()> {
-    match u.kind {
-        Kind::Installer => start_installer(path, flags),
-        Kind::AppImage => {
-            let current =
-                running_appimage().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Unsupported, "Encore was not started from an AppImage"))?;
-            let new = replace_appimage(path, &current, &u.entry, crate::VERSION, &u.version)?;
-            tracing::info!(target: "update", from = %current.display(), to = %new.display(), version = %u.version, "update.appimage_replaced");
-            start_when_gone(&new)
+/// The app's zip into `<root>\versions\<version>`, through `<version>.partial`: every file of the zip must be one of the entry's
+/// `files` with its size and SHA-256, and every one of them must be in it.
+fn unpack(zip: &Path, root: &Path, u: &Update) -> Result<PathBuf, InstallError> {
+    use std::io::Read;
+    let versions = root.join(encore_stub::VERSIONS);
+    let target = versions.join(&u.version);
+    let partial = versions.join(format!("{}{}", u.version, encore_stub::PARTIAL));
+    let _ = std::fs::remove_dir_all(&partial);
+    let r = (|| -> Result<(), String> {
+        std::fs::create_dir_all(&partial).map_err(|e| e.to_string())?;
+        let mut z = zip::ZipArchive::new(std::fs::File::open(zip).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let mut found: Vec<String> = Vec::new();
+        for i in 0..z.len() {
+            let mut f = z.by_index(i).map_err(|e| e.to_string())?;
+            if f.is_dir() {
+                continue;
+            }
+            let name = f.name().map_err(|e| e.to_string())?.replace('\\', "/");
+            let want = u
+                .files
+                .iter()
+                .find(|e| e.name == name)
+                .ok_or_else(|| format!("{name} is not one of its files"))?;
+            if found.contains(&name) {
+                return Err(format!("{name} is in it twice"));
+            }
+            let out = partial.join(&name);
+            if let Some(d) = out.parent() {
+                std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            }
+            let mut w = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+            std::io::copy(&mut (&mut f).take(want.size + 1), &mut w).map_err(|e| e.to_string())?;
+            drop(w);
+            if !matches(&out, want) {
+                return Err(format!("{name} is not the signed file"));
+            }
+            found.push(name);
         }
+        match u.files.iter().find(|e| !found.contains(&e.name)) {
+            Some(m) => Err(format!("{} is missing", m.name)),
+            None => Ok(()),
+        }
+    })();
+    if let Err(e) = r {
+        let _ = std::fs::remove_dir_all(&partial);
+        tracing::warn!(target: "update", version = %u.version, error = %e, "update.unpack_failed");
+        return Err(InstallError::Unpack(e));
+    }
+    // an incomplete copy from before (not a bad one: prepare refuses those) makes way
+    let _ = std::fs::remove_dir_all(&target);
+    std::fs::rename(&partial, &target).map_err(|e| InstallError::Start(e.to_string()))?;
+    tracing::info!(target: "update", version = %u.version, folder = %target.display(), files = u.files.len(), "update.unpacked");
+    Ok(target)
+}
+
+/// How a restart starts its program: (kind, program, arguments). The real one is [`start_prepared`].
+pub type Starter<'a> = dyn FnMut(Kind, &Path, &[String]) -> std::io::Result<()> + 'a;
+
+/// Starts the prepared update through `run`; the caller exits next. App: the stub with `--after <this process>` and `extra` (the new
+/// version waits for this Encore to end before it takes the one-dash lock). Installer: Setup with [`INSTALLER_FLAGS`]. AppImage: the
+/// new AppImage, once this Encore has exited. Never while a game Encore started is running.
+pub fn restart(p: &Prepared, extra: &[String], game_running: &dyn Fn() -> bool, run: &mut Starter<'_>) -> Result<(), InstallError> {
+    let u = &p.update;
+    if game_running() {
+        tracing::warn!(target: "update", version = %u.version, reason = "a game Encore started is running", "update.not_started");
+        return Err(InstallError::GameRunning);
+    }
+    let (program, args): (PathBuf, Vec<String>) = match u.kind {
+        Kind::App => {
+            let root = p
+                .path
+                .parent()
+                .and_then(Path::parent)
+                .ok_or_else(|| InstallError::Start("no install folder".into()))?;
+            let mut a = vec!["--after".to_string(), std::process::id().to_string()];
+            a.extend(extra.iter().cloned());
+            (root.join(encore_stub::APP), a)
+        }
+        Kind::Installer => (p.path.clone(), INSTALLER_FLAGS.iter().map(|f| f.to_string()).collect()),
+        Kind::AppImage => (p.path.clone(), Vec::new()),
+    };
+    run(u.kind, &program, &args).map_err(|e| {
+        tracing::warn!(target: "update", program = %program.display(), error = %e, "update.restart_failed");
+        InstallError::Start(e.to_string())
+    })?;
+    tracing::info!(target: "update", version = %u.version, program = %program.display(), args = %args.join(" "),
+        effect = "Encore exits for the update", "update.restarting");
+    Ok(())
+}
+
+/// The real `run` of [`restart`]: the stub or Setup started on their own; the AppImage once this Encore has exited.
+pub fn start_prepared(kind: Kind, program: &Path, args: &[String]) -> std::io::Result<()> {
+    match kind {
+        Kind::App => std::process::Command::new(program).args(args).spawn().map(|_| ()),
+        Kind::Installer => start_installer(program, &args.iter().map(String::as_str).collect::<Vec<_>>()),
+        Kind::AppImage => start_when_gone(program),
+    }
+}
+
+/// Waits up to `limit` for the process `pid` to end (`--after`: the Encore an update restarted from). -> it ended (or was never there).
+pub fn wait_for_exit(pid: u32, limit: std::time::Duration) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+        // SAFETY: the handle is checked and closed; waiting on a process handle has no other effect.
+        unsafe {
+            let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            if h.is_null() {
+                return true;
+            }
+            let ended = WaitForSingleObject(h, limit.as_millis().min(u32::MAX as u128) as u32) == WAIT_OBJECT_0;
+            CloseHandle(h);
+            ended
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let end = std::time::Instant::now() + limit;
+        while Path::new(&format!("/proc/{pid}")).exists() {
+            if std::time::Instant::now() >= end {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        true
     }
 }
 
@@ -478,6 +767,7 @@ mod tests {
                     size: 15,
                 },
                 kind: Kind::Installer,
+                files: Vec::new(),
             }
         );
         assert_eq!(offered(&m, "2.0.0", Kind::AppImage).unwrap(), None, "no AppImage in this release");
@@ -527,21 +817,29 @@ mod tests {
         assert_eq!(check(&feed, "stable", Some("v0.1.0"), "2.0.1", Kind::Installer).unwrap().update, None);
     }
 
+    /// Records what `restart` would start.
+    type Ran = Vec<(Kind, PathBuf, String)>;
+
+    fn recorder(ran: &mut Ran) -> impl FnMut(Kind, &Path, &[String]) -> std::io::Result<()> + '_ {
+        |k, p, a| {
+            ran.push((k, p.to_path_buf(), a.join(" ")));
+            Ok(())
+        }
+    }
+
     #[test]
-    fn the_installer_runs_with_the_contract_flags_after_its_hash_is_checked() {
+    fn the_installer_is_checked_then_runs_with_the_contract_flags() {
         let dir = temp("ok");
         let feed = Fake::new(vec![fixture()], "v0.2.0", "v0.2.0");
         let u = offered(&fixture(), "2.0.0", Kind::Installer).unwrap().unwrap();
-        let mut ran = Vec::new();
-        let p = install(&feed, &u, &dir, &mut |_, _| {}, &|| false, &|| false, &mut |p, f| {
-            ran.push((p.to_path_buf(), f.join(" ")));
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(p, dir.join("EncoreSetup-2.0.1.exe"));
+        let p = prepare(&feed, &u, &dir, None, &mut |_, _| {}, &|| false).unwrap();
+        assert_eq!(p.path, dir.join("EncoreSetup-2.0.1.exe"));
+        let mut ran = Ran::new();
+        restart(&p, &[], &|| false, &mut recorder(&mut ran)).unwrap();
         assert_eq!(
             ran,
             [(
+                Kind::Installer,
                 dir.join("EncoreSetup-2.0.1.exe"),
                 "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH".to_string()
             )]
@@ -550,49 +848,27 @@ mod tests {
     }
 
     #[test]
-    fn an_installer_with_another_hash_is_removed_and_never_run() {
+    fn an_installer_with_another_hash_is_removed_and_never_ready() {
         let dir = temp("bad");
         let mut feed = Fake::new(vec![fixture()], "v0.2.0", "v0.2.0");
         feed.file = b"MZ encore other".to_vec(); // the same size, other bytes
         let u = offered(&fixture(), "2.0.0", Kind::Installer).unwrap().unwrap();
-        let mut ran = 0;
-        let r = install(&feed, &u, &dir, &mut |_, _| {}, &|| false, &|| false, &mut |_, _| {
-            ran += 1;
-            Ok(())
-        });
+        let r = prepare(&feed, &u, &dir, None, &mut |_, _| {}, &|| false);
         assert_eq!(r, Err(InstallError::Download(DownloadError::Mismatch)));
-        assert_eq!(ran, 0);
         assert!(!dir.join("EncoreSetup-2.0.1.exe").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn nothing_is_downloaded_or_run_while_a_game_runs() {
+    fn nothing_restarts_while_a_game_runs() {
         let dir = temp("game");
         let feed = Fake::new(vec![fixture()], "v0.2.0", "v0.2.0");
         let u = offered(&fixture(), "2.0.0", Kind::Installer).unwrap().unwrap();
-        let mut ran = 0;
-        let r = install(&feed, &u, &dir, &mut |_, _| {}, &|| false, &|| true, &mut |_, _| {
-            ran += 1;
-            Ok(())
-        });
-        assert_eq!(r, Err(InstallError::GameRunning));
-        assert_eq!(ran, 0);
-        assert!(feed.asked.borrow().is_empty(), "{:?}", feed.asked.borrow());
-
-        // a game started while the installer downloaded (the second question): it is downloaded, not run
-        let asked = std::cell::Cell::new(0);
-        let running = || {
-            asked.set(asked.get() + 1);
-            asked.get() > 1
-        };
-        let r = install(&feed, &u, &dir, &mut |_, _| {}, &|| false, &running, &mut |_, _| {
-            ran += 1;
-            Ok(())
-        });
-        assert_eq!(r, Err(InstallError::GameRunning));
-        assert_eq!((ran, asked.get()), (0, 2));
-        assert_eq!(*feed.asked.borrow(), ["download v0.2.0 EncoreSetup-2.0.1.exe"]);
+        // the download goes on while a game runs; only the restart waits
+        let p = prepare(&feed, &u, &dir, None, &mut |_, _| {}, &|| false).unwrap();
+        let mut ran = Ran::new();
+        assert_eq!(restart(&p, &[], &|| true, &mut recorder(&mut ran)), Err(InstallError::GameRunning));
+        assert!(ran.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -610,7 +886,7 @@ mod tests {
     }
 
     #[test]
-    fn an_appimage_build_takes_the_linux_entry_and_starts_it_without_flags() {
+    fn an_appimage_build_takes_the_linux_entry_replaces_itself_then_starts_without_flags() {
         let m = with_appimage("2.0.1", APPIMAGE);
         let u = offered(&m, "2.0.0", Kind::AppImage).unwrap().expect("2.0.1 is newer");
         assert_eq!((u.kind, u.entry.name.as_str()), (Kind::AppImage, "Encore-2.0.1-x86_64.AppImage"));
@@ -625,17 +901,202 @@ mod tests {
         assert!(offered(&bad, "2.0.0", Kind::AppImage).is_err(), "an installer under the AppImage's entry");
 
         let dir = temp("appimage");
+        std::fs::create_dir_all(&dir).unwrap();
+        let running = dir.join("Encore-2.0.0-x86_64.AppImage");
+        std::fs::write(&running, b"old").unwrap();
         let mut feed = Fake::new(vec![m], "v0.2.0", "v0.2.0");
         feed.file = APPIMAGE.to_vec();
-        let mut ran = Vec::new();
-        let p = install(&feed, &u, &dir, &mut |_, _| {}, &|| false, &|| false, &mut |p, f| {
-            ran.push((p.to_path_buf(), f.len()));
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(ran, [(dir.join("Encore-2.0.1-x86_64.AppImage"), 0)]);
-        assert_eq!(p, dir.join("Encore-2.0.1-x86_64.AppImage"));
+        let p = prepare(&feed, &u, &dir.join("cache"), Some(&running), &mut |_, _| {}, &|| false).unwrap();
+        assert_eq!(p.path, dir.join("Encore-2.0.1-x86_64.AppImage"));
+        assert!(!running.exists(), "the old AppImage made way while this Encore keeps its open copy");
+        let mut ran = Ran::new();
+        restart(&p, &[], &|| false, &mut recorder(&mut ran)).unwrap();
+        assert_eq!(ran, [(Kind::AppImage, dir.join("Encore-2.0.1-x86_64.AppImage"), String::new())]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The app's zip with `files` (name, bytes), and the signed `encore-app` entry for it at `version`.
+    fn app_release(version: &str, files: &[(&str, &[u8])]) -> (Vec<u8>, Value) {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, bytes) in files {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        let bytes = zip.finish().unwrap().into_inner();
+        let list: Vec<Value> = files
+            .iter()
+            .map(|(n, b)| serde_json::json!({"name": n, "sha256": sha256_bytes(b), "size": b.len()}))
+            .collect();
+        let mut m = fixture();
+        m["encore-app"] = serde_json::json!({
+            "version": version, "name": app_zip_name(version), "sha256": sha256_bytes(&bytes), "size": bytes.len(), "files": list,
+        });
+        (bytes, m)
+    }
+
+    /// An install folder in Setup's layout with `version` running (proven): (the folder, the version's folder).
+    fn installed_at(name: &str, version: &str) -> (PathBuf, PathBuf) {
+        let root = temp(name);
+        let v = root.join(encore_stub::VERSIONS).join(version);
+        std::fs::create_dir_all(&v).unwrap();
+        std::fs::write(root.join(encore_stub::APP), b"stub").unwrap();
+        std::fs::write(v.join(encore_stub::APP), b"app").unwrap();
+        encore_stub::mark_started(&v).unwrap();
+        (root, v)
+    }
+
+    #[test]
+    fn setups_layout_is_recognised_around_the_app() {
+        let (root, v) = installed_at("layout", "2.1.0");
+        assert_eq!(layout_of(&v.join(encore_stub::APP)), Some((root.clone(), v.clone())));
+        // a cargo build, or the stub missing
+        assert_eq!(layout_of(&root.join("target").join("encore-launcher.exe")), None);
+        std::fs::remove_file(root.join(encore_stub::APP)).unwrap();
+        assert_eq!(layout_of(&v.join(encore_stub::APP)), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_apps_zip_is_unpacked_beside_the_running_version_and_every_file_checked() {
+        let app = encore_stub::APP;
+        let (zip, m) = app_release("2.1.1", &[(app, b"MZ app 2.1.1"), ("guide/FH2MPGuide.dll", b"MZ guide")]);
+        let u = offered(&m, "2.1.0", Kind::App).unwrap().expect("2.1.1 is newer");
+        assert_eq!((u.entry.name.as_str(), u.files.len()), ("Encore-2.1.1-windows-x64.zip", 2));
+        let (root, _) = installed_at("app", "2.1.0");
+        let mut feed = Fake::new(vec![m.clone()], "v0.2.0", "v0.2.0");
+        feed.file = zip;
+        let p = prepare(&feed, &u, &root.join("cache"), Some(&root), &mut |_, _| {}, &|| false).unwrap();
+        let v = root.join(encore_stub::VERSIONS).join("2.1.1");
+        assert_eq!(p.path, v);
+        assert_eq!(std::fs::read(v.join(app)).unwrap(), b"MZ app 2.1.1");
+        assert_eq!(std::fs::read(v.join("guide").join("FH2MPGuide.dll")).unwrap(), b"MZ guide");
+        assert!(
+            !root.join("cache").join("Encore-2.1.1-windows-x64.zip").exists(),
+            "the zip goes once unpacked"
+        );
+        // the stub would start it next
+        assert_eq!(encore_stub::installed(&root)[0].version, "2.1.1");
+        // already in place whole: nothing is fetched again
+        feed.asked.borrow_mut().clear();
+        prepare(&feed, &u, &root.join("cache"), Some(&root), &mut |_, _| {}, &|| false).unwrap();
+        assert!(feed.asked.borrow().is_empty());
+        // the restart is the stub, told to wait for this Encore
+        let mut ran = Ran::new();
+        restart(&p, &["--dev".into()], &|| false, &mut recorder(&mut ran)).unwrap();
+        assert_eq!(ran, [(Kind::App, root.join(app), format!("--after {} --dev", std::process::id()))]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_zip_that_is_not_exactly_its_signed_files_is_never_put_in_place() {
+        let app = encore_stub::APP;
+        let (root, _) = installed_at("unpack", "2.1.0");
+        let v = root.join(encore_stub::VERSIONS).join("2.1.1");
+        let partial = root.join(encore_stub::VERSIONS).join("2.1.1.partial");
+        let try_zip = |zip: Vec<u8>, m: &Value| {
+            let u = offered(m, "2.1.0", Kind::App).unwrap().unwrap();
+            let mut feed = Fake::new(vec![m.clone()], "v0.2.0", "v0.2.0");
+            feed.file = zip;
+            prepare(&feed, &u, &root.join("cache"), Some(&root), &mut |_, _| {}, &|| false)
+        };
+        // a file the entry does not list
+        let (zip, _) = app_release("2.1.1", &[(app, b"MZ app"), ("extra.dll", b"MZ")]);
+        let (_, mut m) = app_release("2.1.1", &[(app, b"MZ app")]);
+        m["encore-app"]["sha256"] = sha256_bytes(&zip).into();
+        m["encore-app"]["size"] = zip.len().into();
+        assert!(matches!(try_zip(zip, &m), Err(InstallError::Unpack(e)) if e.contains("extra.dll")));
+        // a listed file with other bytes
+        let (zip, mut m) = app_release("2.1.1", &[(app, b"MZ app")]);
+        m["encore-app"]["files"][0]["sha256"] = sha256_bytes(b"MZ apq").into();
+        assert!(matches!(try_zip(zip, &m), Err(InstallError::Unpack(e)) if e.contains("not the signed file")));
+        // a listed file missing
+        let (zip, mut m) = app_release("2.1.1", &[(app, b"MZ app")]);
+        let more = serde_json::json!({"name": "more.dll", "sha256": sha256_bytes(b"x"), "size": 1});
+        m["encore-app"]["files"].as_array_mut().unwrap().push(more);
+        assert!(matches!(try_zip(zip, &m), Err(InstallError::Unpack(e)) if e.contains("more.dll is missing")));
+        assert!(!v.exists() && !partial.exists());
+        assert_eq!(encore_stub::installed(&root)[0].version, "2.1.0");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_app_entry_must_list_plain_files_with_the_app_among_them() {
+        let app = encore_stub::APP;
+        let (_, m) = app_release("2.1.1", &[("other.dll", b"MZ")]);
+        assert!(offered(&m, "2.1.0", Kind::App).is_err(), "no app");
+        for evil in ["../Encore.exe", "C:/x.dll", "/abs.dll", "a//b.dll", ".hidden", "a\\b.dll"] {
+            let (_, mut m) = app_release("2.1.1", &[(app, b"MZ")]);
+            let f = serde_json::json!({"name": evil, "sha256": sha256_bytes(b"x"), "size": 1});
+            m["encore-app"]["files"].as_array_mut().unwrap().push(f);
+            assert!(offered(&m, "2.1.0", Kind::App).is_err(), "{evil}");
+        }
+        let (_, mut m) = app_release("2.1.1", &[(app, b"MZ")]);
+        m["encore-app"].as_object_mut().unwrap().remove("files");
+        assert!(offered(&m, "2.1.0", Kind::App).is_err(), "no list");
+    }
+
+    #[test]
+    fn a_version_the_stub_marked_bad_is_not_fetched_again() {
+        let app = encore_stub::APP;
+        let (zip, m) = app_release("2.1.1", &[(app, b"MZ app 2.1.1")]);
+        let (root, _) = installed_at("badver", "2.1.0");
+        let v = root.join(encore_stub::VERSIONS).join("2.1.1");
+        std::fs::create_dir_all(&v).unwrap();
+        encore_stub::mark_bad(&v, "exited with 3 before it drew a frame");
+        let u = offered(&m, "2.1.0", Kind::App).unwrap().unwrap();
+        let mut feed = Fake::new(vec![m.clone()], "v0.2.0", "v0.2.0");
+        feed.file = zip;
+        assert_eq!(
+            prepare(&feed, &u, &root.join("cache"), Some(&root), &mut |_, _| {}, &|| false),
+            Err(InstallError::Bad("2.1.1".into()))
+        );
+        assert!(feed.asked.borrow().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn of_the_older_versions_only_the_newest_proven_one_stays() {
+        let (root, _) = installed_at("prune", "2.1.3");
+        let versions = root.join(encore_stub::VERSIONS);
+        let add = |v: &str, proven: bool| {
+            let d = versions.join(v);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(encore_stub::APP), b"app").unwrap();
+            if proven {
+                encore_stub::mark_started(&d).unwrap();
+            }
+            d
+        };
+        add("2.0.9", true);
+        add("2.1.1", true);
+        add("2.1.2", false); // never proven: not the fallback
+        add("2.1.4", false); // an update not started yet
+        let bad = add("2.1.5", false);
+        encore_stub::mark_bad(&bad, "test");
+        std::fs::create_dir_all(versions.join("2.1.6.partial")).unwrap();
+        let mut removed = prune(&root, "2.1.3");
+        removed.sort();
+        assert_eq!(removed, ["2.0.9", "2.1.2"]);
+        let mut left: Vec<String> = std::fs::read_dir(&versions)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["2.1.1", "2.1.3", "2.1.4", "2.1.5", "2.1.6.partial"]);
+        assert!(
+            bad.join(encore_stub::BAD).exists() && !bad.join(encore_stub::APP).exists(),
+            "a bad one keeps only its mark"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn waiting_for_a_process_that_is_gone_returns_at_once() {
+        // far above any pid in use
+        assert!(wait_for_exit(0x7fff_fff0, std::time::Duration::from_secs(5)));
     }
 
     #[test]

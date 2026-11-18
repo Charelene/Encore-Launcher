@@ -31,6 +31,7 @@ grammers-tl-parser = "2"
 encore-core = { path = "crates/encore-core" }
 encore-fh2 = { path = "crates/encore-fh2" }
 encore-fh3 = { path = "crates/encore-fh3" }
+encore-stub = { path = "crates/encore-stub" }
 encore-version = { path = "crates/encore-version" }
 encore-winres = { path = "crates/encore-winres" }
 fh2mp-tl = { path = "crates/fh2mp-tl" }
