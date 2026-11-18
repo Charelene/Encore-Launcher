@@ -1131,6 +1131,28 @@ impl App {
         } else {
             None
         };
+        // The bonk: with the camera close (the root within 1.75 of the eye across the floor, FUN_920c9190), up held
+        // over half a second then down (through the middle within 0.1 s, or straight) held over 0.125 s, the
+        // avatar head-butts the screen if it faces within 63 degrees of the camera: sound 9 (EditorBG's
+        // scnPlaySoundBonk: glassy_thonk and bird_tweets), expression 10 for 2 s, 1.2 s turning back. The history
+        // clears either way.
+        let row = |i: usize| h.get(i).map(|e| e.0 / 3);
+        let (ex, ez) = (self.place[3] - crate::stage::EYE[0], self.place[5] - crate::stage::EYE[2]);
+        let close = ex * ex + ez * ez < 3.0625;
+        let main = row(b + 2) == Some(0) && dur(b + 2) > 0.5 && row(b + 1) == Some(1) && dur(b + 1) <= 0.1 && row(b) == Some(2) && dur(b) > 0.125;
+        let alt = row(b + 1) == Some(0) && dur(b + 1) > 0.5 && row(b) == Some(2) && dur(b) > 0.125;
+        if spin.is_none() && close && (main || alt) {
+            // The turntable in the console's sense (its left-handed y) plus the placement's yaw.
+            let turn = -((self.yaw / 180.0 + 1.0).rem_euclid(2.0) - 1.0) * std::f32::consts::PI;
+            if (turn + self.place[1]).abs() < 1.0995574 {
+                self.audio.sfx("glassy_thonk");
+                self.audio.sfx("bird_tweets");
+                self.expr_held = 10;
+                self.expr_t = 2.0;
+                self.spring_t = 1.2;
+            }
+            self.hist.clear();
+        }
         if let Some(s) = spin {
             if std::env::var_os("AVEDIT_LOG").is_some() {
                 eprintln!("gesture spin slot {s} at {:.2}s", self.time);
