@@ -536,9 +536,9 @@ pub struct App {
     /// Trigger turning: speed factor 1..3 (0x920ca618), and whether the balance animation is on.
     accel: f32,
     balancing: bool,
-    /// Seconds without input: a random idle after 10-30, sleep after 180.
+    /// Seconds without input (a random idle from 10 s on, sleep after 180) and the 60 Hz checks of the first.
     idle_t: f32,
-    idle_next: f32,
+    idle_acc: f32,
     quiet_t: f32,
     sleeping: bool,
     /// The avatar each editing screen started from, by stack depth: focus tries things on over it, B puts it
@@ -656,7 +656,7 @@ impl App {
             accel: 1.0,
             balancing: false,
             idle_t: 0.0,
-            idle_next: 15.0,
+            idle_acc: 0.0,
             quiet_t: 0.0,
             sleeping: false,
             saved: HashMap::new(),
@@ -790,9 +790,8 @@ impl App {
                 self.from = None;
             }
         }
-        // 0x920ca618: after random(20) + 10 seconds without input a random idle plays, after 180 the avatar
-        // sleeps (Animation Closet Sleep). Which idles the pick weighs (0x920c87e8) is not decoded: these are the
-        // editor's idle files and the body's own idles.
+        // 0x920ca618: from 10 seconds without input an idle may start (idle_due), after 180 the avatar sleeps
+        // (Animation Closet Sleep); 0x920c87e8 picks what plays.
         self.idle_t += dt;
         self.quiet_t += dt;
         if self.quiet_t > 180.0 && !self.sleeping {
@@ -800,13 +799,33 @@ impl App {
             if let Some(c) = self.data.record_clip(37) {
                 self.play(c);
             }
-        } else if !self.sleeping && self.idle_t > self.idle_next && self.exiting.is_none() {
+        } else if !self.sleeping && self.exiting.is_none() && self.idle_due(dt) {
             self.idle_t = 0.0;
-            self.idle_next = 10.0 + self.rand(20) as f32;
-            let mut pool = vec![27usize, 28, 29, 30, 51, 52];
-            pool.extend(if self.female() { [31usize, 32, 33, 34] } else { [41usize, 42, 43, 44] });
-            let k = pool[self.rand(pool.len())];
-            self.play_slot(k);
+            // 0x920c87e8 weighs five kinds: 20 and 20 start a 5..9 s timer each and play nothing, 30 the held
+            // prop's own animation (slot 3, only with a prop; none in the stock pack is listed), 5 slots
+            // 51..53 (inside the editor), 50 a random one of the sixteen idle slots (0x92006d38 male,
+            // 0x92006de0 female).
+            let w = [20usize, 20, 0, 5, 50];
+            let mut r = self.rand(w.iter().sum());
+            let mut kind = 4;
+            for (k, &x) in w.iter().enumerate() {
+                if r < x {
+                    kind = k;
+                    break;
+                }
+                r -= x;
+            }
+            match kind {
+                3 => {
+                    let s = [51, 52, 53][self.rand(3)];
+                    self.play_slot(s);
+                }
+                4 => {
+                    let s = if self.female() { crate::data::IDLES_F[self.rand(16)] } else { crate::data::IDLES_M[self.rand(16)] };
+                    self.play_slot(s);
+                }
+                _ => {}
+            }
         }
         if self.clip_t >= self.clip.duration() {
             if self.balancing {
@@ -825,6 +844,20 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The idle check of 0x920ca618, once a frame at 60 a second: an idle starts when random(20) + 10 is
+    /// below the seconds without input.
+    fn idle_due(&mut self, dt: f32) -> bool {
+        self.idle_acc += dt;
+        while self.idle_acc >= 1.0 / 60.0 {
+            self.idle_acc -= 1.0 / 60.0;
+            if ((self.rand(20) + 10) as f32) < self.idle_t {
+                self.idle_acc = 0.0;
+                return true;
+            }
+        }
+        false
     }
 
     /// The face for this frame (0x920ca618, its expression handed to 0x920ac670): on Eye Shadow Color the eyes

@@ -387,6 +387,10 @@ pub const EMOTES_F: [usize; 5] = [36, 37, 38, 39, 40];
 pub const EMOTES_MAIN_M: [usize; 13] = [24, 25, 26, 8, 10, 41, 44, 45, 46, 47, 48, 49, 50];
 pub const EMOTES_M: [usize; 5] = [46, 47, 48, 49, 50];
 
+/// The idle slots the editor picks from (0x92006d38 male, 0x92006de0 female, read by 0x920c87e8).
+pub const IDLES_M: [usize; 16] = [20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 41, 42, 43, 44, 45];
+pub const IDLES_F: [usize; 16] = [20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35];
+
 /// The right stick's look poses ("Animation Creator Look ..." records 28-36): neutral, up, down, left, right,
 /// up-left, up-right, down-left, down-right.
 pub const LOOKS: [usize; 9] = [30, 32, 28, 29, 31, 35, 36, 33, 34];
