@@ -1220,8 +1220,29 @@ impl Fh2 {
             "-".into(),
             None,
         ));
+        if let Some(h) = hotfix_line(&self.hotfix, &self.hotfix_disabled) {
+            out.push(l("Hotfix", h, "-".into(), None));
+        }
         out
     }
+}
+
+/// The setup's Hotfix line (core.py status_lines): the serial and the rules that apply, with the switches they set and the mods they
+/// turned off; None while no rule applies.
+fn hotfix_line(h: &Outcome, disabled: &[String]) -> Option<String> {
+    if h.rules.is_empty() {
+        return None;
+    }
+    let mut what = Vec::new();
+    if !h.switches.is_empty() {
+        what.push(format!("switches {}", h.switches.join(", ")));
+    }
+    if !disabled.is_empty() {
+        what.push(format!("turned off {}", disabled.join(", ")));
+    }
+    let what = what.join(", ");
+    let tail = if what.is_empty() { String::new() } else { format!(" ({what})") };
+    Some(format!("serial {}: {}{tail}", h.serial, h.rules.join(", ")))
 }
 
 /// {sha256: path relative to the Azimuth folder} of the DLLs in fh2-mods and the loaders next to azimuth.exe (the hotfix document names
@@ -1285,6 +1306,30 @@ fn logged(pin: &pins::Upstream, r: Result<Vec<String>, String>) -> Result<Vec<St
 
 #[cfg(test)]
 mod tests {
+    /// core.py status_lines' Hotfix line, word for word: the serial, the rules, then the switches and what was turned off in brackets.
+    #[test]
+    fn the_hotfix_line_says_the_serial_rules_switches_and_what_it_turned_off() {
+        let none = super::Outcome::default();
+        assert_eq!(super::hotfix_line(&none, &[]), None, "no rule applies: no line");
+        let h = super::Outcome {
+            serial: 7,
+            rules: vec!["r1".into(), "r2".into()],
+            switches: vec!["NO_NITRO".into()],
+            ..Default::default()
+        };
+        assert_eq!(super::hotfix_line(&h, &[]).unwrap(), "serial 7: r1, r2 (switches NO_NITRO)");
+        assert_eq!(
+            super::hotfix_line(&h, &["fh2-mods/x.dll".into()]).unwrap(),
+            "serial 7: r1, r2 (switches NO_NITRO, turned off fh2-mods/x.dll)"
+        );
+        let bare = super::Outcome {
+            serial: 3,
+            rules: vec!["r".into()],
+            ..Default::default()
+        };
+        assert_eq!(super::hotfix_line(&bare, &[]).unwrap(), "serial 3: r");
+    }
+
     use super::*;
 
     #[test]

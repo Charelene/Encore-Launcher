@@ -276,6 +276,8 @@ pub enum Act {
     Repair,
     /// One of the server's links (Website, Patreon), by its place in `Details::links`.
     Link(usize),
+    /// The setup as text onto the clipboard (Setup's Y): the FH2MP launcher's Check my setup > Copy.
+    CopySetup,
     /// The save the focus is on, copied into the account's profile.
     ImportSave,
     /// The account's profile copied to plain Azimuth's (for playing offline).
@@ -468,6 +470,30 @@ fn save_rect(i: usize) -> R {
 }
 fn save_tile_rect(i: usize) -> R {
     r(SAVE_TILE.0, SAVE_TILE.1 + i as f32 * SAVE_TILE.4, SAVE_TILE.2, SAVE_TILE.3)
+}
+
+/// The whole setup as the FH2MP launcher copies it for a support request (dialogs.py `_status_text`): one line a part, marked `ok `,
+/// `!! ` or nothing, its name padded to the longest, what is installed, and what is needed where that differs and there is a verdict.
+pub fn setup_text(lines: &[Line]) -> String {
+    let width = lines.iter().map(|l| l.0.chars().count()).max().unwrap_or(0);
+    lines
+        .iter()
+        .map(|(name, have, need, ok)| {
+            let mark = match ok {
+                Some(true) => "ok ",
+                Some(false) => "!! ",
+                None => "   ",
+            };
+            let pad = " ".repeat(width - name.chars().count());
+            let needs = if need != "-" && need != have && ok.is_some() {
+                format!("   (needs {need})")
+            } else {
+                String::new()
+            };
+            format!("{mark}{name}{pad}  {have}{needs}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The setup table's rows: the parts with a version or a verdict (not the notes about the session, the car database, the connection).
@@ -800,7 +826,16 @@ impl Details {
         if self.pages[self.page] == Page::Achievements {
             v.remove(0);
         }
+        // Setup's Y copies it all, the notes the table leaves out among it
+        if self.pages[self.page] == Page::Setup && self.report.is_some() {
+            v.insert(2, ("Legend_Y.png", "row-copy"));
+        }
         v
+    }
+
+    /// The setup as text for the clipboard, once it has been read.
+    pub fn setup_copy(&self) -> Option<String> {
+        self.report.as_ref().map(|r| setup_text(&r.lines))
     }
 
     fn enabled(&self, t: Target) -> bool {
@@ -923,6 +958,10 @@ impl Details {
             PadEvent::A => self.press(),
             // Start plays the game from any page (gamepad.py: Start = Play)
             PadEvent::Start => self.activated = Some(Act::Play),
+            PadEvent::Y if self.pages[self.page] == Page::Setup && self.report.is_some() => {
+                self.sounds.push("cue/snd_buttonselect".into());
+                self.activated = Some(Act::CopySetup);
+            }
             // the grid as the Guide's handle_achievements moves it: no wrap; down from a row over the shorter last one lands on its end
             PadEvent::Up | PadEvent::Down | PadEvent::Left | PadEvent::Right if matches!(cur, Target::Ach(_)) => {
                 let (f, n) = (self.ach_f, encore_fh2::achievements::defs().len());
@@ -1616,6 +1655,45 @@ fn read_saves(folder: &Path, title_dir: &str, xuid: u64, gamertag: &str, strings
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// dialogs.py `_status_text`, as it copies a setup for a support request: marks, names padded to the longest, and "(needs ..)" only
+    /// where there is a verdict and something else is needed.
+    #[test]
+    fn the_setup_copies_as_the_fh2mp_launcher_copies_it() {
+        let l = |a: &str, b: &str, c: &str, d: Option<bool>| (a.to_string(), b.to_string(), c.to_string(), d);
+        let text = setup_text(&[
+            l("FH3MP shim", "24", "25", Some(false)),
+            l("Azimuth", "1.0.4", "1.0.4", Some(true)),
+            l("Mode", "online", "-", None),
+            l("Achievements", "not installed", "1.2", None),
+        ]);
+        assert_eq!(
+            text,
+            "!! FH3MP shim    24   (needs 25)
+ok Azimuth       1.0.4
+   Mode          online
+   Achievements  not installed"
+        );
+
+        // Setup's Y copies it once it has been read, and the legend says so
+        let strings = Strings::new("en-US");
+        let mut d = Details::new(Game::Fh3, &strings, true, "", 0, Page::Setup);
+        d.pad(PadEvent::Y);
+        assert_eq!(d.activated, None, "nothing to copy before the setup is read");
+        assert!(!d.legend().contains(&("Legend_Y.png", "row-copy")));
+        d.set_report(
+            Report {
+                lines: vec![l("FH3MP shim", "24", "25", Some(false))],
+                reachable: true,
+                players: None,
+            },
+            &strings,
+        );
+        assert!(d.legend().contains(&("Legend_Y.png", "row-copy")));
+        d.pad(PadEvent::Y);
+        assert_eq!(d.activated, Some(Act::CopySetup));
+        assert_eq!(d.setup_copy().as_deref(), Some("!! FH3MP shim  24   (needs 25)"));
+    }
 
     fn line(part: &str, need: &str, ok: Option<bool>) -> Line {
         (part.into(), "x".into(), need.into(), ok)

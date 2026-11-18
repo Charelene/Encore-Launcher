@@ -1460,6 +1460,18 @@ impl Dash {
             // a link tile is opened by Game Details itself
             details::Act::Link(_) => {}
             details::Act::ImportSave | details::Act::ExportSave | details::Act::Backups => self.save_tile(g, a),
+            // the whole setup for a support request (dialogs.py Check my setup > Copy)
+            details::Act::CopySetup => {
+                if let Some(Screen::Details(d)) = self.stack.last()
+                    && let Some(text) = d.setup_copy()
+                {
+                    ctx.copy_text(text);
+                    let copied = self.strings.tr("copied");
+                    self.flow
+                        .toasts
+                        .push(crate::toast::ToastKind::Info, g.name(), copied, crate::guideui::I_SETTINGS);
+                }
+            }
         }
     }
 
