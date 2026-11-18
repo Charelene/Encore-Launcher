@@ -77,10 +77,14 @@ jobs:
           cargo run --release --locked -p encore-notice -- kit\THIRD-PARTY-NOTICES.txt
           if ($LASTEXITCODE) { throw "encore-notice failed" }
           foreach ($t in "x86_64-pc-windows-gnu", "x86_64-unknown-linux-gnu") {
-            cargo metadata --format-version 1 --locked --filter-platform $t | Out-File -Encoding utf8 "kit\cargo-metadata-$t.json"
+            # cmd's redirection: the JSON byte for byte (PowerShell would re-encode it)
+            cmd /c "cargo metadata --format-version 1 --locked --filter-platform $t > kit\cargo-metadata-$t.json"
+            if ($LASTEXITCODE) { throw "cargo metadata failed" }
           }
           Copy-Item Cargo.toml, Cargo.lock, LICENSE, README.md kit\repo\
           Copy-Item assets\encore.ico kit\repo\assets\
+          # the release notes, when written: release/notes/<version>.md
+          if (Test-Path "release\notes\$env:VERSION.md") { Copy-Item "release\notes\$env:VERSION.md" kit\notes.md }
           Copy-Item -Recurse packaging\windows kit\repo\packaging\
           @{ product = "encore"; version = $env:VERSION; tag = "${{ github.ref_name }}"; commit = "${{ github.sha }}";
              repository = "${{ github.repository }}"; run = "${{ github.run_id }}" } | ConvertTo-Json | Out-File -Encoding utf8 kit\product.json
