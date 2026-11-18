@@ -1389,6 +1389,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "ed25519-dalek",
+ "encore-version",
  "fh2mp-mtproto",
  "fluent-bundle",
  "fluent-syntax",
@@ -1454,10 +1455,10 @@ dependencies = [
  "cpal",
  "eframe",
  "egui_system_font_provider",
- "embed-resource",
  "encore-core",
  "encore-fh2",
  "encore-fh3",
+ "encore-winres",
  "fh2mp-mtproto",
  "image",
  "libc",
@@ -1465,6 +1466,26 @@ dependencies = [
  "tokio",
  "tracing",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "encore-stub"
+version = "2.0.0"
+dependencies = [
+ "encore-version",
+ "encore-winres",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "encore-version"
+version = "2.0.0"
+
+[[package]]
+name = "encore-winres"
+version = "2.0.0"
+dependencies = [
+ "embed-resource",
 ]
 
 [[package]]

@@ -1,0 +1,20 @@
+[package]
+name = "encore-stub"
+version.workspace = true
+description = "Encore.exe as the player's shortcuts start it: starts the newest healthy installed version of Encore, the previous one when it fails"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "encore-stub"
+path = "src/main.rs"
+
+[dependencies]
+encore-version = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+encore-winres = { workspace = true }

@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+encore-version = { workspace = true }
 fh2mp-mtproto = { workspace = true }
 tokio = { workspace = true }
 base64 = { workspace = true }
