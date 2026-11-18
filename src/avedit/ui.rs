@@ -29,15 +29,19 @@ pub enum Go {
     BodySize,
     NewAvatar,
     SaveExit,
+    /// Props (0x1c) and My Outfits (0x1f): the editor first checks there is something to show (0x920ef518).
+    Props,
+    Outfits,
 }
 
 pub struct Tile {
     pub label: u16,
+    /// The picture's base name: the button shows <icon>_unselected.png and, focused, <icon>_selected.png (the
+    /// names FUN_920dc690 makes; most menu pictures only exist as _selected).
     pub icon: &'static str,
-    /// The female avatar's picture, when it has its own.
-    pub icon_f: &'static str,
-    pub male_only: bool,
     pub go: Go,
+    /// The female avatar's own label, picture and target where the menu swaps the entry.
+    pub female: Option<(u16, &'static str, Go)>,
 }
 
 pub struct Menu {
@@ -70,65 +74,68 @@ pub struct Cat {
     pub with_head: bool,
 }
 
+fn cat_of(f: u32) -> u32 {
+    crate::data::category(f)
+}
 fn is_hair(f: u32) -> bool {
-    f == 0x4
+    cat_of(f) == 0xc
 }
 fn is_eyes(f: u32) -> bool {
-    f == 0x2000
+    cat_of(f) == 0x7
 }
 fn is_eyebrows(f: u32) -> bool {
-    f == 0x4000
+    cat_of(f) == 0x8
 }
 fn is_mouth(f: u32) -> bool {
-    f == 0x8000
+    cat_of(f) == 0x6
 }
 fn is_facial_hair(f: u32) -> bool {
-    f == 0x1_0000
+    cat_of(f) == 0x9
 }
 fn is_features(f: u32) -> bool {
-    f == 0x2_0000
-}
-fn is_eye_shadow(f: u32) -> bool {
-    f == 0x4_0000
+    cat_of(f) == 0xb
 }
 fn is_nose(f: u32) -> bool {
-    f == 0x8_0000
+    cat_of(f) == 0x4
 }
 fn is_chin(f: u32) -> bool {
-    f == 0x10_0000
+    cat_of(f) == 0x3
 }
 fn is_ears(f: u32) -> bool {
-    f == 0x20_0000
+    cat_of(f) == 0x5
 }
 fn is_top(f: u32) -> bool {
-    f & 0x80_0000 == 0 && f & 0x8 != 0 && f & 0xff00_0000 == 0
+    cat_of(f) == 0xd
 }
 fn is_bottoms(f: u32) -> bool {
-    f == 0x10
+    cat_of(f) == 0xe
 }
 fn is_shoes(f: u32) -> bool {
-    f == 0x20
+    cat_of(f) == 0xf
 }
 fn is_headwear(f: u32) -> bool {
-    f == 0x40
+    cat_of(f) == 0x10
 }
 fn is_glasses(f: u32) -> bool {
-    f == 0x100
+    cat_of(f) == 0x12
 }
 fn is_gloves(f: u32) -> bool {
-    f == 0x880
+    cat_of(f) == 0x11
 }
 fn is_wrist(f: u32) -> bool {
-    f == 0x200
+    cat_of(f) == 0x13
 }
 fn is_earrings(f: u32) -> bool {
-    f == 0x400
+    cat_of(f) == 0x14
 }
 fn is_rings(f: u32) -> bool {
-    f == 0x800
+    cat_of(f) == 0x15
+}
+fn is_prop(f: u32) -> bool {
+    cat_of(f) == 0x16
 }
 fn is_outfit(f: u32) -> bool {
-    f & 0x80_0000 != 0 && f & 0xff00_0000 == 0
+    cat_of(f) == 0x17
 }
 
 const FACE_EYES: Framing = Framing::Head { yaw: 0.0, y0: 0.27, y1: 0.6, dx: 0.0, dz: 0.0 };
@@ -148,7 +155,6 @@ macro_rules! cat {
 static HAIR: Cat = cat!(165, What::Worn, is_hair, Some((1, 136)), None, true, None, Framing::Head { yaw: 30.0, y0: 0.05, y1: 1.3, dx: 0.0, dz: 0.0 }, true);
 static EYES: Cat = cat!(148, What::Face(1), is_eyes, Some((3, 134)), None, true, None, FACE_EYES, true);
 static EYEBROWS: Cat = cat!(146, What::Face(2), is_eyebrows, Some((4, 130)), None, true, None, FACE_EYES, true);
-static MAKEUP: Cat = cat!(171, What::Face(4), is_eye_shadow, Some((5, 132)), Some((207, "remove_eyeshadow_selected.png", "")), true, None, FACE_EYES, true);
 static MOUTH: Cat = cat!(169, What::Face(0), is_mouth, Some((2, 138)), None, true, None, FACE_MOUTH, true);
 static CHIN: Cat = cat!(152, What::Shape(0), is_chin, None, None, true, None, FACE_ALL, true);
 static NOSE: Cat = cat!(172, What::Shape(1), is_nose, None, None, true, None, Framing::Head { yaw: 40.0, y0: 0.12, y1: 0.55, dx: 0.0, dz: 0.3 }, true);
@@ -186,95 +192,94 @@ static WRIST: Cat = cat!(114, What::Worn, is_wrist, None, Some((213, "remove_wat
 static EARRINGS: Cat = cat!(107, What::Worn, is_earrings, None, Some((206, "remove_earring_selected.png", "")), false, None, Framing::Head { yaw: 0.0, y0: -0.15, y1: 0.75, dx: 0.0, dz: 0.0 }, true);
 static RINGS: Cat = cat!(113, What::Worn, is_rings, None, Some((212, "remove_ring_selected.png", "")), false, None, ITEM, false);
 static DRESS_UP: Cat = cat!(141, What::Worn, is_outfit, None, None, false, None, ITEM, false);
+static PROPS: Cat = cat!(121, What::Worn, is_prop, None, Some((205, "remove_carry_selected.png", "")), false, None, ITEM, false);
 
 macro_rules! tile {
-    ($label:expr, $icon:expr, $icon_f:expr, $male:expr, $go:expr) => {
-        Tile { label: $label, icon: $icon, icon_f: $icon_f, male_only: $male, go: $go }
+    ($label:expr, $icon:expr, $go:expr) => {
+        Tile { label: $label, icon: $icon, go: $go, female: None }
+    };
+    ($label:expr, $icon:expr, $go:expr, $fl:expr, $fi:expr, $fg:expr) => {
+        Tile { label: $label, icon: $icon, go: $go, female: Some(($fl, $fi, $fg)) }
     };
 }
 
-static EYES_MENU: Menu = Menu {
-    title: 149,
-    tiles: &[
-        tile!(148, "eyes_selected.png", "", false, Go::Items(&EYES)),
-        tile!(146, "eyebrows_selected.png", "", false, Go::Items(&EYEBROWS)),
-        tile!(171, "colour_eye_shadow_selected.png", "", false, Go::Items(&MAKEUP)),
-    ],
-};
+// The menus as the editor builds them (node builders 0x920e8d98 My Features, 0x920e98c0 Face, 0x920e99d8 Mouth
+// and Chin, 0x920e9b90 Eyes and Eyebrows, 0x920e9cb8 Color, 0x920e8748 My Style, 0x920e7fc8 Accessories): entry
+// order is the getter's index order (grid position), labels and pictures are the entries' own, and the female
+// swaps are the getters' gender checks (0x92327340 + 0x118).
+static EYES_MENU: Menu = Menu { title: 149, tiles: &[tile!(151, "eyes", Go::Items(&EYES)), tile!(147, "eyebrows", Go::Items(&EYEBROWS))] };
 static MOUTH_MENU: Menu = Menu {
     title: 153,
-    tiles: &[
-        tile!(169, "mouth_male_selected.png", "mouth_selected.png", false, Go::Items(&MOUTH)),
-        tile!(152, "faceshape_selected.png", "", false, Go::Items(&CHIN)),
-    ],
+    tiles: &[tile!(155, "faceshape", Go::Items(&CHIN)), tile!(170, "mouth_male", Go::Items(&MOUTH), 170, "mouth", Go::Items(&MOUTH))],
 };
 static FACE_MENU: Menu = Menu {
     title: 156,
-    tiles: &[tile!(172, "nose_selected.png", "", false, Go::Items(&NOSE)), tile!(144, "ears_selected.png", "", false, Go::Items(&EARS))],
+    tiles: &[tile!(158, "facial_hair_male", Go::Items(&FACIAL_HAIR)), tile!(161, "facial_skin_male", Go::Items(&FEATURES_CAT))],
 };
 static COLOUR_MENU: Menu = Menu {
     title: 124,
     tiles: &[
-        tile!(140, "colour_palette_skin_selected.png", "", false, Go::Colour(0, 140)),
-        tile!(136, "hair_selected.png", "", false, Go::Colour(1, 136)),
-        tile!(134, "eyes_selected.png", "", false, Go::Colour(3, 134)),
-        tile!(130, "eyebrows_selected.png", "", false, Go::Colour(4, 130)),
-        tile!(138, "mouth_male_selected.png", "mouth_selected.png", false, Go::Colour(2, 138)),
-        tile!(125, "facial_hair_male_selected.png", "", true, Go::Colour(6, 125)),
-        tile!(132, "colour_eye_shadow_selected.png", "", false, Go::Colour(5, 132)),
-        tile!(128, "colour_facial_selected.png", "", false, Go::Colour(7, 128)),
+        tile!(137, "colour_hair", Go::Colour(1, 136)),
+        tile!(129, "colour_facial", Go::Colour(7, 128)),
+        tile!(131, "colour_eyebrows", Go::Colour(4, 130)),
+        tile!(139, "colour_mouth", Go::Colour(2, 138)),
+        tile!(133, "colour_eye_shadow", Go::Colour(5, 132)),
+        tile!(126, "colour_facial_hair_male", Go::Colour(6, 125)),
+        tile!(135, "colour_eyes", Go::Colour(3, 134)),
+        tile!(140, "colour_palette_skin", Go::Colour(0, 140)),
     ],
 };
 static FEATURES: Menu = Menu {
     title: 143,
     tiles: &[
-        tile!(117, "body_selected.png", "body_female_selected.png", false, Go::BodySize),
-        tile!(165, "hair_selected.png", "", false, Go::Items(&HAIR)),
-        tile!(149, "eye_and_eyebrow_selected.png", "", false, Go::Menu(&EYES_MENU)),
-        tile!(153, "mouth_and_chin_selected.png", "", false, Go::Menu(&MOUTH_MENU)),
-        tile!(156, "faceshape_selected.png", "", false, Go::Menu(&FACE_MENU)),
-        tile!(157, "facial_hair_male_selected.png", "", true, Go::Items(&FACIAL_HAIR)),
-        tile!(160, "facial_skin_male_selected.png", "facial_female_selected.png", false, Go::Items(&FEATURES_CAT)),
-        tile!(124, "colour_male_selected.png", "colour_female_selected.png", false, Go::Menu(&COLOUR_MENU)),
+        tile!(166, "hair", Go::Items(&HAIR)),
+        tile!(150, "eye_and_eyebrow", Go::Menu(&EYES_MENU)),
+        tile!(159, "facial", Go::Menu(&FACE_MENU), 161, "facial_female", Go::Items(&FEATURES_CAT)),
+        tile!(118, "body", Go::BodySize, 118, "body_female", Go::BodySize),
+        tile!(145, "ears", Go::Items(&EARS)),
+        tile!(173, "nose", Go::Items(&NOSE)),
+        tile!(154, "mouth_and_chin", Go::Menu(&MOUTH_MENU)),
+        tile!(127, "colour_male", Go::Menu(&COLOUR_MENU), 127, "colour_female", Go::Menu(&COLOUR_MENU)),
     ],
 };
 static ACCESSORIES: Menu = Menu {
     title: 105,
     tiles: &[
-        tile!(109, "glasses_selected.png", "", false, Go::Items(&GLASSES)),
-        tile!(111, "gloves_selected.png", "gloves_female_selected.png", false, Go::Items(&GLOVES)),
-        tile!(114, "watch_selected.png", "", false, Go::Items(&WRIST)),
-        tile!(107, "earring_selected.png", "", false, Go::Items(&EARRINGS)),
-        tile!(113, "ring_selected.png", "", false, Go::Items(&RINGS)),
+        tile!(110, "glasses", Go::Items(&GLASSES)),
+        tile!(114, "watch", Go::Items(&WRIST)),
+        tile!(112, "gloves", Go::Items(&GLOVES), 112, "gloves_female", Go::Items(&GLOVES)),
+        tile!(113, "ring", Go::Items(&RINGS)),
+        tile!(108, "earring", Go::Items(&EARRINGS)),
     ],
 };
 static STYLE: Menu = Menu {
     title: 123,
     tiles: &[
-        tile!(188, "tops_selected.png", "tops_female_selected.png", false, Go::Items(&TOPS)),
-        tile!(119, "bottoms_selected.png", "bottoms_female_selected.png", false, Go::Items(&BOTTOMS)),
-        tile!(185, "shoes_selected.png", "", false, Go::Items(&SHOES)),
-        tile!(167, "hat_selected.png", "hat_female_selected.png", false, Go::Items(&HEADWEAR)),
-        tile!(105, "access_selected.png", "", false, Go::Menu(&ACCESSORIES)),
-        tile!(141, "malecostume_selected.png", "femalecostume_selected.png", false, Go::Items(&DRESS_UP)),
+        tile!(188, "tops", Go::Items(&TOPS), 188, "tops_female", Go::Items(&TOPS)),
+        tile!(168, "hat", Go::Items(&HEADWEAR), 168, "hat_female", Go::Items(&HEADWEAR)),
+        tile!(106, "access", Go::Menu(&ACCESSORIES)),
+        tile!(122, "carry", Go::Props),
+        tile!(120, "bottoms", Go::Items(&BOTTOMS), 120, "bottoms_female", Go::Items(&BOTTOMS)),
+        tile!(185, "shoes", Go::Items(&SHOES)),
+        tile!(142, "malecostume", Go::Items(&DRESS_UP), 142, "femalecostume", Go::Items(&DRESS_UP)),
+        tile!(177, "loadoutfit", Go::Outfits, 177, "loadoutfit_female", Go::Outfits),
     ],
 };
 static ROOT: Menu = Menu {
     title: NONE,
     tiles: &[
-        tile!(164, "goto_creator_male_selected.png", "goto_creator_selected.png", false, Go::Menu(&FEATURES)),
-        tile!(162, "goto_closet_male_selected.png", "goto_closet_selected.png", false, Go::Menu(&STYLE)),
-        tile!(12, "goto_startover_selected.png", "", false, Go::NewAvatar),
-        tile!(23, "goto_saveandexit_selected.png", "", false, Go::SaveExit),
+        tile!(164, "goto_creator_male", Go::Menu(&FEATURES), 164, "goto_creator", Go::Menu(&FEATURES)),
+        tile!(162, "goto_closet_male", Go::Menu(&STYLE), 162, "goto_closet", Go::Menu(&STYLE)),
+        tile!(12, "goto_startover", Go::NewAvatar),
+        tile!(23, "goto_saveandexit", Go::SaveExit),
     ],
 };
 
 /// Every item category, for the self test.
 pub static CATS: &[&Cat] = &[
-    &HAIR, &EYES, &EYEBROWS, &MAKEUP, &MOUTH, &CHIN, &NOSE, &EARS, &FACIAL_HAIR, &FEATURES_CAT, &TOPS, &BOTTOMS, &SHOES, &HEADWEAR,
-    &GLASSES, &GLOVES, &WRIST, &EARRINGS, &RINGS, &DRESS_UP,
+    &HAIR, &EYES, &EYEBROWS, &MOUTH, &CHIN, &NOSE, &EARS, &FACIAL_HAIR, &FEATURES_CAT, &TOPS, &BOTTOMS, &SHOES, &HEADWEAR, &GLASSES,
+    &GLOVES, &WRIST, &EARRINGS, &RINGS, &PROPS, &DRESS_UP,
 ];
-
 
 
 // ---------------------------------------------------------------------------------------------------------
@@ -344,6 +349,9 @@ enum Cell {
     Item(usize),
     Tone(usize, u32),
     Variant(usize, usize),
+    /// My Outfits: Save Outfit, and a saved outfit.
+    SaveOutfit,
+    Outfit(usize),
     Empty,
 }
 
@@ -355,6 +363,7 @@ enum Screen {
     Colours { tone: usize, title: u16, page: usize },
     BodySize { was: (f32, f32) },
     NewAvatar { first: usize },
+    Outfits { page: usize },
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -370,6 +379,8 @@ enum Act {
     Emote,
     Yes,
     No,
+    /// A dialog's second choice (Delete Outfit).
+    Alt,
 }
 
 /// The grid scenes' transitions: page turns (LeftOut + RightIn, RightOut + LeftIn), into a menu (ForwardOut +
@@ -442,6 +453,21 @@ const TRACKS: [&str; 8] = [
 enum Dialog {
     NewAvatar(usize),
     Message(String),
+    /// A first-visit introduction (title, text) with OK: Outfits 0x5c, Props 0x5e.
+    Intro(u16, u16),
+    /// A saved outfit: wear it or delete it (string 0x11), then the delete confirmation (0xd).
+    OutfitChoice(usize),
+    DeleteOutfit(usize),
+    /// Naming a new outfit (the keyboard: "Outfit Name", "Enter a name for your outfit.").
+    Name(String),
+}
+
+/// A saved outfit: what is worn (manifest 0x160 and the basic outfit at 0x300) and the colour variants chosen.
+#[derive(Clone)]
+struct Outfit {
+    name: String,
+    worn: Vec<u8>,
+    palettes: Vec<(usize, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -515,6 +541,19 @@ pub struct App {
     idle_next: f32,
     quiet_t: f32,
     sleeping: bool,
+    /// The avatar each editing screen started from, by stack depth: focus tries things on over it, B puts it
+    /// back (the editor keeps one per screen, 0x920c7d00 / 0x920c7e30).
+    saved: HashMap<usize, (Vec<u8>, avatar::Look)>,
+    /// The focus that was last tried on.
+    tried: Option<(usize, usize, usize)>,
+    /// When each menu tile last went back to Normal (its nod), and the disabled tile shaking after a press.
+    normal_t: HashMap<usize, f64>,
+    shake: Option<(usize, f64)>,
+    /// The Color menu entries' on / off state by tone (kept between visits, 0x920e9f60).
+    colour_on: [bool; 9],
+    /// Popups already introduced (Props, Outfits), kept next to the avatar.
+    seen: HashSet<u16>,
+    outfits: Vec<Outfit>,
     tour: Option<Tour>,
     gpu: Option<crate::gpu::Gpu>,
 }
@@ -613,6 +652,13 @@ impl App {
             idle_next: 15.0,
             quiet_t: 0.0,
             sleeping: false,
+            saved: HashMap::new(),
+            tried: None,
+            normal_t: HashMap::new(),
+            shake: None,
+            colour_on: [true; 9],
+            seen: HashSet::new(),
+            outfits: Vec::new(),
             gpu: cc.wgpu_render_state.as_ref().map(crate::gpu::Gpu::new),
             tour: tour.map(|dir| Tour { dir, step: 0, since: -1.0, shot: Arc::new(std::sync::Mutex::new(None)), asked: false, frames: 0 }),
         };
@@ -630,6 +676,10 @@ impl App {
         // The base pose is slot 1, Animation Generic Stand 0, looping.
         if let Some(c) = app.data.slot(1) {
             app.clip = c;
+        }
+        app.load_outfits();
+        if let Ok(s) = std::fs::read_to_string(side_path(&app.data, "seen")) {
+            app.seen = s.lines().filter_map(|l| l.trim().parse().ok()).collect();
         }
         app.changed();
         app
@@ -927,11 +977,7 @@ impl App {
                 if cat.remove.is_some() {
                     v.push(Cell::Remove);
                 }
-                if cat.what == What::Face(4) {
-                    // Eye shadow: each eye shape names the shadow drawn for it (its companion), so the page
-                    // offers the worn eyes' own.
-                    v.extend(edit::face(&self.m, &self.data.toc, 1).and_then(|e| self.data.companion(e)).map(Cell::Item));
-                } else if let Some(placed) = self.placed(cat) {
+                if let Some(placed) = self.placed(cat) {
                     // Each item at its own page and slot (record +0x98: page * 10000 + slot), the remove
                     // button in the first free slot.
                     let remove = v.pop();
@@ -955,7 +1001,18 @@ impl App {
                 v
             }
             Screen::Variants { index, .. } => (0..avatar::palettes(&self.data.toc, *index).len()).map(|p| Cell::Variant(*index, p)).collect(),
-            Screen::Colours { tone, .. } => self.data.palettes.get(*tone).into_iter().flatten().map(|&c| Cell::Tone(*tone, c)).collect(),
+            Screen::Colours { tone, .. } => {
+                // Eye Shadow Color starts with its remove button (0x920d9ae0: Grid1x1Button_deleteitem,
+                // remove_eyeshadow), five colours beside it on the first page.
+                let mut v: Vec<Cell> = if *tone == 5 { vec![Cell::Remove] } else { Vec::new() };
+                v.extend(self.data.palettes.get(*tone).into_iter().flatten().map(|&c| Cell::Tone(*tone, c)));
+                v
+            }
+            Screen::Outfits { .. } => {
+                let mut v = vec![Cell::SaveOutfit];
+                v.extend((0..self.outfits.len()).map(Cell::Outfit));
+                v
+            }
             _ => Vec::new(),
         }
     }
@@ -987,7 +1044,7 @@ impl App {
     /// Items per page: the 8-item Grid for placed categories, Grid2x3 otherwise.
     fn per_page(&self, s: &Screen) -> usize {
         match s {
-            Screen::Items { cat, .. } if cat.what != What::Face(4) && self.placed(cat).is_some() => 8,
+            Screen::Items { cat, .. } if self.placed(cat).is_some() => 8,
             _ => 6,
         }
     }
@@ -1013,13 +1070,13 @@ impl App {
 
     fn page_of(s: &Screen) -> usize {
         match s {
-            Screen::Items { page, .. } | Screen::Variants { page, .. } | Screen::Colours { page, .. } => *page,
+            Screen::Items { page, .. } | Screen::Variants { page, .. } | Screen::Colours { page, .. } | Screen::Outfits { page } => *page,
             _ => 0,
         }
     }
 
     fn set_page(&mut self, p: usize) {
-        if let Some(Screen::Items { page, .. } | Screen::Variants { page, .. } | Screen::Colours { page, .. }) = self.stack.last_mut() {
+        if let Some(Screen::Items { page, .. } | Screen::Variants { page, .. } | Screen::Colours { page, .. } | Screen::Outfits { page }) = self.stack.last_mut() {
             *page = p;
         }
         self.shots.clear();
@@ -1028,6 +1085,11 @@ impl App {
 
     // ----- actions ------------------------------------------------------------------------------------
 
+    /// Screens that keep the avatar they started from (item pages, colours, colour variants, My Outfits).
+    fn saves(s: &Screen) -> bool {
+        matches!(s, Screen::Items { .. } | Screen::Colours { .. } | Screen::Variants { .. } | Screen::Outfits { .. })
+    }
+
     fn push(&mut self, s: Screen) {
         // The grid scenes' ForwardOut / ForwardIn, with down_a_menu_in_the_hierarchy (their sound timeline).
         self.leaving = self.stack.last().cloned();
@@ -1035,10 +1097,32 @@ impl App {
         if !matches!(s, Screen::NewAvatar { .. }) {
             self.audio.sfx("down_a_menu_in_the_hierarchy");
         }
+        let saves = App::saves(&s);
         self.stack.push(s);
+        if saves {
+            self.saved.insert(self.stack.len(), (self.m.clone(), self.look.clone()));
+        }
         self.focus = 0;
+        self.tried = None;
         self.shots.clear();
         self.asked.clear();
+    }
+
+    fn pop(&mut self) {
+        self.saved.remove(&self.stack.len());
+        self.leaving = self.stack.pop();
+        self.trans = Some((Trans::Back, self.time));
+        self.focus = 0;
+        self.tried = None;
+        self.shots.clear();
+        self.asked.clear();
+    }
+
+    /// A choice made: back out of every editing screen to the menu under them (0x920dd0b0).
+    fn pop_saving(&mut self) {
+        while self.stack.len() > 1 && self.stack.last().map(App::saves).unwrap_or(false) {
+            self.pop();
+        }
     }
 
     fn back(&mut self) {
@@ -1060,16 +1144,23 @@ impl App {
                 self.track = self.rand(TRACKS.len());
                 self.music_want = Some((TRACKS[self.track], false));
             }
+            // B on the top menu saves and leaves (0x920c59e0 opens the Saving screen there).
+            Some(Screen::Menu { menu }) if std::ptr::eq(menu, &ROOT) => {
+                self.save_exit();
+                return;
+            }
             _ => {}
+        }
+        // An editing screen puts back the avatar it started from (0x920c7e30).
+        if let Some((m, look)) = self.saved.get(&self.stack.len()).cloned() {
+            self.m = m;
+            self.look = look;
+            self.changed();
         }
         if self.stack.len() > 1 {
             // BackwardOut / BackwardIn; the B button plays btn_Back.
-            self.leaving = self.stack.pop();
-            self.trans = Some((Trans::Back, self.time));
+            self.pop();
             self.audio.sfx("btn_back");
-            self.focus = 0;
-            self.shots.clear();
-            self.asked.clear();
         }
     }
 
@@ -1088,7 +1179,16 @@ impl App {
                 self.push(Screen::Items { cat, page });
                 self.focus = focus;
             }
-            Go::Colour(tone, title) => self.push(Screen::Colours { tone, title, page: 0 }),
+            Go::Colour(tone, title) => {
+                self.push(Screen::Colours { tone, title, page: 0 });
+                // Focus starts on the colour worn.
+                let s = self.stack.last().cloned().unwrap();
+                let cells = self.cells(&s);
+                if let Some(k) = cells.iter().position(|&c| matches!(c, Cell::Tone(..)) && self.chosen(&s, c)) {
+                    self.set_page(k / 6);
+                    self.focus = k % 6;
+                }
+            }
             Go::BodySize => {
                 let was = edit::size(&self.m);
                 self.push(Screen::BodySize { was });
@@ -1102,6 +1202,31 @@ impl App {
                 self.focus = 2;
             }
             Go::SaveExit => self.save_exit(),
+            Go::Props => {
+                // 0x920ef518: the Props page opens when there are two or more props or one is worn; the first
+                // visit shows Introducing Props either way.
+                let body = edit::body(&self.m);
+                let n = self.data.items(is_prop, body).len();
+                let worn = edit::worn_records(&self.m, &self.data.toc).iter().any(|&i| is_prop(self.data.toc.rec(i).flags()));
+                if n > 1 || worn {
+                    self.open(Go::Items(&PROPS));
+                }
+                self.introduce(203, 202);
+            }
+            Go::Outfits => {
+                self.push(Screen::Outfits { page: 0 });
+                self.introduce(198, 197);
+            }
+        }
+    }
+
+    /// A first-visit introduction, once per avatar file.
+    fn introduce(&mut self, title: u16, body: u16) {
+        if self.seen.insert(title) {
+            let list: Vec<String> = self.seen.iter().map(|s| s.to_string()).collect();
+            let _ = std::fs::write(side_path(&self.data, "seen"), list.join("\n"));
+            self.audio.sfx("popup_appearing");
+            self.dialog = Some(Dialog::Intro(title, body));
         }
     }
 
@@ -1152,38 +1277,31 @@ impl App {
         }
     }
 
-    fn cell(&mut self, c: Cell) {
+    /// Puts a cell's choice on the avatar the screen started from: the item buttons do this 0.01 s after focus
+    /// rests on them (their timer, 0x920dc090, 0.3 s only under a flag nothing sets), the colour buttons likewise
+    /// (0x920dd190).
+    fn try_on(&mut self, c: Cell) {
+        let Some((m, look)) = self.saved.get(&self.stack.len()).cloned() else { return };
         let Some(s) = self.stack.last().cloned() else { return };
+        let before = edit::worn_records(&self.m, &self.data.toc);
+        self.m = m;
+        self.look = look;
         let data = self.data.clone();
         let t = &data.toc;
-        match (s, c) {
+        match (&s, c) {
             (Screen::Items { cat, .. }, Cell::Item(i)) => match cat.what {
                 What::Worn => {
-                    if self.chosen(&Screen::Items { cat, page: 0 }, c) {
-                        if avatar::palettes(t, i).len() > 1 {
-                            self.push(Screen::Variants { index: i, page: 0 });
-                            self.focus = self.look.palettes.get(&i).copied().unwrap_or(0) % 6;
-                            self.set_page(self.look.palettes.get(&i).copied().unwrap_or(0) / 6);
-                        }
-                        return;
-                    }
                     self.remember();
                     edit::wear(&mut self.m, t, i);
                     self.keep_dressed();
                     self.remember();
                     if let Some(n) = cat.clip {
-                        self.play_named(n);
-                    }
-                }
-                What::Face(slot) => {
-                    edit::set_face(&mut self.m, t, slot, Some(i));
-                    // New eyes bring their own eye shadow when one is on.
-                    if slot == 1 && edit::face(&self.m, t, 4).is_some() {
-                        if let Some(s) = data.companion(i) {
-                            edit::set_face(&mut self.m, t, 4, Some(s));
+                        if !before.contains(&i) {
+                            self.play_named(n);
                         }
                     }
                 }
+                What::Face(slot) => edit::set_face(&mut self.m, t, slot, Some(i)),
                 What::Shape(k) => edit::set_shape(&mut self.m, t, k, i),
             },
             (Screen::Items { cat, .. }, Cell::Remove) => match cat.what {
@@ -1191,27 +1309,194 @@ impl App {
                 What::Face(slot) => edit::set_face(&mut self.m, t, slot, None),
                 What::Shape(_) => {}
             },
-            (_, Cell::Tone(k, c)) => {
-                edit::set_tone(&mut self.m, k, c);
+            // Eye shadow colours put on the worn eyes' own shadow (their companion); the page's first button
+            // takes the shadow off (0x920dd370).
+            (Screen::Colours { .. }, Cell::Remove) => edit::set_face(&mut self.m, t, 4, None),
+            (_, Cell::Tone(k, col)) => {
+                edit::set_tone(&mut self.m, k, col);
                 // The presets keep both facial feature tones equal.
                 if k == 7 {
-                    edit::set_tone(&mut self.m, 8, c);
+                    edit::set_tone(&mut self.m, 8, col);
+                }
+                if k == 5 {
+                    let shadow = edit::face(&self.m, t, 1).and_then(|e| data.companion(e));
+                    edit::set_face(&mut self.m, t, 4, shadow);
                 }
             }
             (_, Cell::Variant(i, p)) => {
                 self.look.palettes.insert(i, p);
             }
-            _ => return,
+            _ => {}
         }
         self.changed();
+    }
+
+    /// A pressed: the choice stays. An item with colour variants opens them; anything else goes back to the menu
+    /// (0x920dbca0, 0x920dd1e0).
+    fn cell(&mut self, c: Cell) {
+        let Some(s) = self.stack.last().cloned() else { return };
+        match c {
+            Cell::SaveOutfit => return self.save_outfit(),
+            Cell::Outfit(k) => {
+                self.audio.sfx("popup_appearing");
+                self.dialog = Some(Dialog::OutfitChoice(k));
+                return;
+            }
+            Cell::Empty => return,
+            _ => {}
+        }
+        self.try_on(c);
+        if let (Screen::Items { cat, .. }, Cell::Item(i)) = (&s, c) {
+            if cat.what == What::Worn && avatar::palettes(&self.data.toc, i).len() > 1 {
+                let p = self.look.palettes.get(&i).copied().unwrap_or(0);
+                self.push(Screen::Variants { index: i, page: 0 });
+                self.focus = p % 6;
+                self.set_page(p / 6);
+                self.tried = Some((self.stack.len(), p / 6, p % 6));
+                return;
+            }
+        }
+        self.saved.clear();
+        self.pop_saving();
+    }
+
+    /// Whether a Color menu entry is on: the editor turns an entry off when the worn item in its slot takes no
+    /// colour, and leaves it as it was when the slot holds nothing it lists (0x920e9f60); facial hair colour is
+    /// on with facial hair; eye shadow and skin are always on.
+    fn refresh_colour_on(&mut self) {
+        let data = self.data.clone();
+        let t = &data.toc;
+        let listed = |i: Option<usize>| i.filter(|&i| crate::data::listed(&t.rec(i).raw));
+        let hair = listed(edit::worn_records(&self.m, t).into_iter().find(|&i| is_hair(t.rec(i).flags())));
+        let slots = [
+            (1usize, hair),
+            (7, listed(edit::face(&self.m, t, 5))),
+            (4, listed(edit::face(&self.m, t, 2))),
+            (2, listed(edit::face(&self.m, t, 0))),
+            (3, listed(edit::face(&self.m, t, 1))),
+        ];
+        for (k, item) in slots {
+            if let Some(i) = item {
+                self.colour_on[k] = crate::data::colourable(&t.rec(i).raw);
+            }
+        }
+        self.colour_on[6] = edit::face(&self.m, t, 3).is_some();
+    }
+
+    fn entry_on(&self, go: Go) -> bool {
+        match go {
+            Go::Colour(k, _) => self.colour_on.get(k).copied().unwrap_or(true),
+            _ => true,
+        }
+    }
+
+    // ----- My Outfits ---------------------------------------------------------------------------------
+
+    /// The avatar in a saved outfit, standing (the outfit buttons' preview).
+    fn outfit_thumb(&mut self, k: usize) -> Option<TextureId> {
+        let o = self.outfits.get(k)?.clone();
+        let mut m = self.m.clone();
+        let n = 32 * edit::WORN_N;
+        m[edit::WORN..edit::WORN + n].copy_from_slice(&o.worn[..n]);
+        m[edit::BACK..edit::BACK + 32 * edit::BACK_N].copy_from_slice(&o.worn[n..]);
+        let mut look = self.look.clone();
+        for (i, p) in o.palettes {
+            look.palettes.insert(i, p);
+        }
+        let (w, h) = edit::size(&m);
+        let female = edit::female(&m);
+        let key = work::key_of(&m, &look, 0x0f17);
+        self.want_thumb(Shot { key, m, look, pose: Some(self.idle_pose.clone()), size: (w, h, female), framing: Framing::Stand { yaw: 0.0, metres: 2.0 }, w: 141, h: 193 })
+    }
+
+    fn load_outfits(&mut self) {
+        self.outfits.clear();
+        let Ok(s) = std::fs::read_to_string(side_path(&self.data, "outfits")) else { return };
+        for l in s.lines() {
+            let mut it = l.split('\t');
+            let (Some(name), Some(hex)) = (it.next(), it.next()) else { continue };
+            let pals = it.next().unwrap_or("");
+            let worn: Vec<u8> = (0..hex.len() / 2).filter_map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()).collect();
+            let palettes = pals
+                .split(',')
+                .filter_map(|p| {
+                    let (a, b) = p.split_once(':')?;
+                    Some((a.parse().ok()?, b.parse().ok()?))
+                })
+                .collect();
+            if worn.len() == OUTFIT_BYTES {
+                self.outfits.push(Outfit { name: name.to_string(), worn, palettes });
+            }
+        }
+    }
+
+    fn write_outfits(&self) -> std::io::Result<()> {
+        let mut s = String::new();
+        for o in &self.outfits {
+            let hex: String = o.worn.iter().map(|b| format!("{b:02x}")).collect();
+            let pals: Vec<String> = o.palettes.iter().map(|(a, b)| format!("{a}:{b}")).collect();
+            s.push_str(&format!("{}\t{}\t{}\n", o.name.replace(['\t', '\n'], " "), hex, pals.join(",")));
+        }
+        std::fs::write(side_path(&self.data, "outfits"), s)
+    }
+
+    /// Save Outfit: at most 99 (0x920bdb10's check), named on the keyboard; the name offered is "Outfit" and the
+    /// next number after the highest one in use (0x920bda68).
+    fn save_outfit(&mut self) {
+        if self.outfits.len() >= 99 {
+            self.audio.sfx("popup_appearing");
+            self.dialog = Some(Dialog::Message(self.data.s(196).to_string()));
+            return;
+        }
+        let word = self.data.s(174).to_string();
+        let next = self.outfits.iter().filter_map(|o| o.name.strip_prefix(&word).and_then(|r| r.trim().parse::<u32>().ok())).max().unwrap_or(0) + 1;
+        self.audio.sfx("popup_appearing");
+        self.dialog = Some(Dialog::Name(format!("{word} {next}")));
+    }
+
+    fn outfit_named(&mut self, name: String) {
+        let worn = [&self.m[edit::WORN..edit::WORN + 32 * edit::WORN_N], &self.m[edit::BACK..edit::BACK + 32 * edit::BACK_N]].concat();
+        let t = &self.data.toc;
+        let palettes = edit::worn_records(&self.m, t).into_iter().filter_map(|i| self.look.palettes.get(&i).map(|&p| (i, p))).collect();
+        self.outfits.push(Outfit { name, worn, palettes });
+        let msg = match self.write_outfits() {
+            Ok(()) => self.data.s(195).to_string(),
+            Err(_) => self.data.s(29).to_string(),
+        };
+        self.dialog = Some(Dialog::Message(msg));
+    }
+
+    fn wear_outfit(&mut self, k: usize) {
+        let Some(o) = self.outfits.get(k).cloned() else { return };
+        let n = 32 * edit::WORN_N;
+        self.m[edit::WORN..edit::WORN + n].copy_from_slice(&o.worn[..n]);
+        self.m[edit::BACK..edit::BACK + 32 * edit::BACK_N].copy_from_slice(&o.worn[n..]);
+        for (i, p) in o.palettes {
+            self.look.palettes.insert(i, p);
+        }
+        self.changed();
+        self.saved.clear();
+        self.pop_saving();
     }
 
     fn act(&mut self, a: Act) {
         if self.tour.is_some() {
             eprintln!("act {:?} at {:.2}s, focus {}", a, self.time, self.focus);
         }
-        // A button press: the visuals' Press frame plays passing_over_an_item.
-        if matches!(a, Act::Open(_) | Act::Cell(_) | Act::Accept | Act::Preset(_) | Act::Yes | Act::No) {
+        // A button press: the visuals' Press frame plays passing_over_an_item; a disabled one plays its
+        // PressDisable frame instead (Focus_negative, and the label shakes).
+        let off = match (a, self.stack.last()) {
+            (Act::Open(k), Some(Screen::Menu { menu })) => menu_entries(menu, self.female()).get(k).map(|e| !self.entry_on(e.2)).unwrap_or(false),
+            _ => false,
+        };
+        if off {
+            self.audio.sfx("focus_negative");
+            if let Act::Open(k) = a {
+                self.shake = Some((k, self.time));
+            }
+            return;
+        }
+        if matches!(a, Act::Open(_) | Act::Cell(_) | Act::Accept | Act::Preset(_) | Act::Yes | Act::No | Act::Alt) {
             self.audio.sfx("passing_over_an_item");
         }
         match a {
@@ -1219,9 +1504,8 @@ impl App {
             Act::Emote => self.emote(),
             Act::Open(k) => {
                 if let Some(Screen::Menu { menu }) = self.stack.last() {
-                    let tiles = visible_tiles(menu, self.female());
-                    if let Some(t) = tiles.get(k) {
-                        self.open(t.go);
+                    if let Some(e) = menu_entries(menu, self.female()).get(k).copied() {
+                        self.open(e.2);
                     }
                 }
             }
@@ -1285,13 +1569,33 @@ impl App {
                     self.audio.sfx("avatars_more_choices");
                 }
             }
-            Act::Yes => {
-                if let Some(Dialog::NewAvatar(k)) = self.dialog.take() {
-                    self.take_preset(k);
+            Act::Yes => match self.dialog.take() {
+                Some(Dialog::NewAvatar(k)) => self.take_preset(k),
+                // Wear the outfit.
+                Some(Dialog::OutfitChoice(k)) => self.wear_outfit(k),
+                Some(Dialog::DeleteOutfit(k)) => {
+                    if k < self.outfits.len() {
+                        self.outfits.remove(k);
+                        let _ = self.write_outfits();
+                    }
                 }
-            }
+                Some(Dialog::Name(name)) => {
+                    let name = name.trim().to_string();
+                    if !name.is_empty() {
+                        self.audio.sfx("saving_an_outfit");
+                        self.outfit_named(name);
+                    }
+                }
+                _ => {}
+            },
             Act::No => {
                 self.dialog = None;
+            }
+            Act::Alt => {
+                // Delete Outfit asks first (0xd).
+                if let Some(Dialog::OutfitChoice(k)) = self.dialog.take() {
+                    self.dialog = Some(Dialog::DeleteOutfit(k));
+                }
             }
         }
     }
@@ -1351,13 +1655,40 @@ pub fn shot_for(data: &Data, m: &[u8], look: &avatar::Look, idle: &Arc<Pose>, ca
 }
 
 fn colours_path(data: &Data) -> std::path::PathBuf {
+    side_path(data, "colours")
+}
+
+/// A file kept next to the avatar file (<avatar>.<ext>).
+fn side_path(data: &Data, ext: &str) -> std::path::PathBuf {
     let mut p = data.paths.avatar.clone().into_os_string();
-    p.push(".colours");
+    p.push(".");
+    p.push(ext);
     p.into()
 }
 
-fn visible_tiles(menu: &'static Menu, female: bool) -> Vec<&'static Tile> {
-    menu.tiles.iter().filter(|t| !(t.male_only && female)).collect()
+/// The bytes an outfit keeps: the worn list and the basic outfit.
+const OUTFIT_BYTES: usize = 32 * (edit::WORN_N + edit::BACK_N);
+
+/// A menu's entries for this avatar: (label, picture base name, target).
+fn menu_entries(menu: &'static Menu, female: bool) -> Vec<(u16, &'static str, Go)> {
+    menu.tiles.iter().map(|t| match (female, t.female) { (true, Some(f)) => f, _ => (t.label, t.icon, t.go) }).collect()
+}
+
+/// GridTopLevel's Normal timeline (frames 0..31): the tile nods 5 degrees forward and back about its top edge
+/// (rotation about x, pivot (85, 0)); drawn as the bottom edge's perspective scale, the scene's depth taken as
+/// 869 units (my estimate, as for the Forward and Back transitions).
+fn nod(f: f32) -> f32 {
+    let deg = if f < 10.0 {
+        5.0 * f / 10.0
+    } else if f < 20.0 {
+        5.0 - 10.0 * (f - 10.0) / 10.0
+    } else if f < 31.0 {
+        -5.0 + 5.0 * (f - 20.0) / 11.0
+    } else {
+        0.0
+    };
+    let z = 252.733 * deg.to_radians().sin();
+    869.0 / (869.0 - z) * 0.5 + 0.5
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -1398,6 +1729,12 @@ impl App {
 
     /// Word-wrapped text, each line centred in `r`, from its top.
     fn text_box(&self, p: &egui::Painter, cv: Canvas, r: [f32; 4], s: &str, px: f32, col: Color32) {
+        self.text_box_at(p, cv, r, s, px, col, false);
+    }
+
+    /// Word-wrapped text, each line centred in `r`; with `centre` the lines sit in the middle of its height.
+    #[allow(clippy::too_many_arguments)]
+    fn text_box_at(&self, p: &egui::Painter, cv: Canvas, r: [f32; 4], s: &str, px: f32, col: Color32, centre: bool) {
         let f = FontId::new(px * cv.k, FontFamily::Proportional);
         let width = |t: &str| p.layout_no_wrap(t.to_string(), f.clone(), col).size().x / cv.k;
         let mut lines: Vec<String> = Vec::new();
@@ -1415,8 +1752,10 @@ impl App {
             lines.push(cur);
         }
         let lh = px * 1.15;
+        // A box with a height (r[3] > 0 and room to spare) centres its lines vertically too.
+        let top = r[1] + ((r[3] - lines.len() as f32 * lh) / 2.0).max(0.0) * if centre { 1.0 } else { 0.0 };
         for (i, l) in lines.iter().enumerate() {
-            self.text(p, cv, [r[0] + r[2] / 2.0, r[1] + i as f32 * lh], l, px, Align2::CENTER_TOP, col);
+            self.text(p, cv, [r[0] + r[2] / 2.0, top + i as f32 * lh], l, px, Align2::CENTER_TOP, col);
         }
     }
 
@@ -1478,38 +1817,65 @@ impl App {
     }
 
     fn draw_menu(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, menu: &'static Menu) {
-        let female = self.female();
+        if std::ptr::eq(menu, &COLOUR_MENU) {
+            self.refresh_colour_on();
+        }
         if menu.title != NONE {
             self.header(p, cv, main_r(284.69, -26.0, 695.31, 61.93), self.data.s(menu.title));
         }
         let f = (self.time - self.focus_t) as f32 * 30.0;
         let mut tiles = Vec::new();
-        for (k, t) in visible_tiles(menu, female).into_iter().take(8).enumerate() {
+        for (k, e) in menu_entries(menu, self.female()).into_iter().take(8).enumerate() {
             let (x, y) = GRID_MAIN[k];
             let r = main_r(x, y, 170.0, 252.733);
             let sel = self.hit(r, Act::Open(k), true);
-            tiles.push((t, r, sel));
+            tiles.push((k, e, r, sel));
         }
-        // The focused tile pops (GridTopLevel's Focus timeline) and is drawn last, over its neighbours.
-        tiles.sort_by_key(|x| x.2);
-        for (t, r, sel) in tiles {
-            let icon = if female && !t.icon_f.is_empty() { t.icon_f } else { t.icon };
-            let rr = if sel { grow(r, pop(&POP_TILE, f)) } else { r };
-            let lit = sel && f >= POP_DONE;
-            self.img(ctx, p, cv, icon, rr, if lit { Color32::WHITE } else { Color32::from_gray(205) });
-            if lit {
-                p.rect_stroke(cv.rr(rr), 3.0 * cv.k, Stroke::new(2.5 * cv.k, cv.t(Color32::WHITE)), egui::StrokeKind::Outside);
+        // The focused tile is drawn last, over its neighbours.
+        tiles.sort_by_key(|x| x.3);
+        for (k, (label, icon, go), r, sel) in tiles {
+            let on = self.entry_on(go);
+            // GridTopLevel's states: (scale, "unselected" opacity, "selected" opacity, label shift).
+            // Normal 0..60 (disabled: NormalDisable 140..194 at 0.35) nods; Focus 61..74 pops to 1.25 and shows
+            // the selected picture from 74; FocusDisable 195..208 pops at 0.5, then only the selected picture
+            // at 0.5 (the press-disabled one); PressDisable 289..307 shakes the label 10 units.
+            let (scale, un, se, dx) = if sel {
+                let shake = self.shake.filter(|s| s.0 == k).map(|s| (self.time - s.1) as f32 * 30.0).filter(|&t| t < 18.0);
+                if let Some(t) = shake {
+                    let tri = 1.0 - ((t % 6.0) - 3.0).abs() / 3.0;
+                    (1.0, 0.0, 0.5, 10.0 * tri)
+                } else if on {
+                    (pop(&POP_TILE, f), 1.0, if f >= POP_DONE { 1.0 } else { 0.0 }, 0.0)
+                } else if f < POP_DONE {
+                    (pop(&POP_TILE, f.min(9.0)), 0.5, 0.0, 0.0)
+                } else {
+                    (1.0, 0.0, 0.5, 0.0)
+                }
+            } else {
+                let since = self.normal_t.get(&k).or(self.normal_t.get(&usize::MAX)).copied().unwrap_or(0.0);
+                let nf = ((self.time - since) as f32 * 30.0).max(0.0);
+                (nod(nf), if on { 1.0 } else { 0.35 }, 0.0, 0.0)
+            };
+            // The pop scales about the tile's centre, the nod about its top edge.
+            let rr = if sel { grow(r, scale) } else { [r[0] - r[2] * (scale - 1.0) / 2.0, r[1], r[2] * scale, r[3] * scale] };
+            let alpha = |o: f32| Color32::from_white_alpha((o.clamp(0.0, 1.0) * 255.0) as u8);
+            if un > 0.0 {
+                self.img(ctx, p, cv, &format!("{icon}_unselected.png"), rr, alpha(un));
+            }
+            if se > 0.0 {
+                let name = if on { format!("{icon}_selected.png") } else { format!("{icon}_pressdisable.png") };
+                self.img(ctx, p, cv, &name, rr, alpha(se));
             }
             let k8 = rr[2] / 170.0;
-            let label = [rr[0] + 9.17 * k8, rr[1] + 170.0 * k8, 151.67 * k8, 80.0 * k8];
-            self.text_box(p, cv, label, self.data.s(t.label), 17.0 * k8 / 0.88, TEXT);
+            let lr = [rr[0] + (9.17 + dx) * k8, rr[1] + 165.0 * k8, 151.67 * k8, 80.0 * k8];
+            self.text_box(p, cv, lr, self.data.s(label), 17.0 * k8 / 0.88, TEXT);
         }
     }
 
     fn draw_screen(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, s: &Screen) {
         match s.clone() {
             Screen::Menu { menu } => self.draw_menu(ctx, p, cv, menu),
-            s @ (Screen::Items { .. } | Screen::Variants { .. } | Screen::Colours { .. }) => self.draw_items(ctx, p, cv, &s),
+            s @ (Screen::Items { .. } | Screen::Variants { .. } | Screen::Colours { .. } | Screen::Outfits { .. }) => self.draw_items(ctx, p, cv, &s),
             Screen::BodySize { .. } => self.draw_body_size(ctx, p, cv),
             Screen::NewAvatar { first } => self.draw_new_avatar(ctx, p, cv, first),
         }
@@ -1540,8 +1906,25 @@ impl App {
                         self.img(ctx, p, cv, icon, r, tint);
                     }
                 }
+                if let Screen::Colours { .. } = s {
+                    self.img(ctx, p, cv, "remove_eyeshadow_selected.png", r, tint);
+                }
                 if sel {
                     self.img(ctx, p, cv, "border_nofill_selected.png", r, tint);
+                }
+            }
+            Cell::SaveOutfit => {
+                // Save Outfit, greyed (its press-disabled picture) once storage is full.
+                let full = self.outfits.len() >= 99;
+                self.img(ctx, p, cv, if full { "saveoutfit_pressdisable.png" } else { "saveoutfit_selected.png" }, r, tint);
+                if sel {
+                    self.img(ctx, p, cv, "border_nofill_selected.png", r, tint);
+                }
+            }
+            Cell::Outfit(k) => {
+                self.img(ctx, p, cv, if sel { "border_nofill_bg.png" } else { "border_nofill_bgunselected.png" }, r, tint);
+                if let Some(id) = self.outfit_thumb(k) {
+                    p.image(id, cv.rr(inset(r, 14.0, 14.0, 100.0, 100.0)), FULL_UV, cv.t(tint));
                 }
             }
             Cell::Tone(_, col) => {
@@ -1579,8 +1962,11 @@ impl App {
             Cell::Item(i) => Some(self.data.name(i)),
             Cell::Remove => match s {
                 Screen::Items { cat, .. } => cat.remove.map(|(id, _, _)| self.data.s(id).to_string()),
+                Screen::Colours { .. } => Some(self.data.s(207).to_string()),
                 _ => None,
             },
+            Cell::SaveOutfit => Some(self.data.s(179).to_string()),
+            Cell::Outfit(k) => self.outfits.get(k).map(|o| o.name.clone()),
             _ => None,
         }
     }
@@ -1601,6 +1987,7 @@ impl App {
             },
             Screen::Variants { index, .. } => self.data.name(*index),
             Screen::Colours { title, .. } => self.data.s(*title).to_string(),
+            Screen::Outfits { .. } => self.data.s(176).to_string(),
             _ => String::new(),
         };
         self.header(p, cv, main_r(142.84, -26.0, 695.31, 61.93), &title);
@@ -1858,28 +2245,53 @@ impl App {
         (lt, rt)
     }
 
+    /// The editor's dialog scenes, in the grid's place beside the avatar (Dialog.xur, MessageBox.xur,
+    /// DialogNatalDeleteApplyOutfit.xur): the text in a strip under the avatar, Yes in the left column and No in
+    /// the right, as pictures only (DialogYesButton / DialogNoButton).
     fn draw_dialog(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas) {
-        p.rect_filled(cv.r(0.0, 0.0, W, H), 0.0, Color32::from_black_alpha(120));
-        let panel = [340.0, 210.0, 600.0, 300.0];
-        p.rect_filled(cv.rr(panel), 8.0 * cv.k, Color32::from_rgba_unmultiplied(24, 24, 24, 235));
-        let (msg, yes, no) = match &self.dialog {
-            Some(Dialog::NewAvatar(_)) => (self.data.s(14).to_string(), Some(self.data.s(12).to_string()), self.data.s(10).to_string()),
-            Some(Dialog::Message(m)) => (m.clone(), None, self.data.s(194).to_string()),
+        enum Kind {
+            YesNo,
+            Ok,
+            Outfit(usize),
+        }
+        let (title, msg, kind) = match &self.dialog {
+            Some(Dialog::NewAvatar(_)) => (None, self.data.s(14).to_string(), Kind::YesNo),
+            Some(Dialog::Message(m)) => (None, m.clone(), Kind::Ok),
+            Some(Dialog::Intro(t, b)) => (Some(self.data.s(*t).to_string()), self.data.s(*b).to_string(), Kind::Ok),
+            Some(Dialog::OutfitChoice(k)) => (self.outfits.get(*k).map(|o| o.name.clone()), self.data.s(17).to_string(), Kind::Outfit(*k)),
+            Some(Dialog::DeleteOutfit(_)) => (None, self.data.s(13).to_string(), Kind::YesNo),
+            // Naming goes through the console's keyboard; here the name is typed into the strip.
+            Some(Dialog::Name(n)) => (Some(self.data.s(199).to_string()), format!("{}\n\n{}|", self.data.s(200), n), Kind::YesNo),
             None => return,
         };
-        self.text_box(p, cv, [370.0, 235.0, 540.0, 120.0], &msg, 21.0, TEXT);
-        let mut buttons: Vec<(String, Act, &str, &str)> = Vec::new();
-        if let Some(y) = yes {
-            buttons.push((y, Act::Yes, "option_dialog_yes_selected.png", "option_dialog_yes_unselected.png"));
+        if let Some(t) = title {
+            self.header(p, cv, main_r(142.84, -26.0, 695.31, 61.93), &t);
         }
-        buttons.push((no, Act::No, "option_dialog_no_selected.png", "option_dialog_no_unselected.png"));
-        let n = buttons.len() as f32;
-        for (k, (label, act, on, off)) in buttons.into_iter().enumerate() {
-            let cx = 640.0 + (k as f32 - (n - 1.0) / 2.0) * 220.0;
-            let r = [cx - 48.0, 340.0, 96.0, 96.0];
-            let sel = self.hit(r, act, true);
-            self.img(ctx, p, cv, if sel { on } else { off }, r, Color32::WHITE);
-            self.text(p, cv, [cx, 446.0], &label, 18.0, Align2::CENTER_TOP, TEXT);
+        let strip = main_r(179.0, 440.794, 658.0, 138.0);
+        p.rect_filled(cv.rr(strip), 0.0, cv.t(Color32::from_rgba_unmultiplied(15, 15, 15, 77)));
+        let label = main_r(187.0, 446.794, 640.0, 120.0);
+        self.text_box_at(p, cv, label, &msg, 18.0, TEXT, true);
+        let button = |s: &mut App, r: [f32; 4], act: Act, on: &str, off: &str| {
+            let sel = s.hit(r, act, true);
+            s.img(ctx, p, cv, if sel { on } else { off }, r, Color32::WHITE);
+        };
+        match kind {
+            Kind::Ok => button(self, main_r(115.0, 260.0, 128.0, 128.0), Act::No, "option_dialog_yes_selected.png", "option_dialog_yes_unselected.png"),
+            Kind::YesNo => {
+                button(self, main_r(115.0, 260.0, 128.0, 128.0), Act::Yes, "option_dialog_yes_selected.png", "option_dialog_yes_unselected.png");
+                button(self, main_r(773.0, 260.0, 128.0, 128.0), Act::No, "option_dialog_no_selected.png", "option_dialog_no_unselected.png");
+            }
+            Kind::Outfit(k) => {
+                // Wear: the outfit's box art; delete: the tall No button.
+                let r = main_r(104.0, 155.0, 180.0, 230.0);
+                let sel = self.hit(r, Act::Yes, true);
+                self.img(ctx, p, cv, if sel { "box_art_panel_selected.png" } else { "box_art_panel.png" }, r, Color32::WHITE);
+                if let Some(id) = self.outfit_thumb(k) {
+                    p.image(id, cv.rr(main_r(104.0 + 18.75, 155.0 + 19.5, 141.0, 193.0)), FULL_UV, Color32::WHITE);
+                }
+                let r = main_r(732.0, 156.0, 180.0, 235.0);
+                button(self, r, Act::Alt, "option_dialog_no_tall_selected.png", "option_dialog_no_tall_unselected.png");
+            }
         }
     }
 
@@ -1910,7 +2322,7 @@ impl App {
         match best {
             Some((i, _)) => self.focus = i,
             None if dir.x != 0.0 => {
-                let paged = matches!(self.stack.last(), Some(Screen::Items { .. } | Screen::Variants { .. } | Screen::Colours { .. }));
+                let paged = matches!(self.stack.last(), Some(Screen::Items { .. } | Screen::Variants { .. } | Screen::Colours { .. } | Screen::Outfits { .. }));
                 if paged {
                     self.act(Act::Page(dir.x.signum() as i32));
                 } else if let Some(Screen::NewAvatar { .. }) = self.stack.last() {
@@ -1922,15 +2334,32 @@ impl App {
     }
 
     fn input(&mut self, ctx: &egui::Context, cv: Canvas, dt: f32, lt: [f32; 4], rt: [f32; 4]) {
+        // Naming an outfit: typed text goes into the name, so letters and Backspace don't steer.
+        let naming = matches!(self.dialog, Some(Dialog::Name(_)));
+        if let Some(Dialog::Name(name)) = &mut self.dialog {
+            let (typed, bs) = ctx.input(|i| {
+                let t: String = i.events.iter().filter_map(|e| if let egui::Event::Text(t) = e { Some(t.clone()) } else { None }).collect();
+                (t, i.key_pressed(Key::Backspace))
+            });
+            name.push_str(&typed);
+            if bs {
+                name.pop();
+            }
+            // The outfit name buffer holds 0x80 characters with its terminator.
+            while name.chars().count() > 0x7f {
+                name.pop();
+            }
+        }
         let (hover, pressed, released, down, delta, wheel, keys) = ctx.input(|i| {
             let k = |key: Key| i.key_pressed(key);
+            let letter = |key: Key| !naming && i.key_pressed(key);
             let keys = [
-                k(Key::ArrowLeft) || k(Key::A),
-                k(Key::ArrowRight) || k(Key::D),
-                k(Key::ArrowUp) || k(Key::W),
-                k(Key::ArrowDown) || k(Key::S),
-                k(Key::Enter) || k(Key::Space),
-                k(Key::Escape) || k(Key::Backspace),
+                k(Key::ArrowLeft) || letter(Key::A),
+                k(Key::ArrowRight) || letter(Key::D),
+                k(Key::ArrowUp) || letter(Key::W),
+                k(Key::ArrowDown) || letter(Key::S),
+                k(Key::Enter) || letter(Key::Space),
+                k(Key::Escape) || letter(Key::Backspace),
                 k(Key::Tab),
                 k(Key::PageUp),
                 k(Key::PageDown),
@@ -2185,8 +2614,11 @@ impl eframe::App for App {
             (Some((kind, t)), Some(s)) if t < 1.0 && !matches!(s, Screen::NewAvatar { .. }) => trans_cv(cv, kind, t, true, matches!(s, Screen::Menu { .. })),
             _ => cv,
         };
+        // A dialog scene takes the grid's place (the start lineup stays under its own).
         if let Some(s) = &top {
-            self.draw_screen(&ctx, &p, cvi, s);
+            if self.dialog.is_none() || matches!(s, Screen::NewAvatar { .. }) {
+                self.draw_screen(&ctx, &p, cvi, s);
+            }
         }
         if tf.map(|x| x.1 >= 1.0).unwrap_or(false) {
             self.trans = None;
@@ -2209,8 +2641,24 @@ impl eframe::App for App {
                 let new_avatar = matches!(self.stack.last(), Some(Screen::NewAvatar { .. }));
                 self.audio.sfx(if new_avatar { "beam_select" } else { "selecting_an_item" });
             }
+            // A tile that loses focus goes back to Normal (its nod); a new screen starts all of them there.
+            if (key.0, key.1) == (self.focus_key.0, self.focus_key.1) {
+                self.normal_t.insert(self.focus_key.2, self.time);
+            } else {
+                self.normal_t.clear();
+                self.normal_t.insert(usize::MAX, self.time);
+            }
             self.focus_key = key;
             self.focus_t = self.time;
+        }
+        // Resting on an item or colour tries it on after 0.01 s (the buttons' focus timer).
+        if self.tried != Some(key) && self.dialog.is_none() && self.time - self.focus_t >= 0.01 {
+            if let Some((_, Act::Cell(c), _)) = self.hits.get(self.focus).copied() {
+                if !matches!(c, Cell::SaveOutfit | Cell::Outfit(_) | Cell::Empty) {
+                    self.try_on(c);
+                }
+            }
+            self.tried = Some(key);
         }
         // Music: the wanted track starts once decoded; while editing, the eight tracks follow one another.
         if let Some((name, looping)) = self.music_want {
@@ -2260,37 +2708,38 @@ const TOUR: &[Step] = &[
     ("03d_pad_b", |a| a.inject_pad(&[pad::B])),
     ("03e_right_stick_up_right", |a| a.inject_hold(pad::State { rx: 1.0, ry: 0.7, ..Default::default() }, 600)),
     ("03f_trigger_held", |a| a.inject_hold(pad::State { rt: 1.0, ..Default::default() }, 600)),
-    ("04_hairstyles", |a| a.open(Go::Items(&HAIR))),
-    ("05_hair_colours", |a| {
-        a.back();
+    ("04_hairstyles", |a| {
+        a.tour_go(&[&FEATURES]);
         a.open(Go::Items(&HAIR));
+    }),
+    ("05_hair_colours", |a| {
         let n = a.stack.last().map(|s| a.cells(s)).unwrap_or_default();
         let first_tone = n.iter().position(|c| matches!(c, Cell::Tone(..))).unwrap_or(0);
         let per = a.stack.last().map(|s| a.per_page(s)).unwrap_or(6);
         a.set_page(first_tone / per);
     }),
     ("06_eyes", |a| {
-        a.back();
+        a.tour_go(&[&FEATURES, &EYES_MENU]);
         a.open(Go::Items(&EYES));
     }),
-    ("07_nose", |a| {
-        a.back();
-        a.open(Go::Items(&NOSE));
+    ("07_colour_menu", |a| {
+        a.tour_go(&[&FEATURES]);
+        a.open(Go::Menu(&COLOUR_MENU));
+        a.focus = 2;
     }),
-    ("08_skin_colour", |a| {
-        a.back();
-        a.open(Go::Colour(0, 140));
+    ("08_eye_shadow_colours", |a| {
+        a.tour_go(&[&FEATURES, &COLOUR_MENU]);
+        a.open(Go::Colour(5, 132));
     }),
     ("09_body_size", |a| {
-        a.back();
+        a.tour_go(&[&FEATURES]);
         a.open(Go::BodySize);
         a.act(Act::Step(0, 4));
         a.act(Act::Step(1, 0));
     }),
     ("10_my_style", |a| {
         a.act(Act::Accept);
-        a.back();
-        a.open(Go::Menu(&STYLE));
+        a.tour_go(&[&STYLE]);
     }),
     ("11_tops", |a| a.open(Go::Items(&TOPS))),
     ("12_top_colours", |a| {
@@ -2298,26 +2747,49 @@ const TOUR: &[Step] = &[
         let pick = a.data.items(is_top, body).into_iter().find(|&i| avatar::palettes(&a.data.toc, i).len() > 1);
         if let Some(i) = pick {
             a.cell(Cell::Item(i));
-            a.cell(Cell::Item(i));
-            a.act(Act::Cell(Cell::Variant(i, 2)));
+            a.focus = 2;
         }
     }),
-    ("13_headwear", |a| {
-        a.back();
-        a.back();
+    ("13_headwear_try_on", |a| {
+        a.tour_go(&[&STYLE]);
         a.open(Go::Items(&HEADWEAR));
-        let body = edit::body(&a.m);
-        if let Some(&i) = a.data.items(is_headwear, body).get(4) {
-            a.cell(Cell::Item(i));
-        }
+        a.focus = 4;
     }),
-    ("14_new_avatar_dialog", |a| {
+    ("14_props", |a| {
         a.back();
-        a.back();
+        a.tour_go(&[&STYLE]);
+        a.open(Go::Props);
+    }),
+    ("15_my_outfits", |a| {
+        a.tour_go(&[&STYLE]);
+        a.open(Go::Outfits);
+    }),
+    ("16_name_outfit", |a| {
+        a.dialog = None;
+        a.cell(Cell::SaveOutfit);
+    }),
+    ("17_new_avatar_dialog", |a| {
+        a.tour_go(&[]);
         a.open(Go::NewAvatar);
         a.act(Act::Preset(3));
     }),
 ];
+
+impl App {
+    /// Tour only: straight to a menu path, no transitions or kept avatars.
+    fn tour_go(&mut self, menus: &[&'static Menu]) {
+        self.dialog = None;
+        self.saved.clear();
+        self.stack = vec![Screen::Menu { menu: &ROOT }];
+        for &m in menus {
+            self.stack.push(Screen::Menu { menu: m });
+        }
+        self.focus = 0;
+        self.trans = None;
+        self.leaving = None;
+        self.tried = None;
+    }
+}
 
 impl App {
     fn inject_keys(&mut self, keys: &[Key]) {

@@ -125,6 +125,63 @@ pub struct Data {
 
 const EDITOR_BASE: u32 = 0x9200_0000;
 
+/// The editor's item categories (table 0x92053098, read by FUN_922169e0): an item belongs to the first entry whose
+/// required component bits it has and that leaves none outside required | allowed. 0xd tops, 0xe bottoms, 0xf
+/// shoes, 0x10 headwear (may also cover hair, glasses, earrings), 0x11 gloves, 0x12 glasses, 0x13 wristwear,
+/// 0x14 earrings, 0x15 rings, 0x16 props; face parts 3..0xc.
+const CATEGORY_TABLE: [(u32, u32, u32); 22] = [
+    (0x1, 0, 0x1),
+    (0x2, 0, 0x2),
+    (0x8_0000, 0, 0x4),
+    (0x10_0000, 0, 0x3),
+    (0x20_0000, 0, 0x5),
+    (0x2000, 0, 0x7),
+    (0x4000, 0, 0x8),
+    (0x8000, 0, 0x6),
+    (0x1_0000, 0, 0x9),
+    (0x4_0000, 0, 0xa),
+    (0x2_0000, 0, 0xb),
+    (0x4, 0, 0xc),
+    (0x8, 0x200, 0xd),
+    (0x10, 0, 0xe),
+    (0x20, 0, 0xf),
+    (0x40, 0x80_0504, 0x10),
+    (0x80, 0xa00, 0x11),
+    (0x100, 0, 0x12),
+    (0x200, 0, 0x13),
+    (0x400, 0, 0x14),
+    (0x800, 0, 0x15),
+    (0x1000, 0, 0x16),
+];
+
+/// An item's editor category; anything else made only of body components (bits within 0x800ffc) is a
+/// full-body outfit, 0x17.
+pub fn category(flags: u32) -> u32 {
+    for &(need, allow, cat) in &CATEGORY_TABLE {
+        if flags & !(need | allow) == 0 && flags & need == need {
+            return cat;
+        }
+    }
+    if flags != 0 && flags & 0xffff_f003 & !0x80_0000 == 0 {
+        return 0x17;
+    }
+    0
+}
+
+/// Whether the editor lists an item. The editor keeps what XAM's asset enumeration marks available (flag bit 0
+/// of the asset); in the pack that is bit 0 of record byte 6, set on every pickable item and clear on hat hair,
+/// hiding templates, guest outfits and the sleep props (my reading of how XAM's flags come from the record).
+pub fn listed(raw: &[u8]) -> bool {
+    raw[6] & 1 != 0
+}
+
+/// Whether an item takes colours (the asset scan at 0x92217960: two or more colour variants, or none and the
+/// tinted flag, bit 3 of record byte 6 by the same reading).
+pub fn colourable(raw: &[u8]) -> bool {
+    let n = raw[7] >> 4;
+    n >= 2 || (n == 0 && raw[6] & 8 != 0)
+}
+
 fn be32(d: &[u8], o: usize) -> Option<u32> {
     d.get(o..o + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
 }
@@ -216,7 +273,7 @@ impl Data {
         let mut v: Vec<usize> = (0..self.toc.count)
             .filter(|&i| {
                 let r = self.toc.rec(i);
-                pred(r.flags()) && r.raw[4] & body != 0 && !self.companions.contains(&i)
+                pred(r.flags()) && r.raw[4] & body != 0 && listed(&r.raw) && !self.companions.contains(&i)
             })
             .collect();
         v.sort_by_key(|&i| (self.toc.rec(i).u32(0x98), i));
