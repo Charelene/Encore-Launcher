@@ -369,6 +369,7 @@ fn build(
     let wake = ctx.clone();
     crate::pad::start(ptx, move || wake.request_repaint(), move || crate::pad::in_front(title));
     let theme = Theme::of(o.dash.as_deref().unwrap_or(&settings.dash), o.theme.as_deref().unwrap_or(&settings.theme));
+    crate::art::wear(settings.gamerpic);
     let mut hub = Hub::new(crate::hub::pages(dev));
     hub.set_encore(theme.encore);
     if let Some(p) = o.page.filter(|p| *p < hub.pages.len()) {
@@ -1330,6 +1331,7 @@ impl Dash {
         self.sounds.on = s.sounds && self.screenshot.is_none();
         self.fullscreen = Some(s.fullscreen);
         self.gamerpic = s.gamerpic;
+        crate::art::wear(s.gamerpic);
         self.gamertag = s.gamertag.clone();
         self.dash_style = s.dash.clone();
         self.language = s.language.clone();
@@ -1672,9 +1674,13 @@ impl Dash {
             Some(_) => 1.0,
             None => self.hub.intro_now().0,
         };
-        if self.theme.encore && self.stack.is_empty() {
+        let encore_at = match self.stack.last() {
+            _ if !self.theme.encore => None,
+            None => Some(crate::hub::BLADES_LEGEND),
+            Some(sc) => sc.encore_legend(),
+        };
+        if let Some((x, cy)) = encore_at {
             let words: Vec<(&str, String)> = items.iter().map(|(k, id)| (*k, self.strings.tr(id))).collect();
-            let (x, cy) = crate::hub::BLADES_LEGEND;
             crate::encore::legend(s, &self.theme.guide, &words, x, cy, alpha);
             return;
         }

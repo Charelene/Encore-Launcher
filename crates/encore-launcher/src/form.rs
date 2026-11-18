@@ -10,6 +10,11 @@
 //!   dash skin (xzp17 skin.xur), the chosen one with its dark dot, the current value in the right panel;
 //! - the gamer picture chooser (`809_ChangeGamerTile.xur`, HUD skin): `List_tileGrid`, `btn_tileGrid` pictures four to a row, and the gamer
 //!   card with the focused picture on the right.
+//!
+//! In the Encore theme lists and radio pairs are the FH2MP Guide's flat list instead (form/encore.rs, board 17).
+
+mod encore;
+pub use encore::LEGEND as ENCORE_LEGEND;
 
 use crate::art::{Al, Face, R, Rgba, Surface, at, r, rgb};
 use crate::theme::Theme;
@@ -108,6 +113,8 @@ pub struct Row {
     pub enabled: bool,
     /// A radio button that is the chosen one.
     pub checked: bool,
+    /// It opens a list of its own (the Encore theme's chevron).
+    pub more: bool,
 }
 
 impl Row {
@@ -121,6 +128,7 @@ impl Row {
             note: None,
             enabled: true,
             checked: false,
+            more: false,
         }
     }
     pub fn icon(mut self, name: &str) -> Row {
@@ -147,6 +155,10 @@ impl Row {
     }
     pub fn checked(mut self, on: bool) -> Row {
         self.checked = on;
+        self
+    }
+    pub fn more(mut self, on: bool) -> Row {
+        self.more = on;
         self
     }
 }
@@ -186,6 +198,8 @@ pub struct Form {
     page: f32,
     page_to: f32,
     page_h: std::cell::Cell<f32>,
+    /// It was last drawn in the Encore theme's layout, which the pointer then finds its rows in.
+    drawn_encore: std::cell::Cell<bool>,
 }
 
 impl Form {
@@ -213,6 +227,7 @@ impl Form {
             page: 0.0,
             page_to: 0.0,
             page_h: std::cell::Cell::new(0.0),
+            drawn_encore: std::cell::Cell::new(false),
         };
         f.snap();
         f
@@ -412,13 +427,26 @@ impl Form {
     }
 
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
+        if self.drawn_encore.get() {
+            return self.encore_hit(x, y);
+        }
         if !self.window().contains(x, y) {
             return None;
         }
         self.shown().find(|&i| self.row_rect(i).contains(x, y))
     }
 
+    /// Where the legend goes when this screen is drawn in the Encore theme's layout (dash.rs draws it there in the Guide's keys).
+    pub fn encore_legend(&self) -> Option<(f32, f32)> {
+        self.drawn_encore.get().then_some(ENCORE_LEGEND)
+    }
+
     pub fn draw(&self, s: &Surface, th: &Theme, alpha: f32) {
+        let encore = th.encore && matches!(self.kind, Kind::List | Kind::Radio);
+        self.drawn_encore.set(encore);
+        if encore {
+            return self.draw_encore(s, th, alpha);
+        }
         if alpha <= 0.0 {
             return;
         }

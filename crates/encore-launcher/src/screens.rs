@@ -121,6 +121,16 @@ fn on_off(c: &Ctx, on: bool) -> String {
     c.tr(if on { "value-on" } else { "value-off" })
 }
 
+/// Whether a row opens a list of its own (the Encore theme draws a chevron on it): a sub-list, a list of choices, a folder list, a game's
+/// settings. On / Off rows open their pair too, but the board shows them as values, without one.
+fn opens_list(key: &str) -> bool {
+    ["open:", "az:", "eo:", "game-"].iter().any(|p| key.starts_with(p))
+        || matches!(
+            key,
+            "theme" | "type" | "color" | "language" | "channel" | "gamerpic" | "proton" | "prefix" | "azimuth"
+        )
+}
+
 /// Preferences > Theme's choices: the dash's three looks (the `dash` setting), by their own names.
 fn theme_choices(c: &Ctx) -> Vec<(String, String)> {
     ["360", "xb1", "encore"]
@@ -558,7 +568,11 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
         ],
         _ => return None,
     };
-    Some(c.form(tile, &title, rows))
+    let rows = rows.into_iter().map(|r| {
+        let more = opens_list(&r.key);
+        r.more(more)
+    });
+    Some(c.form(tile, &title, rows.collect()))
 }
 
 /// Preferences > Theme, Type or Color (`which`): its choices, opening on the one in use, whose name is the right panel's value. Theme is

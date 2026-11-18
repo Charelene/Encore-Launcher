@@ -124,6 +124,18 @@ pub fn stock_picture(n: u32) -> String {
     format!("64_fffe07d10002{n:04x}0001{n:04x}.png", n = n.min(12))
 }
 
+/// The stock picture the player wears, for screens drawn without the dash's settings at hand (the Encore theme's page header).
+static WORN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn wear(n: u32) {
+    WORN.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The player's picture as `player_picture` gives it for the stock picture worn.
+pub fn worn_picture() -> String {
+    player_picture(WORN.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// The player's picture as the dash draws it: their own when Encore has it, else stock picture `n`.
 pub fn player_picture(n: u32) -> String {
     if OWN_PICTURE.load(std::sync::atomic::Ordering::Relaxed) {

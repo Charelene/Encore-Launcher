@@ -24,6 +24,8 @@ pub const KEY_Y: Rgba = hex(0xffb41f);
 pub const DISABLED: Rgba = hex(0x7a7c82);
 pub const WHITE: Rgba = rgb(255, 255, 255);
 
+/// The page frame of boards 15-18 (the Guide's own: 862 wide from x 205, its header 55 high from y 41).
+pub const FRAME: R = r(205.0, 41.0, 862.0, 55.0);
 /// Board 14's wider frame for the blades (960 from x 160).
 pub const HUB_FRAME: R = r(160.0, 41.0, 960.0, 55.0);
 
@@ -97,7 +99,13 @@ pub fn legend(s: &Surface, g: &Guide, items: &[(&str, String)], x: f32, cy: f32,
             x += badge(s, "LB", g.n.muted3, x, cy, op) + 8.0;
             x += badge(s, "RB", g.n.muted3, x, cy, op);
         } else {
-            x += badge(s, key, key_ring(key), x, cy, op);
+            let ring = if key.chars().count() > 1 { g.n.muted3 } else { key_ring(key) };
+            x += badge(s, key, ring, x, cy, op);
+        }
+        // a key without a word shares the next one's (LB RB Switch), 8 after it
+        if word.is_empty() {
+            x += 8.0;
+            continue;
         }
         x += 7.0;
         x += text(s, 19.0, x, cy, 400.0, Al::Start, WHITE, word, op) + 22.0;
@@ -116,18 +124,50 @@ pub fn header(s: &Surface, frame: R, title: &str, pic_x: f32, picture: &str, op:
     s.ctx.request_repaint_after(std::time::Duration::from_secs(1));
 }
 
-/// What a row shows: its words, the count or value on its right, its icon (Material Icons) and whether it does anything yet.
+/// What sits at a row's left: nothing (board 14), a Material Icons glyph, or a picture (a 360 pack icon tinted with the row's text, or a
+/// gamer picture as it is).
+pub enum Lead<'a> {
+    None,
+    Glyph(u32),
+    Picture(&'a str, bool),
+}
+
+/// What a row shows: its words, the count or value on its right, its picture on the left, its icon on the right (Material Icons; a
+/// chevron where it opens a list) and whether it does anything yet.
 pub struct Row<'a> {
     pub label: &'a str,
     pub value: &'a str,
-    pub icon: Option<u32>,
+    pub lead: Lead<'a>,
+    pub trail: Option<u32>,
     pub enabled: bool,
 }
 
-/// One flat row of a blade or list `a` (boards 14, 17): the label `px` high from 30 in, the value 20 px in MUTED ending 16 before the
-/// icon (or 22 from the right without one), the icon 32 across 22 from the right, a 1-unit rule along its bottom in LINE. `lit`: the
-/// accent's bar is on it (its text in INK, its rule in DARK; the bar itself is drawn by the list, sliding).
-pub fn row(s: &Surface, g: &Guide, a: R, px: f32, it: &Row, lit: bool, op: f32) {
+/// A list's row sizes: its text, its left picture's box and its right icon's box (both glyphs fill their box).
+pub struct Sizes {
+    pub label: f32,
+    pub lead: f32,
+    pub trail: f32,
+}
+
+/// Board 14's blade rows: 26 px words, a 32 icon on the right.
+pub const BLADE: Sizes = Sizes {
+    label: 26.0,
+    lead: 0.0,
+    trail: 32.0,
+};
+/// Board 17's settings rows: a 28 picture in a 30 box on the left, 23 px words, a 26 chevron on the right (its box kept on every row, so
+/// the values line up).
+pub const LIST: Sizes = Sizes {
+    label: 23.0,
+    lead: 30.0,
+    trail: 26.0,
+};
+
+/// One flat row of a blade or list `a` (boards 14, 17), laid out as their flex rows: 30 in, then the left picture, the words, the value
+/// (20 px, MUTED) and the right icon, 16 apart, 22 from the right; a 1-unit rule along its bottom in LINE. `lit`: the accent's bar is
+/// on it (its text in INK, its rule in DARK; the bar itself is drawn by the list).
+#[allow(clippy::too_many_arguments)]
+pub fn row(s: &Surface, g: &Guide, a: R, z: &Sizes, it: &Row, lit: bool, op: f32) {
     s.fill(r(a.x, a.y + a.h - 1.0, a.w, 1.0), if lit { g.dark } else { g.n.line }, op);
     let fg = if lit {
         g.ink
@@ -138,21 +178,61 @@ pub fn row(s: &Surface, g: &Guide, a: R, px: f32, it: &Row, lit: bool, op: f32) 
     };
     let meta = if lit { g.ink } else { g.n.muted };
     let cy = a.y + (a.h - 1.0) / 2.0;
+    let mut left = a.x + 30.0;
+    if z.lead > 0.0 {
+        let px = z.lead - 2.0;
+        match it.lead {
+            Lead::None => {}
+            Lead::Glyph(icon) => gui::icon_mid(s, px, left + z.lead / 2.0, cy, gui::alpha(fg, op), icon),
+            Lead::Picture(name, tint) => {
+                let c = if tint { fg } else { WHITE };
+                s.image(
+                    name,
+                    r(left + 1.0, cy - px / 2.0, px, px),
+                    c,
+                    if it.enabled || !tint { op } else { op * 0.6 },
+                );
+            }
+        }
+        left += z.lead + 16.0;
+    }
     let mut right = a.x + a.w - 22.0;
-    if let Some(icon) = it.icon {
-        gui::icon_mid(s, 32.0, right - 16.0, cy, gui::alpha(fg, op), icon);
-        right -= 32.0 + 16.0;
+    if z.trail > 0.0 {
+        if let Some(icon) = it.trail {
+            gui::icon_mid(
+                s,
+                z.trail,
+                right - z.trail / 2.0,
+                cy,
+                gui::alpha(if lit { g.ink } else { meta }, op),
+                icon,
+            );
+        }
+        right -= z.trail + 16.0;
     }
     let vw = if it.value.is_empty() {
         0.0
     } else {
         text(s, 20.0, right, cy, a.w * 0.4, Al::End, meta, it.value, op) + 16.0
     };
-    text(s, px, a.x + 30.0, cy, (right - vw - a.x - 30.0).max(0.0), Al::Start, fg, it.label, op);
+    text(s, z.label, left, cy, (right - vw - left).max(0.0), Al::Start, fg, it.label, op);
 }
 
 /// The accent's bar under a list's focused row (`a`: that row), with its 1-unit bottom edge in DARK.
 pub fn bar(s: &Surface, g: &Guide, a: R, op: f32) {
     s.fill(a, g.accent, op);
     s.fill(r(a.x, a.y + a.h - 1.0, a.w, 1.0), g.dark, op);
+}
+
+/// Text wrapped to `w` from (x, y), `px` high and a third of that apart, cut to `max` lines with "..." on the last. -> the lines drawn.
+#[allow(clippy::too_many_arguments)]
+pub fn para(s: &Surface, px: f32, x: f32, y: f32, w: f32, max: usize, c: Rgba, t: &str, op: f32) -> usize {
+    let lines = gui::wrap_lines(s, t, px, w);
+    let step = px * 4.0 / 3.0;
+    for (i, l) in lines.iter().take(max).enumerate() {
+        let last = i + 1 == max && lines.len() > max;
+        let l = if last { format!("{l}...") } else { l.clone() };
+        text(s, px, x, y + step * (i as f32 + 0.5), w, Al::Start, c, &l, op);
+    }
+    lines.len().min(max)
 }

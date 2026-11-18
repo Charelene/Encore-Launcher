@@ -7,7 +7,7 @@
 
 use super::{Dir, Hub, Item};
 use crate::art::{R, Surface, r};
-use crate::encore::{self, HUB_FRAME, Row, WHITE};
+use crate::encore::{self, HUB_FRAME, Lead, Row, WHITE};
 use crate::guideui::Tween;
 use crate::theme::Theme;
 
@@ -18,7 +18,6 @@ const SHUT: (f32, f32) = (64.0, 452.0);
 const LABEL_OPEN: f32 = 96.0;
 const LIST_W: f32 = 672.0;
 const ROW_H: f32 = 66.0;
-const ROW_PX: f32 = 26.0;
 const BLADE_SECS: f32 = 0.3;
 const BAR_SECS: f32 = 0.14;
 /// Where the legend starts: 27 in from the frame, its line 10 under the strip with the 19 px line box centred on it.
@@ -290,14 +289,15 @@ impl Hub {
                 let row = Row {
                     label: &label,
                     value: &v,
-                    icon: Some(icon(self.tile_id(it))),
+                    lead: Lead::None,
+                    trail: Some(icon(self.tile_id(it))),
                     enabled: self.enabled(it),
                 };
                 encore::row(
                     &cs,
                     g,
                     r(list.x, list.y + i as f32 * ROW_H, list.w, ROW_H),
-                    ROW_PX,
+                    &encore::BLADE,
                     &row,
                     on && i == focus_row,
                     op,
