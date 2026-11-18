@@ -304,6 +304,52 @@ pub fn id_of(t: &toc::Toc, index: usize) -> [u8; 16] {
     id
 }
 
+/// The rim colours XAM's avatar loader writes into the materials (id 0x1B, the shaders' c5 `rimLightColour`).
+/// Every stock asset carries (0, 0, 0, 1) there; the loader (0x81968d88) gives the body (component 0x2) and the
+/// head (0x1) the rim of the stock skin tone nearest the avatar's skin colour (0x81967e08: 18 pairs it builds at
+/// 0x81b4af90, packed skin colour against the vector, nearest by squared RGB distance, the first of equals
+/// winning), and hair (0x4) the fixed vector 0x81b4af80 (0x81968920, copied from 0x816330c0 at start-up). All
+/// other parts keep their asset's own. Each vector is (r, g, b) / 255 and the power 1.6.
+const SKIN_RIMS: [(u32, [u8; 3]); 18] = [
+    (0xff653c23, [104, 64, 47]),
+    (0xffc69d71, [140, 120, 105]),
+    (0xffe8dcdd, [130, 130, 130]),
+    (0xff5c3c1a, [119, 71, 64]),
+    (0xffaf8049, [137, 104, 70]),
+    (0xffe5cab9, [130, 115, 107]),
+    (0xff3b240d, [72, 45, 36]),
+    (0xff8c5d2e, [109, 71, 46]),
+    (0xffd4ad8e, [130, 116, 107]),
+    (0xffcab7b7, [131, 120, 118]),
+    (0xffd19c76, [123, 104, 89]),
+    (0xffc6ab71, [132, 113, 89]),
+    (0xffdda593, [140, 107, 104]),
+    (0xffcd864d, [129, 80, 54]),
+    (0xffb88c4c, [123, 111, 77]),
+    (0xffd1886b, [115, 80, 82]),
+    (0xffc36f3c, [118, 97, 85]),
+    (0xff9b733e, [117, 87, 62]),
+];
+const HAIR_RIM: [u8; 3] = [140, 128, 103];
+const RIM_POWER: f32 = 1.6;
+
+fn rim_vec(c: [u8; 3]) -> [f32; 4] {
+    [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, RIM_POWER]
+}
+
+/// The rim XAM gives the body and head of an avatar with skin colour `argb` (0x81967e08).
+pub fn skin_rim(argb: u32) -> [f32; 4] {
+    let ch = |c: u32, s: u32| ((c >> s) & 0xff) as i32;
+    let mut best = (i32::MAX, SKIN_RIMS[0].1);
+    for &(skin, rim) in &SKIN_RIMS {
+        let d = [16, 8, 0].iter().map(|&s| (ch(skin, s) - ch(argb, s)).pow(2)).sum::<i32>();
+        if d < best.0 {
+            best = (d, rim);
+        }
+    }
+    rim_vec(best.1)
+}
+
 /// Builds every part a manifest wears. Returns the parts and a line per part for the log.
 pub fn build(m: &[u8], t: &toc::Toc) -> Result<(Vec<shade::Part>, Vec<String>), String> {
     build_with(m, t, &mut Cache::default(), &Look::default())
@@ -318,6 +364,7 @@ pub fn build_with(m: &[u8], t: &toc::Toc, cache: &mut Cache, look: &Look) -> Res
     for (i, c) in colours.iter().enumerate() {
         tones[i] = *c;
     }
+    let skin = u32::from_be_bytes([m[0xfc], m[0xfd], m[0xfe], m[0xff]]);
     let mut log = Vec::new();
     let mut patches: Vec<(String, patch::Patch)> = Vec::new();
     // Face textures: each face part's block 2 goes to the head sampler its descriptor slot names
@@ -403,14 +450,22 @@ pub fn build_with(m: &[u8], t: &toc::Toc, cache: &mut Cache, look: &Look) -> Res
                 None => groups.push((s, tris.collect())),
             }
         }
+        // c5: what XAM's loader writes over the asset's placeholder (see `SKIN_RIMS`).
+        let loader_rim = match a.mask {
+            1 | 2 => Some(skin_rim(skin)),
+            4 => Some(rim_vec(HAIR_RIM)),
+            _ => None,
+        };
         for (s, tris) in groups {
             if tris.is_empty() {
                 continue;
             }
+            // XAM's setter (0x819709e0) only overwrites an element the material has.
+            let rim = s.rim.map(|r| loader_rim.unwrap_or(r)).unwrap_or([0.0; 4]);
             let mat = if a.mask == 1 {
                 // The head half whose eyebrow and eye elements are 0x08 / 0x0A is side 1.
                 let side = u8::from(s.binds.iter().any(|b| b.0 == 0x08 || b.0 == 0x0a));
-                shade::Mat::Head { tex: face.clone(), tones, side, rim: s.rim.unwrap_or([0.0; 4]) }
+                shade::Mat::Head { tex: face.clone(), tones, side, rim }
             } else {
                 shade::Mat::Body {
                     colour: cache.tex(src.index, 0, &b, &s.binds, 1),
@@ -421,7 +476,7 @@ pub fn build_with(m: &[u8], t: &toc::Toc, cache: &mut Cache, look: &Look) -> Res
                     transparency: s.transparency,
                     // The shiny shaders' s_envmap: the part's own texture bound to semantic 4 (FUN_9214d470).
                     env: cache.tex(src.index, 0, &b, &s.binds, 4),
-                    rim: s.rim.unwrap_or([0.0; 4]),
+                    rim,
                 }
             };
             parts.push(shade::Part { verts: b.verts.clone(), tris, mat, mask: a.mask });

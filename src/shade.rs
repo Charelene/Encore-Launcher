@@ -13,8 +13,10 @@
 //!                           albedo = c * vertex colour
 //!   all then light:         albedo * (ambientColour + sum of sat(N.L_i) * lightColour_i, three lights, the first
 //!                           shadowed) + pow(1 - sat(N.V), rimLightColour.w) * rimLightColour.rgb (+ reflection)
-//! The light rig (directions, colours, ambient, rim) and the environment map are set by the editor at run time
-//! and are not found yet: the values in `Rig` and `env` are mine. No shadow map.
+//! N.V uses the view vector from the point to the eye (the vertex shader passes the view-space position); this
+//! software renderer is orthographic, so V is (0, 0, 1). The light rig is the editor's (`Rig::console`), the
+//! rim colour each material's c5 as XAM's loader fills it (`avatar::skin_rim`), the environment map the part's
+//! own texture on semantic 4. No shadow map.
 
 use std::sync::Arc;
 

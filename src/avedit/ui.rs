@@ -2273,6 +2273,7 @@ impl App {
             let s = cv.k * ctx.pixels_per_point();
             let (w, h) = ((W * s).round() as u32, (H * s).round() as u32);
             let (mvp, nrm) = crate::stage::matrices(&self.place, self.yaw, W / H);
+            let eye = crate::stage::world_to_model(&self.place, self.yaw, crate::stage::EYE);
             // The editor's light follows the camera's horizontal angle around the avatar, and everything dims
             // as the avatar stands further back (FUN_920af4c0).
             let pl = self.place;
@@ -2292,7 +2293,7 @@ impl App {
             let data = self.data.clone();
             let face = self.face;
             if let Some(g) = &mut self.gpu {
-                g.draw(&data, &parts, &pose, &size, &mvp, &nrm, w, h, face, &rig);
+                g.draw(&data, &parts, &pose, &size, &mvp, &nrm, eye, w, h, face, &rig);
                 if let Some(id) = g.texture {
                     p.image(id, cv.r(0.0, 0.0, W, H), FULL_UV, Color32::WHITE);
                 }

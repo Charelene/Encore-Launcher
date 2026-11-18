@@ -20,7 +20,9 @@ struct Frame {
     ldir: array<vec4<f32>, 3>,
     lcol: array<vec4<f32>, 3>,
     ambient: vec4<f32>,
-    rim: vec4<f32>,
+    // The camera eye in the model space (the rim's view vector is eye - position, as the console's vertex
+    // shader hands the pixel shader the view-space position).
+    eye: vec4<f32>,
     // Expression slices (0x920ac900): mouth, eyebrow side 0, eyebrow side 1, eye side 0; eye side 1.
     face: vec4<f32>,
     face2: vec4<f32>,
@@ -66,6 +68,7 @@ struct VOut {
     @location(3) uv45: vec4<f32>,
     @location(4) col: vec4<f32>,
     @location(5) nuv: f32,
+    @location(6) view: vec3<f32>,
 };
 
 @vertex
@@ -92,6 +95,7 @@ fn vs(v: VIn) -> VOut {
     var o: VOut;
     o.clip = frame.mvp * vec4<f32>(p, 1.0);
     o.nrm = (frame.nrm * vec4<f32>(n, 0.0)).xyz;
+    o.view = (frame.nrm * vec4<f32>(frame.eye.xyz - p, 0.0)).xyz;
     o.uv01 = v.uv01;
     o.uv23 = v.uv23;
     o.uv45 = v.uv45;
@@ -138,14 +142,6 @@ fn layer(c: vec3<f32>, t: vec4<f32>, tone: vec3<f32>, skin: vec3<f32>) -> vec3<f
     return mix(c, t.r * tone + vec3<f32>(t.g) + t.b * skin, t.a);
 }
 
-fn env(n: vec3<f32>) -> vec3<f32> {
-    let r = vec3<f32>(2.0 * n.z * n.x, 2.0 * n.z * n.y, 2.0 * n.z * n.z - 1.0);
-    let sky = 0.02 + 0.14 * clamp(r.y * 0.5 + 0.5, 0.0, 1.0);
-    let s1 = pow(max(dot(r, frame.ldir[0].xyz), 0.0), 40.0) * 1.6;
-    let s2 = pow(max(dot(r, frame.ldir[1].xyz), 0.0), 18.0) * 0.45;
-    return vec3<f32>(sky + s2) + s1 * frame.lcol[0].rgb / 0.74;
-}
-
 @fragment
 fn fs(i: VOut) -> @location(0) vec4<f32> {
     var c: vec3<f32>;
@@ -189,7 +185,8 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
     for (var k = 0u; k < 3u; k++) {
         l += clamp(dot(n, frame.ldir[k].xyz), 0.0, 1.0) * frame.lcol[k].rgb;
     }
-    let rim = pow(1.0 - clamp(n.z, 0.0, 1.0), max(mat.rim.w, 0.0));
+    // pow(1 - sat(N.V), rimLightColour.w), V towards the eye from this point.
+    let rim = pow(1.0 - clamp(dot(n, normalize(i.view)), 0.0, 1.0), max(mat.rim.w, 0.0));
     var o = c * (l + frame.ambient.rgb) + rim * mat.rim.rgb;
     var eb = 0.0;
     if (mat.kind.x < 0.5 && mat.kind.y > 0.0 && has(3u)) {
@@ -520,9 +517,10 @@ impl Gpu {
 
     /// Draws the parts in a pose into the target texture (`view` in target pixels).
     /// `face`: the expression's slices (mouth, eyebrow side 0, eyebrow side 1, eye side 0, eye side 1).
-    /// `mvp`, `nrm`: row-major 4x4s (stage::matrices); `w`, `h`: the target in pixels.
+    /// `mvp`, `nrm`: row-major 4x4s (stage::matrices); `eye`: the camera in the model space; `w`, `h`: the
+    /// target in pixels.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&mut self, data: &Data, parts: &Arc<Vec<shade::Part>>, pose: &Pose, size: &Size, mvp: &[[f32; 4]; 4], nrm: &[[f32; 4]; 4], w: u32, h: u32, face: [u8; 5], rig: &shade::Rig) {
+    pub fn draw(&mut self, data: &Data, parts: &Arc<Vec<shade::Part>>, pose: &Pose, size: &Size, mvp: &[[f32; 4]; 4], nrm: &[[f32; 4]; 4], eye: [f32; 3], w: u32, h: u32, face: [u8; 5], rig: &shade::Rig) {
         self.set_parts(parts);
         self.ensure_target(w.max(1), h.max(1));
         let n = data.bones.len();
@@ -547,8 +545,7 @@ impl Gpu {
             push_f32(&mut u, &[d[0], d[1], d[2], 0.0]);
         }
         push_f32(&mut u, &[rig.ambient[0], rig.ambient[1], rig.ambient[2], 0.0]);
-        // (Unused: the rim is per material.)
-        push_f32(&mut u, &[0.0; 4]);
+        push_f32(&mut u, &[eye[0], eye[1], eye[2], 1.0]);
         push_f32(&mut u, &[face[0] as f32, face[1] as f32, face[2] as f32, face[3] as f32]);
         push_f32(&mut u, &[face[4] as f32, 0.0, 0.0, 0.0]);
         // Per bone the affine v -> M (v - P) + T, column by column.
