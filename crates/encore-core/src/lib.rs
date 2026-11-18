@@ -19,6 +19,7 @@ pub mod keystore;
 pub mod launch;
 pub mod link_wire;
 pub mod linux;
+pub mod lobbies;
 pub mod logs;
 pub mod manifest;
 pub mod markdown;

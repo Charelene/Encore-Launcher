@@ -121,6 +121,8 @@ pub struct Api {
     timeout: Duration,
     run: String,
     realm: Option<String>,
+    /// The header the session token travels in on this server, instead of `Authorization: Bearer` (the FH3MP server reads `X-FH2MP-Token`).
+    token_header: Option<String>,
 }
 
 fn is_local(host: &str) -> bool {
@@ -156,6 +158,7 @@ impl Api {
             timeout: Duration::from_secs(15),
             run: String::new(),
             realm: None,
+            token_header: None,
         })
     }
 
@@ -180,6 +183,12 @@ impl Api {
     /// The run id that ties this game start's log lines together on both sides (logs.rs).
     pub fn with_run(mut self, run: impl Into<String>) -> Self {
         self.run = run.into();
+        self
+    }
+
+    /// Sends the session token in header `name` (the raw token) rather than as `Authorization: Bearer`.
+    pub fn with_token_header(mut self, name: impl Into<String>) -> Self {
+        self.token_header = Some(name.into());
         self
     }
 
@@ -317,7 +326,10 @@ impl Api {
             req = req.header("X-FH2MP-Run", &self.run);
         }
         if let Some(t) = token {
-            req = req.header("Authorization", format!("Bearer {t}"));
+            req = match (&self.token_header, ours) {
+                (Some(h), true) => req.header(h.as_str(), t),
+                _ => req.header("Authorization", format!("Bearer {t}")),
+            };
         }
         let agent = Self::agent(timeout, bundled, proxy)?;
         let resp = match body {
@@ -481,6 +493,11 @@ impl Api {
     /// `/v1/community<path>`: friends, clubs, lobbies, invites, chat, profiles.
     pub fn community(&self, token: &str, path: &str, method: &str, body: Option<&Value>) -> Result<Value, ApiError> {
         self.json(method, &format!("/v1/community{path}"), body, Some(token))
+    }
+
+    /// A signed-in JSON call on any path of this server (the FH3MP server's `/fh3mp/v1/...`).
+    pub fn signed(&self, token: &str, method: &str, path: &str, body: Option<&Value>) -> Result<Value, ApiError> {
+        self.json(method, path, body, Some(token))
     }
 
     pub fn rename(&self, token: &str, gamertag: &str) -> Result<Value, ApiError> {
