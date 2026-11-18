@@ -902,7 +902,8 @@ mod tests {
 
         let dir = temp("appimage");
         std::fs::create_dir_all(&dir).unwrap();
-        let running = dir.join("Encore-2.0.0-x86_64.AppImage");
+        // the running AppImage under this build's own version's name, which the new one takes over
+        let running = dir.join(appimage_name(crate::VERSION));
         std::fs::write(&running, b"old").unwrap();
         let mut feed = Fake::new(vec![m], "v0.2.0", "v0.2.0");
         feed.file = APPIMAGE.to_vec();
@@ -1097,6 +1098,40 @@ mod tests {
     fn waiting_for_a_process_that_is_gone_returns_at_once() {
         // far above any pid in use
         assert!(wait_for_exit(0x7fff_fff0, std::time::Duration::from_secs(5)));
+    }
+
+    /// testdata/encore-release-vector: an Encore 2.1.1 release as the Signer writes and signs it (encore-signer testdata/vector, the
+    /// master: `scrutineer manifest` and `sign` with a fixed test key; regenerate it there and copy it here).
+    #[test]
+    fn the_signers_release_verifies_and_unpacks_here() {
+        let d = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/encore-release-vector/");
+        let raw = std::fs::read(format!("{d}manifest.json")).unwrap();
+        let sig = std::fs::read_to_string(format!("{d}manifest.json.sig")).unwrap();
+        let key = std::fs::read_to_string(format!("{d}pubkey.txt")).unwrap();
+        let m = verify_manifest(&raw, &sig, key.trim()).expect("the Signer's signature verifies");
+        let mut spoiled = raw.clone();
+        let at = spoiled.iter().position(|&b| b == b'2').unwrap();
+        spoiled[at] = b'3';
+        assert!(verify_manifest(&spoiled, &sig, key.trim()).is_err(), "one byte changed");
+        assert!(
+            verify_manifest(&raw, &sig, RELEASE_PUBKEY_B64).is_err(),
+            "Encore's own key never takes the test key's signature"
+        );
+        assert_eq!(
+            offered(&m, "2.1.0", Kind::Installer).unwrap().unwrap().entry.name,
+            "EncoreSetup-2.1.1.exe"
+        );
+        assert_eq!(offered(&m, "2.1.0", Kind::AppImage).unwrap().unwrap().entry.name, appimage_name("2.1.1"));
+        if cfg!(windows) {
+            // the app is Encore.exe on Windows: the zip the Signer described unpacks here
+            let u = offered(&m, "2.1.0", Kind::App).unwrap().unwrap();
+            let (root, _) = installed_at("vector", "2.1.0");
+            let mut feed = Fake::new(vec![m.clone()], "v2.1.1", "v2.1.1");
+            feed.file = std::fs::read(format!("{d}Encore-2.1.1-windows-x64.zip")).unwrap();
+            let p = prepare(&feed, &u, &root.join("cache"), Some(&root), &mut |_, _| {}, &|| false).unwrap();
+            assert_eq!(std::fs::read(p.path.join(encore_stub::APP)).unwrap(), b"MZ app 2.1.1");
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 
     #[test]
