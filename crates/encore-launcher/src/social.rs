@@ -803,8 +803,12 @@ impl Social {
         if let Some((k, _)) = &self.keys {
             return k.hit(x, y);
         }
-        if self.encore && self.chat.is_none() && self.card.is_none() {
-            return self.encore_hit(x, y);
+        if self.encore && self.chat.is_none() {
+            return if self.card.is_some() {
+                self.encore_card_hit(x, y)
+            } else {
+                self.encore_hit(x, y)
+            };
         }
         if self.chat.is_none() && self.card.is_some() {
             let n = self.card_rows().len();
@@ -856,8 +860,12 @@ impl Social {
         // the Guide's dim behind it (guide.cpp Guide::draw), in as the page opens and out as it closes
         let open = ease_guide(self.opened_t / OPEN_SECONDS);
         let shut = self.closing_t.map_or(0.0, |t| ease_guide(t / OPEN_SECONDS));
-        if self.encore && self.keys.is_none() && self.chat.is_none() && self.card.is_none() {
-            return self.draw_encore(s, th, open * (1.0 - shut) * alpha);
+        if self.encore && self.keys.is_none() && self.chat.is_none() {
+            let op = open * (1.0 - shut) * alpha;
+            return match &self.card {
+                Some(cv) => self.draw_encore_card(s, th, cv, op),
+                None => self.draw_encore(s, th, op),
+            };
         }
         s.fill(s.visible(), [0, 0, 0, DIM], open * (1.0 - shut) * alpha);
         if let Some((k, _)) = &self.keys {
@@ -1842,5 +1850,10 @@ mod tests {
         }
         assert_eq!((p.focus[FRIENDS], p.top[FRIENDS]), (n - 1, n - 10));
         assert_eq!(p.hit(300.0, 138.0 + 9.0 * 46.0 + 10.0), Some(n - 1));
+        // a card (board 16): its rows 50 high from 4 under its 56-high tabs, in the left column
+        p.pad(PadEvent::A);
+        assert!(p.card.is_some());
+        assert_eq!(p.hit(300.0, 152.0 + 4.0 + 10.0), Some(0));
+        assert_eq!(p.hit(700.0, 152.0 + 4.0 + 10.0), None, "the gamer card's column");
     }
 }
