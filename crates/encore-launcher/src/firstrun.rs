@@ -149,6 +149,7 @@ struct Words {
     saved_it: String,
     done: String,
     customize: String,
+    set_up_azimuth: String,
     signed_in: String,
     copied: String,
     select: String,
@@ -177,6 +178,7 @@ impl Words {
             saved_it: t("row-saved-it"),
             done: t("row-done"),
             customize: t("row-customize-profile"),
+            set_up_azimuth: t("row-set-up-azimuth"),
             signed_in: t("signed-in-title"),
             copied: t("copied"),
             select: t("button-select"),
@@ -188,7 +190,7 @@ impl Words {
 
 /// The ids the flow reads, for the strings test.
 #[cfg(test)]
-pub const IDS: [&str; 28] = [
+pub const IDS: [&str; 29] = [
     "signin-title",
     "row-create-profile",
     "row-recover-profile",
@@ -206,6 +208,7 @@ pub const IDS: [&str; 28] = [
     "row-saved-it",
     "row-done",
     "row-customize-profile",
+    "row-set-up-azimuth",
     "signed-in-title",
     "signed-in-as",
     "name-available",
@@ -412,7 +415,12 @@ impl Flow {
                     hud::Row::new("done", &w.done)
                 },
             ],
-            Scene::Done => vec![hud::Row::new("customize", &w.customize), hud::Row::new("done", &w.done)],
+            // the FH2MP launcher's wizard goes on to Azimuth after the account (wizard.py _azimuth); here it is the next row
+            Scene::Done => vec![
+                hud::Row::new("customize", &w.customize),
+                hud::Row::new("azimuth", &w.set_up_azimuth),
+                hud::Row::new("done", &w.done),
+            ],
             _ => Vec::new(),
         }
     }
@@ -561,6 +569,10 @@ impl Flow {
             }
             "customize" => {
                 self.next = Some("profile".into());
+                self.close();
+            }
+            "azimuth" => {
+                self.next = Some("azimuth".into());
                 self.close();
             }
             _ => self.close(),
@@ -993,6 +1005,13 @@ mod tests {
         assert_eq!(f.focus, 2, "Congratulations' rows do not wrap");
         f.pad(PadEvent::A);
         assert!(matches!(f.scene, Scene::Done));
+        // signed in, the FH2MP launcher's setup goes on to Azimuth (wizard.py _azimuth): Set Up Azimuth opens its list in Settings
+        let keys: Vec<&str> = f.rows.iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(keys, ["customize", "azimuth", "done"]);
+        f.pad(PadEvent::Down);
+        f.pad(PadEvent::A);
+        assert_eq!(f.next.as_deref(), Some("azimuth"));
+        assert_eq!(f.hud.target(), Blade::Closed);
     }
 
     #[test]

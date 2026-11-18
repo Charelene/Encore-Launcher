@@ -65,7 +65,12 @@ pub enum Outcome {
     Read(usize),
     /// Azimuth with its own window for this game (its settings), then the game.
     AzimuthWindow(crate::details::Game),
+    /// Azimuth into its folder (System > Game Folders > Azimuth): downloaded from the mirror, or from this ZIP.
+    InstallAzimuth(Option<PathBuf>),
 }
+
+/// Azimuth's author's Ko-fi, as the FH2MP launcher's setup credits it (wizard.py _acquire_page).
+const AZIMUTH_KOFI: &str = "https://ko-fi.com/F1L5254Z5I";
 
 /// The games whose folder Azimuth is told: (row key, title).
 const GAMES: [(&str, Title); 2] = [("game-fh2", encore_fh2::TITLE), ("game-fh3", encore_fh3::TITLE)];
@@ -383,6 +388,7 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
         t if t.starts_with("game-azimuth:") => "Azimuth".to_string(),
         t if t.starts_with("game-online:") => c.tr("row-online"),
         "game-extra" => encore_fh2::pins::EXTRA_OPTIONS.name.to_string(),
+        "azimuth" => format!("Azimuth {}", encore_core::azimuth::VERSION),
         t if t.starts_with("game-extra:") => {
             let id = &t["game-extra:".len()..];
             encore_fh2::extra::SETTING_GROUPS.iter().find(|g| g.0 == id)?.1.to_string()
@@ -491,7 +497,7 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
         "folders" => {
             let has_azimuth = Path::new(&s.azimuth_dir).join("azimuth.exe").is_file();
             let mut rows = vec![
-                Row::new("azimuth", "Azimuth")
+                Row::new("open:azimuth", "Azimuth")
                     .icon("ico_32x_Folder.png")
                     .value(folder_value(c, &s.azimuth_dir)),
             ];
@@ -573,6 +579,30 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
                 .icon("ico_32x_No.png")
                 .enabled(crate::art::OWN_PICTURE.load(std::sync::atomic::Ordering::Relaxed)),
         ],
+        // Azimuth (the FH2MP launcher's wizard.py _azimuth and _acquire_page, canvas board 8's Azimuth scene): its folder (one with
+        // azimuth.exe, or an empty one; Encore's own while none is chosen), getting it into that folder (downloaded from the mirror, as
+        // Play does when it is missing, or from the player's ZIP), and its author's Ko-fi; the credit is the list's body
+        "azimuth" => {
+            let has = !s.azimuth_dir.is_empty() && Path::new(&s.azimuth_dir).join("azimuth.exe").is_file();
+            let mut download = Row::new("azimuth-download", c.tr("row-download-azimuth"))
+                .icon("ico_32x_Download.png")
+                .enabled(!has);
+            if has {
+                download = download.value(c.tr("value-installed"));
+            }
+            vec![
+                Row::new("azimuth", c.tr("row-azimuth-folder"))
+                    .icon("ico_32x_Folder.png")
+                    .value(if s.azimuth_dir.is_empty() {
+                        c.tr("value-automatic")
+                    } else {
+                        s.azimuth_dir.clone()
+                    }),
+                download,
+                Row::new("azimuth-zip", c.tr("row-azimuth-zip")).icon("ico_32x_MU.png"),
+                Row::new("support-azimuth", c.tr("row-support-azimuth")).icon("ico_32x_weblink.png"),
+            ]
+        }
         // Linux: what the games start with (encore-core launch.rs build_command): Proton, Wine or the player's own command; the Proton and
         // its prefix (proton_target), Encore's choice unless set; the command with {exe} and {dir} for Azimuth and its folder
         "proton" => vec![
@@ -612,7 +642,11 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
         let more = opens_list(&r.key);
         r.more(more)
     });
-    Some(c.form(tile, &title, rows.collect()))
+    let mut f = c.form(tile, &title, rows.collect());
+    if tile == "azimuth" {
+        f.body = Some(c.tr("azimuth-credit"));
+    }
+    Some(f)
 }
 
 /// Preferences > Theme, Type or Color (`which`): its choices, opening on the one in use, whose name is the right panel's value. Theme is
@@ -854,6 +888,18 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
         f.snap();
         return (Outcome::Changed(Box::new(f)), Some(s));
     }
+    // Azimuth's ZIP: folders open, a ZIP is checked at once (every file, the pinned exe) and installed when it is Azimuth's
+    if form.tag.starts_with("zipfile:") {
+        let o = match r.key.split_once(':') {
+            Some(("dir", d)) => open(zip_list(c, (!d.is_empty()).then(|| Path::new(d)))),
+            Some(("file", f)) => match encore_core::azimuth_install::validate_archive(Path::new(f)) {
+                Ok(_) => Outcome::InstallAzimuth(Some(PathBuf::from(f))),
+                Err(e) => Outcome::Note(e),
+            },
+            _ => Outcome::Nothing,
+        };
+        return (o, None);
+    }
     // a picture to upload: folders open, an image file is the choice
     if form.tag.starts_with("picfile:") {
         let o = match r.key.split_once(':') {
@@ -970,6 +1016,9 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
             let start = (!s.azimuth_dir.is_empty()).then(|| PathBuf::from(&s.azimuth_dir));
             open(folder_list(c, "azimuth", start.as_deref()))
         }
+        "azimuth-download" => Outcome::InstallAzimuth(None),
+        "azimuth-zip" => open(zip_list(c, None)),
+        "support-azimuth" => Outcome::Link(AZIMUTH_KOFI.into()),
         k if k.starts_with("game-") => {
             let cur = GAMES
                 .iter()
@@ -1007,6 +1056,12 @@ pub fn choose_folder(c: &Ctx, form: &Form) -> Outcome {
     }
     let mut s = c.settings();
     if key == "azimuth" {
+        // one with Azimuth in it, or an empty one Azimuth goes into (wizard.py _fresh_install: "This folder contains other files")
+        let p = Path::new(path);
+        let empty = std::fs::read_dir(p).is_ok_and(|mut d| d.next().is_none());
+        if !p.join("azimuth.exe").is_file() && !empty {
+            return Outcome::Note(c.tr("folder-not-azimuth"));
+        }
         s.azimuth_dir = path.to_string();
     } else if key == "prefix" {
         if !prefix_folder(Path::new(path)) {
@@ -1035,6 +1090,24 @@ pub fn choose_folder(c: &Ctx, form: &Form) -> Outcome {
 /// A folder's sub-folders and pictures (PNG, JPEG, WebP, BMP), to pick a gamer picture (`at` None: the drives). A folder opens, a
 /// picture is the choice.
 pub fn picture_list(c: &Ctx, at: Option<&Path>) -> Form {
+    file_list(
+        c,
+        at,
+        "picfile",
+        &c.tr("row-picture-from-pc"),
+        &["png", "jpg", "jpeg", "webp", "bmp"],
+        "ico_32x_GamerPics.png",
+    )
+}
+
+/// A folder's sub-folders and ZIP files, to pick Azimuth's ZIP (wizard.py _zip_browse; `at` None: the drives).
+pub fn zip_list(c: &Ctx, at: Option<&Path>) -> Form {
+    file_list(c, at, "zipfile", &c.tr("row-azimuth-zip"), &["zip"], "ico_32x_MU.png")
+}
+
+/// A folder's sub-folders and its files of the extensions `exts` (`at` None: the drives), as a list tagged `<tag>:<folder>` whose rows are
+/// `dir:<path>` and `file:<path>`; `top` is its title at the drives.
+fn file_list(c: &Ctx, at: Option<&Path>, tag: &str, top: &str, exts: &[&str], icon: &str) -> Form {
     let at = at.filter(|p| p.is_dir());
     let mut rows = Vec::new();
     match at {
@@ -1050,10 +1123,10 @@ pub fn picture_list(c: &Ctx, at: Option<&Path>) -> Form {
                 .map(|rd| rd.flatten().map(|e| e.path()).collect())
                 .unwrap_or_default();
             entries.sort_by_key(|d| (!d.is_dir(), d.file_name().map(|n| n.to_string_lossy().to_lowercase())));
-            let picture = |q: &Path| {
+            let wanted = |q: &Path| {
                 q.extension()
                     .and_then(|e| e.to_str())
-                    .is_some_and(|e| ["png", "jpg", "jpeg", "webp", "bmp"].contains(&e.to_ascii_lowercase().as_str()))
+                    .is_some_and(|e| exts.contains(&e.to_ascii_lowercase().as_str()))
             };
             rows.extend(entries.into_iter().filter_map(|d| {
                 let name = d.file_name()?.to_string_lossy().to_string();
@@ -1062,17 +1135,17 @@ pub fn picture_list(c: &Ctx, at: Option<&Path>) -> Form {
                 }
                 if d.is_dir() {
                     Some(Row::new(format!("dir:{}", d.display()), name).icon("ico_32x_Folder.png"))
-                } else if picture(&d) {
-                    Some(Row::new(format!("file:{}", d.display()), name).icon("ico_32x_GamerPics.png"))
+                } else if wanted(&d) {
+                    Some(Row::new(format!("file:{}", d.display()), name).icon(icon))
                 } else {
                     None
                 }
             }));
         }
     }
-    let title = at.map_or_else(|| c.tr("row-picture-from-pc"), |p| p.display().to_string());
+    let title = at.map_or_else(|| top.to_string(), |p| p.display().to_string());
     Form::new(
-        format!("picfile:{}", at.map(|p| p.display().to_string()).unwrap_or_default()),
+        format!("{tag}:{}", at.map(|p| p.display().to_string()).unwrap_or_default()),
         title,
         rows,
         "",
@@ -1240,7 +1313,8 @@ mod tests {
         };
         assert_eq!(rows("system"), system, "no test servers for a player");
         assert_eq!(rows("proton"), ["run-with", "proton", "prefix", "command"]);
-        assert_eq!(rows("folders"), ["azimuth", "game-fh2", "game-fh3"]);
+        assert_eq!(rows("folders"), ["open:azimuth", "game-fh2", "game-fh3"]);
+        assert_eq!(rows("azimuth"), ["azimuth", "azimuth-download", "azimuth-zip", "support-azimuth"]);
         assert_eq!(rows("storage"), ["data-folder", "logs-folder"]);
         assert!(rows("profile").starts_with(&["gamerpic".to_string()]) && rows("profile").ends_with(&["open:account".to_string()]));
         for gone in ["fh2", "sounds", "servers", "controller", "game-folders"] {
@@ -1267,6 +1341,67 @@ mod tests {
         let storage = build(&c, &s, "storage").unwrap();
         assert!(matches!(decide(&c, s.clone(), &storage, 0).0, Outcome::Reveal(p) if p == c.config()));
         assert!(matches!(decide(&c, s, &storage, 1).0, Outcome::Reveal(p) if p == encore_core::paths::cache_dir(false)));
+    }
+
+    /// wizard.py _azimuth and _acquire_page (canvas board 8's Azimuth scene): the folder, Download, a ZIP that is checked at once,
+    /// the author's Ko-fi and credit; a folder with other files is refused (wizard.py _fresh_install).
+    #[test]
+    fn the_azimuth_list_picks_a_folder_downloads_installs_a_zip_and_credits_its_author() {
+        let strings = Strings::new("en-US");
+        let c = ctx(&strings, false);
+        let d = std::env::temp_dir().join(format!("encore-azimuth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for sub in ["az", "empty", "other"] {
+            std::fs::create_dir_all(d.join(sub)).unwrap();
+        }
+        std::fs::write(d.join("az").join("azimuth.exe"), b"x").unwrap();
+        std::fs::write(d.join("other").join("notes.txt"), b"x").unwrap();
+        std::fs::write(d.join("azimuth.zip"), b"not a zip").unwrap();
+        std::fs::write(d.join("readme.txt"), b"x").unwrap();
+
+        let s = Settings::default();
+        let f = build(&c, &s, "azimuth").unwrap();
+        assert_eq!(f.title, format!("Azimuth {}", encore_core::azimuth::VERSION));
+        assert_eq!(
+            f.body.as_deref(),
+            Some("Azimuth is by Almost There Games. Encore is not affiliated with Almost There Games.")
+        );
+        let labels: Vec<&str> = f.rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["Azimuth Folder", "Download Azimuth", "Use a ZIP File", "Support Azimuth"]);
+        assert_eq!(f.rows[0].value.as_deref(), Some("Automatic"), "Encore's own folder while none is chosen");
+        assert!(f.rows[1].enabled);
+        assert!(matches!(decide(&c, s.clone(), &f, 1).0, Outcome::InstallAzimuth(None)));
+        assert!(matches!(decide(&c, s.clone(), &f, 3).0, Outcome::Link(u) if u == "https://ko-fi.com/F1L5254Z5I"));
+        let Outcome::Open(zips) = decide(&c, s.clone(), &f, 2).0 else {
+            panic!("Use a ZIP File browses for it")
+        };
+        assert_eq!(zips.tag, "zipfile:");
+        let at = zip_list(&c, Some(&d));
+        let want = [
+            format!("dir:{}", d.parent().unwrap().display()),
+            format!("dir:{}", d.join("az").display()),
+            format!("dir:{}", d.join("empty").display()),
+            format!("dir:{}", d.join("other").display()),
+            format!("file:{}", d.join("azimuth.zip").display()),
+        ];
+        assert_eq!(keys(&at), want, "folders, then ZIPs only");
+        assert!(
+            matches!(decide(&c, s.clone(), &at, 4).0, Outcome::Note(_)),
+            "a ZIP that is not Azimuth's is refused at once"
+        );
+
+        let own = Settings {
+            azimuth_dir: d.join("az").display().to_string(),
+            ..Settings::default()
+        };
+        let f = build(&c, &own, "azimuth").unwrap();
+        assert_eq!((f.rows[1].enabled, f.rows[1].value.as_deref()), (false, Some("Installed")));
+        let other = folder_list(&c, "azimuth", Some(&d.join("other")));
+        assert!(matches!(
+            choose_folder(&c, &other),
+            Outcome::Note(n) if n == "This folder holds other files. Choose an Azimuth folder or an empty one."
+        ));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// dialogs.py Settings (not on Windows): Run With is Automatic, Proton, Wine or the launch command, which is typed on the keyboard;

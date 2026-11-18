@@ -57,6 +57,8 @@ struct Dash {
     /// The account key being read (read_key): whether there is one; when it was asked for; whether the wait was told; whether the first
     /// run may open when there is none (no screen was asked for at the start).
     key_rx: Option<Receiver<Result<bool, String>>>,
+    /// Azimuth being installed (install_azimuth): the folder it went into, or why it did not.
+    az_rx: Option<Receiver<Result<String, String>>>,
     key_asked: std::time::Instant,
     key_wait_told: bool,
     first_run_ok: bool,
@@ -458,6 +460,7 @@ fn build(
         pack: pending,
         art_rx: art_fetch(dev, ctx.clone()),
         key_rx,
+        az_rx: None,
         key_asked: std::time::Instant::now(),
         key_wait_told: false,
         first_run_ok,
@@ -1383,6 +1386,66 @@ impl Dash {
         }
     }
 
+    /// Azimuth into its folder on a thread (System > Game Folders > Azimuth): from the player's ZIP (azimuth_install::install, which keeps
+    /// their settings and saves in a folder that has Azimuth), or downloaded from the mirror into a folder that has none (ensure, as
+    /// Play does). With no folder chosen it is Encore's own, which becomes the setting (fh3 play.rs ensure_azimuth).
+    fn install_azimuth(&mut self, zip: Option<std::path::PathBuf>, ctx: &egui::Context) {
+        if self.az_rx.is_some() {
+            return;
+        }
+        let config = encore_core::paths::config_dir(self.dev);
+        let mut s = screens::settings_of(self.dev);
+        if s.azimuth_dir.is_empty() {
+            s.azimuth_dir = encore_core::azimuth_install::default_folder(self.dev).display().to_string();
+            if let Err(e) = s.save(&config) {
+                tracing::warn!(target: "settings", error = %e, "settings.not_saved");
+            }
+        }
+        let folder = std::path::PathBuf::from(&s.azimuth_dir);
+        let cache = encore_core::paths::cache_dir(self.dev);
+        let (tx, rx) = channel();
+        self.az_rx = Some(rx);
+        let t = self.strings.tr("azimuth-installing");
+        self.flow.toasts.push(
+            crate::toast::ToastKind::Saving,
+            t,
+            folder.display().to_string(),
+            crate::guideui::I_SETTINGS,
+        );
+        let wake = ctx.clone();
+        std::thread::spawn(move || {
+            let r = match zip {
+                Some(z) => encore_core::azimuth_install::install(&z, &folder, &|| false).map(|_| ()),
+                None => encore_core::azimuth_install::ensure(&folder, &cache, &mut |_, _| {}, &|| false).map(|_| ()),
+            };
+            match &r {
+                Ok(()) => tracing::info!(target: "setup", folder = %folder.display(), "azimuth.set_up"),
+                Err(e) => tracing::warn!(target: "setup", folder = %folder.display(), error = %e, "azimuth.not_set_up"),
+            }
+            let _ = tx.send(r.map(|_| folder.display().to_string()));
+            wake.request_repaint();
+        });
+    }
+
+    /// Azimuth's install ended: said, and the settings under it taken up again.
+    fn azimuth_logic(&mut self) {
+        let Some(rx) = &self.az_rx else { return };
+        let Ok(r) = rx.try_recv() else { return };
+        self.az_rx = None;
+        let toast = match r {
+            Ok(folder) => {
+                let t = self
+                    .strings
+                    .tr_args("azimuth-installed", &[("version", FluentValue::from(encore_core::azimuth::VERSION))]);
+                (crate::toast::ToastKind::Info, t, folder)
+            }
+            Err(e) => (crate::toast::ToastKind::Warning, self.strings.tr("azimuth-install-failed"), e),
+        };
+        self.flow.toasts.push(toast.0, toast.1, toast.2, crate::guideui::I_SETTINGS);
+        self.apply_settings();
+        self.rebuild_top();
+    }
+
     /// No account on this PC: the first run over Home (Create Profile / Recover Profile), unless a screen was asked for at the start.
     fn first_run(&mut self) {
         if self.first_run_ok && !self.stack.iter().any(|s| matches!(s, Screen::Flow(_))) {
@@ -1901,6 +1964,7 @@ impl eframe::App for Dash {
             }
         }
         self.key_logic(ctx);
+        self.azimuth_logic();
         // the game art arrived: pictures read again (the ones looked for before were remembered as missing), the carousels refilled
         if let Some(rx) = &self.art_rx
             && let Ok(ok) = rx.try_recv()
@@ -2052,6 +2116,7 @@ impl eframe::App for Dash {
                     self.chosen();
                 }
                 screens::Outcome::Link(url) => crate::notices::open_link(&url),
+                screens::Outcome::InstallAzimuth(zip) => self.install_azimuth(zip, ctx),
                 screens::Outcome::Read(i) => self.read(i),
                 screens::Outcome::Nothing => {}
             }

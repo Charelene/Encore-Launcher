@@ -384,6 +384,21 @@ signed-in-title = Signed In
 # $gamertag: the account's gamertag
 signed-in-as = You're signed in as { $gamertag }.
 row-customize-profile = Customize Profile
+# After a new account (the FH2MP launcher's setup goes on to Azimuth), and System > Game Folders > Azimuth
+row-set-up-azimuth = Set Up Azimuth
+row-azimuth-folder = Azimuth Folder
+row-download-azimuth = Download Azimuth
+row-azimuth-zip = Use a ZIP File
+row-support-azimuth = Support Azimuth
+value-installed = Installed
+# Under the Azimuth list (the FH2MP launcher's setup credit)
+azimuth-credit = Azimuth is by Almost There Games. Encore is not affiliated with Almost There Games.
+# An Azimuth folder was chosen that holds other files
+folder-not-azimuth = This folder holds other files. Choose an Azimuth folder or an empty one.
+azimuth-installing = Installing Azimuth
+# $version: Azimuth's version
+azimuth-installed = Azimuth { $version } installed
+azimuth-install-failed = Azimuth wasn't installed
 # The server's answer while a gamertag is typed; $gamertag: the name typed
 name-available = { $gamertag } is available.
 row-account-id = Account ID
