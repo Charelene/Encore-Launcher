@@ -2787,20 +2787,46 @@ impl App {
         let dz = |v: f32| if v.abs() < 8689.0 / 32767.0 { 0.0 } else { v };
         let stick = [dz(pad.rx), dz(pad.ry)];
         let mut target = stick;
-        // The idle look timers (0x920c9ae8): the avatar looks at the focused button until they run out, the stick
-        // moves or the screen changes. How far the head turns for a given offset is my estimate (the editor
-        // projects the button through the scene's transforms): the offset from the avatar over half the canvas.
+        // The idle look timers (0x920c9ae8): the avatar's head turns to the camera (the first timer, this+0x18768)
+        // or to the focused "ItemButton" (the second, this+0x1876c; the camera wins when both run) until they run
+        // out or the screen changes. The editor's camera eye sits at (0.5, 0.75, -2.5) from the avatar's root and
+        // the head at 1.2 x the body's height factor; a button is a point one unit past the eye, offset by its
+        // screen position (-1..1). The head's yaw and pitch towards the point (the yaw net of the turntable) over
+        // 65 degrees are the stick values, none outside a 65 degree cone. In view space here: x right, y up, z
+        // towards the viewer.
+        // Taking the stick ends them too.
         if stick != [0.0, 0.0] || self.stack.len() != self.look_screen {
             self.look_t = [0.0; 2];
             self.look_screen = self.stack.len();
         }
         if self.look_t.iter().any(|&t| t > 0.0) {
+            let (_, h) = edit::size(&self.m);
+            let head = [0.0, 1.2 * (0.9 + 0.1 * (h + 1.0)), 0.0];
+            let eye = [0.5f32, 0.75, 2.5];
+            let point = if self.look_t[0] > 0.0 {
+                Some(eye)
+            } else {
+                self.hits.get(self.focus).map(|b| {
+                    let (bx, by) = (b.0[0] + b.0[2] / 2.0, b.0[1] + b.0[3] / 2.0);
+                    [eye[0] + (bx - W / 2.0) / (W / 2.0), eye[1] + (H / 2.0 - by) / (H / 2.0), eye[2] - 1.0]
+                })
+            };
             for t in &mut self.look_t {
                 *t = (*t - dt).max(0.0);
             }
-            if let (Some(c), Some(h)) = (self.cam, self.hits.get(self.focus)) {
-                let (bx, by) = (h.0[0] + h.0[2] / 2.0, h.0[1] + h.0[3] / 2.0);
-                target = [((bx - c.x) / (W / 2.0)).clamp(-1.0, 1.0), ((c.y - by) / (H / 2.0)).clamp(-1.0, 1.0)];
+            self.hist.clear();
+            target = [0.0, 0.0];
+            if let Some(p) = point {
+                let d = [p[0] - head[0], p[1] - head[1], p[2] - head[2]];
+                // Into the avatar's own frame (the turntable turns it by yaw): forward +z, its +x screen right.
+                let (s, c) = self.yaw.to_radians().sin_cos();
+                let (lx, lz) = (d[0] * c - d[2] * s, d[0] * s + d[2] * c);
+                let yaw = lx.atan2(lz);
+                let pitch = d[1].atan2(lz);
+                let cone = (pitch.cos() * yaw.cos()).clamp(-1.0, 1.0).acos();
+                if cone < 1.134464 && lz > 0.0 {
+                    target = [(yaw / 1.134464).clamp(-1.0, 1.0), (pitch / 1.134464).clamp(-1.0, 1.0)];
+                }
             }
         }
         let k = (dt * 8.0).min(1.0);
