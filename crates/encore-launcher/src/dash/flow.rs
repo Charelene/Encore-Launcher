@@ -178,7 +178,9 @@ impl Dash {
                 self.closing(true);
             }
             "new-server" => self.play_refused(g, "unknown_account", String::new()),
-            "friends" | "messages" | "chat" | "card" | "card-personal" => self.demo_social(name),
+            "friends" | "messages" | "chat" | "card" | "card-personal" | "lobbies" | "lobby" | "lobby-players" | "lobby-held" => {
+                self.demo_social(name)
+            }
             "toast" => self
                 .flow
                 .toasts

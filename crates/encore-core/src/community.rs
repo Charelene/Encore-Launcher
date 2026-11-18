@@ -266,6 +266,11 @@ impl Community {
         Community { api, token: token.into() }
     }
 
+    /// The session token (the FH3MP server takes the same one for its lobbies).
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
     fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, ApiError> {
         self.api.community(&self.token, path, method, body)
     }

@@ -15,7 +15,7 @@ use crate::encore::{self, FRAME, WHITE};
 use crate::guideui as gui;
 use crate::theme::Theme;
 
-const TABS_Y: f32 = 96.0;
+pub(super) const TABS_Y: f32 = 96.0;
 const TABS_H: f32 = 42.0;
 const TAB_ON_W: f32 = 388.0;
 const TAB_OFF_W: f32 = 237.0;
@@ -27,12 +27,12 @@ pub const ROWS: usize = (LIST_H / ROW_H) as usize;
 /// The legend's line: 10 under the list, its 19 px line box centred on it.
 const LEGEND: (f32, f32) = (FRAME.x + 27.0, LIST_Y + LIST_H + 10.0 + 13.0);
 /// Board 16's card: its tabs 56 high, its body 455 high under them, two columns of 431, rows 50 high from 4 down.
-const CARD_TABS_H: f32 = 56.0;
-const CARD_Y: f32 = TABS_Y + CARD_TABS_H;
-const CARD_H: f32 = 455.0;
-const CARD_COL: f32 = 431.0;
-const CARD_ROW: f32 = 50.0;
-const CARD_LEGEND: (f32, f32) = (FRAME.x + 27.0, CARD_Y + CARD_H + 10.0 + 13.0);
+pub(super) const CARD_TABS_H: f32 = 56.0;
+pub(super) const CARD_Y: f32 = TABS_Y + CARD_TABS_H;
+pub(super) const CARD_H: f32 = 455.0;
+pub(super) const CARD_COL: f32 = 431.0;
+pub(super) const CARD_ROW: f32 = 50.0;
+pub(super) const CARD_LEGEND: (f32, f32) = (FRAME.x + 27.0, CARD_Y + CARD_H + 10.0 + 13.0);
 
 const I_PERSON: u32 = 0xe7fd;
 const I_PERSON_ADD: u32 = 0xe7fe;
@@ -41,6 +41,8 @@ const I_MAIL: u32 = 0xe158;
 const I_DRAFTS: u32 = 0xe151;
 const I_FLAG: u32 = 0xe153;
 const I_GROUPS: u32 = 0xf233;
+const I_GROUP: u32 = 0xe7ef;
+const I_BLOCK: u32 = 0xe14b;
 /// A presence glyph at rest, not online (the board's #e8e9eb).
 const QUIET: crate::art::Rgba = rgb(0xe8, 0xe9, 0xeb);
 
@@ -54,7 +56,7 @@ struct Line {
 
 impl Social {
     /// The tabs' counts (the board's "3 online", "2 new", "0"): friends online, unread messages, lobbies open.
-    fn counts(&self) -> [(String, i64); 3] {
+    pub(super) fn counts(&self) -> [(String, i64); 3] {
         let d = self.data.as_ref();
         let tr = |id: &str, n: i64| self.words.strings.tr_args(id, &[("count", FluentValue::from(n))]);
         let online = d.map_or(0, |d| d.online() as i64);
@@ -62,7 +64,7 @@ impl Social {
         [
             (tr("friends-online", online), online),
             (tr("messages-new", unread), unread),
-            ("0".into(), 0),
+            (tr("lobbies-open", self.rooms().len() as i64), self.rooms().len() as i64),
         ]
     }
 
@@ -93,7 +95,25 @@ impl Social {
                     on: c.unread > 0,
                 })
                 .collect(),
-            _ => Vec::new(),
+            _ => self
+                .rooms()
+                .iter()
+                .map(|room| {
+                    let held = self.hold_left().is_some() && self.lobbies.as_ref().and_then(|l| l.hold.as_ref()).is_some_and(|h| h.id == room.id);
+                    Line {
+                        pic: Pic::Glyph("xam/ico_32x_lobby.png"),
+                        text: self.lobby_lines(room),
+                        glyph: if held {
+                            I_SCHEDULE
+                        } else if room.full() {
+                            I_BLOCK
+                        } else {
+                            I_GROUP
+                        },
+                        on: held || !room.full(),
+                    }
+                })
+                .collect(),
         }
     }
 
@@ -152,7 +172,9 @@ impl Social {
         };
         let lines = self.lines();
         if t == LOBBIES {
-            empty(&self.words.no_lobbies);
+            if lines.is_empty() {
+                empty(self.lobbies_why.as_deref().unwrap_or(&self.words.no_lobbies));
+            }
         } else if self.data.is_none() {
             empty(self.why.as_deref().unwrap_or(&self.words.loading));
         } else if lines.is_empty() {
@@ -213,9 +235,10 @@ impl Social {
                 s.fill(pr, g.n.tab, op);
                 s.photo(&name, pr, op);
             }
-            Pic::Glyph(_) => {
+            Pic::Glyph(name) => {
                 s.fill(pr, g.n.tab, op);
-                gui::icon_mid(s, 28.0, pr.x + 18.0, cy, gui::alpha(WHITE, op), I_GROUPS);
+                let icon = if name.contains("lobby") { I_FLAG } else { I_GROUPS };
+                gui::icon_mid(s, 28.0, pr.x + 18.0, cy, gui::alpha(WHITE, op), icon);
             }
         }
         let name_x = pr.x + 36.0 + 14.0;

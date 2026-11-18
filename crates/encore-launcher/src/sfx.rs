@@ -198,8 +198,12 @@ mod hub_tests {
         h.skip_intro();
         // an item on the same page (Play Game to its panel): the focus sound; onto a tile that does nothing yet: InactiveFocus
         assert_eq!(after(&mut h, |h| h.go(Dir::Right)), vec!["cue/slot_roll_on"]);
-        h.set_focus(Item::Tile(0, 0));
-        assert_eq!(after(&mut h, |h| h.go(Dir::Down)), vec!["cue/btn_InactiveFocus"]);
+        h.set_focus(Item::Tile(0, 1));
+        assert_eq!(
+            after(&mut h, |h| h.go(Dir::Down)),
+            vec!["cue/btn_InactiveFocus"],
+            "News has no headlines yet"
+        );
         // off the page's edge: the focus sound and the page sound (Friends opens its page: its focus sound is slot_roll_on)
         h.set_focus(Item::Panel(0));
         assert_eq!(after(&mut h, |h| h.go(Dir::Right)), vec!["cue/slot_roll_on", "cue/snd_channelup"]);

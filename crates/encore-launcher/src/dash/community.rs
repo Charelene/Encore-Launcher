@@ -93,17 +93,29 @@ impl Dash {
                         self.flow.raise(b);
                     }
                 }
+                Event::Lobbies(l) => {
+                    if let Some(p) = self.social_page() {
+                        p.set_lobbies(*l);
+                    }
+                }
+                Event::LobbiesUnavailable(why) => {
+                    tracing::info!(target: "social", why = %why, "social.lobbies_unavailable");
+                    if let Some(p) = self.social_page() {
+                        p.set_lobbies_off(why);
+                    }
+                }
                 Event::Picture(_) => {}
             }
         }
         let clock = chrono::Local::now().format("%-I:%M %p").to_string();
-        let (mut cmds, mut ask, mut note, mut closed) = (vec![], None, None, false);
+        let (mut cmds, mut ask, mut note, mut closed, mut play) = (vec![], None, None, false, false);
         if let Some(p) = self.social_page() {
             p.clock = clock;
             cmds = std::mem::take(&mut p.cmds);
             ask = p.ask.take();
             note = p.note.take();
             closed = p.closed();
+            play = std::mem::take(&mut p.play);
             if let Some(t) = p.copy.take() {
                 ctx.copy_text(t);
             }
@@ -122,6 +134,9 @@ impl Dash {
                 .toasts
                 .push(ToastKind::Info, self.strings.tr("tile-friends"), n, gui::I_PERSON_ADD);
         }
+        if play {
+            self.start_play_from_lobby(ctx);
+        }
         if closed {
             self.stack.retain(|s| !matches!(s, Screen::Social(_)));
             self.rebuild_top();
@@ -129,8 +144,23 @@ impl Dash {
         false
     }
 
+    /// Play, chosen in a lobby: Forza Horizon 3, whichever game is selected; the spot held waits for the game's next search.
+    fn start_play_from_lobby(&mut self, ctx: &egui::Context) {
+        if self.busy() {
+            return;
+        }
+        self.select(crate::details::Game::Fh3);
+        self.begin_play(crate::details::Game::Fh3, false, false, ctx);
+    }
+
     /// A box the card raised was answered (dash/flow.rs answered): Yes to removing a friend (ui/community.py 716-741).
     pub(super) fn community_answer(&mut self, tag: &str, button: usize) {
+        if tag == "new-lobby" {
+            if let (Some(c), Some(net)) = (Social::lobby_answer(button), &self.community.net) {
+                net.send(c);
+            }
+            return;
+        }
         if let Some(x) = tag.strip_prefix("remove-friend:").and_then(|x| x.parse().ok())
             && button == 0
             && let Some(net) = &self.community.net
@@ -225,7 +255,14 @@ impl Dash {
         };
         self.community.data = Some(s);
         let friends = name == "friends" || name.starts_with("card");
-        self.open_social(if friends { social::FRIENDS } else { social::MESSAGES });
+        let tab = if friends {
+            social::FRIENDS
+        } else if name.starts_with("lobb") {
+            social::LOBBIES
+        } else {
+            social::MESSAGES
+        };
+        self.open_social(tab);
         let now = crate::screens::unix_now();
         if let Some(p) = self.social_page() {
             p.settle();
@@ -234,6 +271,68 @@ impl Dash {
                 p.pad(crate::pad::PadEvent::Down);
                 p.pad(crate::pad::PadEvent::A);
                 if name == "card-personal" {
+                    p.pad(crate::pad::PadEvent::Rb);
+                }
+                p.sounds.clear();
+            }
+            if name.starts_with("lobb") {
+                use encore_core::lobbies::{Hold, Lobbies, Member, Room};
+                let room = |id: &str, kind: &str, map: &str, who: &[&str], held: i64| Room {
+                    id: id.into(),
+                    kind: kind.into(),
+                    map: map.into(),
+                    players: who.len() as i64,
+                    held,
+                    occupied: who.len() as i64 + held,
+                    capacity: 12,
+                    members: who
+                        .iter()
+                        .enumerate()
+                        .map(|(i, g)| Member {
+                            xuid: if *g == "Maplefox21378" {
+                                0x0009_0000_0000_0003
+                            } else {
+                                0x0009_0000_0000_1000 + i as u64
+                            },
+                            gamertag: g.to_string(),
+                        })
+                        .collect(),
+                    pending: false,
+                };
+                let many: Vec<String> = (0..12).map(|i| format!("Driver{i}")).collect();
+                let many: Vec<&str> = many.iter().map(String::as_str).collect();
+                let hold = (name == "lobby-held").then(|| Hold {
+                    id: "a".into(),
+                    kind: "freeroam".into(),
+                    expires_at: 1_272,
+                    ..Default::default()
+                });
+                p.set_lobbies(Lobbies {
+                    rooms: vec![
+                        room(
+                            "a",
+                            "freeroam",
+                            "mainland",
+                            &["Maplefox21378", "Pixelwolf21378", "Coastline88", "Ridgeline07", "Harbourlight"],
+                            i64::from(hold.is_some()),
+                        ),
+                        room("b", "freeroam", "blizzard", &["Pixelwolf21378", "Coastline88"], 0),
+                        room(
+                            "c",
+                            "roadtrip",
+                            "mainland",
+                            &["Ridgeline07", "Harbourlight", "Driver1", "Driver2", "Driver3", "Driver4", "Driver5"],
+                            0,
+                        ),
+                        room("d", "roadtrip", "hotwheels", &many, 0),
+                    ],
+                    hold,
+                    time: 1_000,
+                });
+                if name != "lobbies" {
+                    p.pad(crate::pad::PadEvent::A);
+                }
+                if name == "lobby-players" {
                     p.pad(crate::pad::PadEvent::Rb);
                 }
                 p.sounds.clear();

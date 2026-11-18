@@ -484,3 +484,32 @@ remove-friend-question = Remove { $gamertag } from your friends?
 # $gamertag: the player invited
 club-invite-sent = Club invite sent to { $gamertag }.
 player-id-copied = Player ID copied.
+
+## Lobbies of Forza Horizon 3 (the FH3MP server's lobby list and a seat held for five minutes)
+
+lobby-mode-freeroam = Online Free Roam
+lobby-mode-roadtrip = Online Adventure
+lobby-map-mainland = Australia
+lobby-map-blizzard = Blizzard Mountain
+lobby-map-hotwheels = Hot Wheels
+lobby-yours = Your new lobby
+lobby-full = Full
+# $players, $capacity (numbers): players in a lobby of how many
+lobby-count = { $players } of { $capacity }
+lobby-tab-lobby = Lobby
+lobby-tab-players = Players
+# $count (number)
+lobby-tab-players-count = Players ({ $count })
+row-hold-spot = Hold a Spot
+row-release-spot = Let the Spot Go
+# $game: the game's name
+row-play-game = Play { $game }
+fact-map = Map
+fact-players = Players
+fact-spots-held = Spots held
+spot-held = Spot held for you
+spot-held-note = A spot is held for 5 minutes. Press Play, then enter the game's { $mode }.
+button-new-lobby = New Lobby
+new-lobby-title = New Lobby
+new-lobby-text = A spot in a new lobby is held for you for 5 minutes.
+lobbies-off = This server has no lobbies.

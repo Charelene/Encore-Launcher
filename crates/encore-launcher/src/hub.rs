@@ -145,7 +145,7 @@ pub fn pages(dev: bool) -> Vec<PageDef> {
                 t("play", "tile-play-game", "ico_64x_controller.png"),
                 // Lobbies: xam's Xbox Live globe; News: Zune's Xbox Music news megaphone, made without its ring for the pack (xurdump
                 // pack.rs MADE). Both picked over the canvas's ico_32x_lobby and ico_64x_ActivityFeed (2026-11-17).
-                off(t("lobbies", "tile-lobbies", "ico_64x_xboxlive.png")),
+                t("lobbies", "tile-lobbies", "ico_64x_xboxlive.png"),
                 off(t("news", "tile-news", "encore/news.png")),
             ],
         },
@@ -158,7 +158,7 @@ pub fn pages(dev: bool) -> Vec<PageDef> {
                 t("friends", "tile-friends", "ico_64x_friend.png"),
                 off(t("party", "tile-party", "ico_64x_StartParty.png")),
                 t("messages", "tile-messages", "ico_64x_Messages.png"),
-                off(t("lobbies", "tile-lobbies", "ico_64x_xboxlive.png")),
+                t("lobbies", "tile-lobbies", "ico_64x_xboxlive.png"),
             ],
         },
         PageDef {
@@ -1185,7 +1185,7 @@ mod tests {
     fn tiles_with_nothing_behind_them_are_disabled_and_news_opens_once_there_are_headlines() {
         let mut h = hub();
         let off: Vec<&str> = h.pages.iter().flat_map(|p| p.tiles.iter().filter(|t| !t.enabled).map(|t| t.id)).collect();
-        assert_eq!(off, ["lobbies", "news", "party", "lobbies", "browse", "search"]);
+        assert_eq!(off, ["news", "party", "browse", "search"]);
         h.set_focus(Item::Tile(0, 2));
         assert_eq!(h.sounds.last().map(String::as_str), Some("cue/btn_InactiveFocus"));
         h.set_news(vec![("FH2MP v1.4.4".into(), 0)]);
@@ -1292,11 +1292,7 @@ mod tests {
         h.go(Dir::Down);
         h.sounds.clear();
         h.press();
-        assert_eq!(
-            (h.activated, h.sounds.as_slice()),
-            (None, [crate::hud::INACTIVE_SELECT.to_string()].as_slice()),
-            "Lobbies is greyed"
-        );
+        assert_eq!(h.activated, Some(Item::Tile(1, 3)), "Lobbies opens");
         h.go(Dir::Up);
         h.press();
         assert_eq!(h.activated, Some(Item::Tile(1, 2)), "at once, no press to play");

@@ -1057,6 +1057,7 @@ impl Dash {
                 self.open(Screen::Form(Box::new(f)));
             }
             Some(id @ ("friends" | "messages")) => self.open_social(community::tab_of(id).unwrap_or(crate::social::FRIENDS)),
+            Some("lobbies") => self.open_social(crate::social::LOBBIES),
             Some("mygames") => {
                 let g = self.my_games(None);
                 self.open(Screen::MyGames(Box::new(g)));

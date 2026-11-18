@@ -7,6 +7,7 @@
 
 use encore_core::community::{Card, Chat, Message, Presence, Snapshot};
 use encore_core::i18n::{FluentValue, Strings};
+use encore_core::lobbies::Lobbies;
 
 use crate::art::{Al, Face, R, Rgba, Surface, r, rgb};
 use crate::guideui::{DIM, ease_guide};
@@ -17,6 +18,7 @@ use crate::socialnet::{self, Act, Cmd};
 use crate::theme::Theme;
 
 mod encore;
+mod lobby;
 
 pub const FRIENDS: usize = 0;
 pub const MESSAGES: usize = 1;
@@ -295,6 +297,15 @@ pub struct Social {
     closing_t: Option<f32>,
     /// Drawn in the Encore theme's layout (social/encore.rs, board 15): a page of its own, not over the hub.
     pub encore: bool,
+    /// Forza Horizon 3's lobbies as the FH3MP server last listed them (social/lobby.rs), why there are none, and the seconds since.
+    lobbies: Option<Lobbies>,
+    lobbies_why: Option<String>,
+    lobbies_age: f32,
+    /// A lobby open, and whether the community thread was asked to read the lobbies.
+    lobby: Option<lobby::LobbyView>,
+    watching: bool,
+    /// Play was chosen in a lobby: the dash starts the game.
+    pub play: bool,
 }
 
 impl Social {
@@ -324,8 +335,15 @@ impl Social {
             opened_t: 0.0,
             closing_t: None,
             encore: false,
+            lobbies: None,
+            lobbies_why: None,
+            lobbies_age: 0.0,
+            lobby: None,
+            watching: false,
+            play: false,
         };
         s.sounds.append(&mut s.hud.sounds);
+        s.watch();
         s
     }
 
@@ -373,6 +391,18 @@ impl Social {
     /// An action the screen asked for came back.
     /// -> whether the page answered it itself (its keyboard's actions, and a club invite's note); else a refusal is the dash's box.
     pub fn done(&mut self, act: &Act, r: &Result<(), String>) -> bool {
+        match act {
+            Act::Hold(what) => {
+                let kind = if matches!(what.as_str(), "freeroam" | "roadtrip") {
+                    Some(what.clone())
+                } else {
+                    self.room_kind(what)
+                };
+                return self.hold_done(kind, r);
+            }
+            Act::CancelHold => return self.hold_done(None, r),
+            _ => {}
+        }
         if let (Act::ClubInvite(x), Ok(())) = (act, r) {
             let name = self.known(x.parse().unwrap_or(0)).map(|c| c.gamertag).unwrap_or_else(|| x.clone());
             self.note = Some(self.words.strings.tr_args("club-invite-sent", &[("gamertag", FluentValue::from(name))]));
@@ -476,7 +506,7 @@ impl Social {
         match tab {
             FRIENDS => self.friends().len(),
             MESSAGES => self.chats().len(),
-            _ => 0,
+            _ => self.rooms().len(),
         }
     }
 
@@ -495,6 +525,7 @@ impl Social {
         self.hud.go(Blade::Closed);
         self.closing_t.get_or_insert(0.0);
         self.cmds.push(Cmd::Open(false));
+        self.watch();
         self.sounds.append(&mut self.hud.sounds);
     }
 
@@ -533,6 +564,8 @@ impl Social {
             self.chat = None;
         } else if self.card.is_some() {
             self.card = None;
+        } else if self.lobby.is_some() {
+            self.lobby = None;
         } else {
             self.close();
         }
@@ -606,6 +639,9 @@ impl Social {
         if self.card.is_some() {
             return self.card_pad(e);
         }
+        if self.lobby.is_some() {
+            return self.lobby_pad(e);
+        }
         match e {
             PadEvent::Lb | PadEvent::Left if self.tab > 0 => self.switch(self.tab - 1),
             PadEvent::Rb | PadEvent::Right if self.tab < LOBBIES => self.switch(self.tab + 1),
@@ -627,6 +663,7 @@ impl Social {
                 }
             }
             PadEvent::A => self.press(),
+            PadEvent::Y if self.tab == LOBBIES => self.new_lobby_ask(),
             PadEvent::Y if self.tab == FRIENDS => {
                 self.sounds.push(hud::SELECT.into());
                 let k = self.keyboard(self.words.add_friend.clone(), Purpose::Gamertag);
@@ -644,6 +681,7 @@ impl Social {
     fn switch(&mut self, t: usize) {
         self.tab = t;
         self.sounds.push(TAB_SOUND.into());
+        self.watch();
     }
 
     /// The card's pad (community.cpp handle_profile): LB / RB (and left / right) between its two tabs, up and down over the rows that
@@ -752,11 +790,12 @@ impl Social {
                 self.sounds.push(hud::SELECT.into());
                 self.open_chat(chat);
             }
-            _ => {}
+            _ => self.open_lobby(),
         }
     }
 
     pub fn tick(&mut self, dt: f32) -> bool {
+        self.lobbies_age += dt;
         let mut moving = self.hud.tick(dt) || self.opened_t < OPEN_SECONDS;
         self.opened_t = (self.opened_t + dt).min(OPEN_SECONDS);
         if let Some(t) = &mut self.closing_t {
@@ -792,8 +831,10 @@ impl Social {
         let mut l = vec![('A', w.select.clone()), ('B', w.back.clone())];
         if self.chat.is_some() {
             l.push(('Y', w.reply.clone()));
-        } else if self.card.is_none() && self.tab == FRIENDS {
+        } else if self.card.is_none() && self.lobby.is_none() && self.tab == FRIENDS {
             l.push(('Y', w.add_friend.clone()));
+        } else if self.card.is_none() && self.lobby.is_none() && self.tab == LOBBIES {
+            l.push(('Y', w.strings.tr("button-new-lobby")));
         }
         l
     }
@@ -802,6 +843,13 @@ impl Social {
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
         if let Some((k, _)) = &self.keys {
             return k.hit(x, y);
+        }
+        if self.encore && self.chat.is_none() && self.card.is_none() && self.lobby.is_some() {
+            return self.encore_lobby_hit(x, y);
+        }
+        if self.chat.is_none() && self.card.is_none() && self.lobby.is_some() {
+            let n = self.lobby_rows().len();
+            return (CARD_OPTS.contains(x, y) && y < CARD_OPTS.y + OPT_H * n as f32).then(|| ((y - CARD_OPTS.y) / OPT_H) as usize);
         }
         if self.encore && self.chat.is_none() {
             return if self.card.is_some() {
@@ -829,9 +877,15 @@ impl Social {
         if let Some((k, _)) = &mut self.keys {
             return k.hover(i);
         }
+        let in_lobby = self.chat.is_none() && self.card.is_none() && self.lobby.is_some();
+        let lobby_on = in_lobby && self.lobby_rows().get(i).is_some_and(|o| o.1);
         let on_card = self.chat.is_none() && self.card.is_some();
         let enabled = on_card && self.card_rows().get(i).is_some_and(|o| o.1);
         let changed = match (&mut self.chat, &mut self.card) {
+            (None, None) if in_lobby => match &mut self.lobby {
+                Some(v) if lobby_on => std::mem::replace(&mut v.focus[v.tab], i) != i,
+                _ => false,
+            },
             (Some(c), _) => std::mem::replace(&mut c.focus, i) != i,
             (None, Some(cv)) if enabled => std::mem::replace(&mut cv.focus[cv.tab], i) != i,
             (None, Some(_)) => false,
@@ -846,10 +900,11 @@ impl Social {
         if let Some((k, _)) = &mut self.keys {
             return k.click(i);
         }
-        let focus = match (&self.chat, &self.card) {
-            (Some(c), _) => c.focus,
-            (None, Some(cv)) => cv.focus[cv.tab],
-            (None, None) => self.focus[self.tab],
+        let focus = match (&self.chat, &self.card, &self.lobby) {
+            (Some(c), _, _) => c.focus,
+            (None, Some(cv), _) => cv.focus[cv.tab],
+            (None, None, Some(v)) => v.focus[v.tab],
+            (None, None, None) => self.focus[self.tab],
         };
         if i == focus {
             self.pad(PadEvent::A);
@@ -862,9 +917,10 @@ impl Social {
         let shut = self.closing_t.map_or(0.0, |t| ease_guide(t / OPEN_SECONDS));
         if self.encore && self.keys.is_none() && self.chat.is_none() {
             let op = open * (1.0 - shut) * alpha;
-            return match &self.card {
-                Some(cv) => self.draw_encore_card(s, th, cv, op),
-                None => self.draw_encore(s, th, op),
+            return match (&self.card, &self.lobby) {
+                (Some(cv), _) => self.draw_encore_card(s, th, cv, op),
+                (None, Some(v)) => self.draw_encore_lobby(s, th, v, op),
+                (None, None) => self.draw_encore(s, th, op),
             };
         }
         s.fill(s.visible(), [0, 0, 0, DIM], open * (1.0 - shut) * alpha);
@@ -880,7 +936,10 @@ impl Social {
         let title = match (&self.chat, self.card_now()) {
             (Some(c), _) => c.chat.title.clone(),
             (None, Some((c, _))) => c.gamertag,
-            (None, None) => self.words.tabs[self.tab].clone(),
+            (None, None) => match self.room_now() {
+                Some(room) if self.lobby.is_some() => self.lobby_lines(&room)[0].clone(),
+                _ => self.words.tabs[self.tab].clone(),
+            },
         };
         // the header over the blade: the page's name, the player's picture, the time
         s.text(
@@ -914,6 +973,11 @@ impl Social {
         match (&self.chat, &self.card) {
             (Some(c), _) => self.draw_chat(s, th, c, a),
             (None, Some(cv)) => self.draw_card(s, th, cv, a),
+            (None, None) if self.lobby.is_some() => {
+                if let Some(v) = &self.lobby {
+                    self.draw_lobby(s, th, v, a);
+                }
+            }
             (None, None) => {
                 self.draw_tabs(s, th, a);
                 self.draw_list(s, th, a);
@@ -1269,7 +1333,18 @@ impl Social {
             );
         };
         if t == LOBBIES {
-            return empty(&self.words.no_lobbies);
+            let rooms = self.rooms();
+            if rooms.is_empty() {
+                return empty(self.lobbies_why.as_deref().unwrap_or(&self.words.no_lobbies));
+            }
+            let clip = s.clipped(LIST);
+            let (top, n) = (self.top[t], visible(LIST));
+            for (i, room) in rooms.iter().enumerate().skip(top).take(n + 1) {
+                let y = LIST.y + (i - top) as f32 * ROW_STEP;
+                let pic = Pic::Glyph("xam/ico_32x_lobby.png");
+                self.row(&clip, th, LIST.x, y, &pic, &self.lobby_lines(room), i == self.focus[t], 440.0, a);
+            }
+            return more_marks(s, th, top, n, rooms.len(), LIST, a);
         }
         if self.data.is_none() {
             return empty(self.why.as_deref().unwrap_or(&self.words.loading));
@@ -1539,6 +1614,7 @@ fn rule_of(th: &Theme) -> Rgba {
 
 #[cfg(test)]
 mod tests {
+    use super::lobby::LobbyRow;
     use super::*;
     use encore_core::community::Lobby;
 
@@ -1650,6 +1726,29 @@ mod tests {
             "club-invite-sent",
             "player-id-copied",
             "button-switch",
+            "lobby-mode-freeroam",
+            "lobby-mode-roadtrip",
+            "lobby-map-mainland",
+            "lobby-map-blizzard",
+            "lobby-map-hotwheels",
+            "lobby-yours",
+            "lobby-full",
+            "lobby-count",
+            "lobby-tab-lobby",
+            "lobby-tab-players",
+            "lobby-tab-players-count",
+            "row-hold-spot",
+            "row-release-spot",
+            "row-play-game",
+            "fact-map",
+            "fact-players",
+            "fact-spots-held",
+            "spot-held",
+            "spot-held-note",
+            "button-new-lobby",
+            "new-lobby-title",
+            "new-lobby-text",
+            "lobbies-off",
         ] {
             assert!(english.contains_key(id), "{id} is not in locales/en-US");
         }
@@ -1855,5 +1954,167 @@ mod tests {
         assert!(p.card.is_some());
         assert_eq!(p.hit(300.0, 152.0 + 4.0 + 10.0), Some(0));
         assert_eq!(p.hit(700.0, 152.0 + 4.0 + 10.0), None, "the gamer card's column");
+    }
+
+    // ---- Lobbies (social/lobby.rs; FH3MP /fh3mp/v1/lobbies)
+
+    fn room(id: &str, kind: &str, map: &str, players: i64, occupied: i64) -> encore_core::lobbies::Room {
+        encore_core::lobbies::Room {
+            id: id.into(),
+            kind: kind.into(),
+            map: map.into(),
+            players,
+            held: occupied - players,
+            occupied,
+            capacity: 12,
+            members: (0..players)
+                .map(|i| encore_core::lobbies::Member {
+                    xuid: if i == 0 { 3 } else { 100 + i as u64 },
+                    gamertag: if i == 0 { "Amy".into() } else { format!("p{i}") },
+                })
+                .collect(),
+            pending: false,
+        }
+    }
+
+    fn lobbies(rooms: Vec<encore_core::lobbies::Room>, hold: Option<encore_core::lobbies::Hold>) -> Lobbies {
+        Lobbies { rooms, hold, time: 1_000 }
+    }
+
+    fn held(id: &str) -> Option<encore_core::lobbies::Hold> {
+        Some(encore_core::lobbies::Hold {
+            id: id.into(),
+            kind: "freeroam".into(),
+            expires_at: 1_300,
+            ..Default::default()
+        })
+    }
+
+    fn lobby_page() -> Social {
+        let mut s = Social::new(false, &strings(), LOBBIES, 0, Some(snapshot()), None);
+        s.settle();
+        s.set_lobbies(lobbies(
+            vec![
+                room("a", "freeroam", "mainland", 5, 5),
+                room("b", "roadtrip", "hotwheels", 12, 12),
+                room("c", "freeroam", "blizzard", 2, 2),
+            ],
+            None,
+        ));
+        s.cmds.clear();
+        s
+    }
+
+    /// The lobbies are read while the Lobbies tab is in view and not otherwise (the FH2MP launcher's lobby browser polled while open).
+    #[test]
+    fn the_lobbies_are_read_only_while_their_tab_is_in_view() {
+        let mut s = Social::new(false, &strings(), LOBBIES, 0, Some(snapshot()), None);
+        assert_eq!(s.cmds, [Cmd::Open(true), Cmd::WatchLobbies(true)], "opened on Lobbies");
+        s.cmds.clear();
+        s.pad(PadEvent::Lb);
+        assert_eq!(s.cmds, [Cmd::WatchLobbies(false)]);
+        s.cmds.clear();
+        s.pad(PadEvent::Rb);
+        assert_eq!(s.cmds, [Cmd::WatchLobbies(true)]);
+        s.cmds.clear();
+        s.back();
+        assert_eq!(s.cmds, [Cmd::Open(false), Cmd::WatchLobbies(false)], "closing the page stops it");
+    }
+
+    /// A lobby's three lines: its mode, its map, and how full it is (the held spot's time left in the lobby it is held in; Full when it is).
+    #[test]
+    fn a_lobbys_row_says_its_mode_its_map_and_how_full() {
+        let mut s = lobby_page();
+        let rooms = s.rooms();
+        assert_eq!(s.lobby_lines(&rooms[0]), ["Online Free Roam", "Australia", "5 of 12"]);
+        assert_eq!(s.lobby_lines(&rooms[1]), ["Online Adventure", "Hot Wheels", "Full"]);
+        assert_eq!(s.lobby_lines(&rooms[2])[1], "Blizzard Mountain");
+        s.set_lobbies(lobbies(rooms.clone(), held("a")));
+        assert_eq!(s.lobby_lines(&rooms[0])[2], "5:00", "the spot held counts down in place of the numbers");
+        s.tick(100.0);
+        assert_eq!(s.lobby_lines(&rooms[0])[2], "3:20");
+        s.tick(1000.0);
+        assert_eq!(s.lobby_lines(&rooms[0])[2], "0:00");
+    }
+
+    /// A opens the lobby, A on Hold a Spot asks the server for a seat in it; once held the row is Let the Spot Go; a full lobby cannot be held.
+    #[test]
+    fn a_lobby_opens_and_a_spot_is_held_and_let_go() {
+        let mut s = lobby_page();
+        s.pad(PadEvent::A);
+        assert!(s.lobby.is_some());
+        assert_eq!(s.lobby_rows(), [(LobbyRow::Hold, true), (LobbyRow::Play, true)]);
+        s.pad(PadEvent::A);
+        assert_eq!(s.cmds, [Cmd::HoldLobby("a".into())]);
+        s.cmds.clear();
+        s.set_lobbies(lobbies(s.rooms(), held("a")));
+        assert_eq!(s.lobby_rows()[0], (LobbyRow::Release, true));
+        s.pad(PadEvent::A);
+        assert_eq!(s.cmds, [Cmd::CancelHold]);
+        // the server says yes: a note says what to do next
+        assert!(s.done(&Act::Hold("a".into()), &Ok(())));
+        assert_eq!(
+            s.note.as_deref(),
+            Some("A spot is held for 5 minutes. Press Play, then enter the game's Online Free Roam.")
+        );
+        assert!(
+            !s.done(&Act::Hold("a".into()), &Err("This lobby is full.".into())),
+            "a refusal is the dash's box"
+        );
+        // a full lobby
+        s.back();
+        s.pad(PadEvent::Down);
+        s.pad(PadEvent::A);
+        assert_eq!(s.lobby_rows()[0], (LobbyRow::Hold, false));
+        s.cmds.clear();
+        s.pad(PadEvent::A);
+        assert!(s.cmds.is_empty(), "Hold a Spot is greyed in a full lobby");
+    }
+
+    /// Play, in a lobby, is for the dash to start Forza Horizon 3; its Players tab opens a player's card; B goes back one step at a time.
+    #[test]
+    fn play_and_the_players_tab_and_back_in_a_lobby() {
+        let mut s = lobby_page();
+        s.pad(PadEvent::A);
+        s.pad(PadEvent::Down);
+        s.pad(PadEvent::A);
+        assert!(s.play);
+        s.pad(PadEvent::Rb);
+        assert_eq!(s.lobby_rows().len(), 5, "its players");
+        s.pad(PadEvent::A);
+        let c = s.card_now().map(|c| c.0.gamertag);
+        assert_eq!(c.as_deref(), Some("Amy"), "the first player is a friend: their card");
+        s.back();
+        assert!(s.card.is_none() && s.lobby.is_some());
+        s.back();
+        assert!(s.lobby.is_none() && s.hud.target() != Blade::Closed);
+        s.back();
+        assert!(s.hud.target() == Blade::Closed);
+    }
+
+    /// Y asks which kind of lobby: Free Roam, Online Adventure or Cancel (ui/community.py ReservationDialog).
+    #[test]
+    fn y_asks_for_a_new_lobby_and_the_answer_holds_one() {
+        let mut s = lobby_page();
+        assert!(s.legend().contains(&('Y', "New Lobby".to_string())));
+        s.pad(PadEvent::Y);
+        let ask = s.ask.take().expect("a box");
+        assert_eq!((ask.tag.as_str(), ask.buttons.len()), ("new-lobby", 3));
+        assert_eq!(Social::lobby_answer(0), Some(Cmd::HoldNew("freeroam".into())));
+        assert_eq!(Social::lobby_answer(1), Some(Cmd::HoldNew("roadtrip".into())));
+        assert_eq!(Social::lobby_answer(2), None);
+    }
+
+    /// A lobby that is gone closes; a server without lobbies says so; the tab counts the open ones.
+    #[test]
+    fn a_vanished_lobby_closes_and_a_server_without_lobbies_says_so() {
+        let mut s = lobby_page();
+        s.pad(PadEvent::A);
+        s.set_lobbies(lobbies(vec![room("b", "roadtrip", "hotwheels", 12, 12)], None));
+        assert!(s.lobby.is_none(), "lobby a is gone");
+        assert_eq!(s.counts()[2], ("1 open".to_string(), 1));
+        s.set_lobbies_off("This server has no lobbies.".into());
+        assert!(s.rooms().is_empty());
+        assert_eq!(s.lobbies_why.as_deref(), Some("This server has no lobbies."));
     }
 }
