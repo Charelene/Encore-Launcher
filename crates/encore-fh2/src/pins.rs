@@ -304,7 +304,9 @@ pub const PREVIOUS_EO_VERSION: &str = "0.6.0";
 pub const PREVIOUS_EO_DLL: &str = "2b88d0e0ce6888e43c8f772b60e30968576f2304ee227b3378ebf26e535eb70c";
 
 /// The Guide's achievement toast: the Xbox app's and Game Bar's sounds and pictures, on the FH2MP mirror, by name -> (SHA-256, size).
-pub const ACH_TOAST_BASE: &str = "https://forza.scuffed.af/media/forza-mirror/achievement-toast/";
+/// `v2/` (2026-11-18): the same set with the user's new regular sound (ach-sound-normal.wav, NotifyPopup in stereo), which the Guide plays
+/// in its FH2MP and Xbox One styles and the dash in the Encore theme; the first set stays where it was for the launchers that pin it.
+pub const ACH_TOAST_BASE: &str = "https://forza.scuffed.af/media/forza-mirror/achievement-toast/v2/";
 pub const ACH_TOAST_DIR: &str = "data/bin/achievement-toast";
 pub const ACH_TOAST: &[(&str, &str, u64)] = &[
     ("Aurora.png", "7ac037f055f7c6affe74cf7bb8032250aff7ccaad5a4e41a71c236b4b8a699bc", 409851),
@@ -393,8 +395,8 @@ pub const ACH_TOAST: &[(&str, &str, u64)] = &[
     ),
     (
         "ach-sound-normal.wav",
-        "4995fa48d56e62773d2b465f630f8754714e4382863d37c43228d3eb5ab93a97",
-        96388,
+        "0b5a724a2321e76b955cb693e6deb1ca3e0edb2fe52cd02cf7ef07bdffacea0e",
+        297400,
     ),
     (
         "ach-sound-rare.wav",

@@ -443,9 +443,12 @@ fn build(
     if o.screenshot.is_none() && selfupdate::supported() {
         check_update(dev, utx.clone(), ctx.clone());
     }
+    if o.screenshot.is_none() {
+        crate::sound::fetch_ach_sound(dev);
+    }
     let mut dash = Dash {
         art: Art::new(pack.clone(), segoe).with_art_dir(Some(art_dir(dev))),
-        sounds: Sounds::new(pack, settings.sounds && o.screenshot.is_none()),
+        sounds: Sounds::new(pack, settings.sounds && o.screenshot.is_none(), dev),
         hub,
         theme,
         gamertag: settings.gamertag.clone(),
@@ -1960,7 +1963,7 @@ impl eframe::App for Dash {
                 self.art = Art::new(Some(p.clone()), self.art.segoe).with_art_dir(self.art.art_dir.clone());
                 self.preload = true;
                 let on = self.sounds.on;
-                self.sounds = Sounds::new(Some(p), on);
+                self.sounds = Sounds::new(Some(p), on, self.dev);
             }
         }
         self.key_logic(ctx);

@@ -18,8 +18,9 @@ use std::f32::consts::PI;
 
 use eframe::egui::Pos2;
 
-use crate::art::{Rgba, Surface, rgb};
+use crate::art::{Al, Face, Rgba, Surface, r, rgb};
 use crate::guideui::{self as ui, alpha};
+use crate::theme::Guide;
 
 /// guide.h ToastKind.
 #[allow(dead_code)] // Invite and Saving come with the launcher's social screens
@@ -185,12 +186,18 @@ const EMBLEM_INK: Rgba = rgb(40, 130, 20);
 /// guide.cpp toast_color for a warning.
 const WARNING: Rgba = rgb(0xee, 0x3b, 0x23);
 
+/// guide.cpp draw_toast: the FH2MP Guide's own toast plays 6.3 s.
+pub const ENCORE_SECONDS: f32 = 6.3;
+
 #[derive(Default)]
 pub struct Toasts {
     waiting: VecDeque<Toast>,
     /// The one showing and when it started (the dash's clock).
     now: Option<(Toast, f64)>,
     pub sounds: Vec<String>,
+    /// The Encore theme's colours while it shows (the dash sets it before each tick): its toasts are the FH2MP Guide's own (draw_encore);
+    /// None: the 360's.
+    pub encore: Option<Guide>,
 }
 
 impl Toasts {
@@ -221,24 +228,91 @@ impl Toasts {
         self.waiting.len()
     }
 
-    /// The clock moves on: the one showing goes after its 359 frames, the next starts with NotifyPopup. -> whether one shows.
+    /// The clock moves on: the one showing goes after its time (the 360's 359 frames, the Guide's 6.3 s), the next starts with its
+    /// sound: the 360's NotifyPopup, or in the Encore theme the Guide's regular achievement sound (guide.cpp toast_sound; the user's
+    /// stereo NotifyPopup of 2026-11-18, sound.rs ach_dir). -> whether one shows.
     pub fn tick(&mut self, clock: f64) -> bool {
-        if self.now.as_ref().is_some_and(|(_, at)| (clock - at) as f32 > SECONDS) {
+        let lasts = if self.encore.is_some() { ENCORE_SECONDS } else { SECONDS };
+        if self.now.as_ref().is_some_and(|(_, at)| (clock - at) as f32 > lasts) {
             self.now = None;
         }
         if self.now.is_none()
             && let Some(t) = self.waiting.pop_front()
         {
             self.now = Some((t, clock));
-            self.sounds.push("xam/NotifyPopup".into());
+            let sound = if self.encore.is_some() { "ach/normal" } else { "xam/NotifyPopup" };
+            self.sounds.push(sound.into());
         }
         self.now.is_some()
     }
 
     pub fn draw(&self, s: &Surface, clock: f64) {
         if let Some((t, at)) = &self.now {
-            draw_360(s, t, (clock - at) as f32);
+            match &self.encore {
+                Some(g) => draw_encore(s, t, (clock - at) as f32, g),
+                None => draw_360(s, t, (clock - at) as f32),
+            }
         }
+    }
+}
+
+/// guide.cpp draw_toast, the FH2MP Guide's own toast (Trinculo54's), `t` seconds in, for the Encore theme: a square in the accent (a
+/// warning's red) with the notification's icon, and beside it a flat panel in the theme's TOAST (theme.cpp: the panel's colour) with the
+/// title in the accent over the detail in white, 17 px, the whole centred at y 600 (canvas). The square zooms in (to 1.08 over 0.3 s,
+/// back to 1 by 0.45 s); the panel unfolds from its centre (0.6 to 1.05 s) while the square slides half its width; both go the way they
+/// came (5.4 to 6.3 s). The Guide's invite picture, which slides up in the square at 2 s, has no counterpart: the dash's toasts carry an
+/// icon only.
+fn draw_encore(s: &Surface, n: &Toast, t: f32, g: &Guide) {
+    if !(0.0..=ENCORE_SECONDS).contains(&t) {
+        return;
+    }
+    let seg = |t0: f32, t1: f32, x1: f32, y1: f32, x2: f32, y2: f32| ui::css_bezier(x1, y1, x2, y2, ((t - t0) / (t1 - t0)).clamp(0.0, 1.0));
+    // nZoom: 0 -> 1.08 (0.3 s, cubic-bezier(.2,.8,.3,1.2)) -> 1 (0.45 s, ease-out) ... 5.85 s -> 0 (6.3 s, cubic-bezier(.6,0,.9,.4))
+    let (zoom, zop) = if t < 0.3 {
+        let e = seg(0.0, 0.3, 0.2, 0.8, 0.3, 1.2);
+        (1.08 * e, e.min(1.0))
+    } else if t < 0.45 {
+        (1.08 - 0.08 * seg(0.3, 0.45, 0.0, 0.0, 0.58, 1.0), 1.0)
+    } else if t < 5.85 {
+        (1.0, 1.0)
+    } else {
+        let e = seg(5.85, 6.3, 0.6, 0.0, 0.9, 0.4);
+        (1.0 - e, 1.0 - e)
+    };
+    // nSlide / nUnfold: 0.6 -> 1.05 s open, 5.4 -> 5.85 s close, cubic-bezier(.7,0,.25,1); the panel is as wide as its text plus 22 / 12
+    const PX: f32 = 17.0;
+    let pt = PX * 0.75;
+    let tw = s.measure(&n.title, pt, Face::Bold).max(s.measure(&n.detail, pt, Face::Regular));
+    let pw = tw.ceil() + 22.0 + 12.0;
+    let unfold = if t < 5.4 {
+        seg(0.6, 1.05, 0.7, 0.0, 0.25, 1.0)
+    } else {
+        1.0 - seg(5.4, 5.85, 0.7, 0.0, 0.25, 1.0)
+    };
+    let shift = pw * 0.5 * (1.0 - unfold);
+    let (bx, by) = (640.0 - (64.0 + pw) * 0.5, 600.0);
+    let kc = if n.kind == ToastKind::Warning { WARNING } else { g.accent };
+    if unfold > 0.001 {
+        let panel = r(bx + 64.0 + shift, by, pw - 2.0 * shift, 64.0);
+        s.fill(panel, g.n.panel, 1.0);
+        let c = s.clipped(panel);
+        let line = |text: &str, cy: f32, face: Face, col: Rgba| {
+            c.text(text, r(bx + 64.0 + 22.0, cy, pw, 0.0), pt, face, col, [0; 4], Al::Start, Al::Center, 1.0);
+        };
+        if n.detail.is_empty() {
+            line(&n.title, by + 32.0, Face::Bold, kc);
+        } else {
+            // two 22-unit lines centred in the 64-unit panel: their line boxes are centred on by + 21 and by + 43
+            line(&n.title, by + 21.0, Face::Bold, kc);
+            line(&n.detail, by + 43.0, Face::Regular, rgb(255, 255, 255));
+        }
+    }
+    // the square: slides with the panel, zooms in and out
+    let side = 64.0 * zoom;
+    if side > 0.5 {
+        let (cx, cy) = (bx + 32.0 + shift, by + 32.0);
+        s.fill(r(cx - side / 2.0, cy - side / 2.0, side, side), kc, zop);
+        ui::icon_mid(s, 46.0 * zoom, cx, cy, alpha(rgb(255, 255, 255), zop), n.icon);
     }
 }
 
@@ -374,6 +448,29 @@ mod tests {
         assert_eq!(t.sounds.len(), 2);
         t.push(ToastKind::Info, "", " ", ui::I_SETTINGS);
         assert_eq!(t.waiting(), 2, "an empty one is not queued");
+    }
+
+    /// guide.cpp draw_toast and toast_sound: in the Encore theme a toast plays the Guide's 6.3 s with the regular achievement sound.
+    #[test]
+    fn the_encore_theme_plays_the_guides_toast_with_the_regular_achievement_sound() {
+        let mut t = Toasts {
+            encore: Some(Guide::of("encore")),
+            ..Toasts::default()
+        };
+        t.push(ToastKind::Info, "A", "", ui::I_SETTINGS);
+        t.push(ToastKind::Warning, "B", "b", ui::I_SETTINGS);
+        assert!(t.tick(10.0));
+        assert_eq!(t.sounds, ["ach/normal"]);
+        assert!(t.tick(10.0 + 6.29));
+        assert_eq!(t.showing().unwrap().title, "A", "the Guide's toast is still on at 6.29 s");
+        t.tick(10.0 + 6.31);
+        assert_eq!(t.showing().unwrap().title, "B");
+        // back in the 360 theme, its own sound
+        t.encore = None;
+        t.tick(10.0 + 6.31 + SECONDS as f64 + 0.01);
+        t.push(ToastKind::Info, "C", "", ui::I_SETTINGS);
+        t.tick(30.0);
+        assert_eq!(t.sounds, ["ach/normal", "ach/normal", "xam/NotifyPopup"]);
     }
 
     /// achievements.cpp: 185 + 120 + 54 frames (the hold gone round once more), about six seconds.

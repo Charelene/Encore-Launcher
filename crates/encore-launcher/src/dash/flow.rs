@@ -567,6 +567,8 @@ impl Dash {
                 moving = true;
             }
         }
+        // the Encore theme's toasts are the FH2MP Guide's own (toast.rs draw_encore), in its colours
+        self.flow.toasts.encore = self.theme.encore.then_some(self.theme.guide);
         moving |= self.flow.toasts.tick(clock);
         for s in std::mem::take(&mut self.flow.toasts.sounds) {
             self.sounds.play(&s);

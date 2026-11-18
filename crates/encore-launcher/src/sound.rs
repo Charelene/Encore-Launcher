@@ -59,13 +59,42 @@ pub struct Sounds {
     loaded: HashMap<String, Arc<Wav>>,
     pack: Option<Pack>,
     pub on: bool,
+    dev: bool,
+}
+
+/// The Guide's achievement-toast sounds in Encore's cache (`ach/normal`, `ach/rare`, `ach/mythic`: ach-sound-<tier>.wav), fetched from the
+/// FH2MP mirror by [`fetch_ach_sound`]: the Encore theme's toasts play the regular one, as the FH2MP Guide plays it for every toast in its
+/// FH2MP and Xbox One styles (guide.cpp toast_sound).
+pub fn ach_dir(dev: bool) -> std::path::PathBuf {
+    encore_core::paths::cache_dir(dev).join("achievement-toast")
+}
+
+/// The regular achievement sound into [`ach_dir`] from the mirror, checked against its pin (encore-fh2 pins ACH_TOAST); kept while it
+/// matches. On a thread of its own: a missing sound only leaves the toast silent until it is there.
+pub fn fetch_ach_sound(dev: bool) {
+    std::thread::spawn(move || {
+        let name = "ach-sound-normal.wav";
+        let Some((_, sha, size)) = encore_fh2::pins::ACH_TOAST.iter().find(|(n, _, _)| *n == name) else {
+            return;
+        };
+        let e = encore_core::download::Entry {
+            name: name.into(),
+            sha256: (*sha).into(),
+            size: *size,
+        };
+        let url = format!("{}{name}", encore_fh2::pins::ACH_TOAST_BASE);
+        if let Err(err) = encore_core::download::fetch(&url, &e, &ach_dir(dev), &mut |_, _| {}, &|| false) {
+            tracing::warn!(target: "sound", file = name, error = %err, effect = "the Encore theme's toasts are silent", "sound.ach_missing");
+        }
+    });
 }
 
 /// XB360_DASH's kMaxVoices (AudioEngine.cpp:24-28).
 const MAX_VOICES: usize = 16;
 
 impl Sounds {
-    pub fn new(pack: Option<Pack>, on: bool) -> Sounds {
+    /// `dev`: the dev launcher's cache holds its [`ach_dir`].
+    pub fn new(pack: Option<Pack>, on: bool, dev: bool) -> Sounds {
         let voices: Arc<Mutex<Vec<Voice>>> = Arc::new(Mutex::new(Vec::new()));
         let (stream, out_rate) = match open(voices.clone()) {
             Ok(s) => s,
@@ -81,6 +110,7 @@ impl Sounds {
             loaded: HashMap::new(),
             pack,
             on,
+            dev,
         };
         if s.pack.is_some() {
             for name in crate::sfx::all().into_iter().chain(crate::hud::SOUNDS) {
@@ -90,10 +120,26 @@ impl Sounds {
         s
     }
 
-    /// `name` from the pack, read once; a file that is not there stays silent (logged once).
+    /// `name` from the pack, read once; a file that is not there stays silent (logged once). `ach/<tier>` is the Guide's achievement-toast
+    /// sound from [`ach_dir`], read again until it is there (its download may still be on its way).
     fn load(&mut self, name: &str) -> Arc<Wav> {
         if let Some(w) = self.loaded.get(name) {
             return w.clone();
+        }
+        if let Some(tier) = name.strip_prefix("ach/") {
+            let path = ach_dir(self.dev).join(format!("ach-sound-{tier}.wav"));
+            return match std::fs::read(&path).ok().and_then(|b| wav(&b)) {
+                Some(w) => {
+                    let w = Arc::new(w);
+                    self.loaded.insert(name.to_string(), w.clone());
+                    w
+                }
+                None => Arc::new(Wav {
+                    channels: 1,
+                    rate: 1.0,
+                    data: vec![],
+                }),
+            };
         }
         let w = match self
             .pack
