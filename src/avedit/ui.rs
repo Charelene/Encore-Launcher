@@ -560,6 +560,8 @@ pub struct App {
     peek_t: f32,
     face_acc: f32,
     rs_held: bool,
+    /// The focus of each screen under the top one.
+    focus_back: Vec<usize>,
     stick_dir: usize,
     tour: Option<Tour>,
     gpu: Option<crate::gpu::Gpu>,
@@ -670,6 +672,7 @@ impl App {
             peek_t: 0.0,
             face_acc: 0.0,
             rs_held: false,
+            focus_back: Vec::new(),
             stick_dir: 4,
             gpu: cc.wgpu_render_state.as_ref().map(crate::gpu::Gpu::new),
             tour: tour.map(|dir| Tour { dir, step: 0, since: -1.0, shot: Arc::new(std::sync::Mutex::new(None)), asked: false, frames: 0 }),
@@ -1043,7 +1046,10 @@ impl App {
     // ----- previews -----------------------------------------------------------------------------------
 
     fn shot_for(&self, cat: &'static Cat, index: usize) -> Shot {
-        shot_for(&self.data, &self.m, &self.look, &self.idle_pose, cat, index)
+        // Previews show the avatar the page started from, not what focus has tried on, so moving the focus
+        // does not redraw every preview.
+        let (m, look) = self.saved.get(&self.stack.len()).map(|s| (&s.0, &s.1)).unwrap_or((&self.m, &self.look));
+        shot_for(&self.data, m, look, &self.idle_pose, cat, index)
     }
 
     fn want_thumb(&mut self, s: Shot) -> Option<TextureId> {
@@ -1195,6 +1201,9 @@ impl App {
             self.audio.sfx("down_a_menu_in_the_hierarchy");
         }
         let saves = App::saves(&s);
+        // The editor keeps each screen's focus on its stack entry and restores it on the way back (0x920ed2f0 /
+        // 0x920ed5d8).
+        self.focus_back.push(self.focus);
         self.stack.push(s);
         if saves {
             self.saved.insert(self.stack.len(), (self.m.clone(), self.look.clone()));
@@ -1209,7 +1218,7 @@ impl App {
         self.saved.remove(&self.stack.len());
         self.leaving = self.stack.pop();
         self.trans = Some((Trans::Back, self.time));
-        self.focus = 0;
+        self.focus = self.focus_back.pop().unwrap_or(0);
         self.tried = None;
         self.shots.clear();
         self.asked.clear();
@@ -1646,9 +1655,7 @@ impl App {
             }
             Act::Accept => {
                 if let Some(Screen::BodySize { .. }) = self.stack.last() {
-                    self.leaving = self.stack.pop();
-                    self.trans = Some((Trans::Back, self.time));
-                    self.focus = 0;
+                    self.pop();
                 }
             }
             Act::Preset(k) => {
@@ -1705,6 +1712,8 @@ impl App {
             self.remember();
             self.have_avatar = true;
             self.stack = vec![Screen::Menu { menu: &ROOT }];
+            self.focus_back.clear();
+            self.saved.clear();
             self.focus = 0;
             self.yaw = 0.0;
             self.cam = None;
@@ -2772,6 +2781,9 @@ impl eframe::App for App {
         // Focus moved: the visuals' Focus frame plays selecting_an_item (the starter lineup: beam_select).
         let key = (self.stack.len(), self.stack.last().map(App::page_of).unwrap_or(0), self.focus);
         if key != self.focus_key {
+            if std::env::var_os("AVEDIT_LOG").is_some() {
+                eprintln!("focus {:?} -> {:?} at {:.2}s ({} hits)", self.focus_key, key, self.time, self.hits.len());
+            }
             if self.focus_key.0 != usize::MAX {
                 let new_avatar = matches!(self.stack.last(), Some(Screen::NewAvatar { .. }));
                 self.audio.sfx(if new_avatar { "beam_select" } else { "selecting_an_item" });
@@ -2916,8 +2928,10 @@ impl App {
         self.dialog = None;
         self.saved.clear();
         self.stack = vec![Screen::Menu { menu: &ROOT }];
+        self.focus_back.clear();
         for &m in menus {
             self.stack.push(Screen::Menu { menu: m });
+            self.focus_back.push(0);
         }
         self.focus = 0;
         self.trans = None;
@@ -2965,7 +2979,7 @@ impl App {
         let Some(t) = &mut self.tour else { return };
         if t.since < 0.0 {
             t.since = now;
-            if let Some((_, f)) = TOUR.get(t.step) {
+            if let Some((_, f)) = tour_list().get(t.step) {
                 let f = *f;
                 f(self);
             }
@@ -2985,7 +2999,7 @@ impl App {
         }
         let img = t.shot.lock().unwrap().take();
         if let Some(img) = img {
-            let name = TOUR.get(t.step).map(|s| s.0).unwrap_or("x");
+            let name = tour_list().get(t.step).map(|s| s.0).unwrap_or("x");
             let [w, h] = img.size;
             let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
             let path = t.dir.join(format!("{name}.png"));
@@ -2995,9 +3009,29 @@ impl App {
             t.step += 1;
             t.since = -1.0;
             t.asked = false;
-            if t.step >= TOUR.len() {
+            if t.step >= tour_list().len() {
                 self.exit = true;
             }
         }
     }
 }
+
+/// The tour: the full one, or with AVEDIT_NAVTOUR set, a walk through the menus with key presses only.
+fn tour_list() -> &'static [Step] {
+    if std::env::var_os("AVEDIT_NAVTOUR").is_some() { NAV_TOUR } else { TOUR }
+}
+
+const NAV_TOUR: &[Step] = &[
+    ("n01_start", |_| {}),
+    ("n02_enter_avatar", |a| a.inject_keys(&[Key::Enter])),
+    ("n03_enter_features", |a| a.inject_keys(&[Key::Enter])),
+    ("n04_right_right_down", |a| a.inject_keys(&[Key::ArrowRight, Key::ArrowRight, Key::ArrowDown])),
+    ("n05_left_enter", |a| a.inject_keys(&[Key::ArrowLeft, Key::Enter])),
+    ("n06_right_right", |a| a.inject_keys(&[Key::ArrowRight, Key::ArrowRight])),
+    ("n07_down_enter", |a| a.inject_keys(&[Key::ArrowDown, Key::Enter])),
+    ("n08_esc", |a| a.inject_keys(&[Key::Escape])),
+    ("n09_up_enter_hair", |a| a.inject_keys(&[Key::ArrowUp, Key::ArrowLeft, Key::ArrowLeft, Key::ArrowLeft, Key::Enter])),
+    ("n10_right_down", |a| a.inject_keys(&[Key::ArrowRight, Key::ArrowDown])),
+    ("n11_esc", |a| a.inject_keys(&[Key::Escape])),
+    ("n12_esc_root", |a| a.inject_keys(&[Key::Escape])),
+];

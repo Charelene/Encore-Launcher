@@ -192,6 +192,9 @@ impl Audio {
 
     /// Plays an effect (file stem of the editor's XMA, e.g. "selecting_an_item").
     pub fn sfx(&self, name: &str) {
+        if std::env::var_os("AVEDIT_LOG").is_some() {
+            eprintln!("sfx {name} {}", if self.get(name).is_some() { "" } else { "(not loaded)" });
+        }
         if let Some(pcm) = self.get(name) {
             let mut m = self.mixer.lock().unwrap();
             if m.sfx.len() < 24 {
