@@ -80,15 +80,21 @@ pub fn stock<'a>(t: &toc::Toc<'a>, id: &[u8]) -> Option<Asset<'a>> {
     Some(Asset { index: idx, name: t.string(r.name_off(1)), blob: t.d.get(bo as usize..(bo + bs) as usize)?, mask: r.flags() })
 }
 
-/// One sub-mesh's material: its texture bindings and the shader constants that pick the shader. Element
-/// kind 3 is (id, four floats); id 0x19 is c213 `Transparency` (the body_transparent shaders) and 0x1A c214
-/// `Reflectivity` (the body_shiny shaders, which add a sphere-mapped reflection), as the shaders' constant
-/// tables name them. Glasses lenses carry both; the diamond ring and three hairstyles carry Reflectivity.
+/// One sub-mesh's material: its shader, texture bindings and shader constants. The shader index picks the
+/// shader pair (the library's opaque pass draws 2, 0, 4 in that order, FUN_9214da80; its blended pass 1, 3,
+/// FUN_9214dcf8): 0 body_opaque, 1 body_transparent, 2 body_shiny_opaque, 3 body_shiny_transparent, 4
+/// head_opaque. Element kind 3 is (id, four floats), written to the pixel register the library's table at
+/// renderer+0x284 names (filled at 0x9214bd38): 0x19 -> c214 `Reflectivity`, 0x1A -> c213 `Transparency`,
+/// 0x1B -> c5 `rimLightColour`. A constant the shader does not declare is ignored.
 #[derive(Clone)]
 pub struct Sub {
     pub tris: std::ops::Range<usize>,
     pub binds: Vec<(u32, u16)>,
-    pub reflect: f32,
+    /// The shader index (0..4).
+    pub shader: u32,
+    /// c214 on the shiny shaders (2, 3), else None.
+    pub reflect: Option<f32>,
+    /// c213 on the transparent shaders (1, 3), else None.
     pub transparency: Option<f32>,
     /// c5 `rimLightColour` (id 0x1B, semantic 27; FUN_9214d470 writes it per material): rgb and the rim power.
     pub rim: Option<[f32; 4]>,
@@ -134,7 +140,16 @@ fn mesh_part(a: &Asset, which: usize) -> Result<Option<Built>, String> {
                 out.tris.push([t[0] + base, t[1] + base, t[2] + base]);
             }
         }
-        let mut sub = Sub { tris: t0..out.tris.len(), binds: Vec::new(), reflect: 0.0, transparency: None, rim: None };
+        let shiny = sm.id == 2 || sm.id == 3;
+        let blended = sm.id == 1 || sm.id == 3;
+        let mut sub = Sub {
+            tris: t0..out.tris.len(),
+            binds: Vec::new(),
+            shader: sm.id,
+            reflect: shiny.then_some(0.0),
+            transparency: blended.then_some(0.0),
+            rim: None,
+        };
         for e in &sm.elements {
             let kind = u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
             let id = u32::from_le_bytes([e[4], e[5], e[6], e[7]]);
@@ -143,8 +158,8 @@ fn mesh_part(a: &Asset, which: usize) -> Result<Option<Built>, String> {
             } else if kind == 3 {
                 let x = f32::from_le_bytes([e[8], e[9], e[10], e[11]]);
                 match id {
-                    0x19 => sub.transparency = Some(x),
-                    0x1a => sub.reflect = x,
+                    0x19 if shiny => sub.reflect = Some(x),
+                    0x1a if blended => sub.transparency = Some(x),
                     0x1b => {
                         let f = |k: usize| e.get(8 + 4 * k..12 + 4 * k).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).unwrap_or(0.0);
                         sub.rim = Some([f(0), f(1), f(2), f(3)]);
@@ -445,7 +460,7 @@ pub fn build_with(m: &[u8], t: &toc::Toc, cache: &mut Cache, look: &Look) -> Res
         let mut groups: Vec<(&Sub, Vec<[u32; 3]>)> = Vec::new();
         for s in &b.subs {
             let tris = s.tris.clone().filter(|&k| b.alive[k]).map(|k| b.tris[k]);
-            match groups.iter_mut().find(|g| g.0.binds == s.binds && g.0.reflect == s.reflect && g.0.transparency == s.transparency && g.0.rim == s.rim) {
+            match groups.iter_mut().find(|g| g.0.shader == s.shader && g.0.binds == s.binds && g.0.reflect == s.reflect && g.0.transparency == s.transparency && g.0.rim == s.rim) {
                 Some(g) => g.1.extend(tris),
                 None => groups.push((s, tris.collect())),
             }

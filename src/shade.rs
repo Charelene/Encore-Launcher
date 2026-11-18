@@ -71,9 +71,9 @@ pub enum Mat {
         intensity: Option<Tex>,
         decal: Option<Tex>,
         cc: [[f32; 3]; 3],
-        /// Reflectivity (c214): above zero, the shiny shader.
-        reflect: f32,
-        /// Transparency (c213): present, the transparent shader.
+        /// Reflectivity (c214): present, a shiny shader (2, 3).
+        reflect: Option<f32>,
+        /// Transparency (c213): present, a transparent shader (1, 3).
         transparency: Option<f32>,
         /// The sphere map of the shiny shaders.
         env: Option<Tex>,
@@ -124,7 +124,7 @@ fn albedo(m: &Mat, uv: &[[f32; 2]], col: [f32; 3], valpha: f32) -> [f32; 4] {
             let tint = [0, 1, 2].map(|k| i[0] * cc[0][k] + i[1] * cc[1][k] + i[2] * cc[2][k]);
             let mut c = lerp3([base[0], base[1], base[2]], tint, i[3]);
             // The shiny shaders bind the environment map where the others bind the decal.
-            if *reflect <= 0.0 {
+            if reflect.is_none() {
                 let d = tap(decal, 2);
                 c = lerp3(c, [d[0], d[1], d[2]], d[3]);
             }
@@ -215,16 +215,12 @@ fn light(rig: &Rig, m: &Mat, alb: [f32; 4], n: [f32; 3]) -> ([f32; 3], f32) {
     let rim = (1.0 - n[2].clamp(0.0, 1.0)).powf(rimc[3].max(0.0));
     let mut c = [0, 1, 2].map(|k| alb[k] * (l[k] + rig.ambient[k]) + rim * rimc[k]);
     let mut env_b = 0.0;
-    if let Mat::Body { reflect, env, .. } = m {
-        if *reflect > 0.0 {
-            if let Some(e) = env {
-                let s = e.sample(0.5 + 0.5 * n[0], 0.5 - 0.5 * n[1]);
-                for k in 0..3 {
-                    c[k] += s[k] * reflect;
-                }
-                env_b = s[2] * reflect;
-            }
+    if let Mat::Body { reflect: Some(r), env: Some(e), .. } = m {
+        let s = e.sample(0.5 + 0.5 * n[0], 0.5 - 0.5 * n[1]);
+        for k in 0..3 {
+            c[k] += s[k] * r;
         }
+        env_b = s[2] * r;
     }
     let a = match m {
         Mat::Body { transparency: Some(tr), .. } => ((1.0 - tr) * alb[3] + l[2] + rimc[2] * rim + env_b).clamp(0.0, 1.0),

@@ -168,7 +168,7 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
         let ti = tap(t1, i, 1u, false);
         let tint = ti.r * mat.cc[0].rgb + ti.g * mat.cc[1].rgb + ti.b * mat.cc[2].rgb;
         c = mix(base.rgb, tint, ti.a);
-        if (mat.kind.y <= 0.0) {
+        if (mat.kind.y < 0.0) {
             let d = tap(t2, i, 2u, false);
             c = mix(c, d.rgb, d.a);
         }
@@ -189,7 +189,7 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
     let rim = pow(1.0 - clamp(dot(n, normalize(i.view)), 0.0, 1.0), max(mat.rim.w, 0.0));
     var o = c * (l + frame.ambient.rgb) + rim * mat.rim.rgb;
     var eb = 0.0;
-    if (mat.kind.x < 0.5 && mat.kind.y > 0.0 && has(3u)) {
+    if (mat.kind.x < 0.5 && mat.kind.y >= 0.0 && has(3u)) {
         let e = textureSampleLevel(t3, smp, vec2<f32>(0.5 + 0.5 * n.x, 0.5 - 0.5 * n.y), 0, 0.0);
         o += e.rgb * mat.kind.y;
         eb = e.b * mat.kind.y;
@@ -418,14 +418,15 @@ impl Gpu {
                 }
             }
             vcount += p.verts.len() as u32;
-            // Material: kind (head, reflectivity, blends, transparency), which textures are bound, colours.
+            // Material: kind (head, reflectivity or -1 off the shiny shaders, blends, transparency), which textures
+            // are bound, colours.
             let mut m = Vec::with_capacity(MAT_BYTES as usize);
             let mut slots: [Option<&shade::Tex>; 6] = [None; 6];
             let blend;
             match &p.mat {
                 shade::Mat::Body { colour, intensity, decal, cc, reflect, transparency, env, rim } => {
                     blend = transparency.is_some();
-                    push_f32(&mut m, &[0.0, *reflect, if blend { 1.0 } else { 0.0 }, transparency.unwrap_or(0.0)]);
+                    push_f32(&mut m, &[0.0, reflect.unwrap_or(-1.0), if blend { 1.0 } else { 0.0 }, transparency.unwrap_or(0.0)]);
                     slots[0] = colour.as_ref();
                     slots[1] = intensity.as_ref();
                     slots[2] = decal.as_ref();
