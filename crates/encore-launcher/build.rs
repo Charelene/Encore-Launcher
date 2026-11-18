@@ -3,12 +3,13 @@
 use std::path::Path;
 
 fn main() {
-    let ico = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/encore.ico");
+    // read when the script runs, not baked in when it is compiled: a target folder shared by two checkouts keeps one compiled script
+    let ico = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../assets/encore.ico");
     println!("cargo:rerun-if-changed={}", ico.display());
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let version = env!("CARGO_PKG_VERSION");
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap();
     let mut parts: Vec<u16> = version.split(['.', '-']).take(3).map(|p| p.parse().unwrap_or(0)).collect();
     parts.resize(4, 0);
     let numeric = parts.iter().map(u16::to_string).collect::<Vec<_>>().join(",");

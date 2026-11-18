@@ -4,7 +4,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 fn main() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
+    // read when the script runs, not baked in when it is compiled: a target folder shared by two checkouts keeps one compiled script
+    let root = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../locales");
     println!("cargo:rerun-if-changed={}", root.display());
     let mut out = String::from(
         "/// (locale, file name, Fluent text) of every locale folder in the repository.\npub static LOCALES: &[(&str, &str, &str)] = &[\n",

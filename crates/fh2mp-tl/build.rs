@@ -8,7 +8,8 @@ use grammers_tl_gen::{Config, Outputs, generate_rust_code};
 use grammers_tl_parser::parse_tl_file;
 
 fn main() -> std::io::Result<()> {
-    let schema = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../proto/fh2mp.tl");
+    // read when the script runs, not baked in when it is compiled: a target folder shared by two checkouts keeps one compiled script
+    let schema = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../proto/fh2mp.tl");
     println!("cargo:rerun-if-changed={}", schema.display());
     let text = fs::read_to_string(&schema)?;
     let mut defs = Vec::new();
