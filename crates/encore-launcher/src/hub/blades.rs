@@ -291,6 +291,8 @@ impl Hub {
                     value: &v,
                     lead: Lead::None,
                     trail: Some(icon(self.tile_id(it))),
+                    // the icon is the row's text colour on board 14
+                    trail_c: Some(if self.enabled(it) { WHITE } else { encore::DISABLED }),
                     enabled: self.enabled(it),
                 };
                 encore::row(

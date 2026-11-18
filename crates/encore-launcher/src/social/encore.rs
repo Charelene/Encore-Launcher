@@ -278,6 +278,9 @@ impl Social {
             label: 23.0,
             lead: 0.0,
             trail: 0.0,
+            icon: 0.0,
+            value: 19.0,
+            gap: 14.0,
         };
         for (i, (opt, on)) in super::card_opts(&c, kind, cv.tab, &me).iter().enumerate() {
             let a = r(FRAME.x, CARD_Y + 4.0 + i as f32 * CARD_ROW, CARD_COL, CARD_ROW);
@@ -291,6 +294,7 @@ impl Social {
                 value: "",
                 lead: encore::Lead::None,
                 trail: None,
+                trail_c: None,
                 enabled: *on,
             };
             encore::row(s, g, a, &sizes, &row, lit, op);

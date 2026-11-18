@@ -135,6 +135,7 @@ impl Screen {
     pub fn encore_legend(&self) -> Option<(f32, f32)> {
         match self {
             Screen::Form(f) => f.encore_legend(),
+            Screen::Details(d) => d.encore_legend(),
             _ => None,
         }
     }

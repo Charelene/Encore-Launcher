@@ -6,6 +6,11 @@
 //! move as the hub's, rows as a settings list's.
 //!
 //! What takes the network or the disk runs on a thread and reports back through `Msg`.
+//!
+//! In the Encore theme the pages are the FH2MP Guide's flat page instead (details/encore.rs, board 18).
+
+mod encore;
+pub use encore::LEGEND as ENCORE_LEGEND;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -520,6 +525,11 @@ pub struct Details {
     ach_count: String,
     ach_off: String,
     ach_on: bool,
+    /// The Encore theme: the page was last drawn in its layout (the pointer and the pad follow it); the setup table's values as its
+    /// rows say them; the players online, at the foot of the overview's card.
+    drawn_encore: std::cell::Cell<bool>,
+    setup_values: Vec<String>,
+    pane: String,
 }
 
 impl Details {
@@ -644,6 +654,9 @@ impl Details {
             ach_count: String::new(),
             ach_off: strings.tr("ach-mod-off"),
             ach_on: serde_json::from_value::<encore_fh2::play::Fh2Settings>(settings.game("fh2")).is_ok_and(|f| f.achievements),
+            drawn_encore: std::cell::Cell::new(false),
+            setup_values: Vec::new(),
+            pane: String::new(),
         };
         if game == Game::Fh2 {
             d.read_achievements(strings);
@@ -715,6 +728,10 @@ impl Details {
             Some(Report { players: Some(n), .. }) => strings.tr_args("server-online", &[("count", FluentValue::from(*n))]),
             Some(_) => strings.tr("server-online-plain"),
         };
+        self.pane = match &self.report {
+            Some(Report { players: Some(n), .. }) => strings.tr_args("players-online", &[("count", FluentValue::from(*n))]),
+            _ => String::new(),
+        };
         let have = |part: &str| self.report.as_ref().and_then(|r| r.have(part)).unwrap_or("").to_string();
         // the board's dns = ico_64x_network, memory = ico_32x_advanced, apps = ico_64x_Apps, schedule = ico_64x_clock. Its "Lobbies"
         // row is left out: the server counts lobbies only for a signed-in player.
@@ -734,6 +751,27 @@ impl Details {
             (ICON_REPAIR, strings.tr("state-needs-repair"))
         });
         let last = self.facts.last().map(|f| f.2.clone()).unwrap_or_default();
+        // the Encore theme's setup rows: what is installed, and what is needed beside it where that part is not right
+        self.setup_values = setup_rows(&report.lines)
+            .into_iter()
+            .map(|l| {
+                let version = l.2.starts_with(|c: char| c.is_ascii_digit());
+                if l.3 == Some(false) && version && l.2 != l.1 {
+                    strings.tr_args(
+                        "setup-needs",
+                        &[
+                            ("installed", FluentValue::from(l.1.as_str())),
+                            ("needed", FluentValue::from(l.2.as_str())),
+                        ],
+                    )
+                } else if l.3 == Some(false) && !l.2.is_empty() {
+                    // what to do rather than a version: said after what is there
+                    format!("{} · {}", l.1, l.2)
+                } else {
+                    l.1.clone()
+                }
+            })
+            .collect();
         self.report = Some(report);
         self.set_facts(strings, last);
     }
@@ -813,7 +851,7 @@ impl Details {
             self.sounds.push("xam/btn_Focus".into());
             return;
         }
-        let s = if t.is_tile() {
+        let s = if t.is_tile() && !self.drawn_encore.get() {
             lt::cue(if self.enabled(t) { lt::FOCUS } else { lt::FOCUS_DISABLE }).map(|c| format!("cue/{c}"))
         } else {
             lr::sound(if self.enabled(t) { lr::FOCUS } else { lr::FOCUS_DISABLE }).map(String::from)
@@ -891,6 +929,9 @@ impl Details {
                 };
                 self.move_to(Target::Ach(to));
             }
+            PadEvent::Up | PadEvent::Down if self.drawn_encore.get() && self.pages[self.page] == Page::Saves => {
+                self.encore_saves_step(e == PadEvent::Down)
+            }
             PadEvent::Up | PadEvent::Down => {
                 let down = e == PadEvent::Down;
                 let to = match cur {
@@ -933,6 +974,15 @@ impl Details {
             return;
         }
         let enabled = self.enabled(t);
+        // the Encore theme's rows act at once, a greyed one only answers (the Guide has no press to wait for)
+        if self.drawn_encore.get() {
+            let sound = if enabled { lr::sound(lr::PRESS) } else { Some("xam/btn_InactiveSelect") };
+            self.sounds.extend(sound.map(String::from));
+            if enabled {
+                self.act(t);
+            }
+            return;
+        }
         if t.is_tile() {
             let seg = if enabled { lt::PRESS } else { lt::PRESS_DISABLE };
             if let Some(c) = lt::cue(seg) {
@@ -1010,6 +1060,9 @@ impl Details {
 
     /// What is under (x, y): an item of the page, or a page name (1000 + page).
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
+        if self.drawn_encore.get() {
+            return self.encore_hit(x, y);
+        }
         if let Some(i) = self.tabs.borrow().iter().position(|t| t.contains(x, y)) {
             return Some(1000 + i);
         }
@@ -1062,9 +1115,19 @@ impl Details {
         WASH + (WASH_FOCUS - WASH) * self.values(t)[lr::I_BAR].clamp(0.0, 1.0)
     }
 
+    /// Where the legend goes when this page is drawn in the Encore theme's layout.
+    pub fn encore_legend(&self) -> Option<(f32, f32)> {
+        self.drawn_encore.get().then_some(ENCORE_LEGEND)
+    }
+
     pub fn draw(&self, s: &Surface, th: &Theme, alpha: f32) {
+        let encore = self.encore_page(th);
+        self.drawn_encore.set(encore);
         if alpha <= 0.0 {
             return;
+        }
+        if encore {
+            return self.draw_encore(s, th, alpha);
         }
         chrome::gamer(s, &self.gamertag, self.gamerpic, alpha);
         *self.tabs.borrow_mut() = chrome::twist(s, &self.names, self.page, alpha);

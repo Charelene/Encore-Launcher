@@ -139,6 +139,8 @@ play-running = { $game } is running
 state-running = Running
 # Under the game's name on Home: $count (number) players on the game's server now
 players-online = { $count } online
+# Game Details > Setup in the Encore theme: a part's installed version and the one it needs
+setup-needs = { $installed } · needs { $needed }
 
 ## While Play Game prepares the game (one line at a time under the game's name)
 

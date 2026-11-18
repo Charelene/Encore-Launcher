@@ -94,7 +94,7 @@ pub fn badge(s: &Surface, key: &str, ring_c: Rgba, x: f32, cy: f32, op: f32) -> 
 pub fn legend(s: &Surface, g: &Guide, items: &[(&str, String)], x: f32, cy: f32, op: f32) {
     let mut x = x;
     for (key, word) in items {
-        let key = key.trim_start_matches("Legend_").trim_end_matches(".png");
+        let key = key.trim_start_matches("Legend_").trim_start_matches("ico_32x_").trim_end_matches(".png");
         if key == "LBRB" {
             x += badge(s, "LB", g.n.muted3, x, cy, op) + 8.0;
             x += badge(s, "RB", g.n.muted3, x, cy, op);
@@ -139,6 +139,8 @@ pub struct Row<'a> {
     pub value: &'a str,
     pub lead: Lead<'a>,
     pub trail: Option<u32>,
+    /// The right icon's colour at rest (None: MUTED, as a chevron); focused it is INK.
+    pub trail_c: Option<Rgba>,
     pub enabled: bool,
 }
 
@@ -147,6 +149,10 @@ pub struct Sizes {
     pub label: f32,
     pub lead: f32,
     pub trail: f32,
+    /// The right icon's size in its box, the value's size, and the space between the row's parts.
+    pub icon: f32,
+    pub value: f32,
+    pub gap: f32,
 }
 
 /// Board 14's blade rows: 26 px words, a 32 icon on the right.
@@ -154,6 +160,9 @@ pub const BLADE: Sizes = Sizes {
     label: 26.0,
     lead: 0.0,
     trail: 32.0,
+    icon: 32.0,
+    value: 20.0,
+    gap: 16.0,
 };
 /// Board 17's settings rows: a 28 picture in a 30 box on the left, 23 px words, a 26 chevron on the right (its box kept on every row, so
 /// the values line up).
@@ -161,10 +170,13 @@ pub const LIST: Sizes = Sizes {
     label: 23.0,
     lead: 30.0,
     trail: 26.0,
+    icon: 26.0,
+    value: 20.0,
+    gap: 16.0,
 };
 
-/// One flat row of a blade or list `a` (boards 14, 17), laid out as their flex rows: 30 in, then the left picture, the words, the value
-/// (20 px, MUTED) and the right icon, 16 apart, 22 from the right; a 1-unit rule along its bottom in LINE. `lit`: the accent's bar is
+/// One flat row of a blade or list `a` (boards 14, 16-18), laid out as their flex rows: 30 in, then the left picture, the words, the value
+/// (MUTED) and the right icon, `z.gap` apart, 22 from the right; a 1-unit rule along its bottom in LINE. `lit`: the accent's bar is
 /// on it (its text in INK, its rule in DARK; the bar itself is drawn by the list).
 #[allow(clippy::too_many_arguments)]
 pub fn row(s: &Surface, g: &Guide, a: R, z: &Sizes, it: &Row, lit: bool, op: f32) {
@@ -194,26 +206,26 @@ pub fn row(s: &Surface, g: &Guide, a: R, z: &Sizes, it: &Row, lit: bool, op: f32
                 );
             }
         }
-        left += z.lead + 16.0;
+        left += z.lead + z.gap;
     }
     let mut right = a.x + a.w - 22.0;
     if z.trail > 0.0 {
         if let Some(icon) = it.trail {
             gui::icon_mid(
                 s,
-                z.trail,
+                z.icon,
                 right - z.trail / 2.0,
                 cy,
-                gui::alpha(if lit { g.ink } else { meta }, op),
+                gui::alpha(if lit { g.ink } else { it.trail_c.unwrap_or(meta) }, op),
                 icon,
             );
         }
-        right -= z.trail + 16.0;
+        right -= z.trail + z.gap;
     }
     let vw = if it.value.is_empty() {
         0.0
     } else {
-        text(s, 20.0, right, cy, a.w * 0.4, Al::End, meta, it.value, op) + 16.0
+        text(s, z.value, right, cy, a.w * 0.4, Al::End, meta, it.value, op) + z.gap
     };
     text(s, z.label, left, cy, (right - vw - left).max(0.0), Al::Start, fg, it.label, op);
 }

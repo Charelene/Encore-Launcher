@@ -92,6 +92,7 @@ impl Form {
                 value,
                 lead,
                 trail: row.more.then_some(CHEVRON),
+                trail_c: None,
                 enabled: row.enabled,
             };
             encore::row(&list, g, self.encore_row(i), &encore::LIST, &it, i == self.focus, op);
