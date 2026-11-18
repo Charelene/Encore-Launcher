@@ -470,6 +470,8 @@ enum Dialog {
     DeleteOutfit(usize),
     /// Naming a new outfit (the keyboard: "Outfit Name", "Enter a name for your outfit.").
     Name(String),
+    /// The Saving progress screen (node 0x4c, Progress.xur): text and the Spinner, no buttons.
+    Saving(f64),
 }
 
 /// A saved outfit: what is worn (manifest 0x160 and the basic outfit at 0x300) and the colour variants chosen.
@@ -1404,6 +1406,10 @@ impl App {
         if self.tour.is_some() {
             eprintln!("back at {:.2}s", self.time);
         }
+        // The Saving screen takes no input.
+        if matches!(self.dialog, Some(Dialog::Saving(_))) {
+            return;
+        }
         if self.dialog.take().is_some() {
             self.audio.sfx("popup_disappearing");
             return;
@@ -1524,8 +1530,10 @@ impl App {
         let r = std::fs::write(p, &self.m).and_then(|_| std::fs::write(colours_path(&self.data), colours));
         match r {
             Ok(()) => {
-                // The outro: the avatar runs off (Turn_Right_Run_Off) to the outro music; the window closes after.
+                // The outro: the avatar runs off (Turn_Right_Run_Off) to the outro music under the Saving screen;
+                // the window closes after.
                 self.exiting = Some(self.time);
+                self.dialog = Some(Dialog::Saving(self.time));
                 self.editing_music = false;
                 self.start_music = false;
                 self.gap_t = None;
@@ -2074,6 +2082,25 @@ impl App {
         }
     }
 
+    /// A picture turned by `angle` (radians, clockwise on screen) about its centre.
+    #[allow(clippy::too_many_arguments)]
+    fn img_rot(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, name: &str, r: [f32; 4], angle: f32, tint: Color32) {
+        let Some(id) = self.image(ctx, name) else { return };
+        let rect = cv.rr(r);
+        let c = rect.center();
+        let (s, co) = angle.sin_cos();
+        let rot = |q: Pos2| {
+            let d = q - c;
+            c + Vec2::new(d.x * co - d.y * s, d.x * s + d.y * co)
+        };
+        let mut mesh = egui::epaint::Mesh::with_texture(id);
+        mesh.add_rect_with_uv(rect, FULL_UV, cv.t(tint));
+        for v in &mut mesh.vertices {
+            v.pos = rot(v.pos);
+        }
+        p.add(egui::Shape::mesh(mesh));
+    }
+
     fn hit(&mut self, r: [f32; 4], a: Act, nav: bool) -> bool {
         let sel = self.focus == self.hits.len();
         self.hits.push((r, a, nav));
@@ -2563,6 +2590,7 @@ impl App {
             YesNo,
             Ok,
             Outfit(usize),
+            Progress(f64),
         }
         let (title, msg, kind) = match &self.dialog {
             Some(Dialog::NewAvatar(_)) => (None, self.data.s(14).to_string(), Kind::YesNo),
@@ -2572,10 +2600,26 @@ impl App {
             Some(Dialog::DeleteOutfit(_)) => (None, self.data.s(13).to_string(), Kind::YesNo),
             // Naming goes through the console's keyboard; here the name is typed into the strip.
             Some(Dialog::Name(n)) => (Some(self.data.s(199).to_string()), format!("{}\n\n{}|", self.data.s(200), n), Kind::YesNo),
+            Some(Dialog::Saving(t0)) => (None, self.data.s(184).to_string(), Kind::Progress(*t0)),
             None => return,
         };
         if let Some(t) = title {
             self.header(p, cv, main_r(142.84, -26.0, 695.31, 61.93), &t);
+        }
+        // Progress.xur (its scene sits at -17, -85): a small box, the text, and the Spinner (outerRing.png turning a
+        // quarter every 13 frames clockwise, over a 10 % black copy one unit lower, fading in over 39 frames).
+        if let Kind::Progress(t0) = kind {
+            let (ox, oy) = (-17.0, -85.0);
+            p.rect_filled(cv.rr(main_r(345.0 + ox, 269.0 + oy, 326.0, 182.0)), 0.0, cv.t(Color32::from_rgba_unmultiplied(15, 15, 15, 77)));
+            self.text_box_at(p, cv, main_r(350.0 + ox, 278.5 + oy, 316.0, 79.0), &msg, 18.0, TEXT, true);
+            let f = ((self.time - t0) * 30.0) as f32;
+            let fade = (f / 39.0).min(1.0);
+            let s = 0.9 + 0.1 * fade;
+            let angle = (f / 13.0) * std::f32::consts::FRAC_PI_2;
+            let r = grow(main_r(472.0 + ox, 360.0 + oy, 72.0, 72.0), s);
+            self.img_rot(ctx, p, cv, "outerRing.png", [r[0], r[1] + 0.88, r[2], r[3]], angle, Color32::from_black_alpha((25.5 * fade) as u8));
+            self.img_rot(ctx, p, cv, "outerRing.png", r, angle, Color32::from_white_alpha((255.0 * fade) as u8));
+            return;
         }
         let strip = main_r(179.0, 440.794, 658.0, 138.0);
         p.rect_filled(cv.rr(strip), 0.0, cv.t(Color32::from_rgba_unmultiplied(15, 15, 15, 77)));
@@ -2591,6 +2635,7 @@ impl App {
                 button(self, main_r(115.0, 260.0, 128.0, 128.0), Act::Yes, "option_dialog_yes_selected.png", "option_dialog_yes_unselected.png");
                 button(self, main_r(773.0, 260.0, 128.0, 128.0), Act::No, "option_dialog_no_selected.png", "option_dialog_no_unselected.png");
             }
+            Kind::Progress(_) => {}
             Kind::Outfit(k) => {
                 // Wear: the outfit's box art; delete: the tall No button.
                 let r = main_r(104.0, 155.0, 180.0, 230.0);
