@@ -426,23 +426,28 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
             );
             rows
         }
-        // a game's Azimuth settings (Game Details > options): Azimuth's own [launcher] keys in its azimuth.ini, as Azimuth's window
-        // writes them (azimuth::SETTING_CHOICES); and Azimuth's window itself
+        // a game's Azimuth settings (Game Details > options): in its azimuth.ini where Azimuth's window writes them, the game's own
+        // [title-<id>] or [launcher] (azimuth::setting_section, SETTING_CHOICES); and Azimuth's window itself
         t if t.starts_with("game-azimuth:") => {
             let g = crate::details::Game::from_id(&t["game-azimuth:".len()..]);
             let ini = Ini::read(&crate::details::folder(g, s, c.dev)).ok();
             let mut rows: Vec<Row> = encore_core::azimuth::SETTING_CHOICES
                 .iter()
                 .map(|(key, label, opts)| {
-                    let cur = ini.as_ref().and_then(|i| i.get("launcher", key)).unwrap_or_default();
-                    let shown = opts
-                        .iter()
-                        .find(|(_, v)| *v == cur)
-                        .map_or_else(|| c.tr("value-not-set"), |(n, _)| n.to_string());
+                    let cur = ini
+                        .as_ref()
+                        .and_then(|i| encore_core::azimuth::get_setting(i, g.title(), key))
+                        .unwrap_or_default();
+                    // a value of Azimuth's window the list has not (a custom aspect ratio) as Azimuth wrote it
+                    let shown = match opts.iter().find(|(_, v)| *v == cur) {
+                        Some((n, _)) => n.to_string(),
+                        None if cur.is_empty() => c.tr("value-not-set"),
+                        None => cur,
+                    };
                     Row::new(format!("az:{}:{key}", g.id()), *label)
                         .icon("ico_32x_systemSet.png")
                         .value(shown)
-                        .enabled(ini.is_some())
+                        .enabled(ini.as_ref().is_some_and(|i| encore_core::azimuth::can_set(i, g.title(), key)))
                 })
                 .collect();
             rows.push(Row::new(format!("az-window:{}", g.id()), c.tr("row-azimuth-window")).icon("ico_32x_app.png"));
@@ -702,7 +707,7 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
                 let mut parts = k["azimuth:".len()..].splitn(2, ':');
                 let (g, setting) = (crate::details::Game::from_id(parts.next().unwrap_or("")), parts.next().unwrap_or(""));
                 let folder = crate::details::folder(g, &s, c.dev);
-                return match encore_core::azimuth::set_launcher_settings(&folder, &[(setting, r.key.as_str())]) {
+                return match encore_core::azimuth::set_settings(&folder, g.title(), &[(setting, r.key.as_str())]) {
                     Ok(()) => {
                         tracing::info!(target: "settings", setting = %format!("azimuth.{setting}"), value = %r.key, game = g.id(), "settings.changed");
                         (Outcome::Back, None)
@@ -780,7 +785,7 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
                     let game = crate::details::Game::from_id(g);
                     let cur = Ini::read(&crate::details::folder(game, &s, c.dev))
                         .ok()
-                        .and_then(|i| i.get("launcher", key))
+                        .and_then(|i| encore_core::azimuth::get_setting(&i, game.title(), key))
                         .unwrap_or_default();
                     let o = opts.iter().map(|(n, v)| (v.to_string(), n.to_string())).collect();
                     open(choices(c, &format!("azimuth:{g}:{key}"), label, o, &cur))
