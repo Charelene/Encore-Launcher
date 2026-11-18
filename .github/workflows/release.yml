@@ -1,0 +1,101 @@
+name: release
+
+# A tag vX.Y.Z (or vX.Y.Z-rcN) builds Encore unsigned and leaves one kit for the Signer (Charelene/encore-signer, scrutineering.yml), the
+# only place that signs, checks and publishes: Authenticode on the exes and Setup, the manifest signed with Encore's own key, the
+# credits gate, then a pre-release on Charelene/Encore (PTR) and, on one tap, the latest release (Live). This workflow reads no secret
+# and cannot sign or publish anything. release/ship.sh tags, waits for it, and hands its run to the Signer.
+#
+# The kit (artifact "kit"):
+#   product.json                 {product, version, tag, commit, repository, run}
+#   bin/encore-launcher.exe      the app (unsigned)
+#   bin/encore-stub.exe          the stub (unsigned)
+#   linux/Encore-<v>-x86_64.AppImage
+#   THIRD-PARTY-NOTICES.txt      tools/notice, for the shipped crates of both targets
+#   cargo-metadata-<target>.json what the Signer's credits gate checks the notices against
+#   repo/                        what Setup and the update zip are packaged from: Cargo.toml, Cargo.lock, LICENSE, README.md,
+#                                assets/encore.ico, packaging/windows/ (build.ps1 -Signed builds them from signed exes)
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # FH2MP holds the masters of proto/, testdata/ and the Guide's headers (public); the lanes compare them at proto/FH2MP_COMMIT
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { repository: Charelene/FH2MP, path: FH2MP, fetch-depth: 0 }
+      - name: toolchains
+        shell: pwsh
+        run: |
+          C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils mingw-w64-x86_64-opus"
+          if ($LASTEXITCODE) { throw "pacman failed" }
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component rustfmt,clippy
+          rustup default stable-x86_64-pc-windows-gnu
+      # Git Bash with MSYS2's mingw64 on PATH, as on the maintainer's PC
+      - name: rust, guide and interop lanes
+        shell: bash
+        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP" }
+        run: |
+          export PATH="/c/msys64/mingw64/bin:$PATH"
+          bash release/ci.sh rust guide interop
+
+  windows:
+    needs: checks
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: toolchains
+        shell: pwsh
+        run: |
+          C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-x86_64-binutils"
+          if ($LASTEXITCODE) { throw "pacman failed" }
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+          rustup default stable-x86_64-pc-windows-gnu
+          rustup target add x86_64-unknown-linux-gnu
+      - name: the tag is the workspace's version
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ("v$v" -ne "${{ github.ref_name }}") { throw "tag ${{ github.ref_name }} is not the workspace version $v" }
+          "VERSION=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: build the exes
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
+          cargo build --release --locked -p encore-launcher -p encore-stub
+          if ($LASTEXITCODE) { throw "cargo build failed" }
+      - name: the kit
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force kit\bin, kit\repo\assets, kit\repo\packaging | Out-Null
+          Copy-Item target\release\encore-launcher.exe, target\release\encore-stub.exe kit\bin\
+          cargo run --release --locked -p encore-notice -- kit\THIRD-PARTY-NOTICES.txt
+          if ($LASTEXITCODE) { throw "encore-notice failed" }
+          foreach ($t in "x86_64-pc-windows-gnu", "x86_64-unknown-linux-gnu") {
+            cargo metadata --format-version 1 --locked --filter-platform $t | Out-File -Encoding utf8 "kit\cargo-metadata-$t.json"
+          }
+          Copy-Item Cargo.toml, Cargo.lock, LICENSE, README.md kit\repo\
+          Copy-Item assets\encore.ico kit\repo\assets\
+          Copy-Item -Recurse packaging\windows kit\repo\packaging\
+          @{ product = "encore"; version = $env:VERSION; tag = "${{ github.ref_name }}"; commit = "${{ github.sha }}";
+             repository = "${{ github.repository }}"; run = "${{ github.run_id }}" } | ConvertTo-Json | Out-File -Encoding utf8 kit\product.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: kit-windows, path: kit, if-no-files-found: error }
+
+  linux:
+    needs: checks
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: the AppImage
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y libasound2-dev pkg-config
+          bash packaging/linux/build-appimage.sh
+          mkdir -p kit/linux && mv dist/Encore-*-x86_64.AppImage kit/linux/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: kit-linux, path: kit, if-no-files-found: error }
