@@ -1328,6 +1328,11 @@ impl Dash {
             self.theme_override.as_deref().unwrap_or(&s.theme),
         );
         self.hub.set_encore(self.theme.encore);
+        for sc in self.stack.iter_mut() {
+            if let Screen::Social(p) = sc {
+                p.encore = self.theme.encore;
+            }
+        }
         self.sounds.on = s.sounds && self.screenshot.is_none();
         self.fullscreen = Some(s.fullscreen);
         self.gamerpic = s.gamerpic;

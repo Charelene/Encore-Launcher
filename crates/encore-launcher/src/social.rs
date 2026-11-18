@@ -16,6 +16,8 @@ use crate::pad::PadEvent;
 use crate::socialnet::{self, Act, Cmd};
 use crate::theme::Theme;
 
+mod encore;
+
 pub const FRIENDS: usize = 0;
 pub const MESSAGES: usize = 1;
 pub const LOBBIES: usize = 2;
@@ -291,6 +293,8 @@ pub struct Social {
     pub note: Option<String>,
     opened_t: f32,
     closing_t: Option<f32>,
+    /// Drawn in the Encore theme's layout (social/encore.rs, board 15): a page of its own, not over the hub.
+    pub encore: bool,
 }
 
 impl Social {
@@ -319,6 +323,7 @@ impl Social {
             note: None,
             opened_t: 0.0,
             closing_t: None,
+            encore: false,
         };
         s.sounds.append(&mut s.hud.sounds);
         s
@@ -615,8 +620,9 @@ impl Social {
                     (self.focus[t] + 1).min(n - 1)
                 };
                 if to != self.focus[t] {
+                    let rows = self.list_rows();
                     self.focus[t] = to;
-                    scroll(&mut self.top[t], to, visible(LIST));
+                    scroll(&mut self.top[t], to, rows);
                     self.sounds.push(hud::FOCUS.into());
                 }
             }
@@ -628,6 +634,11 @@ impl Social {
             }
             _ => {}
         }
+    }
+
+    /// Rows the list shows whole: the HUD's six, or the Encore theme's ten.
+    fn list_rows(&self) -> usize {
+        if self.encore { encore::ROWS } else { visible(LIST) }
     }
 
     fn switch(&mut self, t: usize) {
@@ -792,6 +803,9 @@ impl Social {
         if let Some((k, _)) = &self.keys {
             return k.hit(x, y);
         }
+        if self.encore && self.chat.is_none() && self.card.is_none() {
+            return self.encore_hit(x, y);
+        }
         if self.chat.is_none() && self.card.is_some() {
             let n = self.card_rows().len();
             return (CARD_OPTS.contains(x, y) && y < CARD_OPTS.y + OPT_H * n as f32).then(|| ((y - CARD_OPTS.y) / OPT_H) as usize);
@@ -842,6 +856,9 @@ impl Social {
         // the Guide's dim behind it (guide.cpp Guide::draw), in as the page opens and out as it closes
         let open = ease_guide(self.opened_t / OPEN_SECONDS);
         let shut = self.closing_t.map_or(0.0, |t| ease_guide(t / OPEN_SECONDS));
+        if self.encore && self.keys.is_none() && self.chat.is_none() && self.card.is_none() {
+            return self.draw_encore(s, th, open * (1.0 - shut) * alpha);
+        }
         s.fill(s.visible(), [0, 0, 0, DIM], open * (1.0 - shut) * alpha);
         if let Some((k, _)) = &self.keys {
             k.draw(s, th, open * (1.0 - shut) * alpha, 1.0);
@@ -1803,5 +1820,27 @@ mod tests {
         scroll(&mut top, 1, 6);
         assert_eq!(top, 1);
         assert_eq!((visible(LIST), visible(CHAT_LIST)), (6, 7));
+    }
+
+    /// Board 15 (the Encore theme): the list is ten rows of 46 from y 138 under the tab strip, and it scrolls by those ten.
+    #[test]
+    fn the_encore_list_is_ten_rows_of_46_under_the_tabs() {
+        let s = strings();
+        let mut data = snapshot();
+        for i in 0..14u64 {
+            data.friends.push(card(100 + i, &format!("p{i:02}"), Presence::Offline));
+        }
+        let mut p = Social::new(false, &s, FRIENDS, 0, Some(data), None);
+        p.encore = true;
+        assert_eq!(p.list_rows(), 10);
+        assert_eq!(p.hit(300.0, 138.0 + 10.0), Some(0));
+        assert_eq!(p.hit(300.0, 138.0 + 46.0 + 10.0), Some(1));
+        assert_eq!(p.hit(300.0, 120.0), None, "the tab strip");
+        let n = p.rows_len(FRIENDS);
+        for _ in 0..n {
+            p.pad(PadEvent::Down);
+        }
+        assert_eq!((p.focus[FRIENDS], p.top[FRIENDS]), (n - 1, n - 10));
+        assert_eq!(p.hit(300.0, 138.0 + 9.0 * 46.0 + 10.0), Some(n - 1));
     }
 }

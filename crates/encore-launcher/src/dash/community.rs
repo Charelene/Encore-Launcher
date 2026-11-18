@@ -39,7 +39,7 @@ impl Dash {
         if self.stack.iter().any(|s| matches!(s, Screen::Social(_))) {
             return;
         }
-        let page = Social::new(
+        let mut page = Social::new(
             self.dev,
             &self.strings,
             tab,
@@ -47,6 +47,7 @@ impl Dash {
             self.community.data.clone(),
             self.community.why.clone(),
         );
+        page.encore = self.theme.encore;
         self.open(Screen::Social(Box::new(page)));
     }
 

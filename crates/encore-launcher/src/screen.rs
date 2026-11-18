@@ -37,7 +37,12 @@ impl Screen {
     /// A HUD scene: drawn over the screen under it (or the hub), with its own blade opening and closing instead of the dash's screen
     /// change.
     pub fn overlay(&self) -> bool {
-        matches!(self, Screen::Flow(_) | Screen::Social(_))
+        match self {
+            Screen::Flow(_) => true,
+            // the Encore theme's Friends and Messages are a page of their own (board 15), not the HUD over the hub
+            Screen::Social(p) => !p.encore,
+            _ => false,
+        }
     }
 
     pub fn flow_mut(&mut self) -> Option<&mut Flow> {
