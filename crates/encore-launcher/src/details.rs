@@ -1,9 +1,10 @@
 //! Game Details (X on Home, or a game in My Games), drawn as Encore's canvas board "GameDetails": the game's cover box and state on the
-//! left, and four pages switched with LB / RB: overview (Play Game, Play Offline, Azimuth Settings, Mods as live tiles; the server, the
-//! versions, when it was last played), options (the optional mods, ticked on and off), saves (the profiles in the Azimuth
-//! folder), setup (each part with what is installed and what is needed, and Repair). Positions, sizes and colours are the board's; the
-//! tiles are skin.xur's btn_LiveTile and the rows btn_1line_icon_1text's frames and sounds (timeline.rs) in the board's colours; tiles
-//! move as the hub's, rows as a settings list's.
+//! left, and its pages switched with LB / RB: overview (Play Game, Play Offline and the server's links as live tiles; the server, the
+//! versions, when it was last played), achievements, mods (Forza Horizon 2's Mods page, board "A1-3. Mods": modpage.rs draws the whole
+//! screen and has its own two halves, which LB and RB walk through on the way), options (the game's settings in groups), saves (the
+//! profiles in the Azimuth folder), setup (each part with what is installed and what is needed, and Repair). Positions, sizes and colours
+//! are the board's; the tiles are skin.xur's btn_LiveTile and the rows btn_1line_icon_1text's frames and sounds (timeline.rs) in the
+//! board's colours; tiles move as the hub's, rows as a settings list's.
 //!
 //! What takes the network or the disk runs on a thread and reports back through `Msg`.
 
@@ -17,9 +18,19 @@ use encore_core::settings::Settings;
 use crate::art::{Al, Face, R, Rgba, Surface, colour, r, rgb};
 use crate::chrome::{self, INK, SHADOW, WASH, WASH_FOCUS, WHITE};
 use crate::livetile;
+pub use crate::modpage::Said;
+use crate::modpage::{Mods, Source};
 use crate::pad::PadEvent;
 use crate::theme::Theme;
 use crate::timeline::{FOCUS_K, Focus, LIST_FOCUS_K, list_row as lr, live_tile as lt};
+
+/// Where the Mods page reads its registry: fh2mods.com; in the tests a registry of their own, never the network.
+fn mods_source() -> std::sync::Arc<dyn Source> {
+    #[cfg(not(test))]
+    return std::sync::Arc::new(crate::modpage::Live);
+    #[cfg(test)]
+    return std::sync::Arc::new(crate::modpage::tests::Fixture::default());
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Game {
@@ -232,7 +243,7 @@ pub enum Page {
     Overview,
     /// The game's achievements as the in-game Guide shows them (guide/src/achievements.cpp `draw_achievements`).
     Achievements,
-    /// The game's add-ons: the ones FH2MP needs, and the ones a player switches on.
+    /// The game's mods (modpage.rs): the add-ons FH2MP pins, the ones a player turns on, and the mod registry.
     Mods,
     /// The game's own settings, in groups that open as lists (Azimuth, Online).
     Options,
@@ -251,9 +262,9 @@ impl Page {
             Page::Setup => "details-setup",
         }
     }
-    /// `--screen details:<page>`.
+    /// `--screen details:<page>` (the Mods page's own state after it: `mods:browse:3`).
     pub fn named(s: &str) -> Page {
-        match s {
+        match s.split(':').next().unwrap_or("") {
             "achievements" => Page::Achievements,
             "mods" => Page::Mods,
             "options" => Page::Options,
@@ -288,7 +299,8 @@ pub enum Act {
 enum Target {
     Tile(usize),
     Opt(usize),
-    Mod(usize),
+    /// The Mods page, which keeps its own focus (modpage.rs).
+    Mods,
     Save(usize),
     SaveTile(usize),
     Repair,
@@ -308,7 +320,7 @@ impl Target {
             Target::Save(i) => 200 + i,
             Target::SaveTile(i) => 300 + i,
             Target::Repair => 400,
-            Target::Mod(i) => 500 + i,
+            Target::Mods => 500,
             Target::Ach(i) => 600 + i,
         }
     }
@@ -319,7 +331,7 @@ impl Target {
             200..300 => Target::Save(id - 200),
             300..400 => Target::SaveTile(id - 300),
             400 => Target::Repair,
-            500..600 => Target::Mod(id - 500),
+            500 => Target::Mods,
             600..700 => Target::Ach(id - 600),
             _ => return None,
         })
@@ -335,11 +347,6 @@ struct Tile {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum OptKey {
-    /// An add-on FH2MP installs and needs (the Mod Platform, Extra Options, HonkHonk, ANNA): shown, not switched.
-    Required,
-    Achievements,
-    NitroSystem,
-    Underglow,
     /// A group of the game's settings that opens as a list (screens.rs `game-azimuth:<game>`, `game-online:<game>`).
     Group(&'static str),
 }
@@ -347,9 +354,6 @@ enum OptKey {
 struct Opt {
     key: OptKey,
     label: String,
-    /// At the row's right: an add-on's version, author and licence.
-    by: String,
-    on: bool,
 }
 
 struct Save {
@@ -504,7 +508,6 @@ pub fn setup_rows(lines: &[Line]) -> Vec<&Line> {
 
 pub struct Details {
     pub game: Game,
-    dev: bool,
     pages: Vec<Page>,
     names: Vec<String>,
     page: usize,
@@ -514,12 +517,13 @@ pub struct Details {
     tile_f: usize,
     opts: Vec<Opt>,
     opt_f: usize,
-    mods: Vec<Opt>,
-    mod_f: usize,
+    /// Forza Horizon 2's Mods page.
+    mods: Option<Box<Mods>>,
+    /// A page the Mods page asked for (the dash opens it), and what it tells the player (the dash raises it).
+    pub open_link: Option<String>,
+    pub said: Vec<Said>,
     /// The server's links the overview's tiles open (Website, and Patreon when it names one).
     links: Vec<String>,
-    /// "Required", for the add-ons FH2MP needs.
-    required: String,
     /// The game's Azimuth folder and the account, for the save manager.
     folder: PathBuf,
     xuid: u64,
@@ -595,35 +599,26 @@ impl Details {
             });
         }
         let links = links.into_iter().map(|(_, url)| url).collect();
-        let opt = |key: OptKey, label: String, by: String, on: bool| Opt { key, label, by, on };
-        // the add-ons: the ones FH2MP installs and needs, then the ones a player switches on (the old launcher's Settings dialog)
-        let mods = if game == Game::Fh2 {
-            use encore_fh2::pins;
-            let fh2: encore_fh2::play::Fh2Settings = serde_json::from_value(settings.game("fh2")).unwrap_or_default();
-            let pin =
-                |key: OptKey, p: &pins::Upstream, on: bool| opt(key, p.name.to_string(), format!("{} · {} · {}", p.version, p.author, p.license), on);
-            vec![
-                pin(OptKey::Required, &pins::PLATFORM, true),
-                pin(OptKey::Required, &pins::EXTRA_OPTIONS, true),
-                pin(OptKey::Required, &pins::HONK_HONK, true),
-                pin(OptKey::Required, &pins::ANNA, true),
-                pin(OptKey::Achievements, &pins::ACHIEVEMENTS, fh2.achievements),
-                pin(OptKey::NitroSystem, &pins::NITRO_SYSTEM, fh2.nitro_system),
-                pin(OptKey::Underglow, &pins::UNDERGLOW, fh2.underglow),
-            ]
-        } else {
-            vec![]
-        };
+        let opt = |key: OptKey, label: String| Opt { key, label };
+        // the Mods page: the add-ons FH2MP pins and the registry's mods (it reads the registry once it is first shown)
+        let mods = (game == Game::Fh2).then(|| {
+            let paths = crate::modpage::Paths {
+                folder: folder(game, &settings, dev),
+                config: encore_core::paths::config_dir(dev),
+                cache: encore_core::paths::cache_dir(dev),
+            };
+            Box::new(Mods::new(paths, dev, strings, mods_source()))
+        });
         // the game's settings, in groups that open as lists
         let mut opts = vec![
-            opt(OptKey::Group("azimuth"), "Azimuth".into(), String::new(), false),
-            opt(OptKey::Group("online"), strings.tr("row-online"), String::new(), false),
+            opt(OptKey::Group("azimuth"), "Azimuth".into()),
+            opt(OptKey::Group("online"), strings.tr("row-online")),
         ];
         if game == Game::Fh2 {
             // Extra Options' own settings, once it has written its file (Play installs it)
             if encore_fh2::extra::read_ini(&folder(game, &settings, dev)).is_some() {
                 let name = encore_fh2::pins::EXTRA_OPTIONS.name.to_string();
-                opts.push(opt(OptKey::Group("extra"), name, String::new(), false));
+                opts.push(opt(OptKey::Group("extra"), name));
             }
         }
         let saves = read_saves(&folder(game, &settings, dev), game.title_dir(), settings.xuid, gamertag, strings);
@@ -639,7 +634,6 @@ impl Details {
             .unwrap_or_else(|| strings.tr("never-played"));
         let mut d = Details {
             game,
-            dev,
             pages,
             names,
             page,
@@ -650,10 +644,10 @@ impl Details {
             opts,
             opt_f: 0,
             mods,
-            mod_f: 0,
+            open_link: None,
+            said: Vec::new(),
             links,
             open_form: None,
-            required: strings.tr("mod-required"),
             folder: folder(game, &settings, dev),
             xuid: settings.xuid,
             saves,
@@ -695,7 +689,41 @@ impl Details {
         d.set_facts(strings, last);
         // a screen arrives settled on its focus (XB360_DASH SetScene)
         d.weights.snap(d.current());
+        if d.pages[d.page] == Page::Mods
+            && let Some(m) = &mut d.mods
+        {
+            m.enter(false);
+        }
         d
+    }
+
+    /// `--screen details:<page>...`: the Mods page's half, focused row and tile (`mods:browse:3:act`; screenshots).
+    pub fn screen(&mut self, id: &str) {
+        if self.pages[self.page] == Page::Mods
+            && let Some(m) = &mut self.mods
+        {
+            m.screen(id);
+        }
+    }
+
+    /// What the Mods page asked for and said, and its sounds, taken up into this screen's.
+    fn take_mods(&mut self) {
+        if let Some(m) = &mut self.mods {
+            self.sounds.append(&mut m.sounds);
+            self.said.append(&mut m.said);
+            if let Some(u) = m.open_link.take() {
+                self.open_link = Some(u);
+            }
+        }
+    }
+
+    /// The Mods page, while it is the page shown.
+    fn mods_page(&mut self) -> Option<&mut Mods> {
+        if self.pages[self.page] == Page::Mods {
+            self.mods.as_deref_mut()
+        } else {
+            None
+        }
     }
 
     /// What a save tile copies: (from, to, the save's name). Import: the save the focus last rested on into the account's profile (not
@@ -822,6 +850,11 @@ impl Details {
     }
 
     pub fn legend(&self) -> Vec<(&'static str, &'static str)> {
+        if self.pages[self.page] == Page::Mods
+            && let Some(m) = &self.mods
+        {
+            return m.legend();
+        }
         let mut v = vec![
             ("Legend_A.png", "button-select"),
             ("Legend_B.png", "button-back"),
@@ -857,7 +890,7 @@ impl Details {
         match self.pages[self.page] {
             Page::Overview => Target::Tile(self.tile_f),
             Page::Achievements => Target::Ach(self.ach_f),
-            Page::Mods => Target::Mod(self.mod_f),
+            Page::Mods => Target::Mods,
             Page::Options => Target::Opt(self.opt_f),
             Page::Saves => match self.save_side {
                 Some(i) => Target::SaveTile(i),
@@ -871,7 +904,7 @@ impl Details {
         match t {
             Target::Tile(i) => i < self.tiles.len(),
             Target::Opt(i) => i < self.opts.len(),
-            Target::Mod(i) => i < self.mods.len(),
+            Target::Mods => self.mods.is_some(),
             Target::Save(i) => i < self.saves.len(),
             Target::SaveTile(i) => i < self.save_tiles.len(),
             Target::Repair => true,
@@ -885,7 +918,7 @@ impl Details {
             (p, t),
             (Page::Overview, Target::Tile(_))
                 | (Page::Options, Target::Opt(_))
-                | (Page::Mods, Target::Mod(_))
+                | (Page::Mods, Target::Mods)
                 | (Page::Saves, Target::Save(_) | Target::SaveTile(_))
                 | (Page::Setup, Target::Repair)
                 | (Page::Achievements, Target::Ach(_))
@@ -916,7 +949,7 @@ impl Details {
         match t {
             Target::Tile(i) => self.tile_f = i,
             Target::Opt(i) => self.opt_f = i,
-            Target::Mod(i) => self.mod_f = i,
+            Target::Mods => {}
             Target::Save(i) => {
                 self.save_f = i;
                 self.save_side = None;
@@ -940,12 +973,28 @@ impl Details {
             return;
         }
         // the page sound alone, as XB360_DASH's LB / RB (Navigator.cpp:972-975)
-        self.sounds.push(crate::sfx::page(to > self.page).into());
+        let from_right = to < self.page;
+        self.sounds.push(crate::sfx::page(!from_right).into());
         self.page = to;
         self.weights.snap(self.current());
+        // the Mods page's halves continue the pivot: arriving from the left on "installed", from the right on "browse"
+        if let Some(m) = self.mods_page() {
+            m.enter(from_right);
+        }
     }
 
     pub fn pad(&mut self, e: PadEvent) {
+        // the Mods page takes every key but Start (Play from any page); LB and RB past its halves are the pages beside it
+        if e != PadEvent::Start
+            && let Some(m) = self.mods_page()
+        {
+            let leave = m.pad(e);
+            self.take_mods();
+            if let Some(right) = leave {
+                self.switch_page(if right { self.page + 1 } else { self.page.wrapping_sub(1) });
+            }
+            return;
+        }
         let cur = self.current();
         let step = |i: usize, n: usize, down: bool, wrap: bool| -> usize {
             if n == 0 {
@@ -987,7 +1036,7 @@ impl Details {
                     Target::Tile(i) => Target::Tile(step(i, self.tiles.len(), down, false)),
                     // lists wrap (List_1line_icon_1text Wrap); tile columns do not
                     Target::Opt(i) => Target::Opt(step(i, self.opts.len(), down, true)),
-                    Target::Mod(i) => Target::Mod(step(i, self.mods.len(), down, true)),
+                    Target::Mods => Target::Mods,
                     Target::Save(i) => Target::Save(step(i, self.saves.len(), down, true)),
                     Target::SaveTile(i) => Target::SaveTile(step(i, self.save_tiles.len(), down, false)),
                     Target::Repair => Target::Repair,
@@ -1050,10 +1099,9 @@ impl Details {
                     });
                 }
             }
-            Target::Mod(i) => self.toggle(i),
             Target::Repair => self.activated = Some(Act::Repair),
             Target::SaveTile(i) => self.activated = self.save_tiles[i].act,
-            Target::Save(_) | Target::Ach(_) => {}
+            Target::Save(_) | Target::Ach(_) | Target::Mods => {}
         }
     }
 
@@ -1063,50 +1111,26 @@ impl Details {
         if let Some(t) = done {
             self.act(t);
         }
-        moving
+        // the Mods page's threads report whichever page is shown (an install ends while another page is)
+        let mods = self.mods.as_mut().is_some_and(|m| m.tick(dt));
+        self.take_mods();
+        moving || mods
     }
 
-    /// Switches an optional add-on and writes it to the game's settings (Play installs or leaves it). A required one only plays the
-    /// inactive sound: FH2MP installs it, a player does not switch it.
-    fn toggle(&mut self, i: usize) {
-        let Some(o) = self.mods.get_mut(i) else { return };
-        if matches!(o.key, OptKey::Required | OptKey::Group(_)) {
-            self.sounds.push("xam/btn_InactiveSelect".into());
-            return;
-        }
-        o.on = !o.on;
-        let (key, on) = (o.key, o.on);
-        let config = encore_core::paths::config_dir(self.dev);
-        let mut s = load_settings(self.dev);
-        let mut fh2: encore_fh2::play::Fh2Settings = serde_json::from_value(s.game("fh2")).unwrap_or_default();
-        match key {
-            OptKey::Achievements => fh2.achievements = on,
-            OptKey::NitroSystem => fh2.nitro_system = on,
-            OptKey::Underglow => fh2.underglow = on,
-            OptKey::Required | OptKey::Group(_) => {}
-        }
-        match serde_json::to_value(&fh2) {
-            Ok(v) => s.set_game("fh2", v),
-            Err(e) => {
-                tracing::warn!(target: "settings", option = ?key, error = %e, "settings.not_saved");
-                return;
-            }
-        }
-        match s.save(&config) {
-            Ok(()) => tracing::info!(target: "details", option = ?key, on, "details.option_set"),
-            Err(e) => tracing::warn!(target: "settings", option = ?key, error = %e, "settings.not_saved"),
-        }
-    }
-
-    /// What is under (x, y): an item of the page, or a page name (1000 + page).
+    /// What is under (x, y): an item of the page, or a page name (1000 + page); on the Mods page, its own.
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
+        if self.pages[self.page] == Page::Mods
+            && let Some(m) = &self.mods
+        {
+            return m.hit(x, y);
+        }
         if let Some(i) = self.tabs.borrow().iter().position(|t| t.contains(x, y)) {
             return Some(1000 + i);
         }
         let found = match self.pages[self.page] {
             Page::Overview => (0..self.tiles.len()).find(|&i| tile_rect(i).contains(x, y)).map(Target::Tile),
             Page::Options => (0..self.opts.len()).find(|&i| opt_rect(i).contains(x, y)).map(Target::Opt),
-            Page::Mods => (0..self.mods.len()).find(|&i| opt_rect(i).contains(x, y)).map(Target::Mod),
+            Page::Mods => None,
             Page::Saves => (0..self.saves.len())
                 .find(|&i| save_rect(i).contains(x, y))
                 .map(Target::Save)
@@ -1124,12 +1148,22 @@ impl Details {
     }
 
     pub fn hover(&mut self, id: usize) {
+        if let Some(m) = self.mods_page() {
+            m.hover(id);
+            self.take_mods();
+            return;
+        }
         if let Some(t) = Target::from_id(id) {
             self.move_to(t);
         }
     }
 
     pub fn click(&mut self, id: usize) {
+        if let Some(m) = self.mods_page() {
+            m.click(id);
+            self.take_mods();
+            return;
+        }
         if id >= 1000 {
             self.switch_page(id - 1000);
         } else if Target::from_id(id) == Some(self.current()) {
@@ -1156,12 +1190,19 @@ impl Details {
         if alpha <= 0.0 {
             return;
         }
+        // the Mods page is a screen of its own (board A1-3): its pivot, the game's name, its list and pane
+        if self.pages[self.page] == Page::Mods
+            && let Some(m) = &self.mods
+        {
+            m.draw(s, th, alpha);
+            return;
+        }
         chrome::gamer(s, &self.gamertag, self.gamerpic, alpha);
         *self.tabs.borrow_mut() = chrome::twist(s, &self.names, self.page, alpha);
         self.draw_cover(s, alpha);
         match self.pages[self.page] {
             Page::Overview => self.draw_overview(s, th, alpha),
-            Page::Mods => self.draw_opts(s, &self.mods, Target::Mod, alpha),
+            Page::Mods => {}
             Page::Options => self.draw_opts(s, &self.opts, Target::Opt, alpha),
             Page::Saves => self.draw_saves(s, th, alpha),
             Page::Setup => self.draw_setup(s, th, alpha),
@@ -1353,7 +1394,7 @@ impl Details {
         }
     }
 
-    /// A page's rows: a group opens a list (a chevron at its right), a required add-on says so, an optional one has its box.
+    /// A page's rows: a group of the game's settings, which opens as a list (a chevron at its right).
     fn draw_opts(&self, s: &Surface, opts: &[Opt], target: fn(usize) -> Target, alpha: f32) {
         for (i, o) in opts.iter().enumerate() {
             let a = opt_rect(i);
@@ -1369,59 +1410,7 @@ impl Details {
                 Al::Center,
                 alpha,
             );
-            let bx = a.x + a.w - 14.0 - 26.0;
-            let by = a.y + (a.h - 26.0) / 2.0;
-            let right = |text: &str| {
-                s.text(
-                    text,
-                    r(a.x, a.y, a.w - 14.0, a.h),
-                    11.25,
-                    Face::Regular,
-                    SUB_INK,
-                    [0; 4],
-                    Al::End,
-                    Al::Center,
-                    alpha,
-                );
-            };
-            match o.key {
-                OptKey::Group(_) => {
-                    crate::guideui::icon_mid(s, 26.0 * s.s, a.x + a.w - 14.0 - 13.0, a.y + a.h / 2.0, colour(INK, alpha), 0xe5cc);
-                    continue;
-                }
-                OptKey::Required => {
-                    right(&format!("{} · {}", o.by, self.required));
-                    continue;
-                }
-                _ => {}
-            }
-            s.text(
-                &o.by,
-                r(a.x, a.y, bx - 12.0 - a.x, a.h),
-                11.25,
-                Face::Regular,
-                SUB_INK,
-                [0; 4],
-                Al::End,
-                Al::Center,
-                alpha,
-            );
-            if o.on {
-                s.fill(r(bx, by, 26.0, 26.0), rgb(0x1a, 0x8a, 0x1a), alpha);
-            } else {
-                s.fill(r(bx + 2.0, by + 2.0, 22.0, 22.0), [0, 0, 0, 64], alpha);
-            }
-            for e in [
-                r(bx, by, 26.0, 2.0),
-                r(bx, by + 24.0, 26.0, 2.0),
-                r(bx, by + 2.0, 2.0, 22.0),
-                r(bx + 24.0, by + 2.0, 2.0, 22.0),
-            ] {
-                s.fill(e, INK, alpha);
-            }
-            if o.on {
-                s.image(ICON_OK, r(bx + 2.0, by + 2.0, 22.0, 22.0), WHITE, alpha);
-            }
+            crate::guideui::icon_mid(s, 26.0 * s.s, a.x + a.w - 14.0 - 13.0, a.y + a.h / 2.0, colour(INK, alpha), 0xe5cc);
         }
     }
 
@@ -1808,16 +1797,24 @@ ok Azimuth       1.0.4
         assert_eq!((d.pages[d.page], d.current()), (Page::Achievements, Target::Ach(0)));
         assert_eq!(d.sounds.last().map(String::as_str), Some("cue/snd_channelup"));
         d.pad(PadEvent::Rb);
-        assert_eq!((d.pages[d.page], d.current()), (Page::Mods, Target::Mod(0)));
+        assert_eq!((d.pages[d.page], d.current()), (Page::Mods, Target::Mods));
         d.pad(PadEvent::Up);
-        assert_eq!(d.current(), Target::Mod(d.mods.len() - 1), "the list wraps");
-        assert_eq!(d.sounds.last().map(String::as_str), Some("xam/btn_Focus"));
+        assert_eq!(d.sounds.last().map(String::as_str), Some("xam/btn_Focus"), "the Mods page's list moves");
+        // the Mods page's two halves, then options, saves, setup
         for _ in 0..4 {
             d.pad(PadEvent::Rb);
         }
         assert_eq!((d.pages[d.page], d.current()), (Page::Setup, Target::Repair));
         d.pad(PadEvent::Lb);
         assert_eq!(d.sounds.last().map(String::as_str), Some("cue/snd_channeldown"));
+        // back through options onto the Mods page's last half
+        d.pad(PadEvent::Lb);
+        d.pad(PadEvent::Lb);
+        assert_eq!(d.pages[d.page], Page::Mods);
+        assert!(d.legend().contains(&("ico_32x_RB.png", "button-switch")));
+        d.pad(PadEvent::Lb);
+        d.pad(PadEvent::Lb);
+        assert_eq!(d.pages[d.page], Page::Achievements, "LB from browse is installed, then the page before");
     }
 
     /// The user, 2026-11-17: Encore runs Forza Horizon 3 only for now; a saved Forza Horizon 2 (or nothing saved) opens on Forza Horizon 3
@@ -1878,36 +1875,34 @@ ok Azimuth       1.0.4
         assert_eq!(d.hit(hit.x + 1.0, hit.y + 1.0), Some(600 + 87), "the pointer finds a tile on screen");
     }
 
-    /// Mods: the four add-ons FH2MP needs, shown and not switched, then the three a player switches (the old launcher's Settings dialog).
+    /// Mods: Forza Horizon 2's page is the Mods page (board A1-3), drawn whole by modpage.rs, with A Select, B Back, Y Website and LB RB
+    /// Switch; a required add-on is locked there (modpage.rs tests the rest); `--screen details:mods:browse:2:act` opens it on that state.
     #[test]
-    fn mods_show_the_required_add_ons_and_switch_the_optional_ones() {
+    fn the_mods_page_is_the_mod_manager() {
         let strings = Strings::new("en-US");
-        let mut d = Details::new(Game::Fh2, &strings, true, "", 0, Page::Mods);
-        let names: Vec<&str> = d.mods.iter().map(|o| o.label.as_str()).collect();
+        let mut d = Details::new(Game::Fh2, &strings, true, "", 0, Page::named("mods:browse:2:act"));
+        assert_eq!(d.pages[d.page], Page::Mods);
+        d.screen("mods:installed:1");
+        let legend: Vec<&str> = d.legend().iter().map(|l| l.0).collect();
         assert_eq!(
-            names,
-            [
-                "FH2 Mod Platform",
-                "FH2 Extra Options",
-                "HonkHonk",
-                "FH2 ANNA",
-                "Achievements",
-                "NitroSystem",
-                "Underglow"
-            ]
+            legend,
+            ["Legend_A.png", "Legend_B.png", "Legend_Y.png", "ico_32x_LB.png", "ico_32x_RB.png"]
         );
-        assert!(d.mods[..4].iter().all(|o| o.key == OptKey::Required));
-        assert!(
-            d.mods[0].by.starts_with(encore_fh2::pins::PLATFORM.version),
-            "a required add-on shows its pinned version"
-        );
+        // Extra Options, locked: A gives its tile the focus, A on the tile only answers that it is not available
         d.pad(PadEvent::A);
+        d.sounds.clear();
+        d.pad(PadEvent::A);
+        assert_eq!(d.sounds, ["cue/btn_InactiveSelect"]);
+        // Y: its author's page, for the dash to open
+        d.pad(PadEvent::Y);
         assert_eq!(
-            d.sounds.last().map(String::as_str),
-            Some("xam/btn_InactiveSelect"),
-            "a required add-on is not switched"
+            d.open_link.take().as_deref(),
+            Some("https://github.com/RokkuDayo/ForzaHorizon2_ExtraOptions")
         );
-        assert!(d.mods[0].on);
+        assert!(
+            Details::new(Game::Fh3, &strings, true, "", 0, Page::Overview).mods.is_none(),
+            "Forza Horizon 3 has no Mods page yet"
+        );
     }
 
     /// Options: the game's settings in groups that open as lists (Azimuth's own settings; FH2MP's online ones; Extra Options' once its

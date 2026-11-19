@@ -295,8 +295,6 @@ details-mods = mods
 details-achievements = achievements
 ach-count = { $count } of { $total } Achievements
 ach-mod-off = Achievements mod is off
-# An add-on FH2MP installs and needs
-mod-required = Required
 # Legend: LB and RB move between the pages
 button-switch = Switch
 tile-play-offline = Play Offline
@@ -342,6 +340,47 @@ tile-repair = Repair
 # $percent (number): how much is downloaded
 install-progress = { $percent } %
 install-done = Up to date
+
+## Game Details > mods: Forza Horizon 2's mods. "installed" and "browse" are the page's two halves, switched with LB and RB, lower case
+## as on the 360 dashboard. The mod registry is fh2mods.com's list of Forza Horizon 2 mods.
+
+mods-installed = installed
+mods-browse = browse
+# $count (number): the mods the game has now (the ones FH2MP needs, the add-ons that are on, the ones installed here)
+mods-count-installed = { $count } installed
+# $count (number): how many mods the mod registry lists
+mods-count-registry = { $count } in the registry
+mods-registry-unreachable = Cannot reach the mod registry
+# A mod FH2MP keeps at its own version, because online play needs it
+mod-locked = Locked for online
+mod-installed = Installed
+# A mod that installs with one press
+mod-install = Install
+# A mod that is installed from its website
+mod-website = Website
+# $version: the mod's version
+mod-version = Version { $version }
+# The registry's word for a mod whose author has not given it a version yet
+mod-wip = Work in progress
+# $author: who made the mod
+mod-by = by { $author }
+# The tile beside the list: what it does to the mod
+tile-locked = Locked
+tile-remove = Remove
+tile-install = Install
+tile-open-website = Open Website
+tile-turn-on = Turn On
+tile-turn-off = Turn Off
+# Legend: opens the mod's page in the browser
+button-website = Website
+# Notifications; $name: the mod's name
+mod-installed-note = { $name } installed
+mod-removed-note = { $name } removed
+# $count (number): the mod's files the player had changed, left where they are
+mod-removed-kept = { $name } removed; { $count } changed files were kept
+# Message box titles when an install or a removal failed (the reason follows)
+mod-not-installed = Mod Not Installed
+mod-not-removed = Mod Not Removed
 
 ## My Games
 

@@ -26,6 +26,7 @@ mod hub;
 mod hud;
 mod keyboard;
 mod livetile;
+mod modpage;
 mod msgbox;
 mod notices;
 #[allow(dead_code)] // the Guide's pad helpers (window placement) come with the launcher Guide

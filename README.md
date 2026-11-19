@@ -103,6 +103,13 @@ key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-
 
 ## Credits
 
+- The Forza Horizon 2 mods FH2MP pins, which Encore installs and lists on Game Details > mods with their authors and licences
+  (`encore-fh2/src/pins.rs`, `addons.rs`, `modpage.rs`): FH2 Mod Platform by Trinculo54 (MIT), FH2 Extra Options by RokkuDayo (GPL-3.0),
+  HonkHonk by suderek22 (GPL-3.0), FH2 ANNA by qiangqiang101 (MIT), Achievements by Trinculo54 (GPL-3.0), NitroSystem and Underglow by
+  qiangqiang101 (MIT). Each is downloaded from its author's GitHub release (or the FH2MP mirror's copy of that file).
+- FH2Mods (fh2mods.com, an independent fan project): Forza Horizon 2's mod registry, which Game Details > mods browses and installs
+  from: its list (schema 1), each mod's download metadata and its screenshots (`encore-core/src/mods.rs`, `modpage.rs`). Every mod is
+  shown with the author the registry names, and its page there is one press away.
 - Almost There Games: Azimuth (almost-there-games.itch.io/azimuth), which every game runs through. Encore installs the pinned Azimuth
   1.0.4 from its official ZIP, the FH2MP mirror's copy or one the player downloaded, and links its author's Ko-fi under System > Game
   Folders > Azimuth (`encore-core/src/azimuth_install.rs`, `screens.rs`). Encore is not affiliated with Almost There Games.
