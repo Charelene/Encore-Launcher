@@ -2186,8 +2186,8 @@ mod tests {
     }
 
     /// The page opened for Forza Horizon 2 reads FH2's lobbies; their rows say Online Free Roam and Online Road Trip (ui/community.py
-    /// MODES), what each is doing with a Road Trip's event ("Voting for a destination · Event 2 of 4"), and how full; this player's own
-    /// new lobby is theirs, its time left counting down.
+    /// MODES), what each is doing with a Road Trip's event first ("Event 2 of 4 · Voting for a destination": the row's width cuts the
+    /// stage, not the event), and how full; this player's own new lobby is theirs, its time left counting down.
     #[test]
     fn fh2s_lobbies_are_its_servers_in_the_fh2mp_launchers_words() {
         let s = Social::new(false, &strings(), LOBBIES, Game::Fh2, 0, Some(snapshot()), None);
@@ -2197,7 +2197,7 @@ mod tests {
         assert_eq!(s.lobby_lines(&rooms[0]), ["Online Free Roam", "Free roaming", "3 of 12"]);
         assert_eq!(
             s.lobby_lines(&rooms[1]),
-            ["Online Road Trip", "Voting for a destination · Event 2 of 4", "Full"]
+            ["Online Road Trip", "Event 2 of 4 · Voting for a destination", "Full"]
         );
         let mut mine = fh2_room(
             "00000000-0000-4000-8000-000000000009",

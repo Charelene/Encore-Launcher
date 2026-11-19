@@ -515,7 +515,7 @@ lobby-mode-roadtrip = Online Adventure
 # Forza Horizon 2's road trip lobbies (the game's own name for the mode)
 lobby-mode-roadtrip-fh2 = Online Road Trip
 # $status: what the lobby is doing, in the server's words; $event, $events (numbers): the Road Trip's event of how many
-lobby-status-event = { $status } · Event { $event } of { $events }
+lobby-status-event = Event { $event } of { $events } · { $status }
 # A Forza Horizon 2 lobby's name: the first characters of its id
 fact-lobby = Lobby
 lobby-map-mainland = Australia

@@ -146,7 +146,8 @@ impl Social {
     }
 
     /// A lobby's three lines: its mode, its map (or "Your new lobby"), and on the right how full it is, or the time left of the spot held
-    /// in it. FH2's has what it is doing in its map's place, and a Road Trip's event (ui/community.py: "Racing · Event 3 of 4").
+    /// in it. FH2's has what it is doing in its map's place, a Road Trip's with its event (ui/community.py writes "Racing · Event 3 of
+    /// 4"); the event goes first here, so that a long stage ("Voting for a destination") is what the row's width cuts, not the event.
     pub(super) fn lobby_lines(&self, room: &Room) -> [String; 3] {
         let w = &self.words;
         let status = if room.pending {
