@@ -4582,6 +4582,8 @@ const TOUR: &[Step] = &[
         a.open(Go::NewAvatar);
     }),
     ("18_start_over_yes", |a| a.act(Act::Yes)),
+    // The page handles take presses only once every avatar stands.
+    ("18b_lineup_stands", |_| {}),
     ("19_next_page", |a| a.act(Act::Scroll(1))),
     // The page turn and the run on that follows, every 2.5 s.
     ("20_turn_5s", |_| {}),

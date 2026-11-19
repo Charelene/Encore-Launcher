@@ -91,19 +91,29 @@ pub struct Many {
 }
 
 impl Many {
+    /// Builders side by side, up to one per lineup button: the console's seven buttons each ask for their model
+    /// in their own state 0 at the same moment, so one builder working through them in turn would start every
+    /// run on later than the one before it.
     pub fn new(data: Arc<Data>, ctx: egui::Context) -> Many {
         let (tx, req) = mpsc::channel::<(u64, Vec<u8>)>();
+        let req = Arc::new(Mutex::new(req));
         let (out, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut cache = avatar::Cache::default();
-            while let Ok((key, m)) = req.recv() {
-                let b = build(&data, &mut cache, key, &m, &avatar::Look::default());
-                if out.send((key, b)).is_err() {
-                    return;
+        let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 7);
+        for _ in 0..n {
+            let (req, out, data, ctx) = (req.clone(), out.clone(), data.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let mut cache = avatar::Cache::default();
+                loop {
+                    let next = req.lock().map(|r| r.recv());
+                    let Ok(Ok((key, m))) = next else { return };
+                    let b = build(&data, &mut cache, key, &m, &avatar::Look::default());
+                    if out.send((key, b)).is_err() {
+                        return;
+                    }
+                    ctx.request_repaint();
                 }
-                ctx.request_repaint();
-            }
-        });
+            });
+        }
         Many { tx, rx }
     }
 
