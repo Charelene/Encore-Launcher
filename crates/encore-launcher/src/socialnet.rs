@@ -2,6 +2,11 @@
 //! `/v1/community` every 30 s (every 5 s while a social screen is open, at once on a change), runs the player's actions, reads a
 //! conversation when asked, and keeps the players' pictures in the cache (`<cache>/gamerpics/<xuid>-<version>.png`). The dash only takes
 //! copies of what it reports.
+//!
+//! When this PC can reach a chat server (encore_core::realm: a pinned key, or FH2MP_CHAT_ADDR / FH2MP_CHAT_KEY), the thread also keeps the
+//! account's chat session (encore_core::chat, MTProto; board item "MTProto chat P2"): while it is signed in, friends, their presence and
+//! requests come from it as they change, over the community's last read (encore_core::mtbridge), and the club's conversation loads, posts
+//! and marks read through it. Direct messages, the players in the game and lobby counts stay the community's until P3.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -9,9 +14,11 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use encore_core::api::{Api, ApiError, friendly};
+use encore_core::chat;
 use encore_core::community::{Card, Community, Message, Snapshot};
 use encore_core::identity::Identity;
 use encore_core::lobbies::{Lobbies, LobbyApi};
+use encore_core::mtbridge::{self, CLUB_CHAT};
 use encore_core::{keystore, paths};
 
 /// How often the community is read (net.cpp: every 30 s while the Guide is closed, 5 s while it is open).
@@ -44,6 +51,8 @@ pub enum Cmd {
     HoldNew(String),
     /// Lets the held seat go.
     CancelHold,
+    /// The chat session has news (its own wake, not the dash's).
+    Pump,
 }
 
 /// What an action was, for the dash's answer to it.
@@ -108,6 +117,7 @@ pub fn picture_name(dev: bool, c: &Card) -> Option<String> {
 pub fn start(dev: bool, wake: impl Fn() + Send + 'static) -> Net {
     let (tx, crx) = channel();
     let (etx, rx) = channel();
+    let pump = tx.clone();
     std::thread::spawn(move || {
         let send = |e: Event| {
             let _ = etx.send(e);
@@ -120,6 +130,11 @@ pub fn start(dev: bool, wake: impl Fn() + Send + 'static) -> Net {
             pics: HashMap::new(),
             watch_lobbies: false,
             lobby: None,
+            pump,
+            mt: None,
+            mt_tried: None,
+            rest: None,
+            chat_open: None,
         };
         let mut next = Instant::now();
         loop {
@@ -137,6 +152,8 @@ pub fn start(dev: bool, wake: impl Fn() + Send + 'static) -> Net {
                 } else if let Cmd::WatchLobbies(on) = c {
                     w.watch_lobbies = on;
                     read_now = on;
+                } else if c == Cmd::Pump {
+                    w.pump(&send);
                 } else {
                     read_now = w.run(c, &send);
                 }
@@ -159,6 +176,15 @@ struct Worker {
     watch_lobbies: bool,
     /// The FH3MP server's lobbies, signed in with the community's token (rebuilt when that changes).
     lobby: Option<(String, LobbyApi)>,
+    /// Its own wake for the chat session: a Pump into the thread's commands.
+    pump: Sender<Cmd>,
+    /// The chat session, once this PC has a chat server and an account; when it was last tried (it is tried again every minute).
+    mt: Option<chat::Service>,
+    mt_tried: Option<Instant>,
+    /// The community's last read, which the session's lists lie over.
+    rest: Option<Snapshot>,
+    /// The conversation open on the screen, which the session's club posts go to.
+    chat_open: Option<String>,
 }
 
 /// A refusal that means the sign-in is no longer good (net.cpp: 401 drops the session).
@@ -197,7 +223,7 @@ impl Worker {
     /// An action. -> whether the community should be read again now (its lists changed).
     fn run(&mut self, c: Cmd, send: &impl Fn(Event)) -> bool {
         let (act, r) = match c {
-            Cmd::Open(_) | Cmd::WatchLobbies(_) => return false,
+            Cmd::Open(_) | Cmd::WatchLobbies(_) | Cmd::Pump => return false,
             Cmd::ReadLobbies => {
                 match self.with_lobbies(|l| l.list()) {
                     Ok(l) => send(Event::Lobbies(Box::new(l))),
@@ -214,7 +240,31 @@ impl Worker {
                 (Act::Hold(kind), r)
             }
             Cmd::CancelHold => (Act::CancelHold, self.with_lobbies(|l| l.cancel())),
+            Cmd::LoadChat(chat) if chat == CLUB_CHAT && self.mt_club().is_some() => {
+                self.chat_open = Some(chat);
+                let (club, msgs) = self.mt_club().expect("checked");
+                match msgs {
+                    Some(m) => send(Event::Chat(CLUB_CHAT.into(), m)),
+                    None => self.mt_send(chat::Cmd::LoadClub { club, after: 0 }),
+                }
+                return false;
+            }
+            Cmd::MarkRead(chat, id) if chat == CLUB_CHAT && self.mt_club().is_some() => {
+                let (club, _) = self.mt_club().expect("checked");
+                self.mt_send(chat::Cmd::ReadClub { club, max_id: id });
+                return false;
+            }
+            Cmd::Send(chat, text) if chat == CLUB_CHAT && self.mt_club().is_some() => {
+                let (club, _) = self.mt_club().expect("checked");
+                self.mt_send(chat::Cmd::SendClub {
+                    club,
+                    random_id: chat::random_id(),
+                    text,
+                });
+                (Act::Send(chat), Ok(()))
+            }
             Cmd::LoadChat(chat) => {
+                self.chat_open = Some(chat.clone());
                 match self.with(|com| com.messages(&chat, 0)) {
                     Ok(m) => send(Event::Chat(chat, m)),
                     Err(e) => tracing::warn!(target: "social", chat = %chat, error = %e, "social.chat_unread"),
@@ -283,8 +333,11 @@ impl Worker {
 
     fn read(&mut self, send: &impl Fn(Event)) {
         self.read_lobbies(send);
+        self.start_mt();
         match self.with(|com| com.snapshot()) {
             Ok(s) => {
+                self.rest = Some(s.clone());
+                let s = self.shown(s);
                 let cards: Vec<Card> = std::iter::once(&s.me)
                     .chain(&s.friends)
                     .chain(&s.incoming)
@@ -294,7 +347,84 @@ impl Worker {
                 send(Event::Snapshot(Box::new(s)));
                 self.pictures(&cards, send);
             }
+            // the community did not answer, the chat session is signed in: its lists stand on their own (over the last read, if any)
+            Err(e) if self.mt.as_ref().is_some_and(|m| mtbridge::online(&m.state)) => {
+                tracing::info!(target: "social", error = %e, "social.unread_mt_on");
+                let s = self.shown(self.rest.clone().unwrap_or_default());
+                send(Event::Snapshot(Box::new(s)));
+            }
             Err(e) => send(Event::Unavailable(e)),
+        }
+    }
+
+    /// The chat session started once this PC has a chat server and an account (tried again a minute after it could not be).
+    fn start_mt(&mut self) {
+        if self.mt.is_some() || self.mt_tried.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+            return;
+        }
+        self.mt_tried = Some(Instant::now());
+        let pump = self.pump.clone();
+        let wake: chat::Wake = std::sync::Arc::new(move || {
+            let _ = pump.send(Cmd::Pump);
+        });
+        match chat::Service::start(self.dev, wake) {
+            Ok(s) => {
+                tracing::info!(target: "social", "social.mt_started");
+                self.mt = Some(s);
+            }
+            Err(why) => tracing::info!(target: "social", why = ?why, "social.mt_off"),
+        }
+    }
+
+    fn mt_send(&self, c: chat::Cmd) {
+        if let Some(m) = &self.mt {
+            m.send(c);
+        }
+    }
+
+    /// The club the signed-in session has, with its messages once loaded.
+    fn mt_club(&self) -> Option<(i64, Option<Vec<Message>>)> {
+        let st = &self.mt.as_ref()?.state;
+        let c = st.club.as_ref().filter(|_| mtbridge::online(st))?;
+        Some((c.id, mtbridge::club_messages(st)))
+    }
+
+    /// What the screens get: the community's read with the signed-in session's lists over it.
+    fn shown(&self, rest: Snapshot) -> Snapshot {
+        match &self.mt {
+            Some(m) => mtbridge::overlay(&rest, &m.state),
+            None => rest,
+        }
+    }
+
+    /// The session reported: its lists go to the screens again when they changed, and the club's conversation when it is open; a post
+    /// the server refused is the send's refusal.
+    fn pump(&mut self, send: &impl Fn(Event)) {
+        let Some(m) = &mut self.mt else { return };
+        let before = m.state.clone();
+        for shown in m.pump() {
+            match shown {
+                chat::Shown::NotSent { why, .. } => send(Event::Done(Act::Send(CLUB_CHAT.into()), Err(why))),
+                chat::Shown::Error(e) | chat::Shown::Notice(e) => tracing::info!(target: "social", said = %e, "social.mt_said"),
+                _ => {}
+            }
+        }
+        if m.state == before {
+            return;
+        }
+        if m.state.status != before.status {
+            tracing::info!(target: "social", status = ?m.state.status, "social.mt_status");
+        }
+        let st = m.state.clone();
+        if mtbridge::online(&st) || mtbridge::online(&before) {
+            let rest = self.rest.clone().unwrap_or_default();
+            send(Event::Snapshot(Box::new(mtbridge::overlay(&rest, &st))));
+        }
+        if self.chat_open.as_deref() == Some(CLUB_CHAT)
+            && let Some(msgs) = mtbridge::club_messages(&st)
+            && mtbridge::club_messages(&before).as_ref() != Some(&msgs)
+        {
+            send(Event::Chat(CLUB_CHAT.into(), msgs));
         }
     }
 

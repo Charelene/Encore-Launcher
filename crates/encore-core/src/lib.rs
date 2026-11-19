@@ -25,6 +25,7 @@ pub mod manifest;
 pub mod markdown;
 pub mod memguard;
 pub mod mods;
+pub mod mtbridge;
 pub mod paths;
 pub mod realm;
 pub mod relay;

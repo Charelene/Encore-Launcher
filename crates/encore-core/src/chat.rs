@@ -660,6 +660,11 @@ mod tests {
             matches!(st.status, Status::Online { .. }) && st.friends.len() == 3 && st.club.as_ref().is_some_and(|c| c.loaded && c.messages.len() == 3)
         });
         assert!(woken.load(std::sync::atomic::Ordering::Relaxed) > 0);
+        // the dash's screens see it as the community's lists (mtbridge.rs): three friends, the club's conversation first with its posts
+        let shown = crate::mtbridge::overlay(&crate::community::Snapshot::default(), &s.state);
+        assert_eq!(shown.friends.len(), 3);
+        assert_eq!(shown.chats.first().map(|c| c.id.as_str()), Some(crate::mtbridge::CLUB_CHAT));
+        assert_eq!(crate::mtbridge::club_messages(&s.state).map(|m| m.len()), Some(3));
         let ranks: Vec<u8> = s.state.friends.iter().map(|f| presence_rank(&f.presence)).collect();
         assert!(ranks.windows(2).all(|w| w[0] <= w[1]), "friends sorted by presence: {ranks:?}");
         let club = s.state.club.as_ref().unwrap().id;

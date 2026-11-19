@@ -519,6 +519,9 @@ fn build(
     if dash.screenshot.is_none() {
         dash.start_flow(ctx);
     } else if let Some(name) = o.screen.as_deref() {
+        if name == "friends-live" {
+            dash.start_community(ctx);
+        }
         dash.demo(name);
     }
     dash
