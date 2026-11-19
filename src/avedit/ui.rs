@@ -1045,6 +1045,8 @@ pub struct App {
     many: work::Many,
     start_arrived: Option<f64>,
     start_ready: bool,
+    /// When the page handles appeared (their Normal state starts then).
+    handles_t: Option<f64>,
     picked: Option<(usize, f64)>,
     beam_said: Option<(usize, usize)>,
     editing_music: bool,
@@ -1220,6 +1222,7 @@ impl App {
             many,
             start_arrived: None,
             start_ready: false,
+            handles_t: None,
             picked: None,
             beam_said: None,
             editing_music: have,
@@ -3724,14 +3727,28 @@ impl App {
         let _ = (sel_slot, picked);
         // The page turn handles (AvatarSelectionPrevious / NextOverride) show and take presses only while every
         // avatar stands (DAT_92326c70).
-        if self.start_ready && picked.is_none() {
-            let prev = [96.05, 350.0, 57.0 * 0.8, 54.0 * 0.8];
-            let next = [1124.25, 350.0, 57.0 * 0.8, 54.0 * 0.8];
+        // Each is a 60 x 60 XuiButton (scrollPrevious/NextHandle at (96.05, 350) and (1124.25, 350)) scaled 0.8 about
+        // its centre (30, 30), so 48 x 48 set in by 6; its visual (EditorSkin's PageLeft/RightRadon, 57 x 54) is
+        // sized to the button and the arrow image in it is anchored on all four sides, so it fills it (SizeMode 2
+        // read as stretch). The visual's Normal state holds still to frame 105, then nudges the arrow 10 units
+        // outward and back twice by frame 145 (the left one mirrored), and stays put after. (The PageScrollHandle
+        // scenes the handle class also loads are the Kinect grab handle, not shown with a pad.)
+        let shown = self.start_ready && picked.is_none();
+        if shown && self.handles_t.is_none() {
+            self.handles_t = Some(self.time);
+        } else if !shown {
+            self.handles_t = None;
+        }
+        if let Some(t0) = self.handles_t {
+            let f = (self.time - t0) as f32 * 30.0;
+            let nudge = pop(&[(105.0, 0.0), (115.0, 10.0), (125.0, 0.0), (135.0, 10.0), (145.0, 0.0)], f) * 0.8;
+            let prev = [96.05 + 6.0, 350.0 + 6.0, 48.0, 48.0];
+            let next = [1124.25 + 6.0, 350.0 + 6.0, 48.0, 48.0];
             self.hits.push((prev, Act::Scroll(-1), false));
             self.hits.push((next, Act::Scroll(1), false));
             if let Some(id) = self.image(ctx, "page_turn_handle_radon_right.png") {
-                p.image(id, cv.rr(next), FULL_UV, Color32::WHITE);
-                p.image(id, cv.rr(prev), FLIP_UV, Color32::WHITE);
+                p.image(id, cv.rr([next[0] + nudge, next[1], next[2], next[3]]), FULL_UV, Color32::WHITE);
+                p.image(id, cv.rr([prev[0] - nudge, prev[1], prev[2], prev[3]]), FLIP_UV, Color32::WHITE);
             }
         }
     }
