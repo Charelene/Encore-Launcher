@@ -1476,6 +1476,25 @@ impl Dash {
         let d = details::Details::new(g, &self.strings, self.dev, &self.gamertag, self.gamerpic, details::Page::Overview);
         self.open(Screen::Details(Box::new(d)));
         self.load(g, ctx);
+        // FH3's Lobbies row (canvas A1-2): one read of the FH3MP server's lobbies, as the signed-in player
+        if g == Game::Fh3 {
+            self.read_lobbies_once();
+        }
+    }
+
+    /// The lobbies open on the FH3MP server (None: unknown), for FH3's Game Details wherever it is in the stack.
+    pub(super) fn details_lobbies(&mut self, n: Option<usize>) {
+        let words = n.map(|n| {
+            self.strings
+                .tr_args("lobbies-open", &[("count", encore_core::i18n::FluentValue::from(n as i64))])
+        });
+        for sc in &mut self.stack {
+            if let Screen::Details(d) = sc
+                && d.game == Game::Fh3
+            {
+                d.set_lobbies(words.clone().unwrap_or_default());
+            }
+        }
     }
 
     /// What a Game Details tile asked for.

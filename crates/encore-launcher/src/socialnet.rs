@@ -36,6 +36,8 @@ pub enum Cmd {
     MarkRead(String, i64),
     /// The Lobbies tab or a lobby is open (true): the FH3MP server's lobbies are read with every community read, and at once.
     WatchLobbies(bool),
+    /// Reads the lobbies once (FH3's Game Details counts them, canvas A1-2).
+    ReadLobbies,
     /// Holds a seat in the lobby with this id.
     HoldLobby(String),
     /// Holds a seat in a new lobby of this kind ("freeroam" or "roadtrip").
@@ -196,6 +198,13 @@ impl Worker {
     fn run(&mut self, c: Cmd, send: &impl Fn(Event)) -> bool {
         let (act, r) = match c {
             Cmd::Open(_) | Cmd::WatchLobbies(_) => return false,
+            Cmd::ReadLobbies => {
+                match self.with_lobbies(|l| l.list()) {
+                    Ok(l) => send(Event::Lobbies(Box::new(l))),
+                    Err(e) => send(Event::LobbiesUnavailable(e)),
+                }
+                return false;
+            }
             Cmd::HoldLobby(id) => {
                 let r = self.with_lobbies(|l| l.hold_lobby(&id)).map(|_| ());
                 (Act::Hold(id), r)

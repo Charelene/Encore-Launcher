@@ -58,6 +58,13 @@ impl Dash {
         })
     }
 
+    /// One read of the FH3MP server's lobbies (FH3's Game Details counts them).
+    pub(super) fn read_lobbies_once(&self) {
+        if let Some(net) = &self.community.net {
+            net.send(Cmd::ReadLobbies);
+        }
+    }
+
     /// One frame: what the thread reported, what the page asked. -> whether something is on its way (the page waits for it).
     pub(super) fn community_logic(&mut self, ctx: &egui::Context) -> bool {
         let events: Vec<Event> = self.community.net.as_ref().map(|n| n.rx.try_iter().collect()).unwrap_or_default();
@@ -94,12 +101,14 @@ impl Dash {
                     }
                 }
                 Event::Lobbies(l) => {
+                    self.details_lobbies(Some(l.rooms.len()));
                     if let Some(p) = self.social_page() {
                         p.set_lobbies(*l);
                     }
                 }
                 Event::LobbiesUnavailable(why) => {
                     tracing::info!(target: "social", why = %why, "social.lobbies_unavailable");
+                    self.details_lobbies(None);
                     if let Some(p) = self.social_page() {
                         p.set_lobbies_off(why);
                     }

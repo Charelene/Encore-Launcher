@@ -123,6 +123,9 @@ pub fn load_settings(dev: bool) -> Settings {
 }
 
 /// (part, installed, needed, fine: Some(true/false), or None when there is nothing to judge)
+/// The Lobbies row's picture: the hub's Lobbies tile's (hub.rs).
+const LOBBIES_ICON: &str = "ico_64x_xboxlive.png";
+
 pub type Line = (String, String, String, Option<bool>);
 
 /// What reading a game's setup found: the setup, and whether its server answered and how many play on it.
@@ -758,14 +761,25 @@ impl Details {
             _ => String::new(),
         };
         let have = |part: &str| self.report.as_ref().and_then(|r| r.have(part)).unwrap_or("").to_string();
-        // the board's dns = ico_64x_network, memory = ico_32x_advanced, apps = ico_64x_Apps, schedule = ico_64x_clock. Its "Lobbies"
-        // row is left out: the server counts lobbies only for a signed-in player.
-        self.facts = vec![
-            ("ico_64x_network.png", strings.tr("fact-server"), server),
+        // the board's dns = ico_64x_network, memory = ico_32x_advanced, apps = ico_64x_Apps, schedule = ico_64x_clock; FH3's Lobbies row
+        // (canvas A1-2) has the hub's Lobbies picture, its count read as the signed-in player (the dash's `details_lobbies`)
+        let lobbies = self.facts.iter().find(|f| f.0 == LOBBIES_ICON).map(|f| f.2.clone()).unwrap_or_default();
+        self.facts = vec![("ico_64x_network.png", strings.tr("fact-server"), server)];
+        if self.game == Game::Fh3 {
+            self.facts.push((LOBBIES_ICON, strings.tr("tile-lobbies"), lobbies));
+        }
+        self.facts.extend([
             ("ico_32x_advanced.png", self.game.mp().to_string(), have(self.game.shim_part())),
             ("ico_64x_Apps.png", "Azimuth".to_string(), have("Azimuth")),
             ("ico_64x_clock.png", strings.tr("fact-last-played"), last),
-        ];
+        ]);
+    }
+
+    /// FH3's Lobbies row: how many are open (empty while unknown).
+    pub fn set_lobbies(&mut self, words: String) {
+        if let Some(f) = self.facts.iter_mut().find(|f| f.0 == LOBBIES_ICON) {
+            f.2 = words;
+        }
     }
 
     /// The setup was read.
@@ -1622,6 +1636,20 @@ fn read_saves(folder: &Path, title_dir: &str, xuid: u64, gamertag: &str, strings
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Canvas A1-2: FH3's overview has the Lobbies row after Server, its count kept when the setup is read again; FH2's has none yet.
+    #[test]
+    fn fh3s_overview_counts_its_lobbies() {
+        let strings = Strings::new("en-US");
+        let mut d = Details::new(Game::Fh3, &strings, true, "", 0, Page::Overview);
+        let names: Vec<&str> = d.facts.iter().map(|f| f.1.as_str()).collect();
+        assert_eq!(names, ["Server", "Lobbies", "FH3MP", "Azimuth", "Last played"]);
+        d.set_lobbies("4 open".into());
+        d.set_report(Report::default(), &strings);
+        assert_eq!(d.facts[1].2, "4 open");
+        let fh2 = Details::new(Game::Fh2, &strings, true, "", 0, Page::Overview);
+        assert!(!fh2.facts.iter().any(|f| f.0 == LOBBIES_ICON));
+    }
 
     /// dialogs.py `_status_text`, as it copies a setup for a support request: marks, names padded to the longest, and "(needs ..)" only
     /// where there is a verdict and something else is needed.
