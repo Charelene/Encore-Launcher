@@ -626,17 +626,6 @@ impl Gpu {
         self.targets[slot] = Some(Target { w, h, msaa, depth, resolve });
     }
 
-    /// Draws the parts in a pose into a slot's target texture (`view` in target pixels).
-    /// `face`: the expression's slices (mouth, eyebrow side 0, eyebrow side 1, eye side 0, eye side 1).
-    /// `mvp`, `nrm`: row-major 4x4s (stage::matrices); `eye`: the camera in the model space; `w`, `h`: the
-    /// target in pixels. Each call writes the frame constants and submits its own pass, so two slots drawn in
-    /// one frame each get their own (a queued buffer write lands at the start of the next submit).
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw(&mut self, slot: usize, data: &Data, parts: &Arc<Vec<shade::Part>>, pose: &Pose, size: &Size, mvp: &[[f32; 4]; 4], nrm: &[[f32; 4]; 4], eye: [f32; 3], w: u32, h: u32, face: [u8; 5], rig: &shade::Rig) {
-        let item = Item { parts: parts.clone(), pose, size, mvp: *mvp, nrm: *nrm, eye, face, rig: rig.clone(), shadow: None };
-        self.draw_many(slot, data, &[item], w, h);
-    }
-
     /// Several avatars into one target in one pass, sharing its depth, in the order given (each opaque, then
     /// its transparent parts), as the console's draw list draws them.
     pub fn draw_many(&mut self, slot: usize, data: &Data, items: &[Item], w: u32, h: u32) {

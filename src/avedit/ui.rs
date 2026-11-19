@@ -3165,20 +3165,32 @@ impl App {
         let (mvp, nrm) = crate::stage::matrices_seen(&self.place, self.yaw, W / H, refl);
         let seen_from = refl.map(|r| crate::stage::apply(r, crate::stage::EYE)).unwrap_or(crate::stage::EYE);
         let eye = crate::stage::world_to_model(&self.place, self.yaw, seen_from);
-        // The editor's light follows the camera's horizontal angle around the avatar, and everything dims as the
-        // avatar stands further back (FUN_920af4c0); the editor sets it once a frame, for both draws.
-        let pl = self.place;
-        let (ux, uz) = (crate::stage::EYE[0] - pl[3], crate::stage::EYE[2] - pl[5]);
-        let ang = (-uz / (ux * ux + uz * uz).sqrt().max(1e-6)).clamp(-1.0, 1.0).acos() * if ux < 0.0 { 1.0 } else { -1.0 };
-        let dim = if pl[5] > 0.45 { ((pl[5] - 0.45) / 2.0).clamp(0.0, 1.0) } else { 0.0 };
-        let rig = shade::Rig::console(ang, dim);
+        // The editor never sets its models' light, so the renderer's own shines, fixed in the world; the library
+        // takes it through the view it draws with (0x9214c1d8), so the reflection's view reflects it too.
+        let dir = match refl {
+            Some(r) => {
+                let (a, o) = (crate::stage::apply(r, shade::LIGHT_DIR), crate::stage::apply(r, [0.0; 3]));
+                [a[0] - o[0], a[1] - o[1], a[2] - o[2]]
+            }
+            None => shade::LIGHT_DIR,
+        };
+        let rig = shade::Rig::along(dir, 0.0);
         let (sw, sh) = edit::size(&self.m);
         let size = Size::new(sw, sh, self.female());
         let pose = self.pose();
+        // The floor shadow, drawn first (0x920f7d08 with 1, for this draw and the reflection's alike): the 1 m
+        // quad under the animated root as the model's world places it, turned with that world's yaw, on the floor
+        // 0x920c41b0 gives off the start screen - the placement's own y (mgr+0x370).
+        let world = crate::stage::model_to_world(&self.place, self.yaw);
+        let r = pose.first().map(|b| b.0).unwrap_or([0.0; 3]);
+        let mut at = crate::stage::apply(&world, [r[0], 0.0, r[2]]);
+        at[1] = self.place[4];
+        let shadow = shadow_mvp(&crate::stage::view_proj_seen(W / H, refl), at, self.place[1]);
         let data = self.data.clone();
         let face = self.avatar_face();
         let g = self.gpu.as_mut()?;
-        g.draw(slot, &data, &parts, &pose, &size, &mvp, &nrm, eye, w, h, face, &rig);
+        let item = crate::gpu::Item { parts, pose: &pose, size: &size, mvp, nrm, eye, face, rig, shadow: Some(shadow) };
+        g.draw_many(slot, &data, &[item], w, h);
         g.texture(slot)
     }
 
@@ -3192,13 +3204,6 @@ impl App {
             if self.built.is_none() {
                 return;
             }
-            // The shadow under the feet: AvatarShadow.png at the root, sized by its depth (my placement of the
-            // editor's picture; the console draws its floor shadow with its own shaders).
-            let (mvp, _) = crate::stage::matrices(&self.place, self.yaw, W / H);
-            let (at, cw) = crate::stage::project(&mvp, [0.0, 0.0, 0.0]);
-            let k = (1.0 / (std::f32::consts::FRAC_PI_8).tan()) / cw * (H / 2.0);
-            let (fx, fy) = ((at[0] + 1.0) / 2.0 * W, (1.0 - at[1]) / 2.0 * H);
-            self.img(ctx, p, cv, "AvatarShadow.png", [fx - 0.36 * k, fy - 0.1 * k, 0.72 * k, 0.2 * k], Color32::from_white_alpha(170));
             if let Some(id) = self.render_avatar(ctx, cv, crate::gpu::MAIN, None) {
                 p.image(id, cv.r(0.0, 0.0, W, H), FULL_UV, Color32::WHITE);
             }

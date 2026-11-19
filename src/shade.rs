@@ -14,7 +14,7 @@
 //!   all then light:         albedo * (ambientColour + sum of sat(N.L_i) * lightColour_i, three lights, the first
 //!                           shadowed) + pow(1 - sat(N.V), rimLightColour.w) * rimLightColour.rgb (+ reflection)
 //! N.V uses the view vector from the point to the eye (the vertex shader passes the view-space position); this
-//! software renderer is orthographic, so V is (0, 0, 1). The light rig is the editor's (`Rig::console`), the
+//! software renderer is orthographic, so V is (0, 0, 1). The light rig is a renderer's own (`Rig::library`), the
 //! rim colour each material's c5 as XAM's loader fills it (`avatar::skin_rim`), the environment map the part's
 //! own texture on semantic 4. No shadow map.
 
@@ -172,17 +172,18 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+/// A renderer's light direction as it starts (0x92141238 copies 0x92018490 and, for the editor's coordinate
+/// system, negates z with 0x92001cd0), in the console's world: left-handed, z away from the camera.
+pub const LIGHT_DIR: [f32; 3] = [-0.5, -0.6123, 0.6123];
+
 impl Rig {
-    /// The editor's rig for a camera at horizontal angle `a` around the avatar (radians) and a dimming `t`
-    /// (FUN_920af4c0): its light (defaults 0x92018480: colour 0.4, direction (-0.5, -0.6123, 0.6123) turned by
-    /// a + 0.025 about y, shining along -D) and ambient 0.55, both times 1 - t; light 2 (0.2, 0.1, 0.05) along
-    /// (0.342, 0, 0.94) and light 3 (0.1, 0.1, 0.2) along (1, 0, 0), fixed to the camera. The console's space
-    /// is left-handed (z away from the camera): z is negated here.
-    pub fn console(a: f32, t: f32) -> Rig {
-        let (s, c) = (a + 0.025).sin_cos();
-        let d = [-0.5f32, -0.6123, 0.6123];
-        let dd = [d[0] * c + d[2] * s, d[1], -d[0] * s + d[2] * c];
-        let l1 = norm([-dd[0], -dd[1], -dd[2]]);
+    /// The rig for a light 1 shining along `dir` (the console's world; the library writes normalize(-dir x View)
+    /// to the shader, 0x9214c1d8, and the editor's camera has no rotation, so that is -dir with z negated for
+    /// this right-handed space; a reflected view reflects it) with light 1 (colour 0.4, 0x92018480) and the
+    /// ambient (0.55, 0x920184a0) times 1 - t; light 2 (0.2, 0.1, 0.05) along (0.342, 0, 0.94) and light 3
+    /// (0.1, 0.1, 0.2) along (1, 0, 0), the library's own, fixed to the camera.
+    pub fn along(dir: [f32; 3], t: f32) -> Rig {
+        let l1 = norm([-dir[0], -dir[1], -dir[2]]);
         let k = 1.0 - t;
         Rig {
             dirs: [[l1[0], l1[1], -l1[2]], norm([0.342, 0.0, -0.94]), [1.0, 0.0, 0.0]],
@@ -190,11 +191,25 @@ impl Rig {
             ambient: [0.55 * k; 3],
         }
     }
+
+    /// The start screen's rig (FUN_920af4c0, the only code that sets a model's light: renderer +0x68 at
+    /// 0x920afa38): the default direction turned by a + 0.025 about y, for a camera at horizontal angle `a`
+    /// around the avatar (radians), dimmed by `t`.
+    pub fn console(a: f32, t: f32) -> Rig {
+        let (s, c) = (a + 0.025).sin_cos();
+        let d = LIGHT_DIR;
+        Rig::along([d[0] * c + d[2] * s, d[1], -d[0] * s + d[2] * c], t)
+    }
+
+    /// A renderer's own light, which every model but the lineup's keeps: the editor's avatar and the previews.
+    pub fn library() -> Rig {
+        Rig::along(LIGHT_DIR, 0.0)
+    }
 }
 
 impl Default for Rig {
     fn default() -> Rig {
-        Rig::console(0.0, 0.0)
+        Rig::library()
     }
 }
 

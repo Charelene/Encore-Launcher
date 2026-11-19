@@ -149,27 +149,35 @@ pub fn apply(m: &M4, q: [f32; 3]) -> [f32; 3] {
     [0, 1, 2].map(|i| m[i][0] * q[0] + m[i][1] * q[1] + m[i][2] * q[2] + m[i][3])
 }
 
-/// Model to clip space (column vectors, as WGSL multiplies) and the matrix taking model normals to the lighting
-/// space (x right, y up, z towards the viewer; the camera has no rotation, so that is the world with z negated).
-pub fn matrices(p: &Place, spin_deg: f32, aspect: f32) -> (M4, M4) {
-    matrices_seen(p, spin_deg, aspect, None)
+/// The editor stage's world to clip space (column vectors): the camera at EYE with no rotation, 45 degrees.
+fn view_proj(aspect: f32) -> M4 {
+    let view = [[1.0, 0.0, 0.0, -EYE[0]], [0.0, 1.0, 0.0, -EYE[1]], [0.0, 0.0, 1.0, -EYE[2]], [0.0, 0.0, 0.0, 1.0]];
+    let (n, f) = (0.01f32, 200.0f32);
+    let ys = 1.0 / (std::f32::consts::FRAC_PI_4 / 2.0).tan();
+    let xs = ys / aspect;
+    let a = f / (f - n);
+    let proj = [[xs, 0.0, 0.0, 0.0], [0.0, ys, 0.0, 0.0], [0.0, 0.0, a, -n * a], [0.0, 0.0, 1.0, 0.0]];
+    mul(&proj, &view)
 }
 
-/// `matrices`, with a world-space transform between the world and the view (the mirror's `reflection`).
+/// `view_proj` with a world-space transform put in front of the view (the mirror's reflection).
+pub fn view_proj_seen(aspect: f32, refl: Option<&M4>) -> M4 {
+    match refl {
+        Some(r) => mul(&view_proj(aspect), r),
+        None => view_proj(aspect),
+    }
+}
+
+/// Model to clip space (column vectors, as WGSL multiplies) and the matrix taking model normals to the lighting
+/// space (x right, y up, z towards the viewer; the camera has no rotation, so that is the world with z negated),
+/// with an optional world-space transform between the world and the view (the mirror's `reflection`).
 pub fn matrices_seen(p: &Place, spin_deg: f32, aspect: f32, refl: Option<&M4>) -> (M4, M4) {
     let w = model_to_world(p, spin_deg);
     let w = match refl {
         Some(r) => mul(r, &w),
         None => w,
     };
-    let mut view = [[1.0, 0.0, 0.0, -EYE[0]], [0.0, 1.0, 0.0, -EYE[1]], [0.0, 0.0, 1.0, -EYE[2]], [0.0, 0.0, 0.0, 1.0]];
-    view[3][3] = 1.0;
-    let (n, f) = (0.01f32, 200.0f32);
-    let ys = 1.0 / (std::f32::consts::FRAC_PI_4 / 2.0).tan();
-    let xs = ys / aspect;
-    let a = f / (f - n);
-    let proj = [[xs, 0.0, 0.0, 0.0], [0.0, ys, 0.0, 0.0], [0.0, 0.0, a, -n * a], [0.0, 0.0, 1.0, 0.0]];
-    let mvp = mul(&proj, &mul(&view, &w));
+    let mvp = mul(&view_proj(aspect), &w);
     let mut nrm = [[0.0; 4]; 4];
     for i in 0..3 {
         for j in 0..3 {
@@ -256,11 +264,4 @@ pub fn world_to_model(p: &Place, spin_deg: f32, q: [f32; 3]) -> [f32; 3] {
     let d = [q[0] - w[0][3], q[1] - w[1][3], q[2] - w[2][3]];
     // The 3x3 part is orthonormal (rotations and one reflection): its inverse is its transpose.
     [0, 1, 2].map(|j| (0..3).map(|i| w[i][j] * d[i]).sum())
-}
-
-/// A model point to normalised screen coordinates (x right, y up, -1..1) and its clip w.
-pub fn project(mvp: &M4, q: [f32; 3]) -> ([f32; 2], f32) {
-    let c: Vec<f32> = (0..4).map(|i| mvp[i][0] * q[0] + mvp[i][1] * q[1] + mvp[i][2] * q[2] + mvp[i][3]).collect();
-    let w = c[3].max(1e-4);
-    ([c[0] / w, c[1] / w], w)
 }
