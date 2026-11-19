@@ -593,7 +593,11 @@ static HEIGHT_WIDTH_SCENE: Scene = Scene {
 
 /// A scene's `items` timeline at frame `f`: the offset across, the depth and the opacity.
 fn scene_at(s: &Scene, f: f32) -> (f32, f32, f32) {
-    let keys = s.keys;
+    keys_at(s.keys, f)
+}
+
+/// A timeline's value at frame `f`: the offset across, the depth and the opacity.
+fn keys_at(keys: &[TKey], f: f32) -> (f32, f32, f32) {
     let f = f.clamp(keys[0].f, keys[keys.len() - 1].f);
     for w in keys.windows(2) {
         let (a, b) = (w[0], w[1]);
@@ -614,11 +618,56 @@ fn scene_at(s: &Scene, f: f32) -> (f32, f32, f32) {
 /// centre), and drawn at its opacity.
 fn scene_cv(cv: Canvas, s: &Scene, f: f32) -> Canvas {
     let (x, z, a) = scene_at(s, f);
+    cv_at(cv, x, z, a)
+}
+
+/// A canvas moved as a scene's timeline says: its offset across, its depth and its opacity.
+fn cv_at(cv: Canvas, x: f32, z: f32, a: f32) -> Canvas {
     let mut c = cv;
     c.dx = 0.88 * x;
     c.s = 1.0 / (1.0 + 0.001 * z);
     c.a = a;
     c
+}
+
+/// A popup scene's pop: the frames its scnGrid's ForwardIn and ForwardOut run between, and the keys of its
+/// `items` timeline. Dialog.xur 341-350 in and 351-364 out, MessageBox.xur 351-360 out,
+/// DialogNatalDeleteApplyOutfit.xur 351-364, Progress.xur 60-69 in and 70-79 out.
+struct Popup {
+    keys: &'static [TKey],
+    in_frames: (f32, f32),
+    out_frames: (f32, f32),
+}
+
+/// Dialog.xur's pop, which its `items` timeline gives as z = 100 at frame 341, 0 at 350, 0 at 351 and 100 at 364.
+static POPUP_DIALOG: Popup = Popup {
+    keys: &[tk(341.0, 0.0, 100.0, 0.0), tk(350.0, 0.0, 0.0, 1.0), tk(351.0, 0.0, 0.0, 1.0), tk(364.0, 0.0, 100.0, 0.0)],
+    in_frames: (341.0, 350.0),
+    out_frames: (351.0, 364.0),
+};
+
+/// MessageBox.xur is the same until its ForwardOut ends at 360.
+static POPUP_MESSAGE: Popup = Popup {
+    keys: &[tk(341.0, 0.0, 100.0, 0.0), tk(350.0, 0.0, 0.0, 1.0), tk(351.0, 0.0, 0.0, 1.0), tk(360.0, 0.0, 100.0, 0.0)],
+    in_frames: (341.0, 350.0),
+    out_frames: (351.0, 360.0),
+};
+
+/// Progress.xur's own scnGrid: ForwardIn 60-69, ForwardOut 70-79.
+static POPUP_PROGRESS: Popup = Popup {
+    keys: &[tk(60.0, 0.0, 100.0, 0.0), tk(69.0, 0.0, 0.0, 1.0), tk(70.0, 0.0, 0.0, 1.0), tk(79.0, 0.0, 100.0, 0.0)],
+    in_frames: (60.0, 69.0),
+    out_frames: (70.0, 79.0),
+};
+
+/// The scene a dialog is drawn in.
+fn popup_of(d: &Dialog) -> &'static Popup {
+    match d {
+        Dialog::Message(_) | Dialog::Intro(..) => &POPUP_MESSAGE,
+        Dialog::OutfitChoice(_) => &POPUP_DIALOG,
+        Dialog::Saving(_) => &POPUP_PROGRESS,
+        _ => &POPUP_DIALOG,
+    }
 }
 
 /// The focus pop of the button visuals (frames since focus -> scale), from their Focus timelines: GridTopLevel
@@ -650,6 +699,7 @@ const TRACKS: [&str; 8] = [
     "avatars2_background_08",
 ];
 
+#[derive(Clone)]
 enum Dialog {
     NewAvatar(usize),
     Message(String),
@@ -700,6 +750,12 @@ pub struct App {
     hits: Vec<([f32; 4], Act, bool)>,
     exit: bool,
     dialog: Option<Dialog>,
+    /// Which dialog is up, the pop it is playing (incoming or outgoing, and when it started) and the popup left
+    /// on screen while its Out plays.
+    dialog_id: Option<std::mem::Discriminant<Dialog>>,
+    dialog_t: Option<(bool, f64)>,
+    dialog_out: Option<Dialog>,
+    dialog_last: Option<Dialog>,
     clip: Arc<Clip>,
     clip_t: f32,
     from: Option<(Pose, f32)>,
@@ -846,6 +902,10 @@ impl App {
             hits: Vec::new(),
             exit: false,
             dialog: None,
+            dialog_id: None,
+            dialog_t: None,
+            dialog_out: None,
+            dialog_last: None,
             clip: idle,
             clip_t: 0.0,
             from: None,
@@ -1020,6 +1080,7 @@ impl App {
     }
 
     fn animate(&mut self, dt: f32) {
+        self.dialog_changed();
         self.clip_t += dt;
         if let Some((_, f)) = &mut self.from {
             *f += dt / 0.35;
@@ -1152,7 +1213,8 @@ impl App {
     /// One frame of the stage: the screen's placement (the overlay one under a dialog), blended in; a change of
     /// placement also turns the avatar back to the front for 1.2 s (0x942727ac); a stick spin shakes it for 0.2 s.
     fn update_stage(&mut self, dt: f32) {
-        let id = if self.dialog.is_some() { u32::MAX } else { self.stage_screen() };
+        let dialog = self.dialog.is_some() || self.dialog_out.is_some();
+        let id = if dialog { u32::MAX } else { self.stage_screen() };
         let (_, h) = edit::size(&self.m);
         let target = if id == u32::MAX { crate::stage::OVERLAY } else { crate::stage::target(id, h) };
         if !self.place_set {
@@ -1189,6 +1251,30 @@ impl App {
             v.swap(a, b);
         }
         v
+    }
+
+    /// A popup appearing or leaving starts its scene's pop: Dialog.xur's scnGrid plays ForwardIn as the popup
+    /// opens, with popup_appearing at frame 341, and ForwardOut as it closes, popup_disappearing at 351. The
+    /// popup that just closed stays on screen until its Out ends. A different popup taking the place of the one
+    /// up (a choice then its confirmation) pops in as well; the same one only changing its text does not.
+    fn dialog_changed(&mut self) {
+        let cur = self.dialog.as_ref().map(std::mem::discriminant);
+        if cur == self.dialog_id {
+            // The popup's own text may change under it (the outfit name being typed).
+            if let Some(d) = &self.dialog {
+                self.dialog_last = Some(d.clone());
+            }
+            return;
+        }
+        let opening = self.dialog.is_some();
+        if !opening {
+            self.dialog_out = self.dialog_last.take();
+        }
+        if let Some(d) = &self.dialog {
+            self.dialog_last = Some(d.clone());
+        }
+        self.dialog_id = cur;
+        self.dialog_t = Some((opening, self.time));
     }
 
     /// The idle check of 0x920ca618, once a frame at 60 a second: an idle starts when random(20) + 10 is
@@ -2961,23 +3047,22 @@ impl App {
     /// The editor's dialog scenes, in the grid's place beside the avatar (Dialog.xur, MessageBox.xur,
     /// DialogNatalDeleteApplyOutfit.xur): the text in a strip under the avatar, Yes in the left column and No in
     /// the right, as pictures only (DialogYesButton / DialogNoButton).
-    fn draw_dialog(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas) {
+    fn draw_dialog(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, d: &Dialog) {
         enum Kind {
             YesNo,
             Ok,
             Outfit(usize),
             Progress(f64),
         }
-        let (title, msg, kind) = match &self.dialog {
-            Some(Dialog::NewAvatar(_)) => (None, self.data.s(14).to_string(), Kind::YesNo),
-            Some(Dialog::Message(m)) => (None, m.clone(), Kind::Ok),
-            Some(Dialog::Intro(t, b)) => (Some(self.data.s(*t).to_string()), self.data.s(*b).to_string(), Kind::Ok),
-            Some(Dialog::OutfitChoice(k)) => (self.outfits.get(*k).map(|o| o.name.clone()), self.data.s(17).to_string(), Kind::Outfit(*k)),
-            Some(Dialog::DeleteOutfit(_)) => (None, self.data.s(13).to_string(), Kind::YesNo),
+        let (title, msg, kind) = match d {
+            Dialog::NewAvatar(_) => (None, self.data.s(14).to_string(), Kind::YesNo),
+            Dialog::Message(m) => (None, m.clone(), Kind::Ok),
+            Dialog::Intro(t, b) => (Some(self.data.s(*t).to_string()), self.data.s(*b).to_string(), Kind::Ok),
+            Dialog::OutfitChoice(k) => (self.outfits.get(*k).map(|o| o.name.clone()), self.data.s(17).to_string(), Kind::Outfit(*k)),
+            Dialog::DeleteOutfit(_) => (None, self.data.s(13).to_string(), Kind::YesNo),
             // Naming goes through the console's keyboard; here the name is typed into the strip.
-            Some(Dialog::Name(n)) => (Some(self.data.s(199).to_string()), format!("{}\n\n{}|", self.data.s(200), n), Kind::YesNo),
-            Some(Dialog::Saving(t0)) => (None, self.data.s(184).to_string(), Kind::Progress(*t0)),
-            None => return,
+            Dialog::Name(n) => (Some(self.data.s(199).to_string()), format!("{}\n\n{}|", self.data.s(200), n), Kind::YesNo),
+            Dialog::Saving(t0) => (None, self.data.s(184).to_string(), Kind::Progress(*t0)),
         };
         if let Some(t) = title {
             self.header(p, cv, main_r(142.84, -26.0, 695.31, 61.93), &t);
@@ -3437,9 +3522,33 @@ impl eframe::App for App {
             Some((sc, _, f)) => scene_cv(cv, sc, *f),
             None => cv,
         };
+        // The popup on screen this frame: the one up, or the one just closed while its ForwardOut plays, and
+        // where in its scene's pop timeline it is.
+        let mut pop: Option<(Dialog, &'static Popup, f32)> = None;
+        if let Some((incoming, t0)) = self.dialog_t {
+            let el = ((self.time - t0) as f32 * 30.0).max(0.0);
+            let (d, opening) = if incoming { (self.dialog.clone(), true) } else { (self.dialog_out.clone(), false) };
+            if let Some(d) = d {
+                let p = popup_of(&d);
+                let (a, b) = if opening { p.in_frames } else { p.out_frames };
+                if el < b - a {
+                    pop = Some((d, p, a + el));
+                } else if !opening {
+                    self.dialog_out = None;
+                    self.dialog_t = None;
+                }
+            }
+        }
+        // Landed (or nothing playing): the popup stands at the end of its In.
+        if pop.is_none() {
+            if let Some(d) = self.dialog.clone() {
+                let p = popup_of(&d);
+                pop = Some((d, p, p.in_frames.1));
+            }
+        }
         // A dialog scene takes the grid's place (the start lineup stays under its own).
         if let Some(s) = &top {
-            if self.dialog.is_none() || matches!(s, Screen::NewAvatar { .. }) {
+            if pop.is_none() || matches!(s, Screen::NewAvatar { .. }) {
                 self.draw_screen(&ctx, &p, cvi, s);
             }
         }
@@ -3448,9 +3557,19 @@ impl eframe::App for App {
             self.leaving = None;
         }
         let (lt, rt) = self.draw_legend(&ctx, &p, cv);
-        if self.dialog.is_some() {
+        if let Some((d, pc, f)) = &pop {
+            let (x, z, a) = keys_at(pc.keys, *f);
             self.hits.clear();
-            self.draw_dialog(&ctx, &p, cv);
+            // A popup on its way out takes no input.
+            let (n, fo) = (self.hits.len(), self.focus);
+            if !matches!(self.dialog_t, Some((true, _))) {
+                self.focus = usize::MAX;
+            }
+            self.draw_dialog(&ctx, &p, cv_at(cv, x, z, a), d);
+            if self.focus == usize::MAX {
+                self.hits.truncate(n);
+                self.focus = fo;
+            }
         }
         if self.focus >= self.hits.len() {
             self.focus = self.hits.iter().position(|h| h.2).unwrap_or(0);
