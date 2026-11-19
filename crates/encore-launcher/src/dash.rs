@@ -201,8 +201,8 @@ pub struct Options {
     pub theme: Option<String>,
     pub page: Option<usize>,
     /// `--screen <tile>`: a settings screen open from the start; `theme`, `type`, `color` (Preferences' lists), `mygames`, `details`,
-    /// `details:<page>` (options, saves, setup); `msgbox`, `msgbox:<1-3 buttons>`, `toast`, `progress`, `running`, `online` (dash/flow.rs, for
-    /// screenshots).
+    /// `details:<page>` (options, saves, setup; FH2's `mods[:installed|browse[:<row>[:act]]]`); `msgbox`, `msgbox:<1-3 buttons>`, `toast`,
+    /// `progress`, `running`, `online` (dash/flow.rs, for screenshots).
     pub screen: Option<String>,
     /// `--size <w>x<h>`: the window's size in points (1280 x 720 otherwise).
     pub size: Option<[f32; 2]>,
@@ -400,17 +400,15 @@ fn build(
         };
         // `details` or `details:<page>`, or a settings tile
         let sc = if let Some(page) = id.strip_prefix("details") {
+            // `details:mods[:installed|browse[:<row>[:act]]]`: the Mods page is Forza Horizon 2's, whichever game is chosen
+            let id = page.trim_start_matches(':');
+            let page = details::Page::named(id);
+            let g = if page == details::Page::Mods { Game::Fh2 } else { g };
             load(g);
             loading += 1;
-            let page = details::Page::named(page.trim_start_matches(':'));
-            Some(Screen::Details(Box::new(details::Details::new(
-                g,
-                &strings,
-                dev,
-                &settings.gamertag,
-                settings.gamerpic,
-                page,
-            ))))
+            let mut d = details::Details::new(g, &strings, dev, &settings.gamertag, settings.gamerpic, page);
+            d.screen(id);
+            Some(Screen::Details(Box::new(d)))
         } else if matches!(id, "theme" | "type" | "color") {
             Some(Screen::Form(Box::new(screens::theme_list(&c, id))))
         } else if let Some(flow) = sample_flow(id, dev, &strings) {
@@ -2093,6 +2091,7 @@ impl eframe::App for Dash {
         let mut tile = None;
         let mut details_form: Option<String> = None;
         let mut link: Option<String> = None;
+        let mut said = Vec::new();
         let (mut launch, mut details_of) = (None, None);
         if let Some(sc) = self.stack.last_mut() {
             moving |= sc.tick(dt);
@@ -2107,6 +2106,9 @@ impl eframe::App for Dash {
                         link = d.link(i).map(str::to_string);
                     }
                     details_form = d.open_form.take();
+                    // the Mods page: a mod's page, and what an install or a removal says
+                    link = link.or(d.open_link.take());
+                    said = std::mem::take(&mut d.said);
                 }
                 Screen::MyGames(g) => {
                     launch = g.activated.take().and_then(|i| g.titles[i].game);
@@ -2118,6 +2120,16 @@ impl eframe::App for Dash {
         }
         if let Some(url) = link {
             crate::notices::open_link(&url);
+        }
+        // a mod installed or removed: a notification (Material Icons' extension); it failed: the message box, as a failed save copy
+        for s in said {
+            match s {
+                details::Said::Toast(title, text) => self.flow.toasts.push(crate::toast::ToastKind::Info, title, text, 0xe87b),
+                details::Said::Box(title, text) => {
+                    let b = self.message("mods", title, text, &["button-ok"]);
+                    self.flow.raise(b);
+                }
+            }
         }
         // an options row of Game Details: its list over the screen (screens.rs builds it)
         if let Some(name) = details_form {
