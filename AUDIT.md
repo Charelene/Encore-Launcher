@@ -29,7 +29,7 @@ after a change; both are reproducible from the dump on this PC.
 
 | scene | picture | what it is |
 |---|---|---|
-| EditorBG | `closet_mirror_border.png`, `closet_mirror_sheen.png`, `editor_mirrorShadow.png`, `rainbow_blur.png` | **the mirror behind the avatar** (footage shows it on every edit screen) |
+| EditorBG | `rainbow_blur.png` | `scnRainbowBlur` (Show=false in the scene) |
 | EditorSkin | `editor_mainUiShadow.png` | the tile shadows in GridMain (`shadow1..4`, 180 x 36 nine-grid at y 619) |
 | EditorSkin | `border_nofill_fadeout.png` | the fade over the neighbouring pages' tiles |
 | EditorSkin | `main_preview_panel.png`, `sub_preview_panel.png`, `icon_innershadow.png`, `new1.png`, `new2.png` | item preview panels and the "new" badge |
@@ -48,14 +48,13 @@ after a change; both are reproducible from the dump on this PC.
 | `up_a_menu_in_the_hierarchy` | every grid scene's Out transitions; avedit plays only `down_a_menu` on the way in |
 | `left_or_right_arrows_move_between_screens` (the older of the two) | the first page turn of a session in the grid scenes |
 | `handle_grab`, `handle_release`, `backHandlePress` | the scroll/turn handles |
-| `Mirror_In`, `Mirror_Out` | the mirror opening and closing |
+| `Mirror_In`, `Mirror_Out` | EditorBG's `sfxCameraOn`/`sfxCameraOff` (UI sounds 5 and 4 of `0x920b9f18`), played by the camera code (`0x920b0660`; `0x920f2340`, the handler with `sfx/sfxCameraZoom`, on leaving screen 0x32) - not by the mirror, whose code plays nothing |
 | `progress_meter` | the saving spinner |
 
 ### Behaviour read out of the decompilation but not implemented
 
 - **The starter lineup is generated and paged.** The reference frame reads "Page 1 of 20"; avedit offers the
   guide's twelve fixed presets with no page counter (`EditorStart`'s `groupIndex` label is never drawn).
-- **The mirror** (EditorBG's `scnMirror`): the avatar is seen in a framed mirror on the editing screens.
 - **Easing is approximate**: XUI has a 13-curve library (`FUN_92174808`) wrapped by an in/out/in-out driver
   (`FUN_92174b28`); avedit uses smoothstep for keys the scenes mark `ease`.
 - **The XUI class overrides** (`AvatarAButtonOverride`, `AvatarHeightWidthButtonOverride`,
@@ -74,7 +73,7 @@ after a change; both are reproducible from the dump on this PC.
 
 ## Order of work
 
-1. The mirror (art and state are in `EditorBG.xur`; `Mirror_In/Out` sounds exist).
+1. Done: the mirror (`scnMirror` slides in on My Style only, screen 0x16 - `FUN_920ef800`; projected by its XuiPerspectiveScene; the reflection is the avatar drawn again through `reflection()` inside the stencil figure - `FUN_920ef920`).
 2. The starter lineup: page counter, silhouettes at the edges, the generator (twenty pages).
 3. The page-turn and scroll handles with their grab/hover states, and `handle_grab/release`.
 4. `up_a_menu` on the way back; the older arrow sound on a session's first turn.

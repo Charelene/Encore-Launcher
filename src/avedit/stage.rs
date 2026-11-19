@@ -118,10 +118,50 @@ pub fn model_to_world(p: &Place, spin_deg: f32) -> M4 {
     mul(&w, &mul(&flip, &spin))
 }
 
+/// The mirror's reflection, acting on the console's world (a column-vector 4x4).
+///
+/// FUN_920ef920 (the render of EditorBG's scnMirrorStencil, class AvatarMirrorSceneOverride) builds it from the
+/// stencil scene's x position: a point P = (0.5 - (x - 8) * 0.02, 1, -1) (constants 0x92315094, 0x9231509c,
+/// 0x92315098, 0x92315090, 0x923150a0) and the unit normal N of (-1.15, -0.15, 1.8) (0x9200c210, normalised
+/// into 0x945bcd10), d = P.N; the matrix is I - 2 N N^T (0x92005ae0 = 2) with the translation -2 d N
+/// (0x92005c40 = -2), so it reflects about the plane N.v + d = 0. 0x920c5580 puts it in front of the view
+/// matrix (R x View, row vectors) before the avatar is drawn again, so it acts on world positions and the
+/// view-space normals the avatar shaders light with.
+pub fn reflection(stencil_x: f32) -> M4 {
+    let p = [0.5 - (stencil_x - 8.0) * 0.02, 1.0, -1.0];
+    let v = [-1.15f32, -0.15, 1.8];
+    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let n = v.map(|c| c / l);
+    let d = p[0] * n[0] + p[1] * n[1] + p[2] * n[2];
+    let mut r = [[0.0; 4]; 4];
+    for i in 0..3 {
+        for j in 0..3 {
+            r[i][j] = (if i == j { 1.0 } else { 0.0 }) - 2.0 * n[i] * n[j];
+        }
+        r[i][3] = -2.0 * d * n[i];
+    }
+    r[3][3] = 1.0;
+    r
+}
+
+/// A point through a column-vector 4x4 (affine).
+pub fn apply(m: &M4, q: [f32; 3]) -> [f32; 3] {
+    [0, 1, 2].map(|i| m[i][0] * q[0] + m[i][1] * q[1] + m[i][2] * q[2] + m[i][3])
+}
+
 /// Model to clip space (column vectors, as WGSL multiplies) and the matrix taking model normals to the lighting
 /// space (x right, y up, z towards the viewer; the camera has no rotation, so that is the world with z negated).
 pub fn matrices(p: &Place, spin_deg: f32, aspect: f32) -> (M4, M4) {
+    matrices_seen(p, spin_deg, aspect, None)
+}
+
+/// `matrices`, with a world-space transform between the world and the view (the mirror's `reflection`).
+pub fn matrices_seen(p: &Place, spin_deg: f32, aspect: f32, refl: Option<&M4>) -> (M4, M4) {
     let w = model_to_world(p, spin_deg);
+    let w = match refl {
+        Some(r) => mul(r, &w),
+        None => w,
+    };
     let mut view = [[1.0, 0.0, 0.0, -EYE[0]], [0.0, 1.0, 0.0, -EYE[1]], [0.0, 0.0, 1.0, -EYE[2]], [0.0, 0.0, 0.0, 1.0]];
     view[3][3] = 1.0;
     let (n, f) = (0.01f32, 200.0f32);

@@ -343,6 +343,74 @@ impl Canvas {
     }
 }
 
+type M4 = [[f32; 4]; 4];
+
+/// A 4x4 product, row vectors (v' = v a b).
+fn mul4(a: &M4, b: &M4) -> M4 {
+    let mut r = [[0.0; 4]; 4];
+    for i in 0..4 {
+        for j in 0..4 {
+            r[i][j] = (0..4).map(|k| a[i][k] * b[k][j]).sum();
+        }
+    }
+    r
+}
+
+/// An XUI element's transform to its parent, as 0x9217c230 builds it (row vectors): scale (z kept 1) about the
+/// pivot, the rotation quaternion about the pivot (0x921b1cb0, XNA Math's XMMatrixRotationQuaternion), then the
+/// position - T(-pivot) S R T(pivot) T(position).
+fn xui_local(pos: [f32; 3], scale: [f32; 2], rot: [f32; 4], pivot: [f32; 3]) -> M4 {
+    let [x, y, z, w] = rot;
+    let r = [
+        [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + z * w), 2.0 * (x * z - y * w)],
+        [2.0 * (x * y - z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + x * w)],
+        [2.0 * (x * z + y * w), 2.0 * (y * z - x * w), 1.0 - 2.0 * (x * x + y * y)],
+    ];
+    let s = [scale[0], scale[1], 1.0];
+    let mut m = [[0.0; 4]; 4];
+    for i in 0..3 {
+        for j in 0..3 {
+            m[i][j] = s[i] * r[i][j];
+        }
+    }
+    // The translation row: (-pivot) S R + pivot + position.
+    for j in 0..3 {
+        m[3][j] = (0..3).map(|i| -pivot[i] * m[i][j]).sum::<f32>() + pivot[j] + pos[j];
+    }
+    m[3][3] = 1.0;
+    m
+}
+
+/// A point of an element's own plane (z 0) through a transform: x, y and z.
+fn xui_point(m: &M4, q: [f32; 2]) -> [f32; 3] {
+    [0, 1, 2].map(|j| q[0] * m[0][j] + q[1] * m[1][j] + m[3][j])
+}
+
+/// An XuiPerspectiveScene's own properties.
+struct PerspScene {
+    pos: [f32; 3],
+    scale: [f32; 2],
+    rot: [f32; 4],
+    pivot: [f32; 3],
+    size: [f32; 2],
+    proj: f32,
+}
+
+/// EditorBG.xur's scnMirror (class AvatarMirrorParentSceneOverride): 506.667 x 634 at (80, 38.6501, 3000),
+/// scale (3, 5.18182, 1), rotation (-0.018149, -0.086984, -0.01026, 0.995987), pivot (253.333, 317, 0),
+/// ProjectionScale 1.5. Its x is where it slides in to (FUN_920ef788 keeps it, and x - 640 for out).
+const MIRROR: PerspScene = PerspScene {
+    pos: [80.0, 38.6501, 3000.0],
+    scale: [3.0, 5.18182],
+    rot: [-0.018149, -0.086984, -0.01026, 0.995987],
+    pivot: [253.333, 317.0, 0.0],
+    size: [506.667, 634.0],
+    proj: 1.5,
+};
+
+/// scnMirrorStencil's x position in scnMirror, which FUN_920ef920 reads for the reflection's plane.
+const STENCIL_X: f32 = -10.0;
+
 /// The grid scenes sit in EditorMain's scnMain: at (192.76, 67), scaled 0.88.
 fn main_r(x: f32, y: f32, w: f32, h: f32) -> [f32; 4] {
     [192.76 + 0.88 * x, 67.0 + 0.88 * y, 0.88 * w, 0.88 * h]
@@ -859,6 +927,11 @@ pub struct App {
     place_set: bool,
     stage_id: u32,
     jitter_t: f32,
+    /// EditorBG's scnMirror sliding in and out (AvatarMirrorParentSceneOverride): the eased x, the scene's x
+    /// position, and the time not yet run through its every-frame timer.
+    mirror_cur: f32,
+    mirror_x: f32,
+    mirror_acc: f32,
     face_acc: f32,
     rs_held: bool,
     /// The focus of each screen under the top one.
@@ -987,6 +1060,11 @@ impl App {
             place_set: false,
             stage_id: 0,
             jitter_t: 0.0,
+            // FUN_920ef788: the eased x starts off screen (x - 640) while the scene keeps its authored x until
+            // the first tick moves it.
+            mirror_cur: MIRROR.pos[0] - 640.0,
+            mirror_x: MIRROR.pos[0],
+            mirror_acc: 0.0,
             face_acc: 0.0,
             rs_held: false,
             focus_back: Vec::new(),
@@ -1258,6 +1336,28 @@ impl App {
             self.place[3] += a * a.abs();
             self.place[4] += b * b.abs();
         }
+    }
+
+    /// The mirror's slide (FUN_920ef800, timer 0x452 set with interval 0, so once a frame, at 60 a second as
+    /// the editor's other per-frame checks): the target is the scene's own x on My Style (the screen stack's
+    /// top, 0x92328ab4 via 0x920ebf88, is 0x16; a dialog's overlay screen is not) and x - 640 elsewhere; the
+    /// eased x moves 0.08 of the way each tick and the scene follows it only once it is more than one unit
+    /// away. The stencil scene (the reflection) shows while the scene is not at x - 640.
+    fn update_mirror(&mut self, dt: f32) {
+        let on = MIRROR.pos[0];
+        let target = if self.stage_id == 0x16 { on } else { on - 640.0 };
+        self.mirror_acc += dt;
+        while self.mirror_acc >= 1.0 / 60.0 {
+            self.mirror_acc -= 1.0 / 60.0;
+            self.mirror_cur = target * 0.08 + self.mirror_cur * 0.92;
+            if (self.mirror_x - self.mirror_cur).abs() > 1.0 {
+                self.mirror_x = self.mirror_cur;
+            }
+        }
+    }
+
+    fn mirror_shown(&self) -> bool {
+        self.mirror_x != MIRROR.pos[0] - 640.0
     }
 
     /// The music director's shuffle (0x920ad5f8): the list in order, then 2n swaps of two random places, the
@@ -2603,42 +2703,51 @@ impl App {
         self.text(p, cv, [r[0], r[1] + r[3] / 2.0], s, cv.tp(24.0), Align2::LEFT_CENTER, TEXT);
     }
 
+    /// The avatar on the console's stage, rendered over the whole canvas into a GPU slot: its fixed perspective
+    /// camera and the screen's placement (avedit::stage), seen directly or through a world-space transform put
+    /// in front of the view (the mirror's reflection, which 0x920c5580 multiplies into the view matrix: the
+    /// camera in the avatar's space is then the reflected eye). Returns the slot's texture.
+    fn render_avatar(&mut self, ctx: &egui::Context, cv: Canvas, slot: usize, refl: Option<&M4>) -> Option<TextureId> {
+        let parts = self.built.as_ref()?.parts.clone();
+        let s = cv.k * ctx.pixels_per_point();
+        let (w, h) = ((W * s).round() as u32, (H * s).round() as u32);
+        let (mvp, nrm) = crate::stage::matrices_seen(&self.place, self.yaw, W / H, refl);
+        let seen_from = refl.map(|r| crate::stage::apply(r, crate::stage::EYE)).unwrap_or(crate::stage::EYE);
+        let eye = crate::stage::world_to_model(&self.place, self.yaw, seen_from);
+        // The editor's light follows the camera's horizontal angle around the avatar, and everything dims as the
+        // avatar stands further back (FUN_920af4c0); the editor sets it once a frame, for both draws.
+        let pl = self.place;
+        let (ux, uz) = (crate::stage::EYE[0] - pl[3], crate::stage::EYE[2] - pl[5]);
+        let ang = (-uz / (ux * ux + uz * uz).sqrt().max(1e-6)).clamp(-1.0, 1.0).acos() * if ux < 0.0 { 1.0 } else { -1.0 };
+        let dim = if pl[5] > 0.45 { ((pl[5] - 0.45) / 2.0).clamp(0.0, 1.0) } else { 0.0 };
+        let rig = shade::Rig::console(ang, dim);
+        let (sw, sh) = edit::size(&self.m);
+        let size = Size::new(sw, sh, self.female());
+        let pose = self.pose();
+        let data = self.data.clone();
+        let face = self.face;
+        let g = self.gpu.as_mut()?;
+        g.draw(slot, &data, &parts, &pose, &size, &mvp, &nrm, eye, w, h, face, &rig);
+        g.texture(slot)
+    }
+
     fn draw_avatar(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas) {
         if matches!(self.stack.last(), Some(Screen::NewAvatar { .. })) {
             return;
         }
         if self.gpu.is_some() {
-            // The console's stage: its fixed perspective camera over the whole canvas and the screen's placement
-            // of the avatar (avedit::stage).
-            let Some(b) = self.built.as_ref() else { return };
-            let parts = b.parts.clone();
-            let s = cv.k * ctx.pixels_per_point();
-            let (w, h) = ((W * s).round() as u32, (H * s).round() as u32);
-            let (mvp, nrm) = crate::stage::matrices(&self.place, self.yaw, W / H);
-            let eye = crate::stage::world_to_model(&self.place, self.yaw, crate::stage::EYE);
-            // The editor's light follows the camera's horizontal angle around the avatar, and everything dims
-            // as the avatar stands further back (FUN_920af4c0).
-            let pl = self.place;
-            let (ux, uz) = (crate::stage::EYE[0] - pl[3], crate::stage::EYE[2] - pl[5]);
-            let ang = (-uz / (ux * ux + uz * uz).sqrt().max(1e-6)).clamp(-1.0, 1.0).acos() * if ux < 0.0 { 1.0 } else { -1.0 };
-            let dim = if pl[5] > 0.45 { ((pl[5] - 0.45) / 2.0).clamp(0.0, 1.0) } else { 0.0 };
-            let rig = shade::Rig::console(ang, dim);
+            if self.built.is_none() {
+                return;
+            }
             // The shadow under the feet: AvatarShadow.png at the root, sized by its depth (my placement of the
             // editor's picture; the console draws its floor shadow with its own shaders).
+            let (mvp, _) = crate::stage::matrices(&self.place, self.yaw, W / H);
             let (at, cw) = crate::stage::project(&mvp, [0.0, 0.0, 0.0]);
             let k = (1.0 / (std::f32::consts::FRAC_PI_8).tan()) / cw * (H / 2.0);
             let (fx, fy) = ((at[0] + 1.0) / 2.0 * W, (1.0 - at[1]) / 2.0 * H);
             self.img(ctx, p, cv, "AvatarShadow.png", [fx - 0.36 * k, fy - 0.1 * k, 0.72 * k, 0.2 * k], Color32::from_white_alpha(170));
-            let (sw, sh) = edit::size(&self.m);
-            let size = Size::new(sw, sh, self.female());
-            let pose = self.pose();
-            let data = self.data.clone();
-            let face = self.face;
-            if let Some(g) = &mut self.gpu {
-                g.draw(&data, &parts, &pose, &size, &mvp, &nrm, eye, w, h, face, &rig);
-                if let Some(id) = g.texture {
-                    p.image(id, cv.r(0.0, 0.0, W, H), FULL_UV, Color32::WHITE);
-                }
+            if let Some(id) = self.render_avatar(ctx, cv, crate::gpu::MAIN, None) {
+                p.image(id, cv.r(0.0, 0.0, W, H), FULL_UV, Color32::WHITE);
             }
             return;
         }
@@ -2723,23 +2832,92 @@ impl App {
         }
     }
 
+    /// EditorBG's mirror, scnMirror, drawn behind the avatar. It is an XuiPerspectiveScene: each point goes
+    /// through its children's transforms and the scene's own (`MIRROR`), then the scene's projection divides it
+    /// by w = 1 + 0.001 x ProjectionScale x z about the scene's centre (the XuiPerspectiveScene render, 0x92181cb0:
+    /// T(-c) P T(c) with P's _34 = 0.001 (0x92001b30) x ProjectionScale, c = (ProjectionCenterU, V) of the scene,
+    /// 0.5 and 0.5 by default (0x9215b3d0)). At z = 3000 that is w = 5.5, so the 3 x 5.18 scale lands as a tall,
+    /// narrow glass turned 10 degrees, centred on x + 253.333.
+    ///
+    /// Its children, in order: "mirror shadow" (Show=false, not drawn); scnMirrorModelBG at (-12, 77) with two
+    /// XuiFigures, a 352 x 444 at (-10, -10) of 15,15,15 at opacity 0.9 and a 332 x 424 of 159,152,176 (both the
+    /// rectangle figure#0, StrokeWidth 0 by default (0x9215c2e8), FillType 1, solid, by default (0x9215c790));
+    /// scnMirrorStencil at (-10, 78), whose AvatarMirrorSceneOverride draws its 332 x 424 figure at (5, 0) into
+    /// the stencil only and the avatar again, reflected, where it was drawn (FUN_920ef920); "mirror sheen",
+    /// closet_mirror_sheen.png 512 square at (-118, 27), opacity 0.5, BlendMode 5 (additive); scnMirrorModelFG at
+    /// (-10, 79) with "mirror bg", closet_mirror_border.png 512 square at (-93.9468, -48.8253) turned by
+    /// (-0.001745, 0.002618, 0, -1) about its own origin. The child scenes' rotations are the identity and they
+    /// have no scale, so they only move their contents.
+    fn draw_mirror(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas) {
+        let scene = xui_local([self.mirror_x, MIRROR.pos[1], MIRROR.pos[2]], MIRROR.scale, MIRROR.rot, MIRROR.pivot);
+        let c = xui_point(&scene, [MIRROR.size[0] * 0.5, MIRROR.size[1] * 0.5]);
+        let k = 0.001 * MIRROR.proj;
+        let proj = move |m: &M4, u: f32, v: f32| {
+            let q = xui_point(m, [u, v]);
+            let w = 1.0 + k * q[2];
+            Pos2::new(c[0] + (q[0] - c[0]) / w, c[1] + (q[1] - c[1]) / w)
+        };
+        let at = |dx: f32, dy: f32| mul4(&xui_local([dx, dy, 0.0], [1.0, 1.0], [0.0, 0.0, 0.0, 1.0], [0.0; 3]), &scene);
+        let rect = |m: &M4, r: [f32; 4]| [proj(m, r[0], r[1]), proj(m, r[0] + r[2], r[1]), proj(m, r[0] + r[2], r[1] + r[3]), proj(m, r[0], r[1] + r[3])];
+        let fg = mul4(&xui_local([-93.9468, -48.8253, 0.0], [1.0, 1.0], [-0.001745, 0.002618, 0.0, -1.0], [0.0; 3]), &at(-10.0, 79.0));
+        let frame = rect(&fg, [0.0, 0.0, 512.0, 512.0]);
+        // The console's screen is the canvas: nothing of the scene shows past it (it slides in from x - 640).
+        if frame.iter().all(|q| q.x < 0.0) {
+            return;
+        }
+        let p = p.with_clip_rect(cv.r(0.0, 0.0, W, H).intersect(p.clip_rect()));
+        let bg = at(-12.0, 77.0);
+        let fill = |q: [Pos2; 4], c: Color32| egui::Shape::convex_polygon(q.iter().map(|&v| cv.p(v.x, v.y)).collect(), c, egui::Stroke::NONE);
+        p.add(fill(rect(&bg, [-10.0, -10.0, 352.0, 444.0]), Color32::from_rgba_unmultiplied(15, 15, 15, (0.9f32 * 255.0).round() as u8)));
+        p.add(fill(rect(&bg, [0.0, 0.0, 332.0, 424.0]), Color32::from_rgb(159, 152, 176)));
+        // The reflection, only where the stencil figure covers: the avatar drawn again over the whole canvas
+        // and shown through that quad.
+        let glass = rect(&at(-10.0, 78.0), [5.0, 0.0, 332.0, 424.0]);
+        if self.mirror_shown() && self.gpu.is_some() && glass.iter().any(|q| q.x > 0.0) {
+            let r = crate::stage::reflection(STENCIL_X);
+            if let Some(id) = self.render_avatar(ctx, cv, crate::gpu::MIRROR, Some(&r)) {
+                let mut mesh = egui::epaint::Mesh::with_texture(id);
+                for q in glass {
+                    mesh.vertices.push(egui::epaint::Vertex { pos: cv.p(q.x, q.y), uv: Pos2::new(q.x / W, q.y / H), color: Color32::WHITE });
+                }
+                mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+                p.add(egui::Shape::mesh(mesh));
+            }
+        }
+        let sheen = at(-118.0, 27.0);
+        let half = (0.5f32 * 255.0).round() as u8;
+        self.img_map(ctx, &p, cv, "closet_mirror_sheen.png", &|u, v| proj(&sheen, 512.0 * u, 512.0 * v), Color32::from_rgba_premultiplied(half, half, half, 0));
+        self.img_map(ctx, &p, cv, "closet_mirror_border.png", &|u, v| proj(&fg, 512.0 * u, 512.0 * v), Color32::WHITE);
+    }
+
+    /// A picture over a map of its unit square onto the canvas (a perspective one), cut into a 16 x 16 grid so
+    /// the texture follows the map.
+    fn img_map(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, name: &str, f: &dyn Fn(f32, f32) -> Pos2, tint: Color32) {
+        const N: u32 = 16;
+        let Some(id) = self.image(ctx, name) else { return };
+        let mut mesh = egui::epaint::Mesh::with_texture(id);
+        let col = cv.t(tint);
+        for j in 0..=N {
+            for i in 0..=N {
+                let (u, v) = (i as f32 / N as f32, j as f32 / N as f32);
+                let q = f(u, v);
+                mesh.vertices.push(egui::epaint::Vertex { pos: cv.p(q.x, q.y), uv: Pos2::new(u, v), color: col });
+            }
+        }
+        for j in 0..N {
+            for i in 0..N {
+                let a = j * (N + 1) + i;
+                let b = a + N + 1;
+                mesh.indices.extend_from_slice(&[a, a + 1, b + 1, a, b + 1, b]);
+            }
+        }
+        p.add(egui::Shape::mesh(mesh));
+    }
+
     /// EditorMain's RotateHandleContainer (1018 x 63 at (0, 580.72) of scnMain) holds AvatarRotateHandle: the
     /// 328 x 72 bar with its two arrows (rotate_bar.png, at (75, -7.46) of the handle scene), and the LT and RT
     /// tabs at its ends, drawn over the avatar's feet as the footage has it. Its left and right halves are the
     /// hold-to-turn targets.
-    /// EditorBG's mirror: the frame the avatar stands in on the item screens, drawn over it. Its scene
-    /// (scnMirror) carries closet_mirror_border.png (512 square) over closet_mirror_border's shadow
-    /// (editor_mirrorShadow.png, 400 x 198 stretched 1.6 x 0.6) and closet_mirror_sheen.png (512 square, half,
-    /// additive) for the glass. The reflection inside it is the stencil scene and is not drawn yet.
-    fn draw_mirror(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas) {
-        if !matches!(self.stack.last(), Some(Screen::Items { .. } | Screen::Variants { .. } | Screen::Colours { .. } | Screen::Outfits { .. })) {
-            return;
-        }
-        let f = [388.0, 44.0, 504.0, 504.0];
-        self.img(ctx, p, cv, "editor_mirrorShadow.png", [345.0, 500.0, 630.0, 117.0], Color32::from_white_alpha(150));
-        self.img(ctx, p, cv, "closet_mirror_border.png", f, Color32::WHITE);
-    }
-
     fn draw_rotate_bar(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas) -> ([f32; 4], [f32; 4]) {
         if matches!(self.stack.last(), Some(Screen::NewAvatar { .. })) {
             return ([0.0; 4], [0.0; 4]);
@@ -3606,6 +3784,7 @@ impl eframe::App for App {
         self.animate(dt);
         self.update_face(dt);
         self.update_stage(dt);
+        self.update_mirror(dt);
         self.update_cam(dt);
         if self.gpu.is_none() {
             self.request_frame(ctx.pixels_per_point());

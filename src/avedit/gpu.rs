@@ -245,9 +245,15 @@ pub struct Gpu {
     /// pixels held so an address is not reused for other pixels.
     texs: HashMap<usize, (Arc<Vec<u8>>, wgpu::TextureView)>,
     mesh: Option<(Arc<Vec<shade::Part>>, Mesh)>,
-    target: Option<Target>,
-    pub texture: Option<egui::TextureId>,
+    /// Render targets by slot: 0 the avatar, 1 its reflection in the mirror.
+    targets: [Option<Target>; 2],
+    textures: [Option<egui::TextureId>; 2],
 }
+
+/// The avatar's own render target.
+pub const MAIN: usize = 0;
+/// The mirror's reflection (EditorBG's scnMirrorStencil).
+pub const MIRROR: usize = 1;
 
 fn push_f32(b: &mut Vec<u8>, v: &[f32]) {
     for x in v {
@@ -359,7 +365,12 @@ impl Gpu {
             ..Default::default()
         });
         let dummy = Self::upload(rs, 1, 1, 1, &[255, 255, 255, 255]);
-        Gpu { rs: rs.clone(), opaque, blend, frame_buf, frame_bind, mat_layout, sampler, dummy, texs: HashMap::new(), mesh: None, target: None, texture: None }
+        Gpu { rs: rs.clone(), opaque, blend, frame_buf, frame_bind, mat_layout, sampler, dummy, texs: HashMap::new(), mesh: None, targets: [None, None], textures: [None, None] }
+    }
+
+    /// The texture a slot was last drawn into.
+    pub fn texture(&self, slot: usize) -> Option<egui::TextureId> {
+        self.textures.get(slot).copied().flatten()
     }
 
     fn upload(rs: &egui_wgpu::RenderState, w: u32, h: u32, layers: u32, rgba: &[u8]) -> wgpu::TextureView {
@@ -485,8 +496,8 @@ impl Gpu {
         self.mesh = Some((parts.clone(), Mesh { vbuf, ibuf, parts: out }));
     }
 
-    fn ensure_target(&mut self, w: u32, h: u32) {
-        if self.target.as_ref().map(|t| t.w == w && t.h == h).unwrap_or(false) {
+    fn ensure_target(&mut self, slot: usize, w: u32, h: u32) {
+        if self.targets[slot].as_ref().map(|t| t.w == w && t.h == h).unwrap_or(false) {
             return;
         }
         let device = &self.rs.device;
@@ -508,22 +519,23 @@ impl Gpu {
         let depth = make(DEPTH, SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT);
         let resolve = make(COLOUR, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
         let mut r = self.rs.renderer.write();
-        match self.texture {
+        match self.textures[slot] {
             Some(id) => r.update_egui_texture_from_wgpu_texture(device, &resolve, wgpu::FilterMode::Linear, id),
-            None => self.texture = Some(r.register_native_texture(device, &resolve, wgpu::FilterMode::Linear)),
+            None => self.textures[slot] = Some(r.register_native_texture(device, &resolve, wgpu::FilterMode::Linear)),
         }
         drop(r);
-        self.target = Some(Target { w, h, msaa, depth, resolve });
+        self.targets[slot] = Some(Target { w, h, msaa, depth, resolve });
     }
 
-    /// Draws the parts in a pose into the target texture (`view` in target pixels).
+    /// Draws the parts in a pose into a slot's target texture (`view` in target pixels).
     /// `face`: the expression's slices (mouth, eyebrow side 0, eyebrow side 1, eye side 0, eye side 1).
     /// `mvp`, `nrm`: row-major 4x4s (stage::matrices); `eye`: the camera in the model space; `w`, `h`: the
-    /// target in pixels.
+    /// target in pixels. Each call writes the frame constants and submits its own pass, so two slots drawn in
+    /// one frame each get their own (a queued buffer write lands at the start of the next submit).
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&mut self, data: &Data, parts: &Arc<Vec<shade::Part>>, pose: &Pose, size: &Size, mvp: &[[f32; 4]; 4], nrm: &[[f32; 4]; 4], eye: [f32; 3], w: u32, h: u32, face: [u8; 5], rig: &shade::Rig) {
+    pub fn draw(&mut self, slot: usize, data: &Data, parts: &Arc<Vec<shade::Part>>, pose: &Pose, size: &Size, mvp: &[[f32; 4]; 4], nrm: &[[f32; 4]; 4], eye: [f32; 3], w: u32, h: u32, face: [u8; 5], rig: &shade::Rig) {
         self.set_parts(parts);
-        self.ensure_target(w.max(1), h.max(1));
+        self.ensure_target(slot, w.max(1), h.max(1));
         let n = data.bones.len();
         let mut rot = vec![[0.0, 0.0, 0.0, 1.0]; n];
         let mut dt = vec![[0.0; 3]; n];
@@ -561,7 +573,7 @@ impl Gpu {
             }
         }
         self.rs.queue.write_buffer(&self.frame_buf, 0, &u);
-        let Some(target) = &self.target else { return };
+        let Some(target) = &self.targets[slot] else { return };
         let mut enc = self.rs.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("avatar") });
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
