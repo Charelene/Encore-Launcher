@@ -2721,6 +2721,29 @@ impl App {
         }
     }
 
+    /// EditorMain's RotateHandleContainer (1018 x 63 at (0, 580.72) of scnMain) holds AvatarRotateHandle: the
+    /// 328 x 72 bar with its two arrows (rotate_bar.png, at (75, -7.46) of the handle scene), and the LT and RT
+    /// tabs at its ends, drawn over the avatar's feet as the footage has it. Its left and right halves are the
+    /// hold-to-turn targets.
+    fn draw_rotate_bar(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas) -> ([f32; 4], [f32; 4]) {
+        if matches!(self.stack.last(), Some(Screen::NewAvatar { .. })) {
+            return ([0.0; 4], [0.0; 4]);
+        }
+        let bar = main_r(344.0, 569.76, 328.0, 72.0);
+        self.img(ctx, p, cv, "rotate_bar.png", bar, Color32::WHITE);
+        let (l, r) = (
+            main_r(354.0, 583.0, 44.0, 44.0),
+            main_r(618.0, 583.0, 44.0, 44.0),
+        );
+        self.img(ctx, p, cv, "legend_LT.png", l, Color32::WHITE);
+        self.img(ctx, p, cv, "legend_RT.png", r, Color32::WHITE);
+        let (lt, rt) = (
+            [bar[0], bar[1], bar[2] / 2.0, bar[3]],
+            [bar[0] + bar[2] / 2.0, bar[1], bar[2] / 2.0, bar[3]],
+        );
+        (lt, rt)
+    }
+
     fn draw_screen(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, s: &Screen) {
         match s.clone() {
             Screen::Menu { menu } => self.draw_menu(ctx, p, cv, menu),
@@ -3584,6 +3607,7 @@ impl eframe::App for App {
         }
         self.hits.clear();
         self.draw_avatar(&ctx, &p, cv);
+        let (bar_lt, bar_rt) = self.draw_rotate_bar(&ctx, &p, cv);
         // The grid transition: the leaving scene plays its Out timeline and the new one its In timeline, each
         // scene on its own frames (a page turn runs one scene on both sides).
         let top = self.stack.last().cloned();
@@ -3655,7 +3679,7 @@ impl eframe::App for App {
             self.trans = None;
             self.leaving = None;
         }
-        let (lt, rt) = self.draw_legend(&ctx, &p, cv);
+        self.draw_legend(&ctx, &p, cv);
         if let Some((d, pc, f)) = &pop {
             let (x, z, a) = keys_at(pc.keys, *f);
             self.hits.clear();
@@ -3673,7 +3697,7 @@ impl eframe::App for App {
         if self.focus >= self.hits.len() {
             self.focus = self.hits.iter().position(|h| h.2).unwrap_or(0);
         }
-        self.input(&ctx, cv, dt, lt, rt);
+        self.input(&ctx, cv, dt, bar_lt, bar_rt);
         self.tour(&ctx, now);
         // Focus moved: the visuals' Focus frame plays selecting_an_item (the starter lineup: beam_select).
         let key = (self.stack.len(), self.stack.last().map(App::page_of).unwrap_or(0), self.focus);
