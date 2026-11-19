@@ -83,6 +83,35 @@ impl Builder {
     }
 }
 
+/// Builds avatars one after another in the order asked (the start screen's lineup, as its buttons load their
+/// models), each answered with the key it was asked under.
+pub struct Many {
+    tx: mpsc::Sender<(u64, Vec<u8>)>,
+    pub rx: mpsc::Receiver<(u64, Built)>,
+}
+
+impl Many {
+    pub fn new(data: Arc<Data>, ctx: egui::Context) -> Many {
+        let (tx, req) = mpsc::channel::<(u64, Vec<u8>)>();
+        let (out, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut cache = avatar::Cache::default();
+            while let Ok((key, m)) = req.recv() {
+                let b = build(&data, &mut cache, key, &m, &avatar::Look::default());
+                if out.send((key, b)).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+        });
+        Many { tx, rx }
+    }
+
+    pub fn request(&self, key: u64, m: Vec<u8>) {
+        let _ = self.tx.send((key, m));
+    }
+}
+
 /// Body size as the skinning needs it: per-bone scales and the root position factor.
 pub struct Size {
     pub scale: Vec<[f32; 3]>,

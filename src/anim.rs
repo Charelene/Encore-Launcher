@@ -113,6 +113,53 @@ pub struct Anim {
     pub sets: Vec<TrackSet>,
 }
 
+/// The face track at the start of section 4 = [header[7], header[9]) (the library's group 4: 0x92144fd8 ->
+/// 0x92144140 reads the header, 0x921454b0 -> 0x92145268 -> 0x92145098 a frame). Header, 0x30 bytes: u32 frame
+/// count, u32 channel count n, then per stream entry j a u32 bias and a u32 width, entry j being channel n-1-j.
+/// Frame f starts at bit 0x180 + f x the summed widths; channel k reads its width in bits plus its bias. The five
+/// channels are texture slices: 0 mouth, 1 eyebrow side 0, 2 eyebrow side 1, 3 eye side 0, 4 eye side 1.
+pub struct Face {
+    pub frames: usize,
+    /// (width in bits, bias) per channel, in channel order.
+    pub ch: Vec<(usize, u32)>,
+    pub frame_bits: usize,
+}
+
+pub fn face(s4: &[u8]) -> Face {
+    let b = Bits::new(s4);
+    let frames = b.get(0, 32) as usize;
+    let n = (b.get(0x20, 32) as usize).min(5);
+    let mut ch = vec![(0usize, 0u32); n];
+    for j in 0..n {
+        let at = 0x40 + 0x40 * j;
+        ch[n - 1 - j] = (b.get(at + 0x20, 32) as usize, b.get(at, 32) as u32);
+    }
+    let frame_bits = ch.iter().map(|c| c.0).sum();
+    Face { frames, ch, frame_bits }
+}
+
+impl Face {
+    /// The five channels at a frame; channels past the clip's count are 0 (0x921489a8), None past the last frame.
+    pub fn at(&self, s4: &[u8], frame: usize) -> Option<[u32; 5]> {
+        if frame >= self.frames {
+            return None;
+        }
+        let b = Bits::new(s4);
+        let mut at = 0x180 + frame * self.frame_bits;
+        let mut v = [0u32; 5];
+        for (k, &(w, bias)) in self.ch.iter().enumerate() {
+            v[k] = (b.get(at, w) as u32).wrapping_add(bias);
+            at += w;
+        }
+        Some(v)
+    }
+}
+
+/// Section 4 of an animation block (its face track first).
+pub fn section4<'a>(d: &'a [u8], header: &[u32; 10]) -> Option<&'a [u8]> {
+    d.get(0x28 + header[7] as usize..0x28 + header[9] as usize)
+}
+
 pub fn parse(d: &[u8]) -> Result<Anim, String> {
     if d.len() < 0x28 {
         return Err("animation block shorter than its header".into());

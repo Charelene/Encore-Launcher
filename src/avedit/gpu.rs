@@ -134,8 +134,10 @@ fn tapl(t: texture_2d_array<f32>, i: VOut, k: u32, border: bool, slice: f32) -> 
     if (border && (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0)) {
         return vec4<f32>(0.0);
     }
+    // A slice past the texture's count is slice 0 (0x9214d648..0x9214d654), not the last one.
     let n = i32(textureNumLayers(t));
-    return textureSampleLevel(t, smp, uv, clamp(i32(slice + 0.5), 0, n - 1), 0.0);
+    let s = i32(slice + 0.5);
+    return textureSampleLevel(t, smp, uv, select(0, s, s >= 0 && s < n), 0.0);
 }
 
 fn layer(c: vec3<f32>, t: vec4<f32>, tone: vec3<f32>, skin: vec3<f32>) -> vec3<f32> {
@@ -202,6 +204,26 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// The floor shadow (FUN_920fa380, shaders 0x9200cd90 / 0x9200cee0: shader_simpleshadow_vs / _ps): a quad of the
+/// console's world times its matrix, the picture as it is.
+const SHADOW_SHADER: &str = r#"
+struct S { mvp: mat4x4<f32> };
+@group(0) @binding(0) var<uniform> s: S;
+@group(1) @binding(0) var tex: texture_2d_array<f32>;
+@group(1) @binding(1) var smp: sampler;
+struct VO { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs(@location(0) p: vec2<f32>, @location(1) uv: vec2<f32>) -> VO {
+    var o: VO;
+    o.pos = s.mvp * vec4<f32>(p.x, 0.0, p.y, 1.0);
+    o.uv = uv;
+    return o;
+}
+@fragment fn fs(i: VO) -> @location(0) vec4<f32> {
+    let c = textureSample(tex, smp, i.uv, 0);
+    return vec4<f32>(c.rgb * c.a, c.a);
+}
+"#;
+
 const STRIDE: u64 = 112;
 const FRAME_BYTES: u64 = 64 * 2 + 16 * 10 + 64 * 72;
 const MAT_BYTES: u64 = 16 * 16;
@@ -251,6 +273,13 @@ pub struct Gpu {
     /// Render targets by slot: 0 the avatar, 1 its reflection in the mirror.
     targets: [Option<Target>; 2],
     textures: [Option<egui::TextureId>; 2],
+    /// The floor shadow: its pipeline, its quad, its picture and one matrix buffer per avatar of a draw.
+    shadow_pipe: wgpu::RenderPipeline,
+    shadow_ulayout: wgpu::BindGroupLayout,
+    shadow_tlayout: wgpu::BindGroupLayout,
+    shadow_quad: wgpu::Buffer,
+    shadow_tex: Option<wgpu::BindGroup>,
+    shadow_frames: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
 }
 
 /// The avatar's own render target.
@@ -357,7 +386,79 @@ impl Gpu {
             ..Default::default()
         });
         let dummy = Self::upload(rs, 1, 1, 1, &[255, 255, 255, 255]);
-        Gpu { rs: rs.clone(), opaque, blend, frame_layout, frames: Vec::new(), mat_layout, sampler, dummy, texs: HashMap::new(), meshes: Vec::new(), tick: 0, targets: [None, None], textures: [None, None] }
+        // The floor shadow: alpha blended over what is drawn, depth tested, no depth write (FUN_920f7d08).
+        let shadow_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("shadow"), source: wgpu::ShaderSource::Wgsl(SHADOW_SHADER.into()) });
+        let shadow_ulayout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("shadow matrix"), entries: &[uniform(0, wgpu::ShaderStages::VERTEX)] });
+        let shadow_tlayout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shadow picture"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+            ],
+        });
+        let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shadow"),
+            bind_group_layouts: &[Some(&shadow_ulayout), Some(&shadow_tlayout)],
+            immediate_size: 0,
+        });
+        let shadow_attrs = [
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 0, shader_location: 0 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 8, shader_location: 1 },
+        ];
+        let shadow_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("shadow"),
+            layout: Some(&shadow_layout),
+            vertex: wgpu::VertexState {
+                module: &shadow_module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 16, step_mode: wgpu::VertexStepMode::Vertex, attributes: &shadow_attrs })],
+            },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState { count: SAMPLES, mask: !0, alpha_to_coverage_enabled: false },
+            fragment: Some(wgpu::FragmentState {
+                module: &shadow_module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format: COLOUR, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        // FUN_920fa0e8: (x, 0, z) for x, z in {-0.5, 0.5}, uv (x + 0.5, z + 0.5), a strip.
+        let mut q = Vec::new();
+        for (x, z) in [(-0.5f32, -0.5f32), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)] {
+            push_f32(&mut q, &[x, z, x + 0.5, z + 0.5]);
+        }
+        let shadow_quad = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("shadow quad"), contents: &q, usage: wgpu::BufferUsages::VERTEX });
+        Gpu { rs: rs.clone(), opaque, blend, frame_layout, frames: Vec::new(), mat_layout, sampler, dummy, texs: HashMap::new(), meshes: Vec::new(), tick: 0, targets: [None, None], textures: [None, None], shadow_pipe, shadow_ulayout, shadow_tlayout, shadow_quad, shadow_tex: None, shadow_frames: Vec::new() }
+    }
+
+    /// The floor shadow's picture (MEDIA/AvatarShadow.png), straight RGBA.
+    pub fn set_shadow(&mut self, w: u32, h: u32, rgba: &[u8]) {
+        let view = Self::upload(&self.rs, w, h, 1, rgba);
+        let bind = self.rs.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow picture"),
+            layout: &self.shadow_tlayout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) }],
+        });
+        self.shadow_tex = Some(bind);
+    }
+
+    pub fn has_shadow(&self) -> bool {
+        self.shadow_tex.is_some()
     }
 
     /// The texture a slot was last drawn into.
@@ -532,7 +633,7 @@ impl Gpu {
     /// one frame each get their own (a queued buffer write lands at the start of the next submit).
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&mut self, slot: usize, data: &Data, parts: &Arc<Vec<shade::Part>>, pose: &Pose, size: &Size, mvp: &[[f32; 4]; 4], nrm: &[[f32; 4]; 4], eye: [f32; 3], w: u32, h: u32, face: [u8; 5], rig: &shade::Rig) {
-        let item = Item { parts: parts.clone(), pose, size, mvp: *mvp, nrm: *nrm, eye, face, rig: rig.clone() };
+        let item = Item { parts: parts.clone(), pose, size, mvp: *mvp, nrm: *nrm, eye, face, rig: rig.clone(), shadow: None };
         self.draw_many(slot, data, &[item], w, h);
     }
 
@@ -553,6 +654,21 @@ impl Gpu {
         for (k, it) in items.iter().enumerate() {
             let u = frame_bytes(data, it);
             self.rs.queue.write_buffer(&self.frames[k].0, 0, &u);
+        }
+        while self.shadow_frames.len() < items.len() {
+            let device = &self.rs.device;
+            let buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("shadow matrix"), size: 64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("shadow matrix"), layout: &self.shadow_ulayout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }] });
+            self.shadow_frames.push((buf, bind));
+        }
+        for (k, it) in items.iter().enumerate() {
+            if let Some(m) = &it.shadow {
+                let mut u = Vec::with_capacity(64);
+                for c in 0..4 {
+                    push_f32(&mut u, &[m[0][c], m[1][c], m[2][c], m[3][c]]);
+                }
+                self.rs.queue.write_buffer(&self.shadow_frames[k].0, 0, &u);
+            }
         }
         let Some(target) = &self.targets[slot] else { return };
         let mut enc = self.rs.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("avatar") });
@@ -575,6 +691,14 @@ impl Gpu {
                 multiview_mask: None,
             });
             for (k, it) in items.iter().enumerate() {
+                // Each avatar's floor shadow first, then the avatar (FUN_920f7d08).
+                if let (Some(_), Some(tex)) = (&it.shadow, &self.shadow_tex) {
+                    pass.set_pipeline(&self.shadow_pipe);
+                    pass.set_bind_group(0, &self.shadow_frames[k].1, &[]);
+                    pass.set_bind_group(1, tex, &[]);
+                    pass.set_vertex_buffer(0, self.shadow_quad.slice(..));
+                    pass.draw(0..4, 0..1);
+                }
                 let Some(Some(mesh)) = self.meshes.iter().find(|m| Arc::ptr_eq(&m.0, &it.parts)).map(|m| m.1.as_ref()) else { continue };
                 pass.set_bind_group(0, &self.frames[k].1, &[]);
                 pass.set_vertex_buffer(0, mesh.vbuf.slice(..));
@@ -602,6 +726,8 @@ pub struct Item<'a> {
     pub eye: [f32; 3],
     pub face: [u8; 5],
     pub rig: shade::Rig,
+    /// The floor shadow quad's model-to-clip matrix (column vectors), if it has one.
+    pub shadow: Option<[[f32; 4]; 4]>,
 }
 
 /// The per-avatar constants: matrices (by column, as WGSL stores them), lights, eye, face slices and the bones.

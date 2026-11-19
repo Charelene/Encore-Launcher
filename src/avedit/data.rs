@@ -47,6 +47,8 @@ pub struct Clip {
     pub name: String,
     pub fps: f32,
     pub frames: Vec<Vec<([f32; 3], skeleton::Quat)>>,
+    /// The face track (anim::Face): mouth, eyebrow side 0, eyebrow side 1, eye side 0, eye side 1 per frame.
+    pub faces: Vec<[u8; 5]>,
 }
 
 pub type Pose = Vec<([f32; 3], skeleton::Quat)>;
@@ -69,11 +71,30 @@ impl Clip {
         let frames = (0..n)
             .map(|f| ts.frame(section, f).into_iter().map(|c| (c[0], skeleton::quat(c[1]))).collect())
             .collect();
-        Ok(Clip { name: name.to_string(), fps, frames })
+        let faces = match anim::section4(data, &a.header) {
+            Some(s4) => {
+                let f = anim::face(s4);
+                (0..f.frames).map(|i| f.at(s4, i).unwrap_or([0; 5]).map(|v| v.min(255) as u8)).collect()
+            }
+            None => Vec::new(),
+        };
+        Ok(Clip { name: name.to_string(), fps, frames, faces })
     }
 
+    /// The face at `t` (a track's time, already wrapped or clamped as it plays): the frame trunc(t x fps), no
+    /// blending between frames (the library's state[4], 0x921486c0). Zeros without a face track.
+    pub fn face(&self, t: f32) -> [u8; 5] {
+        if self.faces.is_empty() {
+            return [0; 5];
+        }
+        let f = ((t.max(0.0) * self.fps) as usize).min(self.faces.len() - 1);
+        self.faces[f]
+    }
+
+    /// The library's length of an animation: (frames - 1) / fps, where a non-looping one holds its last frame and a
+    /// looping one wraps (the track advance at 0x92143260).
     pub fn duration(&self) -> f32 {
-        self.frames.len() as f32 / self.fps
+        (self.frames.len().max(2) - 1) as f32 / self.fps
     }
 
     /// The pose at `t` seconds (clamped to the last frame), frames blended linearly.
@@ -85,17 +106,25 @@ impl Clip {
     }
 }
 
-/// Per bone: translations lerped, rotations normalized-lerped along the shorter arc.
+/// Per bone, as the avatar library blends keyframes and tracks (0x921479e0): translations lerped, rotations
+/// slerped along the shorter arc, XNA Math's way - linear weights once the two are within 2^-16 of each other,
+/// no renormalisation.
 pub fn blend(a: &Pose, b: &Pose, t: f32) -> Pose {
     let t = t.clamp(0.0, 1.0);
     a.iter()
         .zip(b)
         .map(|(&(ta, ra), &(tb, rb))| {
-            let d = ra[0] * rb[0] + ra[1] * rb[1] + ra[2] * rb[2] + ra[3] * rb[3];
-            let s = if d < 0.0 { -1.0 } else { 1.0 };
-            let mut q = [0, 1, 2, 3].map(|k| ra[k] * (1.0 - t) + rb[k] * s * t);
-            let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt().max(1e-6);
-            q = q.map(|v| v / l);
+            let mut cos = ra[0] * rb[0] + ra[1] * rb[1] + ra[2] * rb[2] + ra[3] * rb[3];
+            let sign = if cos < 0.0 { -1.0 } else { 1.0 };
+            cos *= sign;
+            let (s0, s1) = if cos < 1.0 - 1.0 / 65536.0 {
+                let sin = (1.0 - cos * cos).max(0.0).sqrt();
+                let omega = sin.atan2(cos);
+                (((1.0 - t) * omega).sin() / sin, (t * omega).sin() / sin)
+            } else {
+                (1.0 - t, t)
+            };
+            let q = [0, 1, 2, 3].map(|k| ra[k] * s0 + rb[k] * s1 * sign);
             ([0, 1, 2].map(|k| ta[k] + (tb[k] - ta[k]) * t), q)
         })
         .collect()

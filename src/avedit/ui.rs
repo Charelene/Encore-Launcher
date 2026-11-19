@@ -468,6 +468,100 @@ fn new_lineup(data: &Data) -> Vec<Vec<u8>> {
     out
 }
 
+/// The start screen's floor points (FUN_920b1fb8, FUN_920ae950): AvatarButton1..5 and the two exits converted from
+/// their elements' bottom centres; AvatarButton0 and 6 stand where AvatarButton5 and 1 cross back to (d50 = AB5 +
+/// Turn_Right_Cross_To_Back's travel, d60 = AB1 + Turn_Left_Cross_To_Back's; widescreen, so not turned).
+fn lineup_points(data: &Data) -> crate::lineup::Points {
+    let floor = |x: f32, y: f32| crate::stage::canvas_to_floor(x + 207.0 / 2.0, y + 318.76, W / H);
+    let mut home = [[0.0f32; 3]; 7];
+    for b in 1..=5 {
+        home[b] = floor(START[b].0, START[b].1);
+    }
+    let delta = |name: &str| data.clips.get(name).map(|c| crate::lineup::root_delta(c)).unwrap_or([0.0; 3]);
+    let (right, left) = (delta(crate::lineup::CROSS_TO_BACK[1]), delta(crate::lineup::CROSS_TO_BACK[0]));
+    home[0] = [home[5][0] + right[0], home[5][1], home[5][2] + right[2]];
+    home[6] = [home[1][0] + left[0], home[1][1], home[1][2] + left[2]];
+    // enterExitPosLeft / Right: 207 x 318.76 at (-157, 146.97) and (1230, 146.97).
+    crate::lineup::Points { home, exit_left: floor(-157.0, 146.97), exit_right: floor(1230.0, 146.97) }
+}
+
+/// EditorBG's scnDynamicBG (AvatarDynamicBGOverride, FUN_920c1b38) is the dashboard's aura: the control pack's
+/// AuraScene.xur with Back/ImgBG set to background.jpg, under every screen. Over the picture it draws, top to
+/// bottom of its tree: Sphere/Color/floor, a 1680 x 800 figure at (-200, 0) filled with a linear gradient
+/// (FillType 2, Rotation -90: its stops run down the screen) of 204 grey, alpha 0 to 0.26, 225 at 0.75, 245 at
+/// 1, times the Color group's ColorFactor - white at its Default frame (frames Color0..15 tint it for the
+/// dashboard's themes; which one a theme picks is not read here); then - in the file, not drawn - Front's Vignette_Bottom (1280 x 720 rising
+/// from the bottom edge, Scale (1, -1), opacity 0.4: clear to 0.73, argb(190, 12, 11, 18) at the edge) and
+/// Vignette_Top (opacity 0.5: argb(255, 15, 15, 15) at the top, argb(6, 0, 0, 0) 40 % up from the bottom, clear
+/// below). Banner, Vignette and TopDark are hidden; the theme pictures are empty. A gradient's colours and alphas
+/// are interpolated as they are (straight alpha), as a gradient texture does.
+fn draw_aura(p: &egui::Painter, cv: Canvas, win: Rect) {
+    type Stop = (f32, [f32; 4]);
+    let at = |stops: &[Stop], y: f32| -> [f32; 4] {
+        if y <= stops[0].0 {
+            return stops[0].1;
+        }
+        for w in stops.windows(2) {
+            let ((y0, a), (y1, b)) = (w[0], w[1]);
+            if y <= y1 {
+                let t = if y1 > y0 { (y - y0) / (y1 - y0) } else { 1.0 };
+                return [0, 1, 2, 3].map(|k| a[k] + (b[k] - a[k]) * t);
+            }
+        }
+        stops[stops.len() - 1].1
+    };
+    // Stops as (canvas y, [a, r, g, b]) with alpha 0..1 and the figure's opacity applied.
+    let floor: Vec<Stop> = [(0.0, [0.0, 204.0, 204.0, 204.0]), (0.26, [0.0, 204.0, 204.0, 204.0]), (0.75, [225.0, 204.0, 204.0, 204.0]), (1.0, [245.0, 204.0, 204.0, 204.0])]
+        .iter()
+        .map(|&(s, c)| (s * 800.0, [c[0] / 255.0, c[1], c[2], c[3]]))
+        .collect();
+    let bottom: Vec<Stop> = [(0.0, [0.0, 12.0, 11.0, 18.0]), (0.73, [0.0, 12.0, 11.0, 18.0]), (1.0, [190.0, 12.0, 11.0, 18.0])]
+        .iter()
+        .map(|&(s, c)| (720.0 - (1.0 - s) * 720.0, [c[0] / 255.0 * 0.4, c[1], c[2], c[3]]))
+        .collect();
+    let top: Vec<Stop> = [(1.0, [255.0, 15.0, 15.0, 15.0]), (0.4, [6.0, 0.0, 0.0, 0.0]), (0.0, [0.0, 0.0, 0.0, 0.0])]
+        .iter()
+        .map(|&(s, c)| ((1.0 - s) * 720.0, [c[0] / 255.0 * 0.5, c[1], c[2], c[3]]))
+        .collect();
+    let (x0, x1) = (win.left(), win.right());
+    // Front's two vignettes are in 17559's AuraScene.xur and nothing hides them, but the reference footage shows
+    // neither (its top is background.jpg to the pixel, its floor exactly this gradient alone), so they are not
+    // drawn (the user's call: likely leftovers).
+    let _ = (&bottom, &top);
+    for stops in [&floor] {
+        let mut mesh = egui::epaint::Mesh::default();
+        let n = 180;
+        for i in 0..=n {
+            let y = 720.0 * i as f32 / n as f32;
+            let c = at(stops, y);
+            let col = Color32::from_rgba_unmultiplied(c[1] as u8, c[2] as u8, c[3] as u8, (c[0] * 255.0).round() as u8);
+            let wy = cv.p(0.0, y).y;
+            mesh.colored_vertex(Pos2::new(x0, wy), col);
+            mesh.colored_vertex(Pos2::new(x1, wy), col);
+            if i > 0 {
+                let b = 2 * i as u32;
+                mesh.add_triangle(b - 2, b - 1, b + 1);
+                mesh.add_triangle(b - 2, b + 1, b);
+            }
+        }
+        p.add(egui::Shape::mesh(mesh));
+    }
+}
+
+/// The floor shadow's quad to clip space: ShadowWorld = RotY(yaw) x T(root on the floor) in the console's world
+/// (FUN_920f7d08), column vectors.
+fn shadow_mvp(vp: &[[f32; 4]; 4], at: [f32; 3], yaw: f32) -> [[f32; 4]; 4] {
+    let (s, c) = yaw.sin_cos();
+    let w = [[c, 0.0, s, at[0]], [0.0, 1.0, 0.0, at[1]], [-s, 0.0, c, at[2]], [0.0, 0.0, 0.0, 1.0]];
+    let mut r = [[0.0; 4]; 4];
+    for i in 0..4 {
+        for j in 0..4 {
+            r[i][j] = (0..4).map(|k| vp[i][k] * w[k][j]).sum();
+        }
+    }
+    r
+}
+
 /// The lineup avatar a start-screen button shows (0x920b0498): page x 5 + the button's number - 1, wrapping at both
 /// ends, so AvatarButton0 shows the previous page's last avatar and AvatarButton6 the next page's first.
 fn lineup_index(page: usize, slot: usize) -> usize {
@@ -901,7 +995,6 @@ pub struct App {
     pad: pad::Pad,
     pad_prev: u16,
     pad_dir: Option<(u8, f64)>,
-    beam: (usize, f64),
     /// Events and controller states the tour feeds in, one batch per frame.
     inject: std::collections::VecDeque<Vec<egui::Event>>,
     pad_fake: std::collections::VecDeque<pad::State>,
@@ -914,6 +1007,13 @@ pub struct App {
     /// its second tick, 1.4 s later), whether every shown avatar stands, the avatar pressed and when (timer 0x459
     /// hands it to the editor 2.15 s later), and the (page, focus) last greeted with beam_select.
     lineup: Vec<Vec<u8>>,
+    /// The lineup's live avatars (lineup.rs), their built models by lineup index (for this lineup, `stage_gen`),
+    /// and the builder making them.
+    stage: Option<crate::lineup::Lineup>,
+    models: HashMap<usize, Arc<Vec<shade::Part>>>,
+    models_asked: HashSet<usize>,
+    stage_gen: u64,
+    many: work::Many,
     start_arrived: Option<f64>,
     start_ready: bool,
     picked: Option<(usize, f64)>,
@@ -1021,7 +1121,7 @@ impl App {
             }
         }
         let idle = data.clips.get("idle_n_look_up").cloned().or_else(|| data.clips.values().next().cloned()).unwrap_or_else(|| {
-            Arc::new(Clip { name: String::new(), fps: 30.0, frames: vec![vec![([0.0; 3], [0.0, 0.0, 0.0, 1.0]); data.bones.len()]] })
+            Arc::new(Clip { name: String::new(), fps: 30.0, frames: vec![vec![([0.0; 3], [0.0, 0.0, 0.0, 1.0]); data.bones.len()]], faces: Vec::new() })
         });
         let idle_pose = Arc::new(idle.pose(0.0));
         let (data_media, data_cache, data_ffmpeg) = (data.media.clone(), data.paths.sounds.clone(), data.paths.ffmpeg.clone());
@@ -1029,6 +1129,7 @@ impl App {
         let renderer = Renderer::new(data.clone(), ctx.clone());
         let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(2).clamp(1, 4);
         let shots = Shots::new(data.clone(), ctx.clone(), workers);
+        let many = work::Many::new(data.clone(), ctx.clone());
         let mut app = App {
             data,
             m,
@@ -1068,7 +1169,7 @@ impl App {
             pad: pad::Pad::new(),
             pad_prev: 0,
             pad_dir: None,
-            beam: (usize::MAX, 0.0),
+
             inject: Default::default(),
             pad_fake: Default::default(),
             cv_last: Canvas::new(Pos2::ZERO, 1.0),
@@ -1078,6 +1179,11 @@ impl App {
             music_want: if have { Some(("avatar_steve_burke_ver3_intro_main_screen", false)) } else { None },
             music_fade_s: 0.5,
             lineup,
+            stage: None,
+            models: HashMap::new(),
+            models_asked: HashSet::new(),
+            stage_gen: 0,
+            many,
             start_arrived: None,
             start_ready: false,
             picked: None,
@@ -1129,7 +1235,22 @@ impl App {
             rs_held: false,
             focus_back: Vec::new(),
             gpu: cc.wgpu_render_state.as_ref().map(crate::gpu::Gpu::new),
-            tour: tour.map(|dir| Tour { dir, step: 0, since: -1.0, shot: Arc::new(std::sync::Mutex::new(None)), asked: false, frames: 0 }),
+            tour: tour.map(|dir| Tour {
+                dir,
+                step: 0,
+                since: -1.0,
+                shot: Arc::new(std::sync::Mutex::new(None)),
+                asked: false,
+                frames: 0,
+                film: std::env::var("AVEDIT_FILM").ok().and_then(|s| {
+                    let v: Vec<f64> = s.split(':').filter_map(|x| x.parse().ok()).collect();
+                    (v.len() == 3).then(|| (v[0], v[1], v[2]))
+                }),
+                film_next: 0.0,
+                film_n: 0,
+                film_shot: Arc::new(std::sync::Mutex::new(None)),
+                film_asked: false,
+            }),
         };
         // The right stick's nine look poses, and the bones that differ between them (the head and neck chain).
         let looks: Vec<Arc<Clip>> = crate::data::LOOKS.iter().filter_map(|&r| app.data.record_clip(r)).collect();
@@ -1153,9 +1274,129 @@ impl App {
         app.changed();
         if !have {
             // EditorStart's init plays UI sound 8 on every visit.
+            app.new_stage();
             app.audio.sfx("avatars_more_choices");
         }
         app
+    }
+
+    /// The lineup's seven live avatars for a fresh lineup (the buttons' inits 0x920b2bc8 / 0x920b1b58).
+    fn new_stage(&mut self) {
+        let points = lineup_points(&self.data);
+        let st = {
+            let mut r = |n: u32| self.rand(n as usize) as u32;
+            crate::lineup::Lineup::new(points, &mut r)
+        };
+        self.stage = Some(st);
+        self.stage_gen += 1;
+        self.models.clear();
+        self.models_asked.clear();
+    }
+
+    /// One frame of the lineup: models asked for and taken in, then the scene's and the buttons' frames.
+    fn step_stage(&mut self, dt: f32) {
+        while let Ok((key, b)) = self.many.rx.try_recv() {
+            if key >> 8 == self.stage_gen && b.err.is_none() {
+                self.models.insert((key & 0xff) as usize, b.parts);
+            }
+        }
+        let Some(st) = self.stage.as_ref() else { return };
+        let mut want: Vec<usize> = st.actors.iter().filter_map(|a| a.k).collect();
+        // The scene also loads the middle avatar of the pages either side while idle (FUN_920ae6d8).
+        if st.busy == 0 && st.all_ready {
+            want.push(((st.page + 19) % 20) * 5 + 2);
+            want.push(((st.page + 1) % 20) * 5 + 2);
+        }
+        for k in want {
+            if k < self.lineup.len() && self.models_asked.insert(k) {
+                self.many.request(self.stage_gen << 8 | k as u64, self.lineup[k].clone());
+            }
+        }
+        // The focused select button: the five middle hits, left to right.
+        let focus = (self.focus < 5 && matches!(self.hits.get(self.focus), Some((_, Act::Preset(_), _)))).then_some(self.focus as i32);
+        let data = self.data.clone();
+        let models = &self.models;
+        let has = |k: usize| models.contains_key(&k);
+        let mut seed = self.rng;
+        let mut rand = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as u32
+        };
+        // A list that does not end in a loop gets slot 2 (Animation Creator Look Neutral) after it (0x920f84e8),
+        // which the editor's flags 2 make loop.
+        let tail = |d: &Data| d.slot(2).map(|c| vec![(c, true)]).unwrap_or_default();
+        let Some(st) = self.stage.as_mut() else { return };
+        let mut ctx = crate::lineup::Ctx { data: &data, has_model: &has, rand: &mut rand, focus, tail: &tail };
+        st.update(&mut ctx, dt);
+        self.rng = seed;
+        let sounds: Vec<&str> = std::mem::take(&mut st.sounds);
+        let (arrived, ready) = (st.arrived, st.all_ready && st.pressed.is_none());
+        for s in sounds {
+            self.audio.sfx(s);
+        }
+        if arrived && self.start_arrived.is_none() {
+            self.start_arrived = Some(self.time);
+        }
+        self.start_ready = ready;
+    }
+
+    /// The lineup's avatars in the start screen's 3D (scnAvatar's draw list, 0x920f9418): each its floor shadow, then
+    /// itself, in the scene's order (AvatarButton6, 0, 5, 1, 4, 2, 3), through the start screen's camera, lit as
+    /// FUN_920af4c0 lights it - the console's rig turned to face it and dimmed to black from z 2.0 to 3.5.
+    fn draw_lineup(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas) {
+        if self.gpu.is_none() {
+            return;
+        }
+        if !self.gpu.as_ref().map(|g| g.has_shadow()).unwrap_or(true) {
+            if let Ok(i) = image::open(self.data.media.join("AvatarShadow.png")) {
+                let i = i.to_rgba8();
+                if let Some(g) = self.gpu.as_mut() {
+                    g.set_shadow(i.width(), i.height(), i.as_raw());
+                }
+            }
+        }
+        let Some(st) = self.stage.as_ref() else { return };
+        let vp = crate::stage::lineup_view_proj(W / H);
+        struct One {
+            parts: Arc<Vec<shade::Part>>,
+            pose: Pose,
+            size: Size,
+            mvp: [[f32; 4]; 4],
+            nrm: [[f32; 4]; 4],
+            eye: [f32; 3],
+            rig: shade::Rig,
+            shadow: [[f32; 4]; 4],
+            face: [u8; 5],
+        }
+        let mut list = Vec::new();
+        for b in [6usize, 0, 5, 1, 4, 2, 3] {
+            let a = &st.actors[b];
+            let (Some(k), Some(pl)) = (a.k, a.player.as_ref()) else { continue };
+            let (Some(parts), Some(m)) = (self.models.get(&k), self.lineup.get(k)) else { continue };
+            let world = crate::stage::lineup_world(a.pos, a.yaw);
+            let (mvp, nrm) = crate::stage::matrices_world(&world, &vp);
+            let eye = crate::stage::to_model(&world, crate::stage::EYE);
+            let r = a.root_raw();
+            let lit = [a.pos[0] + r[0], a.pos[1], a.pos[2] + r[2]];
+            let ang = (lit[0] - crate::stage::EYE[0]).atan2(lit[2] - crate::stage::EYE[2]);
+            let dim = ((lit[2] - 2.0) / 1.5).clamp(0.0, 1.0);
+            let rr = a.root();
+            let at = [a.pos[0] + rr[0], crate::stage::LINEUP_FLOOR, a.pos[2] + rr[2]];
+            let (w, h) = edit::size(m);
+            list.push(One { parts: parts.clone(), pose: pl.pose(), size: Size::new(w, h, edit::female(m)), mvp, nrm, eye, rig: shade::Rig::console(ang, if lit[2] > 2.0 { dim } else { 0.0 }), shadow: shadow_mvp(&vp, at, a.yaw), face: pl.face() });
+        }
+        let items: Vec<crate::gpu::Item> = list.iter().map(|o| crate::gpu::Item { parts: o.parts.clone(), pose: &o.pose, size: &o.size, mvp: o.mvp, nrm: o.nrm, eye: o.eye, face: o.face, rig: o.rig.clone(), shadow: Some(o.shadow) }).collect();
+        let s = cv.k * ctx.pixels_per_point();
+        let (w, h) = ((W * s).round() as u32, (H * s).round() as u32);
+        let data = self.data.clone();
+        if let Some(g) = &mut self.gpu {
+            g.draw_many(crate::gpu::MAIN, &data, &items, w, h);
+            if let Some(id) = g.texture(crate::gpu::MAIN) {
+                p.image(id, cv.r(0.0, 0.0, W, H), FULL_UV, Color32::WHITE);
+            }
+        }
     }
 
     /// EditorStart (0x920b1fb8): the stack cleared to the start screen, a fresh lineup, page 0, the focus on the
@@ -1163,6 +1404,7 @@ impl App {
     /// first avatar stands.
     fn enter_start(&mut self) {
         self.lineup = new_lineup(&self.data);
+        self.new_stage();
         self.stack = vec![Screen::NewAvatar { page: 0 }];
         self.focus_back.clear();
         self.saved.clear();
@@ -1826,14 +2068,6 @@ impl App {
         None
     }
 
-    fn lineup_shot(&self, k: usize) -> Shot {
-        let m = self.lineup[k].clone();
-        let (w, h) = edit::size(&m);
-        let female = edit::female(&m);
-        let key = work::key_of(&m, &avatar::Look::default(), 0x5157);
-        Shot { key, m, look: avatar::Look::default(), pose: Some(self.idle_pose.clone()), size: (w, h, female), framing: Framing::Stand { yaw: 0.0, metres: 2.0 }, w: 260, h: 400 }
-    }
-
     // ----- cells of item pages ------------------------------------------------------------------------
 
     fn cells(&self, s: &Screen) -> Vec<Cell> {
@@ -2453,8 +2687,21 @@ impl App {
                 // A on a standing avatar (0x920b0010): no question; UI sound 6 (Transition_select_to_editor), the
                 // music director to state 2 (the editing tracks, without ApplicationIntro) over 0.8 s, and timer
                 // 0x459 hands the avatar to the editor 2.15 s later. Every other avatar stops.
+                // Only a floating avatar takes the press (state 3); it celebrates (creator_floating_celebrate).
                 let on_start = matches!(self.stack.last(), Some(Screen::NewAvatar { .. }));
-                if on_start && self.picked.is_none() && self.start_ready {
+                let data = self.data.clone();
+                let floating = self.stage.as_mut().filter(|st| st.pressed.is_none()).and_then(|st| {
+                    let a = st.actors.iter_mut().find(|a| !a.dummy && a.k == Some(k) && a.state == 3)?;
+                    let celebrate = crate::lineup::clip(&data, crate::lineup::CELEBRATE)?;
+                    let mut seq = vec![(celebrate, false)];
+                    seq.extend(data.slot(2).map(|c| (c, true)));
+                    a.player.as_mut()?.play(&seq);
+                    a.state = 5;
+                    let idx = a.idx;
+                    st.pressed = Some(idx);
+                    Some(())
+                });
+                if on_start && self.picked.is_none() && floating.is_some() {
                     self.picked = Some((k, self.time));
                     self.audio.sfx("transition_select_to_editor");
                     self.start_music = false;
@@ -2469,9 +2716,11 @@ impl App {
             Act::Scroll(d) => {
                 // A page turn (0x920b0508 next, 0x920b0560 previous), only while every avatar stands: twenty
                 // pages, wrapping; UI sound 8 (Avatars_more_choices) forward, 7 (Avatars_run_in) back.
+                // The asked-for page moves at once; the scene turns the buttons on its next frame.
                 if self.picked.is_none() && self.start_ready {
-                    if let Some(Screen::NewAvatar { page }) = self.stack.last_mut() {
-                        *page = (*page as i32 + d).rem_euclid(20) as usize;
+                    if let Some(st) = self.stage.as_mut() {
+                        st.want = (st.page as i32 + d).rem_euclid(20) as usize;
+                        st.next = d > 0;
                         self.audio.sfx(if d > 0 { "avatars_more_choices" } else { "avatars_run_in" });
                         self.start_ready = false;
                     }
@@ -2520,8 +2769,13 @@ impl App {
     /// Timer 0x459 (0x920c64d0): the picked lineup avatar becomes the one being edited and the stack becomes the
     /// top menu (0x920edb00). The sound and the music changed at the press.
     fn take_lineup(&mut self, k: usize) {
+        let pressed_at = self.picked.map(|p| p.1).unwrap_or(self.time);
         self.picked = None;
         self.start_ready = false;
+        // 0x920c64d0: the lineup's built model becomes the editor's (0x920f8350), its transform the stage placement,
+        // snapped (0x920c2650 with 1.0), from which the editor blends to the top menu's; the celebration plays on.
+        let handed = self.stage.as_ref().and_then(|st| st.actors.iter().find(|a| !a.dummy && a.k == Some(k))).map(|a| (a.pos, a.yaw));
+        let model = self.models.get(&k).cloned();
         if let Some(p) = self.lineup.get(k) {
             self.m = p.clone();
             self.look = avatar::Look::default();
@@ -2534,12 +2788,29 @@ impl App {
             self.focus = 0;
             self.yaw = 0.0;
             self.cam = None;
-            // The start screen hands over with the placement snapped (message 0x459).
-            self.place_set = false;
             self.built = None;
             self.frame = None;
             self.changed();
+            if let Some((pos, yaw)) = handed {
+                self.place = [0.0, yaw, 0.0, pos[0], pos[1], pos[2]];
+                self.place_set = true;
+            } else {
+                self.place_set = false;
+            }
+            if let Some(parts) = model {
+                let full = shade::bounds(&parts);
+                let head = parts.iter().find(|p| p.mask == 1).map(|p| shade::bounds(std::slice::from_ref(p)));
+                self.built = Some(work::Built { seq: self.seq, parts, full, head, err: None });
+            }
+            if let Some(c) = crate::lineup::clip(&self.data, crate::lineup::CELEBRATE) {
+                self.clip = c;
+                self.clip_t = (self.time - pressed_at) as f32;
+                self.from = None;
+            }
             self.lineup.clear();
+            self.stage = None;
+            self.models.clear();
+            self.models_asked.clear();
             self.leaving = None;
             self.trans = Some((Trans::Forward, self.time));
         }
@@ -2548,10 +2819,11 @@ impl App {
     /// The start screen's timers, once a frame: 0x458 starts when the first avatar stands and on its second tick,
     /// 1.4 s later, sets the music director to state 0 (the selection theme, then the title theme and silence)
     /// with a 0.1 s fade (0x920ad580); 0x459 hands the picked avatar over 2.15 s after the press.
-    fn update_start(&mut self) {
+    fn update_start(&mut self, dt: f32) {
         if !matches!(self.stack.last(), Some(Screen::NewAvatar { .. })) {
             return;
         }
+        self.step_stage(dt);
         if let Some(t0) = self.start_arrived {
             if self.time - t0 >= 1.4 && !self.start_music && !self.editing_music && self.picked.is_none() {
                 self.start_music = true;
@@ -2847,6 +3119,8 @@ impl App {
 
     fn draw_avatar(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas) {
         if matches!(self.stack.last(), Some(Screen::NewAvatar { .. })) {
+            // EditorStart's scnAvatar, drawn before its buttons.
+            self.draw_lineup(ctx, p, cv);
             return;
         }
         if self.gpu.is_some() {
@@ -3279,54 +3553,30 @@ impl App {
         // marketplace_category_page_number visual - its 640.33 x 50.13 presenter at 15 points, 235 white, shadow 128,
         // TextStyle 0x1411, whose 0x400 centres it as the title's 0x1401 does (the header's and the item pages'
         // number, left in the footage, have 0x100 instead).
-        let label = self.data.s(201).replacen("%d", &(page + 1).to_string(), 1).replacen("%d", "20", 1);
+        let _ = page;
+        let shown = self.stage.as_ref().map(|st| st.page).unwrap_or(0);
+        let label = self.data.s(201).replacen("%d", &(shown + 1).to_string(), 1).replacen("%d", "20", 1);
         self.text(p, cv, [320.0 + 640.33 / 2.0, 625.0 + 50.1273 / 2.0], &label, 15.0 * (4.0 / 3.0) * cv.s, Align2::CENTER_CENTER, TEXT);
         if self.lineup.len() < 100 {
             return;
         }
         let picked = self.picked.map(|p| p.0);
-        // Every shown avatar, AvatarButton0 to 6 (0x920b0498); hits for the five in the middle, left to right.
-        let slots: Vec<(usize, usize, [f32; 4])> = (0..7).map(|s| (s, lineup_index(page, s), [START[s].0, START[s].1, 207.0, 318.76])).collect();
+        // The five select buttons, AvatarButton1 to 5 left to right: each takes the focus; the avatar standing in
+        // it (lineup.rs) acts on it.
         let mut sel_slot = None;
-        for &(s, k, r) in &slots {
-            if (1..=5).contains(&s) && picked.is_none() && self.hit(r, Act::Preset(k), true) {
+        for s in 1..=5 {
+            let r = [START[s].0, START[s].1, 207.0, 318.76];
+            let k = self.stage.as_ref().and_then(|st| st.actors[s].k).unwrap_or_else(|| lineup_index(shown, s));
+            if self.hit(r, Act::Preset(k), true) {
                 sel_slot = Some(s);
             }
         }
-        // The beam's timeline restarts whenever the focus moves to another avatar.
-        let sel_now = sel_slot.unwrap_or(usize::MAX);
-        if self.beam.0 != sel_now {
-            self.beam = (sel_now, self.time);
-        }
-        let frames = ((self.time - self.beam.1) * 30.0) as f32;
-        let mut ready = 0;
-        // Back to front: the outer pair, then inwards, the centre last. The outer two are drawn as the others
-        // are (both submit through 0x920f92e8): fully opaque.
-        for s in [0usize, 6, 1, 5, 2, 4, 3] {
-            let (_, k, r) = slots[s];
-            let shot = self.lineup_shot(k);
-            let Some(id) = self.want_thumb(shot) else { continue };
-            ready += 1;
-            let sel = sel_slot == Some(s) || picked == Some(k);
-            if sel {
-                let female = edit::female(&self.lineup[k]);
-                self.draw_beam(ctx, p, cv, r, female, frames);
-            }
-            p.image(id, cv.rr(r), FULL_UV, Color32::WHITE);
-        }
-        if ready > 0 && self.start_arrived.is_none() {
-            self.start_arrived = Some(self.time);
-        }
-        self.start_ready = ready == 7;
-        // The focused avatar greets with UI sound 5 (beam_select) when it stands focused, as on entry and after
-        // each page turn.
-        if let Some(s) = sel_slot {
-            let want = (page, s);
-            if self.start_ready && self.beam_said != Some(want) {
-                self.beam_said = Some(want);
-                self.audio.sfx("beam_select");
-            }
-        }
+        // No focus beam. 17559's EditorSkin still gives AvatarSelectButton(Female) a Focus state with an additive
+        // beam (avatar_selection_beam*.png, opacity 1 from frame 10) and the code sets that visual on every select
+        // button (0x920b0e34) and enables it while its avatar stands or floats - but the reference footage of the
+        // screen shows no beam over the focused, floating avatar, so it is not drawn (the user's call: likely an
+        // NXE-era leftover in the files).
+        let _ = (sel_slot, picked);
         // The page turn handles (AvatarSelectionPrevious / NextOverride) show and take presses only while every
         // avatar stands (DAT_92326c70).
         if self.start_ready && picked.is_none() {
@@ -3341,59 +3591,6 @@ impl App {
         }
     }
 
-    /// EditorSkin's AvatarSelectButton(Female) visual in its focus state, `f` frames (30 a second) after the
-    /// avatar took the focus: the beam (256 x 508, scaled 1.2 tall from 263.5 above the visual and pulsing in
-    /// width around its middle) fades in over frames 1-10, then eight star sparks rise and stretch inside it on
-    /// a loop from frame 30 to 270. The visual blends additively (BlendMode 5); the female one at 0.8 opacity.
-    fn draw_beam(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, r: [f32; 4], female: bool, f: f32) {
-        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t.clamp(0.0, 1.0);
-        let opacity = if f < 1.0 { 0.0 } else { lerp(0.0, 1.0, (f - 1.0) / 9.0) };
-        let sx = if f < 10.0 {
-            lerp(0.0, 0.6, (f - 1.0) / 9.0)
-        } else if f < 20.0 {
-            lerp(0.6, 0.8, (f - 10.0) / 10.0)
-        } else if f < 30.0 {
-            lerp(0.8, 0.75, (f - 20.0) / 10.0)
-        } else {
-            let g = (f - 30.0) % 60.0;
-            if g < 30.0 { lerp(0.75, 0.7, g / 30.0) } else { lerp(0.7, 0.75, (g - 30.0) / 30.0) }
-        };
-        let visual = if female { 0.8 } else { 1.0 };
-        let (ox, oy) = (r[0], r[1] - 22.5);
-        let add = |a: f32| {
-            let v = (255.0 * a.clamp(0.0, 1.0)) as u8;
-            Color32::from_rgba_premultiplied(v, v, v, 0)
-        };
-        let cx = ox - 27.2 + 128.0;
-        let beam = [cx - 128.0 * sx, oy - 263.5, 256.0 * sx, 508.0 * 1.2];
-        if let Some(id) = self.image(ctx, if female { "avatar_selection_beam_female.png" } else { "avatar_selection_beam.png" }) {
-            p.image(id, cv.rr(beam), FULL_UV, add(opacity * visual));
-        }
-        // Sparks: (start frame, end frame, x, start y, end y, opacity), from the visual's timelines.
-        const SPARKS: [(f32, f32, f32, f32, f32, f32); 9] = [
-            (30.0, 80.0, 115.0, -25.0, -200.0, 0.6),
-            (172.0, 270.0, 115.0, -25.0, -150.0, 0.7),
-            (56.0, 106.0, 75.0, -120.0, -259.0, 0.6),
-            (104.0, 170.0, 97.0, -100.0, -275.0, 0.6),
-            (220.0, 270.0, 99.0, -93.0, -258.0, 0.6),
-            (45.0, 120.0, 60.0, -50.0, -241.0, 0.6),
-            (80.0, 195.0, 72.0, -130.0, -279.0, 0.6),
-            (174.0, 224.0, 105.0, -100.0, -250.0, 0.6),
-            (196.0, 259.0, 80.0, -106.0, -274.5, 0.6),
-        ];
-        let lf = if f < 270.0 { f } else { 30.0 + (f - 30.0) % 240.0 };
-        if let Some(star) = self.image(ctx, "bg_star.png") {
-            for &(f0, f1, x, y0, y1, op) in &SPARKS {
-                if lf < f0 || lf > f1 {
-                    continue;
-                }
-                let t = (lf - f0) / (f1 - f0);
-                let (w, h) = (32.0 * 0.7, 32.0 * lerp(0.7, 5.0, t));
-                let (px, py) = (ox + x + 16.0, oy + lerp(y0, y1, t) + 16.0);
-                p.image(star, cv.r(px - w / 2.0, py - h / 2.0, w, h), FULL_UV, add(lerp(op, 0.0, t) * visual));
-            }
-        }
-    }
 
     /// The controller legend along the bottom (EditorMain's button row).
     /// The control pack's legend (controlpack://LegendScene.xur, which the editor loads as
@@ -3553,6 +3750,14 @@ impl App {
     }
 
     fn nav(&mut self, dir: Vec2) {
+        // The start screen's buttons swallow every key unless all seven avatars are ready and the focused one
+        // floats (0x920b05b8).
+        if matches!(self.stack.last(), Some(Screen::NewAvatar { .. })) {
+            let floating = self.stage.as_ref().map(|st| st.actors.iter().any(|a| !a.dummy && a.state == 3 && a.idx == self.focus as i32)).unwrap_or(false);
+            if !(self.start_ready && floating) {
+                return;
+            }
+        }
         let centre = |r: [f32; 4]| Pos2::new(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
         let Some(cur) = self.hits.get(self.focus).filter(|h| h.2).map(|h| centre(h.0)) else {
             if let Some(i) = self.hits.iter().position(|h| h.2) {
@@ -3917,7 +4122,7 @@ impl eframe::App for App {
         self.update_face(dt);
         self.update_stage(dt);
         self.update_mirror(dt);
-        self.update_start();
+        self.update_start(dt);
         self.update_cam(dt);
         if self.gpu.is_none() {
             self.request_frame(ctx.pixels_per_point());
@@ -3932,6 +4137,7 @@ impl eframe::App for App {
             let kk = (win.width() / W).max(win.height() / H);
             p.image(bg, Rect::from_center_size(win.center(), Vec2::new(W * kk, H * kk)), FULL_UV, Color32::WHITE);
         }
+        draw_aura(&p, cv, win);
         self.hits.clear();
         self.draw_mirror(&ctx, &p, cv);
         self.draw_avatar(&ctx, &p, cv);
@@ -4034,7 +4240,7 @@ impl eframe::App for App {
             if std::env::var_os("AVEDIT_LOG").is_some() {
                 eprintln!("focus {:?} -> {:?} at {:.2}s ({} hits)", self.focus_key, key, self.time, self.hits.len());
             }
-            // (The start screen's avatars greet with beam_select themselves, once standing: draw_new_avatar.)
+            // (The start screen's avatars greet with beam_select themselves when they start floating: lineup.rs.)
             let new_avatar = matches!(self.stack.last(), Some(Screen::NewAvatar { .. }));
             if self.focus_key.0 != usize::MAX && !new_avatar {
                 self.audio.sfx("selecting_an_item");
@@ -4109,6 +4315,13 @@ struct Tour {
     step: usize,
     since: f64,
     shot: Arc<std::sync::Mutex<Option<Arc<egui::ColorImage>>>>,
+    /// AVEDIT_FILM="start:end:step" (seconds of app time): a frame saved every step in that window, the next due
+    /// time, the count and the frame being taken.
+    film: Option<(f64, f64, f64)>,
+    film_next: f64,
+    film_n: usize,
+    film_shot: Arc<std::sync::Mutex<Option<Arc<egui::ColorImage>>>>,
+    film_asked: bool,
     frames: u32,
     asked: bool,
 }
@@ -4192,6 +4405,10 @@ const TOUR: &[Step] = &[
     }),
     ("18_start_over_yes", |a| a.act(Act::Yes)),
     ("19_next_page", |a| a.act(Act::Scroll(1))),
+    // The page turn and the run on that follows, every 2.5 s.
+    ("20_turn_5s", |_| {}),
+    ("21_turn_7s", |_| {}),
+    ("22_turn_10s", |_| {}),
 ];
 
 impl App {
@@ -4259,6 +4476,25 @@ impl App {
         }
         let Some(t) = &mut self.tour else { return };
         t.frames += 1;
+        if let Some((a, b, step)) = t.film {
+            if let Some(img) = t.film_shot.lock().unwrap().take() {
+                let [w, h] = img.size;
+                let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+                let _ = std::fs::write(t.dir.join(format!("film_{:04}.png", t.film_n)), avatar_re::png::rgba(w, h, &rgba));
+                t.film_n += 1;
+                t.film_asked = false;
+            }
+            if !t.film_asked && now >= a && now <= b && now >= t.film_next {
+                t.film_asked = true;
+                t.film_next = now + step;
+                let slot = t.film_shot.clone();
+                let c2 = ctx.clone();
+                ctx.request_screenshot(move |img| {
+                    *slot.lock().unwrap() = Some(img);
+                    c2.request_repaint();
+                });
+            }
+        }
         if !t.asked && now - t.since > 2.5 {
             t.asked = true;
             let slot = t.shot.clone();

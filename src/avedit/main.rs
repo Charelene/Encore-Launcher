@@ -16,6 +16,7 @@
 mod data;
 mod edit;
 mod gpu;
+mod lineup;
 mod pad;
 mod stage;
 mod audio;

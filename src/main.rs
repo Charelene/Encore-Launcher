@@ -430,6 +430,35 @@ fn anim_cmd(files: &[String]) -> Result<(), String> {
                     println!("\t\tbone {bi}: {:?}", q.iter().map(|c| (c.scale, c.off, c.w)).collect::<Vec<_>>());
                 }
             }
+            // AVDUMP_ROOT: bone 0's translation, rotation and scale channels per frame of the first track set.
+            if std::env::var_os("AVDUMP_ROOT").is_some() {
+                if let (Some(ts), Some(s1)) = (a.sets.first(), data.get(0x28..0x28 + a.header[6] as usize)) {
+                    for fr in 0..ts.first as usize {
+                        let c = ts.frame(s1, fr);
+                        if let Some(r) = c.first() {
+                            println!("\t\troot {fr:3}: t {:?} r {:?} s {:?}", r[0], r[1], r[2]);
+                        }
+                    }
+                }
+            }
+            // The face track (section 4), as runs of equal frames.
+            if let Some(s4) = anim::section4(data, &a.header) {
+                let fc = anim::face(s4);
+                println!("\tface: {} frames, (width, bias) {:?}", fc.frames, fc.ch);
+                let mut run: Option<(usize, [u32; 5])> = None;
+                for i in 0..=fc.frames {
+                    let v = fc.at(s4, i);
+                    match (run, v) {
+                        (Some((s, r)), Some(v)) if r == v => run = Some((s, r)),
+                        (prev, v) => {
+                            if let Some((s, r)) = prev {
+                                println!("\t\tframes {s:3}-{:3}: {r:?}", i - 1);
+                            }
+                            run = v.map(|v| (i, v));
+                        }
+                    }
+                }
+            }
         }
     }
     Ok(())
