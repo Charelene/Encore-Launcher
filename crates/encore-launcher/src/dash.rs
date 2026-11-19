@@ -245,8 +245,13 @@ pub fn run(mut o: Options) -> eframe::Result {
     if o.screenshot.is_none() {
         crate::desktop::install_entry(o.dev, ICON_PNG);
     }
+    let mut viewport = egui::ViewportBuilder::default();
+    // a screenshot run draws far outside every screen and has no taskbar button: it never shows on the player's desktop
+    if o.screenshot.is_some() {
+        viewport = viewport.with_position([-32000.0, -32000.0]).with_taskbar(false);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
+        viewport: viewport
             .with_title(title)
             .with_icon(icon)
             // Wayland: the menu entry (desktop.rs) this window belongs to
