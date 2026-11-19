@@ -402,34 +402,218 @@ enum Trans {
     Back,
 }
 
-/// The In and Out timelines run 10 frames at 30 a second (GridMain 471-480 and so on).
-const TRANS_FRAMES: f32 = 10.0;
+/// One of a grid scene's transition timelines: the names its .xur's frame list gives it.
+#[derive(Clone, Copy)]
+enum Tm {
+    LeftIn = 0,
+    LeftOut,
+    RightIn,
+    RightOut,
+    ForwardIn,
+    ForwardOut,
+    BackwardIn,
+    BackwardOut,
+}
 
-/// The canvas of a grid in transition at `t` (0..1). GridMain slides 477 units, Grid and Grid2x3 100 with ease
-/// (scnMain units, x 0.88 on the canvas); Forward and Back move 100 units along z in the perspective scene, drawn
-/// as a scale of 1.13 / 0.897 about its centre (my estimate of its projection), with the opacity ramp.
-fn trans_cv(cv: Canvas, kind: Trans, t: f32, incoming: bool, menu: bool) -> Canvas {
-    let t = t.clamp(0.0, 1.0);
-    let e = if menu { t } else { t * t * (3.0 - 2.0 * t) };
-    let mut c = cv;
-    match kind {
-        Trans::Page(d) => {
-            let dist = if menu { 477.0 } else { 100.0 } * 0.88 * d as f32;
-            if incoming {
-                c.dx = dist * (1.0 - e);
-            } else {
-                c.dx = -dist * e;
+/// A key of a scene's `items` timeline, at 30 a second: the offset across (scnMain units), the depth into the
+/// perspective scene, the opacity, and whether the interval that starts here is eased (`471/ease` in the dumps).
+#[derive(Clone, Copy)]
+struct TKey {
+    f: f32,
+    x: f32,
+    z: f32,
+    a: f32,
+    ease: bool,
+}
+
+const fn tk(f: f32, x: f32, z: f32, a: f32) -> TKey {
+    TKey { f, x, z, a, ease: false }
+}
+
+const fn tke(f: f32, x: f32, z: f32, a: f32) -> TKey {
+    TKey { f, x, z, a, ease: true }
+}
+
+/// A grid scene: its `items` timeline (the scene's whole area, moved as the screens change) and the frames each
+/// In/Out pair runs between.
+struct Scene {
+    keys: &'static [TKey],
+    ranges: [(f32, f32); 8],
+}
+
+impl Scene {
+    /// The frames of a transition in this scene: `incoming` is the scene arriving, else the one leaving.
+    fn range(&self, kind: Trans, incoming: bool) -> (f32, f32) {
+        use Tm::*;
+        let t = match (kind, incoming) {
+            (Trans::Page(d), true) if d > 0 => RightIn,
+            (Trans::Page(_), true) => LeftIn,
+            (Trans::Page(d), false) if d > 0 => LeftOut,
+            (Trans::Page(_), false) => RightOut,
+            (Trans::Forward, true) => ForwardIn,
+            (Trans::Forward, false) => ForwardOut,
+            (Trans::Back, true) => BackwardIn,
+            (Trans::Back, false) => BackwardOut,
+        };
+        self.ranges[t as usize]
+    }
+}
+
+/// GridMain.xur, frames 471 to 550: the top menu and My Features, My Style (four by two tiles).
+static GRID_MAIN_SCENE: Scene = Scene {
+    keys: &[
+        tk(470.0, 0.0, 0.0, 1.0),
+        tk(471.0, -479.0, 0.0, 0.0),
+        tk(480.0, 0.0, 0.0, 1.0),
+        tk(481.0, 0.0, 0.0, 1.0),
+        tk(490.0, -477.0, 0.0, 0.0),
+        tk(491.0, 477.0, 0.0, 0.0),
+        tk(500.0, 0.0, 0.0, 1.0),
+        tk(501.0, 0.0, 0.0, 1.0),
+        tk(510.0, 481.0, 0.0, 0.0),
+        tk(511.0, 0.0, 100.0, 0.0),
+        tk(520.0, 0.0, 0.0, 1.0),
+        tk(521.0, 0.0, 0.0, 1.0),
+        tk(530.0, 0.0, 100.0, 0.0),
+        tk(531.0, 0.0, -100.0, 0.0),
+        tk(540.0, 0.0, 0.0, 1.0),
+        tk(541.0, 0.0, 0.0, 1.0),
+        tk(550.0, 0.0, -100.0, 0.0),
+    ],
+    ranges: [(471.0, 480.0), (481.0, 490.0), (491.0, 500.0), (501.0, 510.0), (511.0, 520.0), (521.0, 530.0), (531.0, 540.0), (541.0, 550.0)],
+};
+
+/// Grid.xur, frames 551 to 630: the eight-item pages (two by four).
+static GRID_SCENE: Scene = Scene {
+    keys: &[
+        tk(470.0, 0.0, 0.0, 1.0),
+        tk(471.0, -100.0, 0.0, 0.0),
+        tk(490.0, 0.0, 0.0, 1.0),
+        tk(491.0, -1.63934, 0.0, 0.983607),
+        tk(510.0, -100.0, 0.0, 0.0),
+        tk(511.0, 100.0, 0.0, 0.0),
+        tk(530.0, 0.0, 0.0, 1.0),
+        tk(531.0, 0.0, 0.0, 1.0),
+        tk(550.0, 100.0, 0.0, 0.0),
+        tke(551.0, -100.0, 0.0, 0.0),
+        tk(560.0, 0.0, 0.0, 1.0),
+        tk(561.0, 0.0, 0.0, 1.0),
+        tk(570.0, -100.0, 0.0, 0.0),
+        tke(571.0, 100.0, 0.0, 0.0),
+        tk(580.0, 0.0, 0.0, 1.0),
+        tk(581.0, 0.0, 0.0, 1.0),
+        tk(590.0, 100.0, 0.0, 0.0),
+        tk(591.0, 0.0, 100.0, 0.0),
+        tk(600.0, 0.0, 0.0, 1.0),
+        tk(601.0, 0.0, 0.0, 1.0),
+        tk(607.0, 0.0, 100.0, 0.0),
+        tke(608.0, 0.0, -100.0, 0.0),
+        tk(620.0, 0.0, 0.0, 1.0),
+        tk(621.0, 0.0, 0.0, 1.0),
+        tk(630.0, 0.0, -100.0, 0.0),
+        tk(631.0, 0.0, 0.0, 1.0),
+        tk(640.0, 0.0, -100.0, 0.0),
+        tk(641.0, 0.0, -100.0, 0.0),
+        tke(650.0, 0.0, 0.0, 1.0),
+    ],
+    ranges: [(551.0, 560.0), (561.0, 570.0), (571.0, 580.0), (581.0, 590.0), (591.0, 600.0), (601.0, 607.0), (608.0, 620.0), (621.0, 630.0)],
+};
+
+/// Grid2x3.xur, frames 551 to 650: the six-item pages (two by three), colours and My Outfits.
+static GRID_2X3_SCENE: Scene = Scene {
+    keys: &[
+        tk(470.0, 0.0, 0.0, 1.0),
+        tk(471.0, -100.0, 0.0, 0.0),
+        tk(490.0, 0.0, 0.0, 1.0),
+        tk(491.0, -1.63934, 0.0, 0.983607),
+        tk(510.0, -100.0, 0.0, 0.0),
+        tk(511.0, 100.0, 0.0, 0.0),
+        tk(530.0, 0.0, 0.0, 1.0),
+        tk(531.0, 0.0, 0.0, 1.0),
+        tk(550.0, 100.0, 0.0, 0.0),
+        tke(551.0, -100.0, 0.0, 0.0),
+        tk(560.0, 0.0, 0.0, 1.0),
+        tk(561.0, 0.0, 0.0, 1.0),
+        tk(570.0, -100.0, 0.0, 0.0),
+        tke(571.0, 100.0, 0.0, 0.0),
+        tk(580.0, 0.0, 0.0, 1.0),
+        tk(581.0, 0.0, 0.0, 1.0),
+        tk(590.0, 100.0, 0.0, 0.0),
+        tk(591.0, 0.0, 100.0, 0.0),
+        tk(600.0, 0.0, 0.0, 1.0),
+        tk(601.0, 0.0, 0.0, 1.0),
+        tk(610.0, 0.0, 100.0, 0.0),
+        tk(611.0, 0.0, -100.0, 0.0),
+        tk(620.0, 0.0, 0.0, 1.0),
+        tk(621.0, 0.0, 0.0, 1.0),
+        tk(630.0, 0.0, -100.0, 0.0),
+        tk(631.0, 0.0, 0.0, 1.0),
+        tk(640.0, 0.0, -100.0, 0.0),
+        tk(641.0, 0.0, -100.0, 0.0),
+        tke(650.0, 0.0, 0.0, 1.0),
+    ],
+    ranges: [(551.0, 560.0), (561.0, 570.0), (571.0, 580.0), (581.0, 590.0), (591.0, 600.0), (601.0, 610.0), (611.0, 620.0), (621.0, 630.0)],
+};
+
+/// HeightAndWidth.xur, frames 471 to 810: the body size screen. Its Forward and Backward pairs run 50 frames
+/// (the items hold at z = 100, or -100, until the last 15), and ApplyOut/ApplyIn (711-810) are its own.
+static HEIGHT_WIDTH_SCENE: Scene = Scene {
+    keys: &[
+        tk(470.0, 0.0, 0.0, 1.0),
+        tke(471.0, -100.0, 0.0, 0.0),
+        tk(480.0, 0.0, 0.0, 1.0),
+        tk(481.0, 0.0, 0.0, 1.0),
+        tk(490.0, -100.0, 0.0, 0.0),
+        tke(491.0, 100.0, 0.0, 0.0),
+        tk(500.0, 0.0, 0.0, 1.0),
+        tk(501.0, 0.0, 0.0, 1.0),
+        tk(510.0, 100.0, 0.0, 0.0),
+        tk(511.0, 0.0, 100.0, 0.0),
+        tk(545.0, 0.0, 100.0, 0.0),
+        tk(560.0, 0.0, 0.0, 1.0),
+        tk(561.0, 0.0, 0.0, 1.0),
+        tk(610.0, 0.0, 100.0, 0.0),
+        tk(611.0, 0.0, -100.0, 0.0),
+        tk(644.0, 0.0, -100.0, 0.0),
+        tk(660.0, 0.0, 0.0, 1.0),
+        tk(661.0, 0.0, 0.0, 1.0),
+        tk(710.0, 0.0, -100.0, 0.0),
+        tk(711.0, 0.0, 0.0, 1.0),
+        tk(740.0, 0.0, 0.0, 1.0),
+        tk(760.0, 0.0, -100.0, 0.0),
+        tk(790.0, 0.0, -100.0, 0.0),
+        tke(810.0, 0.0, 0.0, 1.0),
+    ],
+    ranges: [(471.0, 480.0), (481.0, 490.0), (491.0, 500.0), (501.0, 510.0), (511.0, 560.0), (561.0, 610.0), (611.0, 660.0), (661.0, 710.0)],
+};
+
+/// A scene's `items` timeline at frame `f`: the offset across, the depth and the opacity.
+fn scene_at(s: &Scene, f: f32) -> (f32, f32, f32) {
+    let keys = s.keys;
+    let f = f.clamp(keys[0].f, keys[keys.len() - 1].f);
+    for w in keys.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if f <= b.f {
+            let mut t = ((f - a.f) / (b.f - a.f).max(1e-6)).clamp(0.0, 1.0);
+            if a.ease {
+                t = t * t * (3.0 - 2.0 * t);
             }
-        }
-        Trans::Forward | Trans::Back => {
-            // ForwardIn comes from z = +100 and ForwardOut goes to it; the Backward ones use -100 (GridMain
-            // 511-550). XUI's perspective scene divides by w = 1 + 0.001 z (ProjectionScale 1) about its centre.
-            let far = if kind == Trans::Forward { 100.0 } else { -100.0 };
-            let z = if incoming { far * (1.0 - e) } else { far * e };
-            c.s = 1.0 / (1.0 + 0.001 * z);
+            return (a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t, a.a + (b.a - a.a) * t);
         }
     }
-    c.a = if incoming { e } else { 1.0 - e };
+    let l = keys[keys.len() - 1];
+    (l.x, l.z, l.a)
+}
+
+/// The canvas of a grid scene at frame `f` of its timeline: slid by its offset (scnMain units, x 0.88 on the
+/// canvas), scaled about scnMain's centre by its depth (XUI's perspective divides by w = 1 + 0.001 z, about its
+/// centre), and drawn at its opacity.
+fn scene_cv(cv: Canvas, s: &Scene, f: f32) -> Canvas {
+    let (x, z, a) = scene_at(s, f);
+    let mut c = cv;
+    c.dx = 0.88 * x;
+    c.s = 1.0 / (1.0 + 0.001 * z);
+    c.a = a;
     c
 }
 
@@ -1433,6 +1617,18 @@ impl App {
         match s {
             Screen::Items { cat, .. } if self.placed(cat).is_some() => 8,
             _ => 6,
+        }
+    }
+
+    /// The scene a screen is drawn in: the top menu's GridMain (four by two), Grid for the categories that place
+    /// their items on its eight buttons, Grid2x3 for the six-item pages, HeightAndWidth for the body size.
+    fn scene_of(&self, s: &Screen) -> &'static Scene {
+        match s {
+            Screen::Menu { .. } => &GRID_MAIN_SCENE,
+            Screen::BodySize { .. } => &HEIGHT_WIDTH_SCENE,
+            Screen::Items { cat, .. } if self.placed(cat).is_some() => &GRID_SCENE,
+            Screen::Items { .. } | Screen::Variants { .. } | Screen::Colours { .. } | Screen::Outfits { .. } => &GRID_2X3_SCENE,
+            Screen::NewAvatar { .. } => &GRID_MAIN_SCENE,
         }
     }
 
@@ -3195,22 +3391,42 @@ impl eframe::App for App {
         }
         self.hits.clear();
         self.draw_avatar(&ctx, &p, cv);
-        // The grid transition: the leaving scene plays its Out timeline, the new one its In timeline.
-        let tf = self.trans.map(|(kind, t0)| (kind, ((self.time - t0) as f32 * 30.0 / TRANS_FRAMES).min(1.0)));
+        // The grid transition: the leaving scene plays its Out timeline and the new one its In timeline, each
+        // scene on its own frames (a page turn runs one scene on both sides).
         let top = self.stack.last().cloned();
-        if let (Some((kind, t)), Some(old)) = (tf, self.leaving.clone()) {
-            if t < 1.0 && !matches!(old, Screen::NewAvatar { .. }) {
-                let (n, f) = (self.hits.len(), self.focus);
-                self.focus = usize::MAX;
-                let menu = matches!(old, Screen::Menu { .. });
-                self.draw_screen(&ctx, &p, trans_cv(cv, kind, t, false, menu), &old);
-                self.hits.truncate(n);
-                self.focus = f;
+        let el = self.trans.map(|(_, t0)| ((self.time - t0) as f32 * 30.0).max(0.0));
+        let (mut out, mut inc) = (None, None);
+        if let (Some((kind, _)), Some(el)) = (self.trans, el) {
+            if let Some(old) = self.leaving.clone() {
+                if !matches!(old, Screen::NewAvatar { .. }) {
+                    let sc = self.scene_of(&old);
+                    let (a, b) = sc.range(kind, false);
+                    if el < b - a {
+                        out = Some((sc, old, a + el));
+                    }
+                }
+            }
+            if let Some(s) = top.clone() {
+                if !matches!(s, Screen::NewAvatar { .. }) {
+                    let sc = self.scene_of(&s);
+                    let (a, b) = sc.range(kind, true);
+                    if el < b - a {
+                        inc = Some((sc, s, a + el));
+                    }
+                }
             }
         }
-        let cvi = match (tf, &top) {
-            (Some((kind, t)), Some(s)) if t < 1.0 && !matches!(s, Screen::NewAvatar { .. }) => trans_cv(cv, kind, t, true, matches!(s, Screen::Menu { .. })),
-            _ => cv,
+        let done = out.is_none() && inc.is_none();
+        if let Some((sc, old, f)) = out {
+            let (n, fo) = (self.hits.len(), self.focus);
+            self.focus = usize::MAX;
+            self.draw_screen(&ctx, &p, scene_cv(cv, sc, f), &old);
+            self.hits.truncate(n);
+            self.focus = fo;
+        }
+        let cvi = match &inc {
+            Some((sc, _, f)) => scene_cv(cv, sc, *f),
+            None => cv,
         };
         // A dialog scene takes the grid's place (the start lineup stays under its own).
         if let Some(s) = &top {
@@ -3218,7 +3434,7 @@ impl eframe::App for App {
                 self.draw_screen(&ctx, &p, cvi, s);
             }
         }
-        if tf.map(|x| x.1 >= 1.0).unwrap_or(false) {
+        if self.trans.is_some() && done {
             self.trans = None;
             self.leaving = None;
         }
