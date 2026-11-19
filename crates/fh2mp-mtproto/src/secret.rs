@@ -302,11 +302,11 @@ impl Parties {
     }
 }
 
-/// `"FH2MP-CHAT-DH-v1\0request\0" || ids || i32LE(random_id) || g_a(256)`, signed by the admin's device key.
-pub fn request_message(p: &Parties, random_id: i32, g_a: &[u8]) -> Vec<u8> {
+/// `"FH2MP-CHAT-DH-v1\0request\0" || ids || g_a(256)`, signed by the admin's device key. requestEncryption's random_id is not in it: the
+/// participant only gets encryptedChatRequested, which does not carry it.
+pub fn request_message(p: &Parties, g_a: &[u8]) -> Vec<u8> {
     let mut m = b"FH2MP-CHAT-DH-v1\0request\0".to_vec();
     p.put(&mut m);
-    m.extend_from_slice(&random_id.to_le_bytes());
     m.extend_from_slice(g_a);
     m
 }
@@ -380,6 +380,13 @@ fn kdf(key: &[u8; 256], msg_key: &[u8], x: usize) -> (Zeroizing<[u8; 32]>, Zeroi
     aes_iv[8..24].copy_from_slice(&a[8..24]);
     aes_iv[24..32].copy_from_slice(&b[24..32]);
     (aes_key, aes_iv)
+}
+
+/// The msg_key, aes_key and aes_iv a whole plaintext (length, inner, padding) is sealed with by `from`, for the cross-language vectors.
+pub fn derive(key: &ChatKey, from: Role, plaintext: &[u8]) -> ([u8; 16], Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>) {
+    let mk = msg_key(&key.key, plaintext, from.x());
+    let (k, iv) = kdf(&key.key, &mk, from.x());
+    (mk, k, iv)
 }
 
 fn msg_key(key: &[u8; 256], plaintext: &[u8], x: usize) -> [u8; 16] {
@@ -901,8 +908,8 @@ mod tests {
         };
         let ga = secret(5).public();
         let gb = secret(6).public();
-        let req = request_message(&parties, -5, &ga);
-        assert_eq!(req.len(), 25 + 32 + 4 + 256);
+        let req = request_message(&parties, &ga);
+        assert_eq!(req.len(), 25 + 32 + 256);
         let rs = sign(&device, &req);
         assert!(verify(&device.verifying_key().to_bytes(), &req, &rs).is_ok());
         let mut bad = req.clone();
