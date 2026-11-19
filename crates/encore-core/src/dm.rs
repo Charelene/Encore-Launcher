@@ -491,13 +491,15 @@ impl Manager {
             }
         }
         let tags = store.gamertags()?;
+        // known before the session signs in again: the updates it catches up on come first
+        let (me, realm) = store.identity().unwrap_or_default();
         Ok(Manager {
             store,
             account,
             device: setup.device,
             device_id,
-            me: 0,
-            realm: String::new(),
+            me,
+            realm,
             device_state: DeviceState::Unknown,
             chats,
             pins,
@@ -590,6 +592,9 @@ impl Manager {
     pub async fn signed_in(&mut self, rpc: &impl Rpc, me: i64, realm: &str, pts: i32) {
         self.me = me;
         self.realm = realm.to_string();
+        if let Err(e) = self.store.set_identity(me, realm) {
+            warn!(target: "chat", error = %e, "chat.identity_not_saved");
+        }
         let pubkey = self.device.verifying_key().to_bytes();
         let signature = secret::sign_device(&self.account, realm, self.device_id, &self.device);
         let state = match rpc
@@ -2104,6 +2109,16 @@ mod tests {
             delivered: b.delivered,
             _dir: dir,
         };
+        // a message that came while B's PC was off arrives with the catch-up, before the session says it is signed in
+        let (r0, t0) = send("while the PC was off");
+        a.cmd(DmCmd::Send {
+            user: B,
+            random_id: r0,
+            text: t0,
+        })
+        .await;
+        b2.pump().await;
+        assert_eq!(b2.texts(A), vec!["before the restart", "while the PC was off"]);
         b2.sign_in().await;
         let (r2, t2) = send("after the restart");
         a.cmd(DmCmd::Send {
@@ -2113,7 +2128,7 @@ mod tests {
         })
         .await;
         settle(&mut a, &mut b2).await;
-        assert_eq!(b2.texts(A), vec!["before the restart", "after the restart"]);
+        assert_eq!(b2.texts(A), vec!["before the restart", "while the PC was off", "after the restart"]);
         let (r3, t3) = send("and back");
         b2.cmd(DmCmd::Send {
             user: A,

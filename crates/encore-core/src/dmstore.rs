@@ -25,6 +25,7 @@ pub const KEPT: i64 = 100;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (owner TEXT NOT NULL, k TEXT NOT NULL, v INTEGER NOT NULL, PRIMARY KEY (owner, k));
+CREATE TABLE IF NOT EXISTS ident (owner TEXT NOT NULL PRIMARY KEY, me INTEGER NOT NULL, realm TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS pins (owner TEXT NOT NULL, user_id INTEGER NOT NULL, sealed BLOB NOT NULL, PRIMARY KEY (owner, user_id));
 CREATE TABLE IF NOT EXISTS chats (owner TEXT NOT NULL, chat_id INTEGER NOT NULL, peer INTEGER NOT NULL, sealed BLOB NOT NULL,
     PRIMARY KEY (owner, chat_id));
@@ -212,6 +213,28 @@ impl Store {
     }
 
     // --- meta ---
+
+    /// Who the account is on which server (its xuid and the realm), as the last sign-in said: the updates a session catches up on come
+    /// before it says so again.
+    pub fn identity(&self) -> Option<(i64, String)> {
+        self.db()
+            .query_row("SELECT me, realm FROM ident WHERE owner = ?1", params![self.owner], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn set_identity(&self, me: i64, realm: &str) -> Result<(), String> {
+        self.db()
+            .execute(
+                "INSERT INTO ident (owner, me, realm) VALUES (?1, ?2, ?3) ON CONFLICT (owner) DO UPDATE SET me = excluded.me, realm = excluded.realm",
+                params![self.owner, me, realm],
+            )
+            .map_err(e)?;
+        Ok(())
+    }
 
     /// The account's update sequence the history is current to.
     pub fn pts(&self) -> Option<i32> {
