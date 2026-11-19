@@ -3927,7 +3927,12 @@ impl App {
             }
         }
         match best {
-            Some((i, _)) => self.focus = i,
+            Some((i, _)) => {
+                if std::env::var_os("AVEDIT_LOG").is_some() {
+                    eprintln!("nav focus {} -> {i} at {:.2}s", self.focus, self.time);
+                }
+                self.focus = i
+            }
             None if dir.x != 0.0 => {
                 let paged = matches!(self.stack.last(), Some(Screen::Items { .. } | Screen::Variants { .. } | Screen::Colours { .. } | Screen::Outfits { .. }));
                 if paged {
@@ -3996,6 +4001,8 @@ impl App {
         let now = self.time;
         let pad = match self.pad_fake.pop_front() {
             Some(s) => s,
+            // A tour drives itself: real controllers stay out of it, so runs repeat.
+            None if self.tour.is_some() => Default::default(),
             None => self.pad.poll().unwrap_or_default(),
         };
         let edge = pad.buttons & !self.pad_prev;
@@ -4169,6 +4176,9 @@ impl App {
         self.ptr_last = hv;
         if let (Some(h), true) = (hv, moved) {
             if let Some(i) = self.hits.iter().position(|x| x.2 && inside(x.0, h)) {
+                if std::env::var_os("AVEDIT_LOG").is_some() && i != self.focus {
+                    eprintln!("hover focus {} -> {i} at {:.2}s", self.focus, self.time);
+                }
                 self.focus = i;
             }
         }
