@@ -49,10 +49,26 @@ pub fn parse(d: &[u8]) -> Result<Vec<Bone>, String> {
 
 pub type Quat = [f32; 4];
 
-/// Quaternion from three stored components (x, y, z), w = sqrt(1 - |xyz|^2).
+/// Quaternion from three stored components (x, y, z), w = sqrt(1 - |xyz|^2). Only the bind skeleton's rotations
+/// (quantizer B) still go through this reading; animation channels use `exp`.
 pub fn quat(r: [f32; 3]) -> Quat {
     let s = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
     [r[0], r[1], r[2], (1.0 - s).max(0.0).sqrt()]
+}
+
+/// An animation rotation channel as the avatar library rebuilds it (0x9214fdb0, called per channel by
+/// 0x92150100): the stored vector is the quaternion's logarithm, axis x half-angle, so q = (v/|v| sin|v|, cos|v|).
+/// |v| comes from vmsum3fp + vrsqrtefp with one Newton step, sin and cos from XNA Math's XMVectorSinCos series
+/// (coefficients 0x92000aa0 / 0x92000ad0, range reduced by 2 pi at 0x92000b50), 1/|v| from vrefp with one
+/// Newton step; where |v| is within 2^-23 of zero (vcmpbfp against 13 << 26) the vector is kept as it is.
+pub fn exp(v: [f32; 3]) -> Quat {
+    let a = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let (s, c) = a.sin_cos();
+    if a <= f32::from_bits(13 << 26) {
+        return [v[0], v[1], v[2], c];
+    }
+    let k = s / a;
+    [v[0] * k, v[1] * k, v[2] * k, c]
 }
 
 pub fn qmul(a: Quat, b: Quat) -> Quat {

@@ -551,7 +551,7 @@ fn render_cmd(args: &[String]) -> Result<(), String> {
             for bi in 0..bones.len().min(ts.bones) {
                 let c = ts.sample(section, frame, bi);
                 dt[bi] = c[0];
-                rot[bi] = skeleton::quat(c[1]);
+                rot[bi] = skeleton::exp(c[1]);
             }
             println!("animation #{idx} \"{}\": frame {frame} of {}, {} fps", t.string(t.rec(idx).name_off(1)), ts.first, f32::from_bits(a.header[1]));
         }

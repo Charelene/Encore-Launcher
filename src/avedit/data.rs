@@ -69,7 +69,7 @@ impl Clip {
         let fps = f32::from_bits(a.header[1]);
         let fps = if (1.0..=120.0).contains(&fps) { fps } else { 30.0 };
         let frames = (0..n)
-            .map(|f| ts.frame(section, f).into_iter().map(|c| (c[0], skeleton::quat(c[1]))).collect())
+            .map(|f| ts.frame(section, f).into_iter().map(|c| (c[0], skeleton::exp(c[1]))).collect())
             .collect();
         let faces = match anim::section4(data, &a.header) {
             Some(s4) => {
