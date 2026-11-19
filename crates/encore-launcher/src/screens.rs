@@ -1548,14 +1548,14 @@ mod tests {
 
         let theme = theme_form(&c, &s, "theme");
         assert_eq!(labels(&theme), ["Xbox 360", "Xbox One", "Encore"]);
-        assert_eq!((theme.focus, theme.setting.as_deref()), (0, Some("Xbox 360")));
+        assert_eq!((theme.focus, theme.setting.as_deref()), (2, Some("Encore")), "Encore by default");
         assert!(
             theme.rows.iter().all(|r| r.icon.is_none() && r.value.is_none() && !r.checked),
             "no check, no per-row value"
         );
-        let (o, saved) = decide(&c, s.clone(), &theme, 2);
+        let (o, saved) = decide(&c, s.clone(), &theme, 0);
         assert!(matches!(o, Outcome::Back));
-        assert_eq!(saved.unwrap().dash, "encore");
+        assert_eq!(saved.unwrap().dash, "360");
 
         let color = theme_form(&c, &s, "color");
         assert_eq!(labels(&color), ["Xbox", "Encore", "Red", "Orange", "Yellow", "Green", "Blue", "Pink"]);
