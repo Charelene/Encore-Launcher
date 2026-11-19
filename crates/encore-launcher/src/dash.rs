@@ -2326,7 +2326,7 @@ impl eframe::App for Dash {
             // runs from the window's top to its bottom (it is flat across, xur_cook.py BACKDROP_STOPS)
             let arrive = if self.stack.is_empty() { self.hub.intro_now().0 } else { 1.0 };
             s.gradient(view, &self.theme.backdrop, -90.0, arrive);
-            // the social pages are the dash's own as every other page: no game art under them (the user, 2026-11-19: "guide doesnt have it")
+            // the Guide's screens bring no backdrop of their own: they are an overlay over what is here (Screen::overlay)
             if !self.theme.x360 {
                 // the canvas's vignette over the backdrop: clear to half way, black at 38 % at the far corners, about (640, 396) of the
                 // canvas; the window's own corners here. Not on Xbox: the console's backdrop is flat across (xur_cook.py).

@@ -923,7 +923,10 @@ impl Social {
         let open = ease_guide(self.opened_t / OPEN_SECONDS);
         let shut = self.closing_t.map_or(0.0, |t| ease_guide(t / OPEN_SECONDS));
         if self.encore && self.keys.is_none() && self.chat.is_none() {
-            let op = open * (1.0 - shut) * alpha;
+            // guide.cpp Guide::draw: the dim over what is behind, then the frame growing from 0.92 as it fades in
+            let k = open * (1.0 - shut);
+            s.fill(s.visible(), [0, 0, 0, DIM], k * alpha);
+            let (s, op) = (&s.zoomed(0.92 + 0.08 * k), k * alpha);
             return match (&self.card, &self.lobby) {
                 (Some(cv), _) => self.draw_encore_card(s, th, cv, op),
                 (None, Some(v)) => self.draw_encore_lobby(s, th, v, op),

@@ -38,9 +38,9 @@ impl Screen {
     /// change.
     pub fn overlay(&self) -> bool {
         match self {
-            Screen::Flow(_) => true,
-            // the Encore theme's Friends and Messages are a page of their own (board 15), not the HUD over the hub
-            Screen::Social(p) => !p.encore,
+            // the Guide in every theme: an overlay over what the dash shows, as the 360's Guide was over the dashboard or a game (the user,
+            // 2026-11-19: "Guide is guide, it's an overlay")
+            Screen::Flow(_) | Screen::Social(_) => true,
             _ => false,
         }
     }
