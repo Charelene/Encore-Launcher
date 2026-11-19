@@ -80,6 +80,8 @@ mkdir -p "$app/usr/bin" "$app/usr/share/applications" "$app/usr/share/icons/hico
 install -m 0755 "$bin" "$app/usr/bin/encore"
 install -m 0644 assets/fh2mp-color-E.png "$app/usr/share/icons/hicolor/512x512/apps/encore.png"
 install -m 0644 LICENSE "$app/usr/share/licenses/encore/LICENSE"
+# Material Icons (Google, Apache-2.0): the dash's icon font, embedded in the binary
+install -m 0644 guide/third_party/material-icons/LICENSE "$app/usr/share/licenses/encore/Material Icons"
 cat > "$app/usr/share/applications/encore.desktop" <<'DESK'
 [Desktop Entry]
 Type=Application

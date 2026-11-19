@@ -12,7 +12,7 @@
 ; when Setup finishes (the second [Run] entry, as the original user). A silent run without it starts nothing. An interactive run offers
 ; the usual "Launch Encore" checkbox on the last page instead.
 ;
-; Uninstall removes only what Setup installed (Encore.exe, LICENSE.txt, the shortcuts, the uninstall entry). There is no [UninstallDelete]
+; Uninstall removes only what Setup installed (Encore.exe, LICENSE.txt, licenses\, the shortcuts, the uninstall entry). There is no [UninstallDelete]
 ; on purpose: %APPDATA%\Encore (settings, logs, chat), %LOCALAPPDATA%\Encore (the cache and the Azimuth folder with the player's saves),
 ; %APPDATA%\FH2MP and the account key in the Windows Credential Manager (fh2mp-launcher / identity-v1) all stay.
 ;
@@ -86,6 +86,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "{#AppExe}"; DestDir: "{app}"; DestName: "Encore.exe"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+; the licences of what Encore.exe carries from others: Dear ImGui (Omar Cornut, MIT), compiled in with the Guide over the dash
+; (crates/encore-guide), and Material Icons (Google, Apache-2.0), the Guide's and the dash's icon font
+Source: "..\..\guide\third_party\imgui\LICENSE.txt"; DestDir: "{app}\licenses"; DestName: "Dear ImGui.txt"; Flags: ignoreversion
+Source: "..\..\guide\third_party\material-icons\LICENSE"; DestDir: "{app}\licenses"; DestName: "Material Icons.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Encore"; Filename: "{app}\Encore.exe"
