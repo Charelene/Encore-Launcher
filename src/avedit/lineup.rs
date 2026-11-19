@@ -171,6 +171,21 @@ impl Player {
         self.wait = true;
     }
 
+    /// `play` for a list queued with the cut flag (0x920f82a8's fourth argument, PlayAnimations flags 6): the first
+    /// clip starts at once with blend 0, which releases every track already playing (0x9214e678).
+    pub fn play_cut(&mut self, seq: &[(Arc<Clip>, bool)]) {
+        self.tracks.clear();
+        self.list = seq.iter().cloned().collect();
+        if let Some(last) = self.list.back_mut() {
+            last.1 = true;
+        }
+        if let Some((c, l)) = self.list.pop_front() {
+            self.add(c, l, 0.0);
+        }
+        self.anchor = 0.0;
+        self.wait = true;
+    }
+
     /// `play` for a cross clip: past half its length its root travel is taken off (FUN_920ac518's callback),
     /// which `take_handover` reports once.
     pub fn play_handover(&mut self, seq: &[(Arc<Clip>, bool)]) {
@@ -506,22 +521,23 @@ impl Lineup {
                     a.reenter = false;
                     a.state = 1;
                 } else {
-                    // Home, as the run on leaves it; the far side of the middle faces the camera at once, the rest
-                    // turn to it when they arrive.
+                    // Home, as the run on leaves it. The run on is queued with the cut flag (r6 = 1 at 0x920b0d60 /
+                    // 0x920b1aa8), so it starts at once with nothing blended under it. The far side of the middle
+                    // faces the camera at once, the rest turn to it when they arrive; every one of them is busy
+                    // (+0x78 = 1 at 0x920b0df8 / 0x920b1b40) until its root is home, and only then stands.
                     a.pos = a.home;
                     a.target = a.home;
                     a.yaw = 0.0;
                     a.yaw_to = 0.0;
                     let run = clip(ctx.data, RUN_ON[if next { 0 } else { 1 }]);
                     if let Some(p) = a.player.as_mut() {
-                        p.play(&seq(ctx, &[(run, false)]));
+                        p.play_cut(&seq(ctx, &[(run, false)]));
                     }
                     let far = if a.dummy { (next && a.idx == 5) || (!next && a.idx == -1) } else if next { a.idx > 2 } else { a.idx < 2 };
                     if far {
                         a.face(true);
-                    } else {
-                        a.moving = 1;
                     }
+                    a.moving = 1;
                     a.state = 1;
                 }
                 self.arrived = true;
@@ -692,10 +708,12 @@ impl Lineup {
             let r = a.root();
             let r2 = r[0] * r[0] + r[2] * r[2];
             match a.state {
+                // Arrival also stops the turn's speed (+0x80 = 0) so the turn to the camera ramps up afresh.
                 1 => {
                     if r2 < 0.0625 {
-                        a.face(false);
                         a.moving = 0;
+                        a.face(false);
+                        a.spin = 0.0;
                     }
                 }
                 4 => {
@@ -707,8 +725,10 @@ impl Lineup {
                 }
                 6 if a.handed => {
                     if r2 < 0.0625 {
-                        a.face(false);
                         a.moving = 0;
+                        a.face(false);
+                        a.spin = 0.0;
+                        a.handed = false;
                     }
                 }
                 _ => {}

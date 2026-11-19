@@ -3704,12 +3704,15 @@ impl App {
         }
         let picked = self.picked.map(|p| p.0);
         // The five select buttons, AvatarButton1 to 5 left to right: each takes the focus; the avatar standing in
-        // it (lineup.rs) acts on it.
+        // it (lineup.rs) acts on it. A button is enabled only while its avatar stands or floats (states 2 and 3,
+        // 0x920b3144 -> XuiControlSetEnable), so a running avatar's zone can be neither moved to nor pointed at;
+        // the default focus (AvatarButton3) stays where it is, disabled, until its avatar arrives.
         let mut sel_slot = None;
         for s in 1..=5 {
             let r = [START[s].0, START[s].1, 207.0, 318.76];
             let k = self.stage.as_ref().and_then(|st| st.actors[s].k).unwrap_or_else(|| lineup_index(shown, s));
-            if self.hit(r, Act::Preset(k), true) {
+            let enabled = self.stage.as_ref().map(|st| matches!(st.actors[s].state, 2 | 3)).unwrap_or(false);
+            if self.hit(r, Act::Preset(k), enabled) {
                 sel_slot = Some(s);
             }
         }
