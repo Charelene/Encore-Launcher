@@ -350,6 +350,12 @@ static FILLS: LazyLock<Vec<Fills>> = LazyLock::new(|| {
 });
 
 impl Theme {
+    /// Friends, Messages and Lobbies are the FH2MP Guide's flat pages (social/encore.rs, canvas B1) in the Encore theme and in every
+    /// Guide colour of the Xbox 360 theme; only the Xbox colour keeps the 360 HUD's textured blade (B1's "xbox 360" variant).
+    pub fn guide_social(&self) -> bool {
+        self.encore || !self.x360
+    }
+
     /// The theme of the `dash` and `theme` settings: Encore in that colour, or the Xbox 360 theme in it.
     pub fn of(dash: &str, key: &str) -> Theme {
         if dash == "encore" { Theme::encore(key) } else { Theme::named(key) }

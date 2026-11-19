@@ -64,7 +64,7 @@ impl Dash {
             self.community.data.clone(),
             self.community.why.clone(),
         );
-        page.encore = self.theme.encore;
+        page.encore = self.theme.guide_social();
         self.open(Screen::Social(Box::new(page)));
     }
 
