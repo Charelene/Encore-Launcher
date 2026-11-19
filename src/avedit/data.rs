@@ -116,6 +116,8 @@ pub struct Data {
     /// Body size steps (0x92051A70: two pointer/count pairs, -1 .. 1 in five steps): width, height.
     pub steps: [Vec<f32>; 2],
     pub presets: Vec<Vec<u8>>,
+    /// XAM's random avatar generator (XamAvatarGetMetadataRandom), its tables from the XAM image and the pack.
+    pub random: avatar_re::random::Generator,
     /// The editor's own animations (MEDIA/*.MsLiveAvatarAsset) by file stem.
     pub clips: HashMap<String, Arc<Clip>>,
     /// Records another record of the same component names as its companion (+0x9C): the "(Hat)" versions of
@@ -231,6 +233,7 @@ impl Data {
         let sk = xam.get(0x81633d98 - 0x815f0000..0x81633d98 - 0x815f0000 + 0x21a).ok_or("XAM image too short for the skeleton")?;
         let bones = skeleton::parse(sk)?;
         let bind = skeleton::bind_positions(&bones);
+        let random = avatar_re::random::Generator::new(&xam, &toc)?;
         let editor = read(&paths.editor)?;
         let palettes = tables(&editor, 0x92051f30, 18)?;
         let pictures = picture_table(&editor);
@@ -260,7 +263,7 @@ impl Data {
         let companions = (0..toc.count)
             .filter_map(|i| avatar_re::avatar::stock(&toc, &toc.rec(i).raw[0x9c..0xac]).filter(|a| a.mask == toc.rec(i).flags()).map(|a| a.index))
             .collect();
-        Ok(Data { toc, bones, bind, strings, palettes, steps, presets, clips, companions, pictures, media: paths.media.clone(), paths })
+        Ok(Data { toc, bones, bind, strings, palettes, steps, presets, random, clips, companions, pictures, media: paths.media.clone(), paths })
     }
 
     pub fn s(&self, id: u16) -> &str {

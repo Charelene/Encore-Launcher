@@ -156,6 +156,7 @@ fn albedo(m: &Mat, uv: &[[f32; 2]], col: [f32; 3], valpha: f32) -> [f32; 4] {
 /// The lights, in view space (x right, y up, z towards the viewer), as the avatar library fills the pixel
 /// shader's constants (FUN_9214c1d8): c0/c1 the editor's light, c2/c3 and c100/c101 two fixed library lights,
 /// c4 the ambient. The rim (c5) is each material's own.
+#[derive(Clone)]
 pub struct Rig {
     pub dirs: [[f32; 3]; 3],
     pub cols: [[f32; 3]; 3],

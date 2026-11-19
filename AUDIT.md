@@ -48,13 +48,14 @@ Run `audit` (pictures and sounds per scene) and `verify-scenes` (the transition 
 | `up_a_menu_in_the_hierarchy` | every grid scene's Out transitions; avedit plays only `down_a_menu` on the way in |
 | `left_or_right_arrows_move_between_screens` (the older of the two) | the first page turn of a session in the grid scenes |
 | `handle_grab`, `handle_release`, `backHandlePress` | the scroll/turn handles |
-| `Mirror_In`, `Mirror_Out` | EditorBG's `sfxCameraOn`/`sfxCameraOff` (UI sounds 5 and 4 of `0x920b9f18`), played by the camera code (`0x920b0660`; `0x920f2340`, the handler with `sfx/sfxCameraZoom`, on leaving screen 0x32) - not by the mirror, whose code plays nothing |
+| `Mirror_In`, `Mirror_Out` | EditorBG's `sfxCameraOn`/`sfxCameraOff`, UI sounds 3 and 4 of `0x920b9f18` (its array runs sfxEmote 0 .. sfxFootstepsMore 8), played by `0x920f2340` (the handler with `sfx/sfxCameraZoom`) on entering and leaving screen 0x32 - not by the mirror, whose code plays nothing |
 | `progress_meter` | the saving spinner |
 
 ### Behaviour read out of the decompilation but not implemented
 
-- **The starter lineup is generated and paged.** The reference frame reads "Page 1 of 20"; avedit offers the
-  guide's twelve fixed presets with no page counter (`EditorStart`'s `groupIndex` label is never drawn).
+- **The start screen's avatars are live models** (`scnAvatar`, `AvatarRenderSceneOverride`): they run on, stand, idle,
+  float when focused, run off and cross on a page turn and celebrate when picked (`0x920b0660`); avedit draws the
+  lineup - XAM's random avatars, twenty pages - as still pictures.
 - **Easing is approximate**: XUI has a 13-curve library (`FUN_92174808`) wrapped by an in/out/in-out driver
   (`FUN_92174b28`); avedit uses smoothstep for keys the scenes mark `ease`.
 - **The XUI class overrides** (`AvatarAButtonOverride`, `AvatarHeightWidthButtonOverride`,
@@ -74,7 +75,7 @@ Run `audit` (pictures and sounds per scene) and `verify-scenes` (the transition 
 ## Order of work
 
 1. Done: the mirror (`scnMirror` slides in on My Style only, screen 0x16 - `FUN_920ef800`; projected by its XuiPerspectiveScene; the reflection is the avatar drawn again through `reflection()` inside the stencil figure - `FUN_920ef920`).
-2. The starter lineup: page counter, silhouettes at the edges, the generator (twenty pages).
+2. The starter lineup: done - XAM's generator (`src/random.rs`), the pages, the label, the sounds and the music; the live models remain.
 3. The page-turn and scroll handles with their grab/hover states, and `handle_grab/release`.
 4. `up_a_menu` on the way back; the older arrow sound on a session's first turn.
 5. `border_nofill_fadeout` over the neighbouring pages; the tile shadows; the preview panels.

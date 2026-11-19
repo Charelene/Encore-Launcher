@@ -203,10 +203,11 @@ impl Audio {
         }
     }
 
-    /// Switches the music, the old track fading out over half a second. False while the track is not decoded yet.
-    pub fn music(&self, name: &str, looping: bool) -> bool {
+    /// Switches the music, the old track fading out and the new one in over `secs`. False while the track is not
+    /// decoded yet.
+    pub fn music_fade(&self, name: &str, looping: bool, secs: f32) -> bool {
         let Some(pcm) = self.get(name) else { return false };
-        let fade = 1.0 / (self.rate as f32 * 0.5);
+        let fade = 1.0 / (self.rate as f32 * secs.max(0.001));
         let mut m = self.mixer.lock().unwrap();
         if let Some(mut old) = m.music.take() {
             old.fade = -fade;
@@ -215,6 +216,17 @@ impl Audio {
         m.music = Some(Voice { pcm, pos: 0, gain: 0.0, fade, looping });
         m.music_ended = false;
         true
+    }
+
+    /// The music fading out to nothing over `secs` (the director's state 4).
+    pub fn silence(&self, secs: f32) {
+        let fade = 1.0 / (self.rate as f32 * secs.max(0.001));
+        let mut m = self.mixer.lock().unwrap();
+        if let Some(mut old) = m.music.take() {
+            old.fade = -fade;
+            m.old_music = Some(old);
+        }
+        m.music_ended = false;
     }
 
     /// True once after a non-looping track has played out.

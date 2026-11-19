@@ -431,8 +431,48 @@ fn tutorial_r(x: f32, y: f32, w: f32, h: f32) -> [f32; 4] {
     main_r(508.0 + (x - 508.0) * s, 360.0 + (y - 360.0) * s, w * s, h * s)
 }
 
-/// EditorStart's avatar positions, left to right (the outer two are the half-hidden neighbours).
+/// EditorStart's avatar positions, AvatarButton0 to 6 left to right; the outer two (AvatarDummyScrollButtonOverride)
+/// show the neighbouring pages' avatars and never take the focus.
 const START: [(f32, f32); 7] = [(25.0, 166.97), (203.48, 220.37), (369.99, 229.97), (536.5, 238.37), (703.01, 229.97), (869.52, 220.37), (1048.0, 166.97)];
+
+/// EditorStart's lineup (0x920f7158, which the scene's init 0x920b1fb8 runs on every visit): XAM's random avatars,
+/// 50 male and 50 female (XamAvatarGetMetadataRandom with masks 1 and 2), dealt five to a page over twenty pages
+/// by 0x920f70b0 from running counters - three men then two women on even pages, two then three on odd ones -
+/// then each stripped of headwear, gloves, glasses, wristwear, earrings, rings and props (0x9213c668 with 0x1fc0).
+/// The console also stamps +0x380 with the signed-in profile's XUID (0 with none, as here) and +0x388 with its
+/// console ID (XeKeysGetConsoleID), which a PC does not have, so both stay 0. If XAM fails, the console fills the
+/// pages with two built-in avatars (0x920c2818); the stock pack cannot fail (every required component has records
+/// for both bodies), so that path is not copied and the lineup is left empty.
+fn new_lineup(data: &Data) -> Vec<Vec<u8>> {
+    let t = &data.toc;
+    let mut rng = avatar_re::random::os_random;
+    let (Ok(men), Ok(women)) = (data.random.generate(t, 1, 50, &mut rng), data.random.generate(t, 2, 50, &mut rng)) else {
+        return Vec::new();
+    };
+    let (mut m, mut f) = (0, 0);
+    let mut out = Vec::with_capacity(100);
+    for page in 0..20 {
+        let n_men = if page % 2 == 0 { 3 } else { 2 };
+        for s in 0..5 {
+            let mut a = if s < n_men {
+                m += 1;
+                men[m - 1].clone()
+            } else {
+                f += 1;
+                women[f - 1].clone()
+            };
+            edit::strip(&mut a, 0x1fc0);
+            out.push(a);
+        }
+    }
+    out
+}
+
+/// The lineup avatar a start-screen button shows (0x920b0498): page x 5 + the button's number - 1, wrapping at both
+/// ends, so AvatarButton0 shows the previous page's last avatar and AvatarButton6 the next page's first.
+fn lineup_index(page: usize, slot: usize) -> usize {
+    (page * 5 + slot + 99) % 100
+}
 
 fn rgb(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
@@ -457,7 +497,7 @@ enum Screen {
     Variants { index: usize, page: usize },
     Colours { tone: usize, title: u16, page: usize },
     BodySize { was: (f32, f32) },
-    NewAvatar { first: usize },
+    NewAvatar { page: usize },
     Outfits { page: usize },
 }
 
@@ -791,7 +831,7 @@ const TRACKS: [&str; 8] = [
 
 #[derive(Clone)]
 enum Dialog {
-    NewAvatar(usize),
+    StartOver,
     Message(String),
     /// A first-visit introduction (title, text) with OK: Outfits 0x5c, Props 0x5e.
     Intro(u16, u16),
@@ -868,6 +908,16 @@ pub struct App {
     cv_last: Canvas,
     audio: crate::audio::Audio,
     music_want: Option<(&'static str, bool)>,
+    /// The fade (seconds) the wanted track starts with: the director's own where it gives one, else half a second.
+    music_fade_s: f32,
+    /// EditorStart: its 100 avatars, when its first avatar stood (timer 0x458 starts then and starts the music on
+    /// its second tick, 1.4 s later), whether every shown avatar stands, the avatar pressed and when (timer 0x459
+    /// hands it to the editor 2.15 s later), and the (page, focus) last greeted with beam_select.
+    lineup: Vec<Vec<u8>>,
+    start_arrived: Option<f64>,
+    start_ready: bool,
+    picked: Option<(usize, f64)>,
+    beam_said: Option<(usize, usize)>,
     editing_music: bool,
     /// The start screen's music (its theme, then the title theme and silence), its deck, and the editor's gap
     /// between tracks.
@@ -953,10 +1003,12 @@ impl App {
                 ));
             }
         }
-        let (m, have) = match std::fs::read(&data.paths.avatar) {
-            Ok(m) if m.len() == avatar_re::manifest::SIZE => (m, true),
-            _ => (data.presets.first().cloned().unwrap_or_else(|| vec![0; avatar_re::manifest::SIZE]), false),
-        };
+        let saved = std::fs::read(&data.paths.avatar).ok().filter(|m| m.len() == avatar_re::manifest::SIZE);
+        let have = saved.is_some();
+        // Without an avatar the editor opens on EditorStart (0x920c2db8 pushes screen 3), whose lineup is made now;
+        // the avatar being edited is not shown there until one is picked.
+        let lineup = if have { Vec::new() } else { new_lineup(&data) };
+        let m = saved.or_else(|| lineup.first().cloned()).unwrap_or_else(|| vec![0; avatar_re::manifest::SIZE]);
         let mut look = avatar::Look::default();
         if have {
             if let Ok(s) = std::fs::read_to_string(colours_path(&data)) {
@@ -992,7 +1044,7 @@ impl App {
             images: HashMap::new(),
             thumbs: HashMap::new(),
             asked: HashSet::new(),
-            stack: vec![if have { Screen::Menu { menu: &ROOT } } else { Screen::NewAvatar { first: 0 } }],
+            stack: vec![if have { Screen::Menu { menu: &ROOT } } else { Screen::NewAvatar { page: 0 } }],
             focus: if have { 0 } else { 2 },
             hits: Vec::new(),
             exit: false,
@@ -1021,9 +1073,17 @@ impl App {
             pad_fake: Default::default(),
             cv_last: Canvas::new(Pos2::ZERO, 1.0),
             audio: crate::audio::Audio::new(&data_media, &data_cache, &data_ffmpeg),
-            music_want: Some(if have { ("avatar_steve_burke_ver3_intro_main_screen", false) } else { ("avatar_steve_burke_ver3_intro_selection_screen", false) }),
+            // With an avatar: music state 1 (ApplicationIntro, then the editing tracks, 0x920ed998); without one the
+            // director stays in its initial state 4, nothing, until the start screen's timer 0x458 (DAT_923125c8).
+            music_want: if have { Some(("avatar_steve_burke_ver3_intro_main_screen", false)) } else { None },
+            music_fade_s: 0.5,
+            lineup,
+            start_arrived: None,
+            start_ready: false,
+            picked: None,
+            beam_said: None,
             editing_music: have,
-            start_music: !have,
+            start_music: false,
             start_deck: Vec::new(),
             gap_t: None,
             deck: Vec::new(),
@@ -1091,7 +1151,31 @@ impl App {
             app.seen = s.lines().filter_map(|l| l.trim().parse().ok()).collect();
         }
         app.changed();
+        if !have {
+            // EditorStart's init plays UI sound 8 on every visit.
+            app.audio.sfx("avatars_more_choices");
+        }
         app
+    }
+
+    /// EditorStart (0x920b1fb8): the stack cleared to the start screen, a fresh lineup, page 0, the focus on the
+    /// middle avatar (AvatarButton3), UI sound 8 (Avatars_more_choices). The music is left as it is until the
+    /// first avatar stands.
+    fn enter_start(&mut self) {
+        self.lineup = new_lineup(&self.data);
+        self.stack = vec![Screen::NewAvatar { page: 0 }];
+        self.focus_back.clear();
+        self.saved.clear();
+        self.focus = 2;
+        self.trans = None;
+        self.leaving = None;
+        self.start_arrived = None;
+        self.start_ready = false;
+        self.picked = None;
+        self.beam_said = None;
+        self.shots.clear();
+        self.asked.clear();
+        self.audio.sfx("avatars_more_choices");
     }
 
     fn female(&self) -> bool {
@@ -1304,7 +1388,7 @@ impl App {
             }
             Some(Screen::Colours { tone, .. }) => [0x37, 0x38, 0x39, 0x3b, 0x3c, 0x3d, 0x3a, 0x3f].get(*tone).copied().unwrap_or(0x15),
             Some(Screen::BodySize { .. }) => 5,
-            Some(Screen::NewAvatar { .. }) => 0x51,
+            Some(Screen::NewAvatar { .. }) => 3,
             Some(Screen::Outfits { .. }) => 0x1f,
             None => 2,
         }
@@ -1742,8 +1826,8 @@ impl App {
         None
     }
 
-    fn preset_shot(&self, k: usize) -> Shot {
-        let m = self.data.presets[k].clone();
+    fn lineup_shot(&self, k: usize) -> Shot {
+        let m = self.lineup[k].clone();
         let (w, h) = edit::size(&m);
         let female = edit::female(&m);
         let key = work::key_of(&m, &avatar::Look::default(), 0x5157);
@@ -1939,14 +2023,8 @@ impl App {
             Some(Screen::BodySize { was }) => {
                 edit::set_size(&mut self.m, was.0, was.1);
             }
-            Some(Screen::NewAvatar { .. }) if !self.have_avatar => return,
-            Some(Screen::NewAvatar { .. }) => {
-                // Back to the editor: its music state again, intro first and a fresh shuffle.
-                self.editing_music = true;
-                self.start_music = false;
-                self.deck.clear();
-                self.music_want = Some(("avatar_steve_burke_ver3_intro_main_screen", false));
-            }
+            // The start screen's stack is only itself and its legend has no B: there is no way back.
+            Some(Screen::NewAvatar { .. }) => return,
             // B on the top menu saves and leaves (0x920c59e0 opens the Saving screen there).
             Some(Screen::Menu { menu }) if std::ptr::eq(menu, &ROOT) => {
                 self.save_exit();
@@ -1997,15 +2075,9 @@ impl App {
                 self.push(Screen::BodySize { was });
             }
             Go::NewAvatar => {
-                self.push(Screen::NewAvatar { first: 0 });
-                self.audio.sfx("avatars_run_in");
-                self.editing_music = false;
-                self.start_music = true;
-                self.start_deck.clear();
-                self.gap_t = None;
-                self.music_want = Some(("avatar_steve_burke_ver3_intro_selection_screen", false));
-                // EditorStart's default focus: the middle avatar (AvatarButton3).
-                self.focus = 2;
+                // Choose New Avatar (0x920ea1a8) opens screen 0x51 first, a dialog asking (string 14, no title).
+                self.audio.sfx("popup_appearing");
+                self.dialog = Some(Dialog::StartOver);
             }
             Go::SaveExit => self.save_exit(),
             Go::Props => {
@@ -2378,22 +2450,44 @@ impl App {
                 }
             }
             Act::Preset(k) => {
-                if self.have_avatar {
-                    self.audio.sfx("popup_appearing");
-                    self.dialog = Some(Dialog::NewAvatar(k));
-                } else {
-                    self.take_preset(k);
+                // A on a standing avatar (0x920b0010): no question; UI sound 6 (Transition_select_to_editor), the
+                // music director to state 2 (the editing tracks, without ApplicationIntro) over 0.8 s, and timer
+                // 0x459 hands the avatar to the editor 2.15 s later. Every other avatar stops.
+                let on_start = matches!(self.stack.last(), Some(Screen::NewAvatar { .. }));
+                if on_start && self.picked.is_none() && self.start_ready {
+                    self.picked = Some((k, self.time));
+                    self.audio.sfx("transition_select_to_editor");
+                    self.start_music = false;
+                    self.editing_music = true;
+                    self.gap_t = None;
+                    self.deck.clear();
+                    let t = self.next_track();
+                    self.music_want = Some((TRACKS[t], false));
+                    self.music_fade_s = 0.8;
                 }
             }
             Act::Scroll(d) => {
-                if let Some(Screen::NewAvatar { first }) = self.stack.last_mut() {
-                    let n = self.data.presets.len().max(1) as i32;
-                    *first = (*first as i32 + d).rem_euclid(n) as usize;
-                    self.audio.sfx("avatars_more_choices");
+                // A page turn (0x920b0508 next, 0x920b0560 previous), only while every avatar stands: twenty
+                // pages, wrapping; UI sound 8 (Avatars_more_choices) forward, 7 (Avatars_run_in) back.
+                if self.picked.is_none() && self.start_ready {
+                    if let Some(Screen::NewAvatar { page }) = self.stack.last_mut() {
+                        *page = (*page as i32 + d).rem_euclid(20) as usize;
+                        self.audio.sfx(if d > 0 { "avatars_more_choices" } else { "avatars_run_in" });
+                        self.start_ready = false;
+                    }
                 }
             }
             Act::Yes => match self.dialog.take() {
-                Some(Dialog::NewAvatar(k)) => self.take_preset(k),
+                // Start Over's Yes (0x920dd960): the stack cleared to the start screen, the music to state 4
+                // (nothing) over 0.6 s.
+                Some(Dialog::StartOver) => {
+                    self.editing_music = false;
+                    self.start_music = false;
+                    self.gap_t = None;
+                    self.music_want = None;
+                    self.audio.silence(0.6);
+                    self.enter_start();
+                }
                 // Wear the outfit.
                 Some(Dialog::OutfitChoice(k)) => self.wear_outfit(k),
                 Some(Dialog::DeleteOutfit(k)) => {
@@ -2423,8 +2517,12 @@ impl App {
         }
     }
 
-    fn take_preset(&mut self, k: usize) {
-        if let Some(p) = self.data.presets.get(k) {
+    /// Timer 0x459 (0x920c64d0): the picked lineup avatar becomes the one being edited and the stack becomes the
+    /// top menu (0x920edb00). The sound and the music changed at the press.
+    fn take_lineup(&mut self, k: usize) {
+        self.picked = None;
+        self.start_ready = false;
+        if let Some(p) = self.lineup.get(k) {
             self.m = p.clone();
             self.look = avatar::Look::default();
             self.last.clear();
@@ -2441,15 +2539,31 @@ impl App {
             self.built = None;
             self.frame = None;
             self.changed();
-            self.play_named("creator_floating_celebrate");
-            // EditorBG's sfxBeam, then the editor's own intro music and the editing tracks after it.
-            self.audio.sfx("transition_select_to_editor");
-            self.music_want = Some(("avatar_steve_burke_ver3_intro_main_screen", false));
-            self.editing_music = true;
-            self.start_music = false;
-            self.deck.clear();
+            self.lineup.clear();
             self.leaving = None;
             self.trans = Some((Trans::Forward, self.time));
+        }
+    }
+
+    /// The start screen's timers, once a frame: 0x458 starts when the first avatar stands and on its second tick,
+    /// 1.4 s later, sets the music director to state 0 (the selection theme, then the title theme and silence)
+    /// with a 0.1 s fade (0x920ad580); 0x459 hands the picked avatar over 2.15 s after the press.
+    fn update_start(&mut self) {
+        if !matches!(self.stack.last(), Some(Screen::NewAvatar { .. })) {
+            return;
+        }
+        if let Some(t0) = self.start_arrived {
+            if self.time - t0 >= 1.4 && !self.start_music && !self.editing_music && self.picked.is_none() {
+                self.start_music = true;
+                self.start_deck.clear();
+                self.music_want = Some(("avatar_steve_burke_ver3_intro_selection_screen", false));
+                self.music_fade_s = 0.1;
+            }
+        }
+        if let Some((k, t0)) = self.picked {
+            if self.time - t0 >= 2.15 {
+                self.take_lineup(k);
+            }
         }
     }
 }
@@ -2942,7 +3056,7 @@ impl App {
             Screen::Menu { menu } => self.draw_menu(ctx, p, cv, menu),
             s @ (Screen::Items { .. } | Screen::Variants { .. } | Screen::Colours { .. } | Screen::Outfits { .. }) => self.draw_items(ctx, p, cv, &s),
             Screen::BodySize { .. } => self.draw_body_size(ctx, p, cv),
-            Screen::NewAvatar { first } => self.draw_new_avatar(ctx, p, cv, first),
+            Screen::NewAvatar { page } => self.draw_new_avatar(ctx, p, cv, page),
         }
     }
 
@@ -3157,62 +3271,73 @@ impl App {
         self.img(ctx, p, cv, if sel { "option_dialog_yes_selected.png" } else { "option_dialog_yes_unselected.png" }, r, Color32::WHITE);
     }
 
-    fn draw_new_avatar(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, first: usize) {
+    fn draw_new_avatar(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, page: usize) {
         // EditorStart is its own 1280 x 720 canvas (not scnMain): the title's XuiText is 816 x 104 at
         // (231.976, 55.73), centred both ways in it, at 24 points.
         self.text_box_at(p, cv, [231.98, 55.73, 816.0, 104.0], CHOOSE_START, 24.0 * (4.0 / 3.0) * cv.s, TEXT, true);
-        let n = self.data.presets.len();
-        if n == 0 {
+        // groupIndex (0x920ae640): string 201 with (page + 1, 20), an XuiLabel 640 x 54 at (320, 625) in the
+        // marketplace_category_page_number visual - its 640.33 x 50.13 presenter at 15 points, 235 white, shadow 128,
+        // TextStyle 0x1411, whose 0x400 centres it as the title's 0x1401 does (the header's and the item pages'
+        // number, left in the footage, have 0x100 instead).
+        let label = self.data.s(201).replacen("%d", &(page + 1).to_string(), 1).replacen("%d", "20", 1);
+        self.text(p, cv, [320.0 + 640.33 / 2.0, 625.0 + 50.1273 / 2.0], &label, 15.0 * (4.0 / 3.0) * cv.s, Align2::CENTER_CENTER, TEXT);
+        if self.lineup.len() < 100 {
             return;
         }
-        // Back to front: the outer pair, then inwards, the centre last.
-        let focus_preset = self.hits.len();
-        let order = [0usize, 6, 1, 5, 2, 4, 3];
-        let mut slots: Vec<(usize, usize, [f32; 4])> = Vec::new();
-        for s in 0..7 {
-            if s >= n {
-                break;
-            }
-            let k = (first + s + n - 1) % n;
-            let (x, y) = START[s];
-            slots.push((s, k, [x, y, 207.0, 318.76]));
-        }
-        // Hit order follows the screen left to right; drawing follows `order`.
+        let picked = self.picked.map(|p| p.0);
+        // Every shown avatar, AvatarButton0 to 6 (0x920b0498); hits for the five in the middle, left to right.
+        let slots: Vec<(usize, usize, [f32; 4])> = (0..7).map(|s| (s, lineup_index(page, s), [START[s].0, START[s].1, 207.0, 318.76])).collect();
         let mut sel_slot = None;
         for &(s, k, r) in &slots {
-            if (1..=5).contains(&s) {
-                if self.hit(r, Act::Preset(k), true) {
-                    sel_slot = Some(s);
-                }
+            if (1..=5).contains(&s) && picked.is_none() && self.hit(r, Act::Preset(k), true) {
+                sel_slot = Some(s);
             }
         }
-        let _ = focus_preset;
         // The beam's timeline restarts whenever the focus moves to another avatar.
         let sel_now = sel_slot.unwrap_or(usize::MAX);
         if self.beam.0 != sel_now {
             self.beam = (sel_now, self.time);
         }
         let frames = ((self.time - self.beam.1) * 30.0) as f32;
-        for &s in &order {
-            let Some(&(_, k, r)) = slots.iter().find(|x| x.0 == s) else { continue };
-            let sel = sel_slot == Some(s);
-            let edge = s == 0 || s == 6;
-            let female = edit::female(&self.data.presets[k]);
+        let mut ready = 0;
+        // Back to front: the outer pair, then inwards, the centre last. The outer two are drawn as the others
+        // are (both submit through 0x920f92e8): fully opaque.
+        for s in [0usize, 6, 1, 5, 2, 4, 3] {
+            let (_, k, r) = slots[s];
+            let shot = self.lineup_shot(k);
+            let Some(id) = self.want_thumb(shot) else { continue };
+            ready += 1;
+            let sel = sel_slot == Some(s) || picked == Some(k);
             if sel {
+                let female = edit::female(&self.lineup[k]);
                 self.draw_beam(ctx, p, cv, r, female, frames);
             }
-            let shot = self.preset_shot(k);
-            if let Some(id) = self.want_thumb(shot) {
-                p.image(id, cv.rr(r), FULL_UV, Color32::from_white_alpha(if edge { 110 } else { 255 }));
+            p.image(id, cv.rr(r), FULL_UV, Color32::WHITE);
+        }
+        if ready > 0 && self.start_arrived.is_none() {
+            self.start_arrived = Some(self.time);
+        }
+        self.start_ready = ready == 7;
+        // The focused avatar greets with UI sound 5 (beam_select) when it stands focused, as on entry and after
+        // each page turn.
+        if let Some(s) = sel_slot {
+            let want = (page, s);
+            if self.start_ready && self.beam_said != Some(want) {
+                self.beam_said = Some(want);
+                self.audio.sfx("beam_select");
             }
         }
-        let prev = [96.05, 350.0, 57.0 * 0.8, 54.0 * 0.8];
-        let next = [1124.25, 350.0, 57.0 * 0.8, 54.0 * 0.8];
-        self.hits.push((prev, Act::Scroll(-1), false));
-        self.hits.push((next, Act::Scroll(1), false));
-        if let Some(id) = self.image(ctx, "page_turn_handle_radon_right.png") {
-            p.image(id, cv.rr(next), FULL_UV, Color32::WHITE);
-            p.image(id, cv.rr(prev), FLIP_UV, Color32::WHITE);
+        // The page turn handles (AvatarSelectionPrevious / NextOverride) show and take presses only while every
+        // avatar stands (DAT_92326c70).
+        if self.start_ready && picked.is_none() {
+            let prev = [96.05, 350.0, 57.0 * 0.8, 54.0 * 0.8];
+            let next = [1124.25, 350.0, 57.0 * 0.8, 54.0 * 0.8];
+            self.hits.push((prev, Act::Scroll(-1), false));
+            self.hits.push((next, Act::Scroll(1), false));
+            if let Some(id) = self.image(ctx, "page_turn_handle_radon_right.png") {
+                p.image(id, cv.rr(next), FULL_UV, Color32::WHITE);
+                p.image(id, cv.rr(prev), FLIP_UV, Color32::WHITE);
+            }
         }
     }
 
@@ -3284,7 +3409,8 @@ impl App {
         let new_avatar = matches!(self.stack.last(), Some(Screen::NewAvatar { .. }));
         let mut entries: Vec<(&'static str, String, Option<Act>)> = Vec::new();
         entries.push(("dash/Legend_A.png", self.data.s(214).to_string(), None));
-        if !(new_avatar && !self.have_avatar) && (self.stack.len() > 1 || self.dialog.is_some()) {
+        // The start screen's legend (0x920b5ec0, screen 3) is A Select alone.
+        if !new_avatar && (self.stack.len() > 1 || self.dialog.is_some()) {
             entries.push(("dash/Legend_B.png", self.data.s(9).to_string(), Some(Act::Back)));
         }
         // The footage's item pages read "A Select   B Back   Y Avatar Store": the emote and the turning are not
@@ -3370,7 +3496,7 @@ impl App {
             Progress(f64),
         }
         let (title, msg, kind) = match d {
-            Dialog::NewAvatar(_) => (None, self.data.s(14).to_string(), Kind::YesNo),
+            Dialog::StartOver => (None, self.data.s(14).to_string(), Kind::YesNo),
             Dialog::Message(m) => (None, m.clone(), Kind::Ok),
             Dialog::Intro(t, b) => return self.draw_intro(ctx, p, cv, *t, *b),
             Dialog::OutfitChoice(k) => (self.outfits.get(*k).map(|o| o.name.clone()), self.data.s(17).to_string(), Kind::Outfit(*k)),
@@ -3457,7 +3583,13 @@ impl App {
                 if paged {
                     self.act(Act::Page(dir.x.signum() as i32));
                 } else if let Some(Screen::NewAvatar { .. }) = self.stack.last() {
-                    self.act(Act::Scroll(dir.x.signum() as i32));
+                    // Left on AvatarButton1 / Right on AvatarButton5 turns the page (0x920b05b8) and, the key
+                    // left unhandled, the scene's NavLeft / NavRight (AvatarButton1 <-> AvatarButton5) wraps the
+                    // focus to the other end.
+                    if self.start_ready && self.picked.is_none() {
+                        self.act(Act::Scroll(dir.x.signum() as i32));
+                        self.focus = if dir.x > 0.0 { 0 } else { 4 };
+                    }
                 }
             }
             None => {}
@@ -3785,6 +3917,7 @@ impl eframe::App for App {
         self.update_face(dt);
         self.update_stage(dt);
         self.update_mirror(dt);
+        self.update_start();
         self.update_cam(dt);
         if self.gpu.is_none() {
             self.request_frame(ctx.pixels_per_point());
@@ -3889,7 +4022,8 @@ impl eframe::App for App {
                 self.focus = fo;
             }
         }
-        if self.focus >= self.hits.len() {
+        // (A popup on its way out leaves no targets at all for a frame or so: the focus stays put through it.)
+        if !self.hits.is_empty() && self.focus >= self.hits.len() {
             self.focus = self.hits.iter().position(|h| h.2).unwrap_or(0);
         }
         self.input(&ctx, cv, dt, bar_lt, bar_rt);
@@ -3900,9 +4034,10 @@ impl eframe::App for App {
             if std::env::var_os("AVEDIT_LOG").is_some() {
                 eprintln!("focus {:?} -> {:?} at {:.2}s ({} hits)", self.focus_key, key, self.time, self.hits.len());
             }
-            if self.focus_key.0 != usize::MAX {
-                let new_avatar = matches!(self.stack.last(), Some(Screen::NewAvatar { .. }));
-                self.audio.sfx(if new_avatar { "beam_select" } else { "selecting_an_item" });
+            // (The start screen's avatars greet with beam_select themselves, once standing: draw_new_avatar.)
+            let new_avatar = matches!(self.stack.last(), Some(Screen::NewAvatar { .. }));
+            if self.focus_key.0 != usize::MAX && !new_avatar {
+                self.audio.sfx("selecting_an_item");
             }
             // A tile that loses focus goes back to Normal (its nod); a new screen starts all of them there.
             if (key.0, key.1) == (self.focus_key.0, self.focus_key.1) {
@@ -3925,8 +4060,9 @@ impl eframe::App for App {
         }
         // Music: the wanted track starts once decoded; while editing, the eight tracks follow one another.
         if let Some((name, looping)) = self.music_want {
-            if self.audio.music(name, looping) {
+            if self.audio.music_fade(name, looping, self.music_fade_s) {
                 self.music_want = None;
+                self.music_fade_s = 0.5;
             }
         }
         // EditorBG's music director (0x920adeb0, states 0x920016d8): the start screen plays its theme once, then
@@ -4050,11 +4186,12 @@ const TOUR: &[Step] = &[
         a.dialog = None;
         a.cell(Cell::SaveOutfit);
     }),
-    ("17_new_avatar_dialog", |a| {
+    ("17_start_over_dialog", |a| {
         a.tour_go(&[]);
         a.open(Go::NewAvatar);
-        a.act(Act::Preset(3));
     }),
+    ("18_start_over_yes", |a| a.act(Act::Yes)),
+    ("19_next_page", |a| a.act(Act::Scroll(1))),
 ];
 
 impl App {

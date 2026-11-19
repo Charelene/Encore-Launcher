@@ -236,15 +236,18 @@ pub struct Gpu {
     rs: egui_wgpu::RenderState,
     opaque: wgpu::RenderPipeline,
     blend: wgpu::RenderPipeline,
-    frame_buf: wgpu::Buffer,
-    frame_bind: wgpu::BindGroup,
+    frame_layout: wgpu::BindGroupLayout,
+    /// One constants buffer per avatar of a draw.
+    frames: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
     mat_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     dummy: wgpu::TextureView,
     /// Uploaded textures by their pixels' address, kept across builds (the decode cache shares them), with the
     /// pixels held so an address is not reused for other pixels.
     texs: HashMap<usize, (Arc<Vec<u8>>, wgpu::TextureView)>,
-    mesh: Option<(Arc<Vec<shade::Part>>, Mesh)>,
+    /// Uploaded avatars by their parts, with the draw that last used each (the oldest goes past 24).
+    meshes: Vec<(Arc<Vec<shade::Part>>, Option<Mesh>, u64)>,
+    tick: u64,
     /// Render targets by slot: 0 the avatar, 1 its reflection in the mirror.
     targets: [Option<Target>; 2],
     textures: [Option<egui::TextureId>; 2],
@@ -345,17 +348,6 @@ impl Gpu {
             })
         };
         let (opaque, blend) = (pipeline(false), pipeline(true));
-        let frame_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("avatar frame"),
-            size: FRAME_BYTES,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let frame_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("avatar frame"),
-            layout: &frame_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: frame_buf.as_entire_binding() }],
-        });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("avatar"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -365,7 +357,7 @@ impl Gpu {
             ..Default::default()
         });
         let dummy = Self::upload(rs, 1, 1, 1, &[255, 255, 255, 255]);
-        Gpu { rs: rs.clone(), opaque, blend, frame_buf, frame_bind, mat_layout, sampler, dummy, texs: HashMap::new(), mesh: None, targets: [None, None], textures: [None, None] }
+        Gpu { rs: rs.clone(), opaque, blend, frame_layout, frames: Vec::new(), mat_layout, sampler, dummy, texs: HashMap::new(), meshes: Vec::new(), tick: 0, targets: [None, None], textures: [None, None] }
     }
 
     /// The texture a slot was last drawn into.
@@ -396,8 +388,14 @@ impl Gpu {
 
     /// Uploads a newly built avatar (once per build).
     fn set_parts(&mut self, parts: &Arc<Vec<shade::Part>>) {
-        if self.mesh.as_ref().map(|m| Arc::ptr_eq(&m.0, parts)).unwrap_or(false) {
+        if let Some(m) = self.meshes.iter_mut().find(|m| Arc::ptr_eq(&m.0, parts)) {
+            m.2 = self.tick;
             return;
+        }
+        if self.meshes.len() >= 24 {
+            if let Some(k) = (0..self.meshes.len()).filter(|&k| self.meshes[k].2 < self.tick).min_by_key(|&k| self.meshes[k].2) {
+                self.meshes.remove(k);
+            }
         }
         let device = &self.rs.device;
         let mut vb = Vec::new();
@@ -488,12 +486,12 @@ impl Gpu {
             out.push(Part { first, count: (p.tris.len() * 3) as u32, bind, blend });
         }
         if vb.is_empty() {
-            self.mesh = None;
+            self.meshes.push((parts.clone(), None, self.tick));
             return;
         }
         let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("avatar vertices"), contents: &vb, usage: wgpu::BufferUsages::VERTEX });
         let ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("avatar indices"), contents: &ib, usage: wgpu::BufferUsages::INDEX });
-        self.mesh = Some((parts.clone(), Mesh { vbuf, ibuf, parts: out }));
+        self.meshes.push((parts.clone(), Some(Mesh { vbuf, ibuf, parts: out }), self.tick));
     }
 
     fn ensure_target(&mut self, slot: usize, w: u32, h: u32) {
@@ -534,45 +532,28 @@ impl Gpu {
     /// one frame each get their own (a queued buffer write lands at the start of the next submit).
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&mut self, slot: usize, data: &Data, parts: &Arc<Vec<shade::Part>>, pose: &Pose, size: &Size, mvp: &[[f32; 4]; 4], nrm: &[[f32; 4]; 4], eye: [f32; 3], w: u32, h: u32, face: [u8; 5], rig: &shade::Rig) {
-        self.set_parts(parts);
+        let item = Item { parts: parts.clone(), pose, size, mvp: *mvp, nrm: *nrm, eye, face, rig: rig.clone() };
+        self.draw_many(slot, data, &[item], w, h);
+    }
+
+    /// Several avatars into one target in one pass, sharing its depth, in the order given (each opaque, then
+    /// its transparent parts), as the console's draw list draws them.
+    pub fn draw_many(&mut self, slot: usize, data: &Data, items: &[Item], w: u32, h: u32) {
+        self.tick += 1;
+        for it in items {
+            self.set_parts(&it.parts);
+        }
         self.ensure_target(slot, w.max(1), h.max(1));
-        let n = data.bones.len();
-        let mut rot = vec![[0.0, 0.0, 0.0, 1.0]; n];
-        let mut dt = vec![[0.0; 3]; n];
-        for (i, &(t, r)) in pose.iter().enumerate().take(n) {
-            dt[i] = t;
-            rot[i] = r;
+        while self.frames.len() < items.len() {
+            let device = &self.rs.device;
+            let buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("avatar frame"), size: FRAME_BYTES, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("avatar frame"), layout: &self.frame_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }] });
+            self.frames.push((buf, bind));
         }
-        let posed = skeleton::pose_scaled(&data.bones, &rot, &dt, &size.scale, size.root);
-        let mut u = Vec::with_capacity(FRAME_BYTES as usize);
-        // WGSL matrices are stored by column.
-        for m in [mvp, nrm] {
-            for c in 0..4 {
-                push_f32(&mut u, &[m[0][c], m[1][c], m[2][c], m[3][c]]);
-            }
+        for (k, it) in items.iter().enumerate() {
+            let u = frame_bytes(data, it);
+            self.rs.queue.write_buffer(&self.frames[k].0, 0, &u);
         }
-        for d in rig.dirs {
-            push_f32(&mut u, &[d[0], d[1], d[2], 0.0]);
-        }
-        for d in rig.cols {
-            push_f32(&mut u, &[d[0], d[1], d[2], 0.0]);
-        }
-        push_f32(&mut u, &[rig.ambient[0], rig.ambient[1], rig.ambient[2], 0.0]);
-        push_f32(&mut u, &[eye[0], eye[1], eye[2], 1.0]);
-        push_f32(&mut u, &[face[0] as f32, face[1] as f32, face[2] as f32, face[3] as f32]);
-        push_f32(&mut u, &[face[4] as f32, 0.0, 0.0, 0.0]);
-        // Per bone the affine v -> M (v - P) + T, column by column.
-        for b in 0..72 {
-            match (posed.get(b), data.bind.get(b)) {
-                (Some((m, t)), Some(p)) => {
-                    let mp = [0, 1, 2].map(|i| m[i][0] * p[0] + m[i][1] * p[1] + m[i][2] * p[2]);
-                    push_f32(&mut u, &[m[0][0], m[1][0], m[2][0], 0.0, m[0][1], m[1][1], m[2][1], 0.0, m[0][2], m[1][2], m[2][2], 0.0]);
-                    push_f32(&mut u, &[t[0] - mp[0], t[1] - mp[1], t[2] - mp[2], 1.0]);
-                }
-                _ => push_f32(&mut u, &[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
-            }
-        }
-        self.rs.queue.write_buffer(&self.frame_buf, 0, &u);
         let Some(target) = &self.targets[slot] else { return };
         let mut enc = self.rs.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("avatar") });
         {
@@ -593,8 +574,9 @@ impl Gpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if let Some((_, mesh)) = &self.mesh {
-                pass.set_bind_group(0, &self.frame_bind, &[]);
+            for (k, it) in items.iter().enumerate() {
+                let Some(Some(mesh)) = self.meshes.iter().find(|m| Arc::ptr_eq(&m.0, &it.parts)).map(|m| m.1.as_ref()) else { continue };
+                pass.set_bind_group(0, &self.frames[k].1, &[]);
                 pass.set_vertex_buffer(0, mesh.vbuf.slice(..));
                 pass.set_index_buffer(mesh.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 for blended in [false, true] {
@@ -608,4 +590,58 @@ impl Gpu {
         }
         self.rs.queue.submit([enc.finish()]);
     }
+}
+
+/// One avatar of a draw: its parts, pose, body size, matrices, eye, face and lights.
+pub struct Item<'a> {
+    pub parts: Arc<Vec<shade::Part>>,
+    pub pose: &'a Pose,
+    pub size: &'a Size,
+    pub mvp: [[f32; 4]; 4],
+    pub nrm: [[f32; 4]; 4],
+    pub eye: [f32; 3],
+    pub face: [u8; 5],
+    pub rig: shade::Rig,
+}
+
+/// The per-avatar constants: matrices (by column, as WGSL stores them), lights, eye, face slices and the bones.
+fn frame_bytes(data: &Data, it: &Item) -> Vec<u8> {
+    let n = data.bones.len();
+    let mut rot = vec![[0.0, 0.0, 0.0, 1.0]; n];
+    let mut dt = vec![[0.0; 3]; n];
+    for (i, &(t, r)) in it.pose.iter().enumerate().take(n) {
+        dt[i] = t;
+        rot[i] = r;
+    }
+    let posed = skeleton::pose_scaled(&data.bones, &rot, &dt, &it.size.scale, it.size.root);
+    let mut u = Vec::with_capacity(FRAME_BYTES as usize);
+    for m in [&it.mvp, &it.nrm] {
+        for c in 0..4 {
+            push_f32(&mut u, &[m[0][c], m[1][c], m[2][c], m[3][c]]);
+        }
+    }
+    let rig = &it.rig;
+    for d in rig.dirs {
+        push_f32(&mut u, &[d[0], d[1], d[2], 0.0]);
+    }
+    for d in rig.cols {
+        push_f32(&mut u, &[d[0], d[1], d[2], 0.0]);
+    }
+    push_f32(&mut u, &[rig.ambient[0], rig.ambient[1], rig.ambient[2], 0.0]);
+    push_f32(&mut u, &[it.eye[0], it.eye[1], it.eye[2], 1.0]);
+    let face = it.face;
+    push_f32(&mut u, &[face[0] as f32, face[1] as f32, face[2] as f32, face[3] as f32]);
+    push_f32(&mut u, &[face[4] as f32, 0.0, 0.0, 0.0]);
+    // Per bone the affine v -> M (v - P) + T, column by column.
+    for b in 0..72 {
+        match (posed.get(b), data.bind.get(b)) {
+            (Some((m, t)), Some(p)) => {
+                let mp = [0, 1, 2].map(|i| m[i][0] * p[0] + m[i][1] * p[1] + m[i][2] * p[2]);
+                push_f32(&mut u, &[m[0][0], m[1][0], m[2][0], 0.0, m[0][1], m[1][1], m[2][1], 0.0, m[0][2], m[1][2], m[2][2], 0.0]);
+                push_f32(&mut u, &[t[0] - mp[0], t[1] - mp[1], t[2] - mp[2], 1.0]);
+            }
+            _ => push_f32(&mut u, &[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
+        }
+    }
+    u
 }

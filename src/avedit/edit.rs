@@ -108,6 +108,36 @@ pub fn take_off(m: &mut [u8], t: &toc::Toc, pred: fn(u32) -> bool) {
     set_worn(m, t, &list);
 }
 
+/// 0x9213c668 with a component mask: every worn entry whose u16 mask (entry +0x10) shares a bit with it goes
+/// (0x9213c420, the list closing up behind it), then each basic outfit piece at 0x300 (shoes, bottoms, top, hair)
+/// whose component nothing worn covers any more is put back on the end (0x9213c488 with its flag 0). The start
+/// screen strips 0x1fc0 - headwear, gloves, glasses, wristwear, earrings, rings, props - from its lineup.
+pub fn strip(m: &mut [u8], mask: u16) {
+    let mask_of = |m: &[u8], k: usize| u16::from_be_bytes([m[WORN + 32 * k + 16], m[WORN + 32 * k + 17]]);
+    let count = |m: &[u8]| (0..WORN_N).take_while(|&k| m[WORN + 32 * k..WORN + 32 * k + 16].iter().any(|&b| b != 0)).count();
+    let mut n = count(m);
+    let mut k = 0;
+    while k < n {
+        if mask_of(m, k) & mask != 0 {
+            m.copy_within(WORN + 32 * (k + 1)..WORN + 32 * WORN_N, WORN + 32 * k);
+            m[WORN + 32 * (WORN_N - 1)..WORN + 32 * WORN_N].fill(0);
+            n -= 1;
+        } else {
+            k += 1;
+        }
+    }
+    let cov = (0..n).fold(0u16, |a, k| a | mask_of(m, k));
+    for (k, &c) in BASIC.iter().enumerate() {
+        let src = BACK + 32 * k;
+        if cov & c as u16 == 0 && m[src..src + 16].iter().any(|&b| b != 0) {
+            let n = count(m);
+            if n < WORN_N {
+                m.copy_within(src..src + 32, WORN + 32 * n);
+            }
+        }
+    }
+}
+
 /// Component bits covered by what is worn.
 pub fn covered(m: &[u8], t: &toc::Toc) -> u32 {
     worn_records(m, t).iter().fold(0, |a, &i| a | occupies(t.rec(i).flags()))
