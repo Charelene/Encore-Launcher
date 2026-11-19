@@ -131,15 +131,6 @@ impl Screen {
         }
     }
 
-    /// Where the Encore theme's legend goes for this screen, once it is drawn in that theme's layout; None draws the 360's legend.
-    pub fn encore_legend(&self) -> Option<(f32, f32)> {
-        match self {
-            Screen::Form(f) => f.encore_legend(),
-            Screen::Details(d) => d.encore_legend(),
-            _ => None,
-        }
-    }
-
     /// The legend's buttons: (picture, message id); an empty id puts the next picture right after this one (LB RB Switch). A HUD
     /// scene draws its own (hud.rs).
     pub fn legend(&self) -> Vec<(&'static str, &'static str)> {

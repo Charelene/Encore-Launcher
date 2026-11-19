@@ -377,9 +377,7 @@ fn build(
     let wake = ctx.clone();
     crate::pad::start(ptx, move || wake.request_repaint(), move || crate::pad::in_front(title));
     let theme = Theme::of(o.dash.as_deref().unwrap_or(&settings.dash), o.theme.as_deref().unwrap_or(&settings.theme));
-    crate::art::wear(settings.gamerpic);
     let mut hub = Hub::new(crate::hub::pages(dev));
-    hub.set_encore(theme.encore);
     if let Some(p) = o.page.filter(|p| *p < hub.pages.len()) {
         hub.start_at(Item::Tile(p, 0));
     }
@@ -1003,23 +1001,6 @@ impl Dash {
         self.home_games.get(i).copied().unwrap_or(self.selected)
     }
 
-    /// What an Encore blade row says on its right (hub/blades.rs, board 14): Play Game the game's name, Game Details its players online
-    /// (or that it runs), Friends those online, Messages the unread ones.
-    fn blade_value(&self, it: Item) -> String {
-        let count = |id: &str, n: i64| self.strings.tr_args(id, &[("count", FluentValue::from(n))]);
-        let data = self.community.data.as_ref();
-        match (it, self.hub.tile_id(it)) {
-            (_, Some("play")) => self.home_game().name().to_string(),
-            (Item::Panel(0), None) => self.caption_second_line(self.home_game()),
-            (_, Some("friends")) => data.map(|d| count("friends-online", d.online() as i64)).unwrap_or_default(),
-            (_, Some("messages")) => data
-                .filter(|d| d.unread() > 0)
-                .map(|d| count("messages-new", d.unread()))
-                .unwrap_or_default(),
-            _ => String::new(),
-        }
-    }
-
     /// The caption of page `p`'s panel: the shown game's name, always; on Home a second line under it (dash/flow.rs: the game running,
     /// or its players online).
     fn panel_caption(&self, p: usize) -> [String; 2] {
@@ -1034,11 +1015,7 @@ impl Dash {
     fn act(&mut self, it: Item, ctx: &egui::Context) {
         match self.hub.tile_id(it) {
             Some("play") if it.page() == 0 => self.play_shown(ctx),
-            // the Encore theme's Game Details row (hub/blades.rs) is Home's panel; on the 360's Home the panel plays
-            None if it == Item::Panel(0) && self.hub.encore => {
-                let g = self.home_game();
-                self.open_details(g, ctx);
-            }
+            // Home's panel plays
             None if it == Item::Panel(0) => self.play_shown(ctx),
             None if it == Item::Panel(2) => {
                 let shown = self.hub.carousels.get(&2).map_or(0, |c| c.shown());
@@ -1469,7 +1446,6 @@ impl Dash {
             self.dash_override.as_deref().unwrap_or(&s.dash),
             self.theme_override.as_deref().unwrap_or(&s.theme),
         );
-        self.hub.set_encore(self.theme.encore);
         for sc in self.stack.iter_mut() {
             if let Screen::Social(p) = sc {
                 p.encore = self.theme.encore;
@@ -1478,7 +1454,6 @@ impl Dash {
         self.sounds.on = s.sounds && self.screenshot.is_none();
         self.fullscreen = Some(s.fullscreen);
         self.gamerpic = s.gamerpic;
-        crate::art::wear(s.gamerpic);
         self.gamertag = s.gamertag.clone();
         self.dash_style = s.dash.clone();
         self.language = s.language.clone();
@@ -1804,12 +1779,6 @@ impl Dash {
                         sc.click(i);
                     }
                 }
-                // the Encore theme's blade labels: a click opens that blade
-                (Hit::Hub(Item::Twist(p)), None) if self.hub.encore => {
-                    if clicked {
-                        self.hub.open_blade(p);
-                    }
-                }
                 (Hit::Hub(h), None) => {
                     if moved {
                         self.hub.set_focus(h);
@@ -1833,14 +1802,11 @@ impl Dash {
             Some(_) => 1.0,
             None => self.hub.intro_now().0,
         };
-        let encore_at = match self.stack.last() {
-            _ if !self.theme.encore => None,
-            None => Some(crate::hub::BLADES_LEGEND),
-            Some(sc) => sc.encore_legend(),
-        };
-        if let Some((x, cy)) = encore_at {
+        // canvas A1, A3, A4: the Encore theme's hub keys are the Guide's flat rings (encore.rs badge) on the 360 legend's line; the screens
+        // over it keep the 360's key pictures, as their boards (A1-2, A3-2, A5) draw them
+        if self.theme.encore && self.stack.is_empty() {
             let words: Vec<(&str, String)> = items.iter().map(|(k, id)| (*k, self.strings.tr(id))).collect();
-            crate::encore::legend(s, &self.theme.guide, &words, x, cy, alpha);
+            crate::encore::legend(s, &self.theme.guide, &words, LEGEND_X, LEGEND_Y + LEGEND_GLYPH / 2.0, alpha);
             return;
         }
         let mut x = LEGEND_X;
@@ -2186,8 +2152,8 @@ impl eframe::App for Dash {
             // runs from the window's top to its bottom (it is flat across, xur_cook.py BACKDROP_STOPS)
             let arrive = if self.stack.is_empty() { self.hub.intro_now().0 } else { 1.0 };
             s.gradient(view, &self.theme.backdrop, -90.0, arrive);
-            if self.theme.encore {
-                // boards 14-18: the game's art under the Guide, blurred 6 and a little larger than the window so its edges stay out of
+            if self.theme.encore && matches!(self.stack.last(), Some(Screen::Social(p)) if p.encore) {
+                // canvas B (the Guide's screens): the game's art under the Guide, blurred 6 and a little larger than the window so its edges stay out of
                 // view, under black at 60 %
                 let art = format!("blur:art:splash-{}", self.home_game().id());
                 let grown = R {
@@ -2214,10 +2180,8 @@ impl eframe::App for Dash {
             }
             let tr = |id: &str| self.strings.tr(id);
             let caption = |p: usize| self.panel_caption(p);
-            let value = |it: Item| self.blade_value(it);
             let current = self.stack.last().map(Layer::Screen).unwrap_or(Layer::Hub);
             let draw = |l: Layer, scale: f32, alpha: f32| match l {
-                Layer::Hub if self.theme.encore => self.hub.draw_blades(&s, &self.theme, &tr, self.gamerpic, &value, (scale, alpha)),
                 Layer::Hub => self
                     .hub
                     .draw(&s, &self.theme, &tr, &self.gamertag, self.gamerpic, &caption, (scale, alpha)),

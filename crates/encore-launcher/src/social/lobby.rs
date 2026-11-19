@@ -379,7 +379,6 @@ impl Social {
         let rows = self.lobby_rows();
         let sizes = encore::Sizes {
             label: 23.0,
-            lead: 0.0,
             trail: 0.0,
             icon: 0.0,
             value: 19.0,
@@ -420,7 +419,6 @@ impl Social {
             let item = encore::Row {
                 label: &label,
                 value: "",
-                lead: encore::Lead::None,
                 trail: None,
                 trail_c: None,
                 enabled: *on,

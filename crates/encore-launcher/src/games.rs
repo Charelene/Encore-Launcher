@@ -25,6 +25,8 @@ const CASE_FILL: Rgba = rgb(0x18, 0x1c, 0x22);
 const CASE_EDGE: Rgba = rgb(0x46, 0x4e, 0x5a);
 const CAPTION_PT: f32 = 12.0;
 const UNAVAILABLE: f32 = 0.4;
+/// Encore: the focused title Encore cannot run (canvas A3-2).
+const UNAVAILABLE_FOCUSED: f32 = 0.75;
 /// The right edge the row keeps the focused case inside (the legend's left margin mirrored).
 const RIGHT_EDGE: f32 = 1184.0;
 
@@ -210,14 +212,23 @@ impl Games {
             let k = v[lt::I_SCALE];
             let rest = self.case(i);
             let b = rest.scaled(k, k);
-            let a = alpha * if self.titles[i].game.is_some() { 1.0 } else { UNAVAILABLE };
+            // canvas A3-2 (Encore): a title Encore cannot run brightens while it is the focused one
+            let focused = self.weights.top() == Some(i);
+            let a = alpha
+                * match (self.titles[i].game.is_some(), th.encore && focused) {
+                    (true, _) => 1.0,
+                    (false, true) => UNAVAILABLE_FOCUSED,
+                    (false, false) => UNAVAILABLE,
+                };
             // the hub tiles' shadow (livetile::shadow): on the cases beside it at full strength (each grown by the grout; the cases are
-            // farther apart than the hub's tiles, so the backdrop between them takes its share)
-            let others: Vec<R> = (0..self.titles.len())
-                .filter(|j| *j != i)
-                .map(|j| self.case(j).grown(livetile::GROUT))
-                .collect();
-            livetile::shadow(s, b, &others, v[lt::I_SHADOW], alpha);
+            // farther apart than the hub's tiles, so the backdrop between them takes its share). Encore's focused case only grows (A3-2).
+            if !th.encore {
+                let others: Vec<R> = (0..self.titles.len())
+                    .filter(|j| *j != i)
+                    .map(|j| self.case(j).grown(livetile::GROUT))
+                    .collect();
+                livetile::shadow(s, b, &others, v[lt::I_SHADOW], alpha);
+            }
             s.fill(b, CASE_EDGE, a);
             let inner = r(b.x + 1.0, b.y + 1.0, b.w - 2.0, b.h - 2.0);
             s.fill(inner, CASE_FILL, a);

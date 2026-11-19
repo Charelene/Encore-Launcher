@@ -11,10 +11,7 @@
 //!   the pages beside the current one, and the camera's slide (XB360_DASH's tuning against a console recording, k = 14/s);
 //! - Encore's canvas "360 Style Launcher": which tiles each page has and their icons (all of them the 360's own pictures).
 //!
-//! In the Encore theme the same pages and tiles are the FH2MP Guide's blades instead (hub/blades.rs, board 14).
-
-mod blades;
-pub use blades::LEGEND as BLADES_LEGEND;
+//! The Encore theme draws this same hub in its flat colours (canvas A1-A4).
 
 use std::collections::HashMap;
 
@@ -60,6 +57,8 @@ const PANEL: R = r(411.0, 180.0, 639.0, 397.2);
 const BAND_H: f32 = 33.0;
 /// The two-line caption's band (`_descHero` `fade`, 57 high at y 93 of its 150-high grid placed at 42 of the 192 slot).
 const HERO_BAND_H: f32 = 57.0;
+/// The Encore theme's panel fade instead of the band (canvas A1: `linear-gradient(180deg, transparent 62%, rgba(0,0,0,0.62))`).
+const ENCORE_FADE: &[(f32, Rgba)] = &[(0.0, [0, 0, 0, 0]), (0.62, [0, 0, 0, 0]), (1.0, [0, 0, 0, 158])];
 /// The panel pops by the edge movement a tile's 1.08 gives a tile (hub_build.py: 1.025 against the tiles' 1.077).
 const PANEL_POP: f32 = 0.025 / 0.08;
 /// Origins of home, social, games and settings along the surface: XB360_DASH's measured gaps for home->social->games; games->settings
@@ -268,9 +267,6 @@ pub struct Hub {
     pub carousels: HashMap<usize, Carousel>,
     /// The news on the social page: (what the row says, the item's index in Home > News).
     pub news: Vec<(String, usize)>,
-    /// The Encore theme: the pages are walked and drawn as the Guide's blades (hub/blades.rs).
-    pub encore: bool,
-    blades: blades::Blades,
 }
 
 impl Hub {
@@ -295,38 +291,11 @@ impl Hub {
             activated: None,
             news: Vec::new(),
             carousels: HashMap::new(),
-            encore: false,
-            blades: blades::Blades::new(4),
-        }
-    }
-
-    /// The Encore theme's blades on or off (the theme changed): the focus stays on its page, on a row or tile that page has.
-    pub fn set_encore(&mut self, on: bool) {
-        if on == self.encore {
-            return;
-        }
-        self.encore = on;
-        self.blades = blades::Blades::new(self.pages.len());
-        let p = self.focus.page();
-        let it = match self.focus {
-            it @ (Item::Tile(..) | Item::Panel(_)) if !on || self.blade_rows(p).contains(&it) => it,
-            _ => Item::Tile(p, 0),
-        };
-        self.focus = it;
-        self.ret = None;
-        if on {
-            self.blade_start(it);
-        } else {
-            self.weights.snap(it);
-            self.snap_camera();
         }
     }
 
     /// Starts on `it`, settled, as if it had always had the focus (`--page`).
     pub fn start_at(&mut self, it: Item) {
-        if self.encore {
-            return self.blade_start(it);
-        }
         self.focus = it;
         self.weights.snap(it);
         self.snap_camera();
@@ -533,9 +502,6 @@ impl Hub {
     /// Focus moves to `to`: the weights ease there in `tick` (nothing snaps). Not while the hub is arriving or a press is playing
     /// (XB360_DASH Navigator Move: a screen change waiting on its press takes no input).
     pub fn set_focus(&mut self, to: Item) {
-        if self.encore {
-            return self.blade_focus(to);
-        }
         if to == self.focus || self.weights.pressing().is_some() || self.arriving() {
             return;
         }
@@ -571,9 +537,6 @@ impl Hub {
     }
 
     pub fn go(&mut self, dir: Dir) {
-        if self.encore {
-            return self.blade_go(dir);
-        }
         if let Some(to) = self.neighbour(self.focus, dir) {
             self.set_focus(to);
         }
@@ -582,9 +545,6 @@ impl Hub {
     /// LB / RB: a whole page sideways, onto its entry tile; on the selector, the selector's neighbour (which wraps).
     pub fn shoulder(&mut self, right: bool) {
         let p = self.focus.page();
-        if self.encore {
-            return self.open_blade(if right { p + 1 } else { p.wrapping_sub(1) });
-        }
         let n = self.pages.len();
         let to = match self.focus {
             Item::Twist(_) => Some(Item::Twist(if right { (p + 1) % n } else { (p + n - 1) % n })),
@@ -610,9 +570,6 @@ impl Hub {
     pub fn press(&mut self) {
         if self.weights.pressing().is_some() || self.arriving() {
             return;
-        }
-        if self.encore {
-            return self.blade_press();
         }
         let it = self.focus;
         if let Item::Twist(p) = it {
@@ -645,9 +602,6 @@ impl Hub {
     /// Advances `dt` seconds (XB360_DASH Navigator Update): the camera toward the focused page, every weight toward where it belongs, the
     /// arrival, the press and what it activates. True while anything is still moving.
     pub fn tick(&mut self, dt: f32) -> bool {
-        if self.encore {
-            return self.blade_tick(dt);
-        }
         let target = self.origins[self.focus.page()];
         let mut moving = chase(&mut self.cam, target, CAMERA_K, dt);
         let (eased, done) = self.weights.tick(self.focus, dt, |_| FOCUS_K);
@@ -670,9 +624,6 @@ impl Hub {
 
     /// The legend's buttons for the focused page: (picture, message id).
     pub fn legend(&self) -> Vec<(&'static str, &'static str)> {
-        if self.encore {
-            return self.blade_legend();
-        }
         let mut v = vec![("Legend_A.png", "button-select")];
         if self.focus.page() == 0 {
             v.push(("Legend_X.png", "button-game-details"));
@@ -699,9 +650,6 @@ impl Hub {
 
     /// What is under (x, y) in design units: a tile or panel of a page in view, or a selector entry.
     pub fn hit(&self, s: &Surface, tr: &dyn Fn(&str) -> String, x: f32, y: f32) -> Option<Item> {
-        if self.encore {
-            return self.blade_hit(x, y);
-        }
         for (p, sx, name) in self.twist_slots(s, tr) {
             let w = s.measure(&name, TWIST_PT, Face::Regular);
             if r(sx, TWIST_Y, w, TWIST_H).contains(x, y) {
@@ -995,7 +943,12 @@ impl Hub {
         // 96 inside it, top to bottom; the user's choice over the files' gradients). 33 units high (HubSlotContainer `_descPromo`), 57 with a
         // second line (`_descHero`)
         let band = if hero { HERO_BAND_H } else { BAND_H };
-        s.fill(r(box_.x, box_.y + box_.h - band * k, box_.w, band * k), [0, 0, 0, 145], alpha);
+        if th.encore {
+            // canvas A1 (the Encore theme): no band, the art fades to 62 % black from 62 % of the way down
+            s.gradient(box_, ENCORE_FADE, -90.0, alpha);
+        } else {
+            s.fill(r(box_.x, box_.y + box_.h - band * k, box_.w, band * k), [0, 0, 0, 145], alpha);
+        }
         s.gradient(box_, th.panel_focus, -45.0, alpha * livetile::lit(v, true));
         if let Some(c) = car.filter(|c| c.items.len() > 1) {
             markers(s, box_, c, alpha);
@@ -1016,16 +969,18 @@ impl Hub {
             alpha,
         );
         if hero {
+            // canvas A1: the second line is the first's white at 80 %; the 360's is grey 170
+            let (c, a) = if th.encore { (th.ink, alpha * 0.8) } else { (rgb(170, 170, 170), alpha) };
             s.text(
                 &lines[1],
                 r(box_.x + 10.0 * k, bottom - 30.0 * k, box_.w - 20.0 * k, 26.0 * k),
                 LABEL_PT * k,
                 Face::Regular,
-                rgb(170, 170, 170),
+                c,
                 [15, 15, 15, 127],
                 Al::Start,
                 Al::Center,
-                alpha,
+                a,
             );
         }
     }
@@ -1251,73 +1206,5 @@ mod tests {
         // XB360_DASH draws every measured colour as captured (black 16, white 235), the backdrop with them
         let b = Theme::xbox360().backdrop;
         assert_eq!((b[0].1, b[5].1, b[7].1), (rgb(73, 73, 75), rgb(185, 185, 186), rgb(142, 141, 143)));
-    }
-
-    /// Board 14 (the Encore theme's Home): the pages as the Guide's blades; up and down walk a blade's rows, left, right and the shoulders
-    /// open the next blade on the row it was left on, A acts at once, and a greyed row only answers with its sound.
-    #[test]
-    fn encore_walks_the_pages_as_blades_each_keeping_its_row() {
-        let mut h = hub();
-        h.set_encore(true);
-        let tiles = |h: &Hub, p: usize| {
-            h.blade_rows(p)
-                .into_iter()
-                .map(|it| h.tile_id(it).unwrap_or("details"))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(tiles(&h, 0), ["play", "details", "lobbies", "news"]);
-        assert_eq!(tiles(&h, 1), ["friends", "party", "messages", "lobbies"]);
-        assert_eq!(tiles(&h, 2), ["mygames", "browse", "search"], "no panel on the Games blade");
-        assert_eq!(tiles(&h, 3), ["profile", "preferences", "system", "exit"]);
-
-        assert_eq!(h.focus, Item::Tile(0, 0));
-        h.go(Dir::Up);
-        assert_eq!(h.focus, Item::Tile(0, 0), "the top row stays");
-        h.go(Dir::Down);
-        assert_eq!(h.focus, Item::Panel(0), "Game Details");
-        h.sounds.clear();
-        h.go(Dir::Right);
-        assert_eq!(h.focus, Item::Tile(1, 0));
-        assert_eq!(h.sounds, ["hud/BladeSwitch_2"]);
-        h.go(Dir::Down);
-        h.go(Dir::Down);
-        assert_eq!(h.focus, Item::Tile(1, 2), "Messages");
-        h.shoulder(false);
-        assert_eq!(h.focus, Item::Panel(0), "Home opens on the row it was left on");
-        h.shoulder(false);
-        assert_eq!(h.focus, Item::Panel(0), "no blade before Home");
-        h.shoulder(true);
-        assert_eq!(h.focus, Item::Tile(1, 2));
-
-        h.go(Dir::Down);
-        h.sounds.clear();
-        h.press();
-        assert_eq!(h.activated, Some(Item::Tile(1, 3)), "Lobbies opens");
-        h.go(Dir::Up);
-        h.press();
-        assert_eq!(h.activated, Some(Item::Tile(1, 2)), "at once, no press to play");
-
-        // the theme back to the 360's: the focus stays where it is
-        h.set_encore(false);
-        assert_eq!(h.focus, Item::Tile(1, 2));
-        h.set_encore(true);
-        assert_eq!(h.focus, Item::Tile(1, 2));
-    }
-
-    #[test]
-    fn encore_mouse_finds_rows_of_the_open_blade_and_the_labels() {
-        let mut h = hub();
-        h.set_encore(true);
-        settle(&mut h);
-        // Home is open from x 160: its label 96, its rows 66 high from y 96
-        assert_eq!(h.blade_hit(200.0, 300.0), Some(Item::Twist(0)));
-        assert_eq!(h.blade_hit(400.0, 96.0 + 66.0 + 10.0), Some(Item::Panel(0)));
-        assert_eq!(h.blade_hit(400.0, 96.0 + 4.0 * 66.0 + 10.0), None, "under the last row");
-        // the shut blades after it, 64 each from x 928
-        assert_eq!(h.blade_hit(928.0 + 64.0 + 10.0, 300.0), Some(Item::Twist(2)));
-        h.open_blade(2);
-        settle(&mut h);
-        assert_eq!(h.focus, Item::Tile(2, 0));
-        assert_eq!(h.blade_hit(160.0 + 128.0 + 96.0 + 20.0, 96.0 + 66.0 + 10.0), Some(Item::Tile(2, 1)));
     }
 }

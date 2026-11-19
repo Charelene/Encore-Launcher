@@ -5,7 +5,7 @@
 //! Every size is the boards' (CSS pixels on the 1280 x 720 canvas, which is the dash's design surface); the colours are the Guide's of the
 //! player's Color and Type (theme.rs Guide). The boards' gamer picture is a lettered square; here it is the player's picture.
 
-use eframe::egui::{self, Stroke, StrokeKind};
+use eframe::egui::{Stroke, StrokeKind};
 
 use crate::art::{Al, Face, R, Rgba, Surface, colour, r, rgb};
 use crate::guideui as gui;
@@ -20,14 +20,12 @@ pub const KEY_A: Rgba = hex(0x5fd11c);
 pub const KEY_B: Rgba = hex(0xff4a4f);
 pub const KEY_X: Rgba = hex(0x3c8cff);
 pub const KEY_Y: Rgba = hex(0xffb41f);
-/// Text of a row with nothing behind it yet (board 14's greyed rows).
+/// Text of a row with nothing behind it yet (the Guide's greyed rows).
 pub const DISABLED: Rgba = hex(0x7a7c82);
 pub const WHITE: Rgba = rgb(255, 255, 255);
 
-/// The page frame of boards 15-18 (the Guide's own: 862 wide from x 205, its header 55 high from y 41).
+/// The Guide pages' frame (boards 15-16, 27) (the Guide's own: 862 wide from x 205, its header 55 high from y 41).
 pub const FRAME: R = r(205.0, 41.0, 862.0, 55.0);
-/// Board 14's wider frame for the blades (960 from x 160).
-pub const HUB_FRAME: R = r(160.0, 41.0, 960.0, 55.0);
 
 /// The ring colour of a pad key by its name ("A", "Legend_A.png").
 pub fn key_ring(key: &str) -> Rgba {
@@ -52,16 +50,6 @@ pub fn text(s: &Surface, px: f32, x: f32, cy: f32, max_w: f32, h: Al, c: Rgba, t
     };
     gui::text_fit(s, px, left, cy, max_w, gui::alpha(c, op), t);
     w
-}
-
-/// Text set on its side, reading downwards (CSS `writing-mode: vertical-rl`), centred across on `cx`, starting `top`.
-pub fn vertical(s: &Surface, px: f32, cx: f32, top: f32, c: Rgba, t: &str, op: f32) {
-    let col = gui::alpha(c, op);
-    let g = s.p.layout_no_wrap(t.to_string(), gui::font(s, "regular", px), col);
-    let h = g.size().y / s.s;
-    // turned a quarter clockwise about its top-left corner: the line's top faces right, so that corner sits at the right of the column
-    let at = s.pos(cx + h / 2.0, top);
-    s.p.add(egui::epaint::TextShape::new(at, g, col).with_angle(std::f32::consts::FRAC_PI_2));
 }
 
 /// A rectangle's outline `w` thick inside its edge, corners rounded by `round`.
@@ -124,30 +112,20 @@ pub fn header(s: &Surface, frame: R, title: &str, pic_x: f32, picture: &str, op:
     s.ctx.request_repaint_after(std::time::Duration::from_secs(1));
 }
 
-/// What sits at a row's left: nothing (board 14), a Material Icons glyph, or a picture (a 360 pack icon tinted with the row's text, or a
-/// gamer picture as it is).
-pub enum Lead<'a> {
-    None,
-    Glyph(u32),
-    Picture(&'a str, bool),
-}
-
-/// What a row shows: its words, the count or value on its right, its picture on the left, its icon on the right (Material Icons; a
-/// chevron where it opens a list) and whether it does anything yet.
+/// What a row shows: its words, the count or value on its right, its icon on the right (Material Icons; a chevron where it opens a
+/// list) and whether it does anything yet.
 pub struct Row<'a> {
     pub label: &'a str,
     pub value: &'a str,
-    pub lead: Lead<'a>,
     pub trail: Option<u32>,
     /// The right icon's colour at rest (None: MUTED, as a chevron); focused it is INK.
     pub trail_c: Option<Rgba>,
     pub enabled: bool,
 }
 
-/// A list's row sizes: its text, its left picture's box and its right icon's box (both glyphs fill their box).
+/// A list's row sizes: its text and its right icon's box (the glyph fills it).
 pub struct Sizes {
     pub label: f32,
-    pub lead: f32,
     pub trail: f32,
     /// The right icon's size in its box, the value's size, and the space between the row's parts.
     pub icon: f32,
@@ -155,27 +133,7 @@ pub struct Sizes {
     pub gap: f32,
 }
 
-/// Board 14's blade rows: 26 px words, a 32 icon on the right.
-pub const BLADE: Sizes = Sizes {
-    label: 26.0,
-    lead: 0.0,
-    trail: 32.0,
-    icon: 32.0,
-    value: 20.0,
-    gap: 16.0,
-};
-/// Board 17's settings rows: a 28 picture in a 30 box on the left, 23 px words, a 26 chevron on the right (its box kept on every row, so
-/// the values line up).
-pub const LIST: Sizes = Sizes {
-    label: 23.0,
-    lead: 30.0,
-    trail: 26.0,
-    icon: 26.0,
-    value: 20.0,
-    gap: 16.0,
-};
-
-/// One flat row of a blade or list `a` (boards 14, 16-18), laid out as their flex rows: 30 in, then the left picture, the words, the value
+/// One flat row of a Guide list `a` (boards 15-16, 27), laid out as their flex rows: 30 in, then the words, the value
 /// (MUTED) and the right icon, `z.gap` apart, 22 from the right; a 1-unit rule along its bottom in LINE. `lit`: the accent's bar is
 /// on it (its text in INK, its rule in DARK; the bar itself is drawn by the list).
 #[allow(clippy::too_many_arguments)]
@@ -190,24 +148,7 @@ pub fn row(s: &Surface, g: &Guide, a: R, z: &Sizes, it: &Row, lit: bool, op: f32
     };
     let meta = if lit { g.ink } else { g.n.muted };
     let cy = a.y + (a.h - 1.0) / 2.0;
-    let mut left = a.x + 30.0;
-    if z.lead > 0.0 {
-        let px = z.lead - 2.0;
-        match it.lead {
-            Lead::None => {}
-            Lead::Glyph(icon) => gui::icon_mid(s, px, left + z.lead / 2.0, cy, gui::alpha(fg, op), icon),
-            Lead::Picture(name, tint) => {
-                let c = if tint { fg } else { WHITE };
-                s.image(
-                    name,
-                    r(left + 1.0, cy - px / 2.0, px, px),
-                    c,
-                    if it.enabled || !tint { op } else { op * 0.6 },
-                );
-            }
-        }
-        left += z.lead + z.gap;
-    }
+    let left = a.x + 30.0;
     let mut right = a.x + a.w - 22.0;
     if z.trail > 0.0 {
         if let Some(icon) = it.trail {

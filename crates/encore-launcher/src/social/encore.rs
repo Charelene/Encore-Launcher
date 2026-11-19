@@ -299,7 +299,6 @@ impl Social {
         let me = self.data.as_ref().map(|d| d.me.clone()).unwrap_or_default();
         let sizes = encore::Sizes {
             label: 23.0,
-            lead: 0.0,
             trail: 0.0,
             icon: 0.0,
             value: 19.0,
@@ -315,7 +314,6 @@ impl Social {
             let row = encore::Row {
                 label: &label,
                 value: "",
-                lead: encore::Lead::None,
                 trail: None,
                 trail_c: None,
                 enabled: *on,

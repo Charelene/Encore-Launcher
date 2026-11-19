@@ -10,11 +10,6 @@
 //!   dash skin (xzp17 skin.xur), the chosen one with its dark dot, the current value in the right panel;
 //! - the gamer picture chooser (`809_ChangeGamerTile.xur`, HUD skin): `List_tileGrid`, `btn_tileGrid` pictures four to a row, and the gamer
 //!   card with the focused picture on the right.
-//!
-//! In the Encore theme lists and radio pairs are the FH2MP Guide's flat list instead (form/encore.rs, board 17).
-
-mod encore;
-pub use encore::LEGEND as ENCORE_LEGEND;
 
 use crate::art::{Al, Face, R, Rgba, Surface, at, r, rgb};
 use crate::theme::Theme;
@@ -198,8 +193,6 @@ pub struct Form {
     page: f32,
     page_to: f32,
     page_h: std::cell::Cell<f32>,
-    /// It was last drawn in the Encore theme's layout, which the pointer then finds its rows in.
-    drawn_encore: std::cell::Cell<bool>,
 }
 
 impl Form {
@@ -227,7 +220,6 @@ impl Form {
             page: 0.0,
             page_to: 0.0,
             page_h: std::cell::Cell::new(0.0),
-            drawn_encore: std::cell::Cell::new(false),
         };
         f.snap();
         f
@@ -427,26 +419,13 @@ impl Form {
     }
 
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
-        if self.drawn_encore.get() {
-            return self.encore_hit(x, y);
-        }
         if !self.window().contains(x, y) {
             return None;
         }
         self.shown().find(|&i| self.row_rect(i).contains(x, y))
     }
 
-    /// Where the legend goes when this screen is drawn in the Encore theme's layout (dash.rs draws it there in the Guide's keys).
-    pub fn encore_legend(&self) -> Option<(f32, f32)> {
-        self.drawn_encore.get().then_some(ENCORE_LEGEND)
-    }
-
     pub fn draw(&self, s: &Surface, th: &Theme, alpha: f32) {
-        let encore = th.encore && matches!(self.kind, Kind::List | Kind::Radio);
-        self.drawn_encore.set(encore);
-        if encore {
-            return self.draw_encore(s, th, alpha);
-        }
         if alpha <= 0.0 {
             return;
         }
@@ -462,8 +441,22 @@ impl Form {
             Al::Center,
             alpha,
         );
-        s.gradient(r(ox, oy, PANEL.0, PANEL.1), th.form_panel, -90.0, alpha);
-        s.gradient(r(ox + PANEL.0 / 2.0, oy, PANEL.0 / 2.0, PANEL.1), th.form_shader, -90.0, alpha);
+        let side = r(ox + PANEL.0 / 2.0, oy, PANEL.0 / 2.0, PANEL.1);
+        if th.x360 {
+            s.gradient(r(ox, oy, PANEL.0, PANEL.1), th.form_panel, -90.0, alpha);
+            s.gradient(side, th.form_shader, -90.0, alpha);
+        } else {
+            // canvas A5: in the Guide's colours the list is the darker PANE and the half beside it the lighter one (the canvas's #262944
+            // in Encore's colour; PANEL in the others, my mapping)
+            let n = &th.guide.n;
+            let lighter = if *n == crate::theme::ENCORE {
+                crate::art::rgb(0x26, 0x29, 0x44)
+            } else {
+                n.panel
+            };
+            s.fill(r(ox, oy, PANEL.0, PANEL.1), n.pane, alpha);
+            s.fill(side, lighter, alpha);
+        }
         let list = Surface {
             p: s.p.with_clip_rect(s.rect(self.window()).intersect(s.p.clip_rect())),
             origin: s.origin,

@@ -6,11 +6,6 @@
 //! move as the hub's, rows as a settings list's.
 //!
 //! What takes the network or the disk runs on a thread and reports back through `Msg`.
-//!
-//! In the Encore theme the pages are the FH2MP Guide's flat page instead (details/encore.rs, board 18).
-
-mod encore;
-pub use encore::LEGEND as ENCORE_LEGEND;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -558,9 +553,7 @@ pub struct Details {
     ach_count: String,
     ach_off: String,
     ach_on: bool,
-    /// The Encore theme: the page was last drawn in its layout (the pointer and the pad follow it); the setup table's values as its
-    /// rows say them; the players online, at the foot of the overview's card.
-    drawn_encore: std::cell::Cell<bool>,
+    /// The setup table's values as its rows say them; the players online, at the foot of the overview's card.
     setup_values: Vec<String>,
     pane: String,
 }
@@ -687,7 +680,6 @@ impl Details {
             ach_count: String::new(),
             ach_off: strings.tr("ach-mod-off"),
             ach_on: serde_json::from_value::<encore_fh2::play::Fh2Settings>(settings.game("fh2")).is_ok_and(|f| f.achievements),
-            drawn_encore: std::cell::Cell::new(false),
             setup_values: Vec::new(),
             pane: String::new(),
         };
@@ -893,7 +885,7 @@ impl Details {
             self.sounds.push("xam/btn_Focus".into());
             return;
         }
-        let s = if t.is_tile() && !self.drawn_encore.get() {
+        let s = if t.is_tile() {
             lt::cue(if self.enabled(t) { lt::FOCUS } else { lt::FOCUS_DISABLE }).map(|c| format!("cue/{c}"))
         } else {
             lr::sound(if self.enabled(t) { lr::FOCUS } else { lr::FOCUS_DISABLE }).map(String::from)
@@ -975,9 +967,6 @@ impl Details {
                 };
                 self.move_to(Target::Ach(to));
             }
-            PadEvent::Up | PadEvent::Down if self.drawn_encore.get() && self.pages[self.page] == Page::Saves => {
-                self.encore_saves_step(e == PadEvent::Down)
-            }
             PadEvent::Up | PadEvent::Down => {
                 let down = e == PadEvent::Down;
                 let to = match cur {
@@ -1020,15 +1009,6 @@ impl Details {
             return;
         }
         let enabled = self.enabled(t);
-        // the Encore theme's rows act at once, a greyed one only answers (the Guide has no press to wait for)
-        if self.drawn_encore.get() {
-            let sound = if enabled { lr::sound(lr::PRESS) } else { Some("xam/btn_InactiveSelect") };
-            self.sounds.extend(sound.map(String::from));
-            if enabled {
-                self.act(t);
-            }
-            return;
-        }
         if t.is_tile() {
             let seg = if enabled { lt::PRESS } else { lt::PRESS_DISABLE };
             if let Some(c) = lt::cue(seg) {
@@ -1106,9 +1086,6 @@ impl Details {
 
     /// What is under (x, y): an item of the page, or a page name (1000 + page).
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
-        if self.drawn_encore.get() {
-            return self.encore_hit(x, y);
-        }
         if let Some(i) = self.tabs.borrow().iter().position(|t| t.contains(x, y)) {
             return Some(1000 + i);
         }
@@ -1161,19 +1138,9 @@ impl Details {
         WASH + (WASH_FOCUS - WASH) * self.values(t)[lr::I_BAR].clamp(0.0, 1.0)
     }
 
-    /// Where the legend goes when this page is drawn in the Encore theme's layout.
-    pub fn encore_legend(&self) -> Option<(f32, f32)> {
-        self.drawn_encore.get().then_some(ENCORE_LEGEND)
-    }
-
     pub fn draw(&self, s: &Surface, th: &Theme, alpha: f32) {
-        let encore = self.encore_page(th);
-        self.drawn_encore.set(encore);
         if alpha <= 0.0 {
             return;
-        }
-        if encore {
-            return self.draw_encore(s, th, alpha);
         }
         chrome::gamer(s, &self.gamertag, self.gamerpic, alpha);
         *self.tabs.borrow_mut() = chrome::twist(s, &self.names, self.page, alpha);
