@@ -35,7 +35,6 @@ Guide g_guide;
 GuideAssets g_assets;
 double g_last_frame;
 bool g_was_open;
-bool g_theme_from_file;
 std::deque<GhCommand> g_commands;
 // the player's picture waiting for a frame to become a texture (g_pic_set: a new one, or none, was given)
 bool g_pic_set;
@@ -88,16 +87,9 @@ void write_file(const std::wstring& path, const std::string& text) {
 // The Guide's files, as overlay.cpp keeps them (the same names, the same contents).
 std::wstring file(const wchar_t* name) { return g_dir + L"\\data\\bin\\" + name; }
 
+// The game's Guide settings the dash's Guide shares; not the theme, which is the dash's colour (guide_host_set_theme).
 void load_settings() {
-    std::vector<unsigned char> b = read_file(file(L"fh2mp-guide-theme.txt"));
-    std::string key(b.begin(), b.end());
-    while (!key.empty() && (key.back() == '\n' || key.back() == '\r' || key.back() == ' ')) key.pop_back();
-    if (!key.empty()) {
-        theme_apply(key);
-        g_theme_from_file = true;
-        logf("guide: theme %s (data\\bin\\fh2mp-guide-theme.txt)", theme_name(theme_current()).c_str());
-    }
-    b = read_file(file(L"fh2mp-guide-voice.txt"));
+    std::vector<unsigned char> b = read_file(file(L"fh2mp-guide-voice.txt"));
     std::string text(b.begin(), b.end());
     int mic = 1, chat = 1, volume = 2;
     if (sscanf(text.c_str(), "%d %d %d", &mic, &chat, &volume) != 3) mic = 1, chat = 1, volume = 2;
@@ -156,10 +148,11 @@ void ask(const GuideRequest& r) {
         break;
     }
     case GuideAction::SetTheme:
-        write_file(file(L"fh2mp-guide-theme.txt"), r.name + "\n");
-        g_theme_from_file = true;
+        // the dash's colour: the dash keeps it (its Preferences' Type and Color), and the player's profile has it as the game's Guide
+        // puts it there; the game's own theme file is the game's Guide's
+        command(GH_THEME, &r, 0);
         net_set_profile("theme", r.name);
-        logf("guide: theme set to %s: kept in data\\bin\\fh2mp-guide-theme.txt and on the player's profile", theme_name(r.name).c_str());
+        logf("guide: theme set to %s: the dash's colour and the player's profile", theme_name(r.name).c_str());
         break;
     case GuideAction::JoinGame: command(GH_JOIN_GAME, &r, 0); break;
     case GuideAction::Resume: command(GH_RESUME, &r, 0); break;
@@ -218,13 +211,8 @@ void social(double now, const GhTextures* tex) {
         last_read = now;
         Social so = net_social();
         if (so.version != version) {
+            // (the theme stays the dash's colour: the profile's is the game's Guide's to take on a new install)
             version = so.version, g_guide.set_social(so);
-            if (!g_theme_from_file && so.loaded && !so.me.theme.empty() && so.me.theme != theme_current()) {
-                theme_apply(so.me.theme);
-                write_file(file(L"fh2mp-guide-theme.txt"), so.me.theme + "\n");
-                g_theme_from_file = true;
-                logf("guide: theme %s, as the player's profile on the server has it", theme_name(so.me.theme).c_str());
-            }
         }
     }
     static double last_ach = -10;
@@ -284,6 +272,12 @@ extern "C" void guide_host_set_session(int on, const char* server, uint64_t xuid
 extern "C" void guide_host_set_chat_link(int on, unsigned port, const uint8_t* secret) {
     static const uint8_t none[32] = {};
     net_set_chat_link(on != 0, port, secret ? secret : none);
+}
+
+extern "C" void guide_host_set_theme(const char* key) {
+    if (!key || !*key || key == theme_current()) return;
+    theme_apply(key);
+    logf("guide: theme %s, the dash's colour", theme_name(theme_current()).c_str());
 }
 
 extern "C" void guide_host_set_gamerpic(const uint8_t* png, size_t len) {

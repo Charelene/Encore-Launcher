@@ -35,19 +35,28 @@ pub(super) struct Host;
 
 /// The Guide's own files (theme, layout, notifications, voice) are where the game's Guide keeps them, in Azimuth's data\bin, so a choice
 /// made in either Guide is the other's too; with no Azimuth yet, in Encore's settings folder.
+/// The Guide's theme key for the dash's colour (Preferences > Type and Color, theme.rs): the same keys, Encore being the Guide's `fh2mp`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn guide_key(colour: &str) -> String {
+    let k = crate::theme::canonical(colour);
+    if k == "encore" { "fh2mp".into() } else { k }
+}
+
+/// `colour`: the dash's (its setting, or `--theme`), which the Guide over the dash wears.
 #[cfg(windows)]
-pub(super) fn start(dev: bool, s: &encore_core::settings::Settings) -> Option<Host> {
+pub(super) fn start(dev: bool, s: &encore_core::settings::Settings, colour: &str) -> Option<Host> {
     let azimuth = std::path::Path::new(&s.azimuth_dir);
     let dir = if azimuth.join("azimuth.exe").is_file() {
         azimuth.to_path_buf()
     } else {
         encore_core::paths::config_dir(dev)
     };
-    let guide = encore_guide::Guide::start(encore_guide::Config {
+    let mut guide = encore_guide::Guide::start(encore_guide::Config {
         dir,
         gamertag: s.gamertag.clone(),
         log: |line| tracing::info!(target: "guide", "{line}"),
     })?;
+    guide.set_theme(&guide_key(colour));
     tracing::info!(target: "guide", "guide.started");
     Some(Host {
         guide,
@@ -58,7 +67,7 @@ pub(super) fn start(dev: bool, s: &encore_core::settings::Settings) -> Option<Ho
 }
 
 #[cfg(not(windows))]
-pub(super) fn start(_dev: bool, _s: &encore_core::settings::Settings) -> Option<Host> {
+pub(super) fn start(_dev: bool, _s: &encore_core::settings::Settings, _colour: &str) -> Option<Host> {
     None
 }
 
@@ -140,6 +149,15 @@ impl Dash {
     /// Whether the Guide hosts Friends, Messages and players' cards here (Windows), instead of the dash's own pages.
     pub(super) fn guide_hosts(&self) -> bool {
         self.guide.is_some()
+    }
+
+    /// The dash's colour changed (or its theme): the Guide wears it too.
+    pub(super) fn guide_colour(&mut self, colour: &str) {
+        #[cfg(windows)]
+        if let Some(h) = &mut self.guide {
+            h.guide.set_theme(&guide_key(colour));
+        }
+        let _ = colour;
     }
 
     /// Opens the Guide on Friends, Messages or a player's card. -> false where there is no Guide (the dash's own pages then).
@@ -237,6 +255,15 @@ impl Dash {
                     encore_guide::DashCommand::JoinGame { gamertag, kind, .. } => {
                         tracing::info!(target: "guide", host = %gamertag, kind = %kind, "guide.join_game");
                         self.start_play_from_lobby(crate::details::Game::Fh2, ctx);
+                    }
+                    // a theme chosen on the Guide's Theme page is the dash's colour (Preferences > Type and Color)
+                    encore_guide::DashCommand::Theme(key) => {
+                        let key = crate::theme::canonical(&key);
+                        match encore_core::settings::Settings::edit(&encore_core::paths::config_dir(self.dev), self.dev, |s| s.theme = key.clone()) {
+                            Ok(_) => tracing::info!(target: "settings", setting = "theme", value = %key, by = "guide", "settings.changed"),
+                            Err(e) => tracing::warn!(target: "settings", error = %e, "settings.not_saved"),
+                        }
+                        self.apply_settings();
                     }
                     encore_guide::DashCommand::Sound(t) => self.sounds.play(match t {
                         encore_guide::Tone::Toast => "ach/normal",

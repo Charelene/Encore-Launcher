@@ -68,11 +68,13 @@ struct GhCommand {
 const GH_RESUME: c_int = 1;
 const GH_JOIN_GAME: c_int = 2;
 const GH_SOUND: c_int = 3;
+const GH_THEME: c_int = 4;
 
 unsafe extern "C" {
     fn guide_host_start(cfg: *const GhConfig) -> c_int;
     fn guide_host_set_session(on: c_int, server: *const c_char, xuid: u64, token: *const c_char, gamertag: *const c_char);
     fn guide_host_set_chat_link(on: c_int, port: u32, secret: *const u8);
+    fn guide_host_set_theme(key: *const c_char);
     fn guide_host_set_gamerpic(png: *const u8, len: usize);
     fn guide_host_pad(event: c_int);
     fn guide_host_char(codepoint: u32);
@@ -154,6 +156,8 @@ pub enum DashCommand {
     },
     /// A toast started: its sound.
     Sound(Tone),
+    /// A theme was chosen on the Guide's Theme page (its key, theme.cpp): the dash's colour.
+    Theme(String),
 }
 
 static STARTED: AtomicBool = AtomicBool::new(false);
@@ -280,6 +284,14 @@ impl Guide {
         unsafe { guide_host_set_gamerpic(png.as_ptr(), png.len()) };
     }
 
+    /// The Guide's theme (a theme.cpp key: the dash's colour, `encore` being the Guide's `fh2mp`): the Guide over the dash wears the
+    /// dash's colour, whatever the game's Guide has chosen.
+    pub fn set_theme(&mut self, key: &str) {
+        let Ok(k) = CString::new(key) else { return };
+        // SAFETY: k is a NUL-terminated string that lives for the call
+        unsafe { guide_host_set_theme(k.as_ptr()) };
+    }
+
     pub fn pad(&mut self, e: Pad) {
         // SAFETY: plain call
         unsafe { guide_host_pad(e as c_int) };
@@ -357,6 +369,7 @@ impl Guide {
                     2 => Tone::Mythic,
                     _ => Tone::Toast,
                 }),
+                GH_THEME => DashCommand::Theme(text(&c.name)),
                 _ => continue,
             });
         }

@@ -507,7 +507,7 @@ fn build(
         update_rx: urx,
         flow: flow::Flow::new(),
         community: community::State::default(),
-        guide: guide::start(dev, &settings),
+        guide: guide::start(dev, &settings, o.theme.as_deref().unwrap_or(&settings.theme)),
         dash_style: settings.dash.clone(),
         language: settings.language.clone(),
     };
@@ -1578,6 +1578,9 @@ impl Dash {
             self.dash_override.as_deref().unwrap_or(&s.dash),
             self.theme_override.as_deref().unwrap_or(&s.theme),
         );
+        // the Guide over the dash wears the dash's colour (dash/guide.rs)
+        let colour = self.theme_override.clone().unwrap_or_else(|| s.theme.clone());
+        self.guide_colour(&colour);
         for sc in self.stack.iter_mut() {
             if let Screen::Social(p) = sc {
                 p.encore = self.theme.guide_social();
