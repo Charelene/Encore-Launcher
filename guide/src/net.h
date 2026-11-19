@@ -1,6 +1,7 @@
 // The Guide's link to the FH2MP server: the same /v1/community API the launcher uses, with the session the launcher (or a rig's
 // dev_client.py) wrote for the game: data/bin/fh2mp-session.txt (xuid, token) and data/bin/fh2mp-lsp.txt (server URL). One worker thread
-// does all requests; the render thread only takes copies and results.
+// does all requests; the render thread only takes copies and results. While Encore's chat link is up (chatlink.h) the conversations, the
+// messages, sending, marking read and the new-message toasts are Encore's instead; everything else stays here.
 #pragma once
 
 #include <map>
@@ -70,8 +71,9 @@ struct Social {
 };
 
 // Actions (Invite .. Join) and what the worker noticed on its own (Received: a game invite; GotRequest: a friend request; GotText: a
-// message; Online: a friend came online).
-enum class NetOp { Invite, Accept, Decline, FriendRequest, AcceptFriend, DeclineFriend, RemoveFriend, SendText, ReadChat, Join, SetProfile, Lookup, Achievements, Received, GotRequest, GotText, Online };
+// message; Online: a friend came online), or Encore told over the chat link (chatlink.h: GotText, GotPost: a club post, NewPc: a friend
+// on a new PC).
+enum class NetOp { Invite, Accept, Decline, FriendRequest, AcceptFriend, DeclineFriend, RemoveFriend, SendText, ReadChat, Join, SetProfile, Lookup, Achievements, Received, GotRequest, GotText, Online, GotPost, NewPc };
 
 // What came of an action, or what arrived.
 struct NetResult {

@@ -8,6 +8,8 @@
 #   build.sh voicetest guide/build/voice-test.exe: the voice engine in a loopback without a game (tests/voice_test.cpp)
 #   build.sh memtest   guide/build/memnotice-test.exe: the memory notice's rule (tests/memnotice_test.cpp)
 #   build.sh chaintest guide/build/swapchain-test.exe: finding the game's swap chain parts against this PC's DXGI (tests/swapchain_test.cpp)
+#   build.sh linktest  guide/build/link-test.exe: the chat link client against a fake Encore and a fake FH2MP server on loopback
+#                      (tests/link_test.cpp)
 #   build.sh all       all of the above
 # Every source is compiled once into build/obj/ and again only when it, or a header it includes (the compiler's own -MMD list), changed;
 # the sources compile in parallel (JOBS, default: the number of cores). `rm -rf build` starts from scratch.
@@ -25,9 +27,9 @@ flags=(-O2 -std=c++17 -DWIDL_EXPLICIT_AGGREGATE_RETURNS -DNOMINMAX
        -I src -I include -I "$imgui" -I "$root/third_party/fh2-mod-platform" -I "$root/third_party/stb")
 link=(-static -static-libgcc -static-libstdc++)
 common=(src/guide.cpp src/theme.cpp src/theme_page.cpp src/voice_page.cpp src/notify_page.cpp src/community.cpp src/messages.cpp src/achievements.cpp
-        src/assets.cpp src/gfx.cpp src/net.cpp src/probe.cpp src/join.cpp src/sysui.cpp src/d3dcompile.cpp
+        src/assets.cpp src/gfx.cpp src/net.cpp src/chatlink.cpp src/probe.cpp src/join.cpp src/sysui.cpp src/d3dcompile.cpp
         "$imgui/imgui.cpp" "$imgui/imgui_draw.cpp" "$imgui/imgui_tables.cpp" "$imgui/imgui_widgets.cpp" "$imgui/backends/imgui_impl_dx12.cpp")
-libs=(-ld3d12 -ldxgi -ldxguid -luuid -lole32 -luser32 -lgdi32 -lwinhttp)
+libs=(-ld3d12 -ldxgi -ldxguid -luuid -lole32 -luser32 -lgdi32 -lwinhttp -lws2_32)
 
 # the object for a source (and a tag, for sources compiled with different defines)
 obj_of() { local n=${1//\//_}; echo "build/obj/${n%.cpp}${2:-}.o"; }
@@ -89,6 +91,11 @@ case "$target" in
         compile "${common[@]}" tests/preview.cpp
         "$CXX" "${link[@]}" -o build/guide-preview.exe "$(obj_of tests/preview.cpp)" $(common_objs) "${libs[@]}" -lwindowscodecs
         echo "built: guide/build/guide-preview.exe" ;;
+    linktest)
+        icons
+        compile "${common[@]}" tests/link_test.cpp
+        "$CXX" "${link[@]}" -o build/link-test.exe "$(obj_of tests/link_test.cpp)" $(common_objs) "${libs[@]}"
+        echo "built: guide/build/link-test.exe" ;;
     dll)
         icons
         # the platform version is a define of overlay.cpp's, not a file it includes
@@ -97,6 +104,6 @@ case "$target" in
         "$CXX" "${link[@]}" -s -shared -o build/FH2MPGuide.dll "$(obj_of src/overlay.cpp -mod)" "$(obj_of src/voice.cpp)" $(common_objs) \
             "${libs[@]}" -l:libopus.a
         echo "built: guide/build/FH2MPGuide.dll" ;;
-    all) for t in dll preview voicetest memtest chaintest; do bash ./build.sh "$t"; done ;;
-    *) echo "usage: build.sh [dll|preview|voicetest|memtest|chaintest|all]" >&2; exit 2 ;;
+    all) for t in dll preview voicetest memtest chaintest linktest; do bash ./build.sh "$t"; done ;;
+    *) echo "usage: build.sh [dll|preview|voicetest|memtest|chaintest|linktest|all]" >&2; exit 2 ;;
 esac

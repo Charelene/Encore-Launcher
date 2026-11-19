@@ -48,6 +48,7 @@ const char* NO_GAME = "Can't send game invite. Start a new game, or set up your 
 // The 360's words for a refusal, by the server's error code; fallback when the code has none of its own.
 std::string failure_text(const NetResult& r, const char* fallback) {
     if (r.code.empty()) return "Connection lost. Please reconnect to FH2MP.";
+    if (r.code == "encore") return r.message.empty() ? fallback : r.message;  // a SEND Encore refused (chat link SENT): its words
     if (r.code == "player_not_found") return "The gamertag you entered does not exist on FH2MP.";
     if (r.code == "already_friends") return "This person is already on your friends list.";
     if (r.code == "self_request") return "You can't add yourself as a friend.";
@@ -205,7 +206,8 @@ void Guide::open_on_toast(double now) {
     for (const MessageItem& m : messages()) {
         bool it = (t.target == ToInvite && m.kind == MessageItem::GameInvite && m.id == t.id) ||
                   (t.target == ToFriendRequest && m.kind == MessageItem::FriendRequest && m.from.xuid == t.xuid) ||
-                  (t.target == ToText && m.kind == MessageItem::Text && m.id == t.id);
+                  // a chat link notice names no message: the sender's newest (the list is newest first)
+                  (t.target == ToText && m.kind == MessageItem::Text && (t.id ? m.id == t.id : t.xuid && m.from.xuid == t.xuid));
         if (!it) continue;
         open_msg_ = m, msg_opt_ = -1;
         stack_.push_back(Page::Message);
@@ -749,6 +751,9 @@ void Guide::on_result(const NetResult& r, const GuideAssets& a, double now) {
     case NetOp::GotRequest: toast_to(ToFriendRequest, r.xuid, 0, ToastKind::Info, r.name.c_str(), "wants to be your friend", I_PERSON_ADD, 0, now); break;
     case NetOp::GotText: toast_to(ToText, r.xuid, r.id, ToastKind::Info, r.name.c_str(), "sent you a message", I_MAIL, 0, now); break;
     case NetOp::Online: toast_to(ToPlayer, r.xuid, 0, ToastKind::Info, r.name.c_str(), "is online", I_PERSON, 0, now); break;
+    // Encore's chat link: the new-message toast for a club post, and with Encore's words for a friend on a new PC (their profile)
+    case NetOp::GotPost: toast_to(ToText, 0, 0, ToastKind::Info, r.name.c_str(), "posted in the club", I_MAIL, 0, now); break;
+    case NetOp::NewPc: toast_to(ToPlayer, r.xuid, 0, ToastKind::Info, r.name.c_str(), "is on a new PC.", I_MAIL, 0, now); break;
     }
 }
 

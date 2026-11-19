@@ -31,6 +31,7 @@
 
 #include "backends/imgui_impl_dx12.h"
 #include "chainfind.h"
+#include "chatlink.h"
 #include "fh2mod.h"
 #include "gfx.h"
 #include "guide.h"
@@ -222,6 +223,8 @@ HWND g_hwnd;
 WNDPROC g_old_proc;
 
 LRESULT CALLBACK guide_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    // the game is closing: Encore's chat link is told (BYE 1); a process that ends without its window going just drops the connection
+    if (msg == WM_DESTROY) chat_link_bye();
     if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
         bool repeat = (lp >> 30) & 1;
         if (wp == VK_HOME && !repeat) {

@@ -12,6 +12,7 @@
 #include <mutex>
 #include <set>
 
+#include "chatlink.h"
 #include "gfx.h"
 #include "json.h"
 
@@ -264,7 +265,7 @@ DWORD WINAPI worker(LPVOID) {
     ULONGLONG next_comm = 0, next_inv = 0, next_session = 0, next_ach = 0;
     std::string ach_fail;  // why the last report of the achievements failed (said once)
     std::set<int64_t> seen_invites;
-    bool first_invites = true, first_comm = true;
+    bool first_invites = true, first_comm = true, link_was = false;  // link_was: Encore's chat link was up at the last read
     std::map<uint64_t, double> pic_done;  // xuid -> picture version fetched (-1: none on the server)
     std::map<std::string, ThreadCache> threads;
     std::map<uint64_t, Friend::State> was_state;
@@ -463,12 +464,16 @@ DWORD WINAPI worker(LPVOID) {
                     r.op = NetOp::GotRequest, r.ok = true, r.xuid = f.xuid, r.name = f.tag;
                     push_result(r);
                 }
-                // friends' messages: a conversation is read again when its last incoming message changed (four conversations a pass)
+                // friends' messages: a conversation is read again when its last incoming message changed (four conversations a pass).
+                // While Encore's chat link is up they are Encore's (chatlink.h); the first pass after it went down reads them as the first
+                // pass does, without toasts (Encore told of what came in the meantime)
+                bool link = chat_link_up(), quiet = first_comm || link_was;
+                link_was = link;
                 int fetched = 0;
                 for (const ChatThread& t : chats) {
-                    if (t.id == "club") continue;
+                    if (t.id == "club" || link) continue;
                     ThreadCache& tc = threads[t.id];
-                    if (tc.fetched != t.last_incoming && t.last_incoming > 0 && fetched < (first_comm ? 64 : 4)) {
+                    if (tc.fetched != t.last_incoming && t.last_incoming > 0 && fetched < (quiet ? 64 : 4)) {
                         fetched++;
                         std::string mo, me2;
                         JVal mv;
@@ -485,7 +490,7 @@ DWORD WINAPI worker(LPVOID) {
                             }
                             if (tc.msgs.size() > 20) tc.msgs.erase(tc.msgs.begin(), tc.msgs.end() - 20);
                             tc.fetched = t.last_incoming;
-                            if ((had || !first_comm) && !tc.msgs.empty() && tc.msgs.back().id > before) {
+                            if (!quiet && (had || !first_comm) && !tc.msgs.empty() && tc.msgs.back().id > before) {
                                 logf("guide: message %lld from %s (%llx)", (long long)tc.msgs.back().id, tc.msgs.back().tag.c_str(), (unsigned long long)tc.msgs.back().from);
                                 NetResult r;
                                 r.op = NetOp::GotText, r.ok = true, r.xuid = tc.msgs.back().from, r.name = tc.msgs.back().tag, r.id = tc.msgs.back().id;
@@ -593,14 +598,32 @@ DWORD WINAPI worker(LPVOID) {
 
 }  // namespace
 
+// The chat link went up or down: the worker reads the server again (its messages are the ones shown once the link is down).
+static void link_changed() {
+    std::lock_guard<std::mutex> l(g_mu);
+    g_wake = true;
+    g_cv.notify_all();
+}
+
 void net_start(const std::wstring& azimuth_dir, void (*log)(const char*)) {
     g_dir = azimuth_dir, g_log = log;
     CloseHandle(CreateThread(nullptr, 0, worker, nullptr, 0, nullptr));
+    chat_link_start(azimuth_dir, log, link_changed);
 }
 
+// The server's picture, with the conversations and messages Encore's chat link gives while it is up (without the ones deleted here).
 Social net_social() {
+    ChatLinkView v = chat_link_view();  // its own lock, never taken inside g_mu
     std::lock_guard<std::mutex> l(g_mu);
-    return g_social;
+    Social s = g_social;
+    if (v.up) {
+        s.chats = v.chats;
+        s.texts.clear();
+        for (const TextMessage& m : v.texts)
+            if (!g_hidden.count(m.id)) s.texts.push_back(m);
+    }
+    s.version += v.version;
+    return s;
 }
 
 void net_guide_open(bool open) {
@@ -623,8 +646,12 @@ void net_friend_request(const std::string& player, uint64_t xuid) { push_op(NetO
 void net_accept_friend(uint64_t xuid, const std::string& name) { push_op(NetOp::AcceptFriend, xuid, 0, name); }
 void net_decline_friend(uint64_t xuid, const std::string& name) { push_op(NetOp::DeclineFriend, xuid, 0, name); }
 void net_remove_friend(uint64_t xuid, const std::string& name) { push_op(NetOp::RemoveFriend, xuid, 0, name); }
-void net_send_text(uint64_t xuid, const std::string& name, const std::string& text) { push_op(NetOp::SendText, xuid, 0, name, text); }
-void net_read_chat(const std::string& chat, int64_t last_id) { push_op(NetOp::ReadChat, 0, last_id, chat); }
+void net_send_text(uint64_t xuid, const std::string& name, const std::string& text) {
+    if (!chat_link_send(xuid, name, text)) push_op(NetOp::SendText, xuid, 0, name, text);
+}
+void net_read_chat(const std::string& chat, int64_t last_id) {
+    if (!chat_link_read(chat, last_id)) push_op(NetOp::ReadChat, 0, last_id, chat);
+}
 void net_join(uint64_t xuid, const std::string& name, const std::string& lobby, const std::string& kind) { push_op(NetOp::Join, xuid, 0, name, lobby, kind); }
 
 void net_set_profile(const std::string& field, const std::string& text) { push_op(NetOp::SetProfile, 0, 0, field, text); }
@@ -665,11 +692,15 @@ void net_hide_text(int64_t id) {
 }
 
 bool net_take_result(NetResult* out) {
-    std::lock_guard<std::mutex> l(g_mu);
-    if (g_results.empty()) return false;
-    *out = std::move(g_results.front());
-    g_results.pop_front();
-    return true;
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        if (!g_results.empty()) {
+            *out = std::move(g_results.front());
+            g_results.pop_front();
+            return true;
+        }
+    }
+    return chat_link_take_result(out);
 }
 
 bool net_take_pic(PicReady* out) {
