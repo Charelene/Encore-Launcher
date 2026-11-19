@@ -3047,50 +3047,67 @@ impl App {
     }
 
     /// The controller legend along the bottom (EditorMain's button row).
+    /// The control pack's legend (controlpack://LegendScene.xur, which the editor loads as
+    /// scnEditorBG/legendSceneParent): a 1088 x 32 row at (96, 632) on the 1280 x 720 canvas, each button a
+    /// 32 x 32 glyph (Legend_A/B/X/Y.png) with its label in a 32 tall box 30 units to its right, white at 128
+    /// shadow, the packed row centred in it.
     fn draw_legend(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas) -> ([f32; 4], [f32; 4]) {
-        let y = 688.0;
-        let mut x = 200.0;
-        let mut button = |app: &mut App, glyph: &str, colour: Option<Color32>, label: &str, act: Option<Act>| -> [f32; 4] {
-            let r0 = x;
-            match colour {
-                Some(c) => {
-                    let ctr = cv.p(x + 15.0, y);
-                    p.circle_filled(ctr, 15.0 * cv.k, c);
-                    p.text(ctr, Align2::CENTER_CENTER, glyph, FontId::new(18.0 * cv.k, FontFamily::Name("bold".into())), Color32::WHITE);
-                    x += 36.0;
-                }
-                None => {
-                    if let Some(id) = app.image(ctx, glyph) {
-                        let size = app.images.get(glyph).and_then(|t| t.as_ref()).map(|t| t.size_vec2()).unwrap_or(Vec2::new(65.0, 65.0));
-                        let k = 38.0 / size.y;
-                        p.image(id, cv.r(x, y - 19.0, size.x * k, 38.0), FULL_UV, Color32::WHITE);
-                        x += size.x * k + 4.0;
-                    }
-                }
-            }
-            app.text(p, cv, [x, y], label, 18.0, Align2::LEFT_CENTER, TEXT);
-            let f = FontId::new(18.0 * cv.k, FontFamily::Proportional);
-            x += p.layout_no_wrap(label.to_string(), f, TEXT).size().x / cv.k + 34.0;
-            let r = [r0, y - 20.0, x - r0 - 24.0, 40.0];
-            if let Some(a) = act {
-                app.hits.push((r, a, false));
-            }
-            r
-        };
+        const TOP: f32 = 632.0;
+        const GLYPH: f32 = 32.0;
+        const LABEL: f32 = 30.0;
+        const GAP: f32 = 34.0;
+        const PX: f32 = 18.0;
         let new_avatar = matches!(self.stack.last(), Some(Screen::NewAvatar { .. }));
-        let select = self.data.s(214).to_string();
-        let back = self.data.s(9).to_string();
-        button(self, "dash/Legend_A.png", None, &select, None);
+        let mut entries: Vec<(&'static str, String, Option<Act>)> = Vec::new();
+        entries.push(("dash/Legend_A.png", self.data.s(214).to_string(), None));
         if !(new_avatar && !self.have_avatar) && (self.stack.len() > 1 || self.dialog.is_some()) {
-            button(self, "dash/Legend_B.png", None, &back, Some(Act::Back));
+            entries.push(("dash/Legend_B.png", self.data.s(9).to_string(), Some(Act::Back)));
         }
-        if new_avatar {
+        if !new_avatar {
+            entries.push(("legend_LB.png", EMOTE.to_string(), Some(Act::Emote)));
+            entries.push(("legend_LT.png", ROTATE_LEFT.to_string(), None));
+            entries.push(("legend_RT.png", ROTATE_RIGHT.to_string(), None));
+        }
+        // The row is packed glyph, label, gap and centred on the canvas (the row itself is 96 .. 1184). The
+        // scene's four buttons are square 32 x 32 glyphs with the label at 30; the shoulder glyphs are wider,
+        // so their label starts past the glyph instead.
+        let f = FontId::new(PX * cv.k, FontFamily::Proportional);
+        let glyph_w = |app: &mut App, ctx: &egui::Context, glyph: &str| -> f32 {
+            let _ = app.image(ctx, glyph);
+            app.images.get(glyph).and_then(|t| t.as_ref()).map(|t| {
+                let s = t.size_vec2();
+                GLYPH * (s.x / s.y.max(1.0))
+            }).unwrap_or(GLYPH)
+        };
+        let mut labels = Vec::new();
+        for (glyph, label, _) in &entries {
+            let gw = glyph_w(self, ctx, glyph);
+            labels.push(gw.max(LABEL) + p.layout_no_wrap(label.clone(), f.clone(), Color32::WHITE).size().x / cv.k);
+        }
+        let widths = labels;
+        let total: f32 = widths.iter().sum::<f32>() + GAP * entries.len().saturating_sub(1) as f32;
+        let mut x = 640.0 - total / 2.0;
+        let mut rects = Vec::new();
+        for ((glyph, label, act), w) in entries.into_iter().zip(&widths) {
+            let mut gw = GLYPH;
+            if let Some(id) = self.image(ctx, glyph) {
+                let size = self.images.get(glyph).and_then(|t| t.as_ref()).map(|t| t.size_vec2()).unwrap_or(Vec2::new(32.0, 32.0));
+                let k = GLYPH / size.y.max(1.0);
+                gw = size.x * k;
+                p.image(id, cv.r(x, TOP, gw, GLYPH), FULL_UV, Color32::WHITE);
+            }
+            self.text(p, cv, [x + gw.max(LABEL), TOP + GLYPH / 2.0], &label, PX, Align2::LEFT_CENTER, Color32::WHITE);
+            let r = [x, TOP, *w, GLYPH];
+            if let Some(a) = act {
+                self.hits.push((r, a, false));
+            }
+            rects.push(r);
+            x += *w + GAP;
+        }
+        if new_avatar || rects.len() < 5 {
             return ([0.0; 4], [0.0; 4]);
         }
-        button(self, "legend_LB.png", None, EMOTE, Some(Act::Emote));
-        let lt = button(self, "legend_LT.png", None, ROTATE_LEFT, None);
-        let rt = button(self, "legend_RT.png", None, ROTATE_RIGHT, None);
-        (lt, rt)
+        (rects[3], rects[4])
     }
 
     /// The editor's dialog scenes, in the grid's place beside the avatar (Dialog.xur, MessageBox.xur,
