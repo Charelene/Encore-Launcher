@@ -257,8 +257,6 @@ pub fn run(mut o: Options) -> eframe::Result {
         ..Default::default()
     };
     let dev = o.dev;
-    // Forza Horizon 2 only in developer runs for now (details::FH2_ON)
-    details::FH2_ON.store(dev, std::sync::atomic::Ordering::Relaxed);
     let config = encore_core::paths::config_dir(dev);
     // the player's own picture, as last downloaded or uploaded (account.rs keeps it)
     let own = config.join("gamerpic.png");

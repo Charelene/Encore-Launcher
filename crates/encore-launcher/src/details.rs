@@ -83,9 +83,9 @@ impl Game {
     }
 }
 
-/// Whether this Encore runs Forza Horizon 2. Off in builds for players, on in developer runs (`--dev`) and tests: the user, 2026-11-17:
-/// "forget about FH2 for now, Encore is testing grounds with FH3". The FH2MP launcher keeps Forza Horizon 2, so the two never manage one
-/// FH2 setup (their pinned add-ons could differ). Set once at start.
+/// Whether this Encore runs Forza Horizon 2: on in every run since the cutover (the user, 2026-11-19, "Turn on and pack"); before it,
+/// developer runs only ("forget about FH2 for now, Encore is testing grounds with FH3", 2026-11-17). The one switch that hides Forza
+/// Horizon 2 again.
 pub static FH2_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 pub fn fh2_on() -> bool {
