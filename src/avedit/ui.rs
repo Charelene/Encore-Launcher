@@ -72,11 +72,22 @@ pub struct Cat {
     /// "Remove ..." string and its pictures (male, female).
     pub remove: Option<(u16, &'static str, &'static str)>,
     pub zoom: bool,
-    /// The editor's own animation to play when something here is put on.
-    pub clip: Option<&'static str>,
+    /// The examine animation slot a choice here may leave for the way back (0x920dbe00 on the page's component
+    /// mask: top and bottoms together 15 closet_spin, headwear / glasses / earrings 14 headgear, top / gloves /
+    /// wristwear / rings 13 upper body, bottoms 12 lower body, shoes 11; Dress Up's mask as top and bottoms is
+    /// my reading).
+    pub clip: Option<usize>,
     pub framing: Framing,
     /// Previews show the head too.
     pub with_head: bool,
+}
+
+/// The examine slot for an item's own category (a colour variant page keeps its item's).
+fn examine_slot(f: u32) -> Option<usize> {
+    [&DRESS_UP, &TOPS, &BOTTOMS, &SHOES, &HEADWEAR, &GLASSES, &GLOVES, &WRIST, &EARRINGS, &RINGS]
+        .iter()
+        .find(|c| (c.pred)(f))
+        .and_then(|c| c.clip)
 }
 
 fn cat_of(f: u32) -> u32 {
@@ -177,9 +188,9 @@ static FEATURES_CAT: Cat = cat!(
     FACE_ALL,
     true
 );
-static TOPS: Cat = cat!(188, What::Worn, is_top, None, None, false, Some("closet_examine_upper_body"), ITEM, false);
-static BOTTOMS: Cat = cat!(119, What::Worn, is_bottoms, None, None, false, Some("closet_examine_lower_body"), ITEM, false);
-static SHOES: Cat = cat!(185, What::Worn, is_shoes, None, None, false, Some("closet_examine_shoes"), SIDE, false);
+static TOPS: Cat = cat!(188, What::Worn, is_top, None, None, false, Some(13), ITEM, false);
+static BOTTOMS: Cat = cat!(119, What::Worn, is_bottoms, None, None, false, Some(12), ITEM, false);
+static SHOES: Cat = cat!(185, What::Worn, is_shoes, None, None, false, Some(11), SIDE, false);
 static HEADWEAR: Cat = cat!(
     167,
     What::Worn,
@@ -187,16 +198,16 @@ static HEADWEAR: Cat = cat!(
     None,
     Some((211, "remove_hat_selected.png", "remove_hat_female_selected.png")),
     false,
-    Some("closet_examine_headgear"),
+    Some(14),
     Framing::Head { yaw: 25.0, y0: 0.1, y1: 1.4, dx: 0.0, dz: 0.0 },
     true
 );
-static GLASSES: Cat = cat!(109, What::Worn, is_glasses, None, Some((209, "remove_glasses_selected.png", "")), false, None, Framing::Head { yaw: 25.0, y0: 0.12, y1: 0.85, dx: 0.0, dz: 0.0 }, true);
-static GLOVES: Cat = cat!(111, What::Worn, is_gloves, None, Some((210, "remove_gloves_selected.png", "")), false, None, SIDE, false);
-static WRIST: Cat = cat!(114, What::Worn, is_wrist, None, Some((213, "remove_watch_selected.png", "")), false, None, ITEM, false);
-static EARRINGS: Cat = cat!(107, What::Worn, is_earrings, None, Some((206, "remove_earring_selected.png", "")), false, None, Framing::Head { yaw: 0.0, y0: -0.15, y1: 0.75, dx: 0.0, dz: 0.0 }, true);
-static RINGS: Cat = cat!(113, What::Worn, is_rings, None, Some((212, "remove_ring_selected.png", "")), false, None, ITEM, false);
-static DRESS_UP: Cat = cat!(141, What::Worn, is_outfit, None, None, false, None, ITEM, false);
+static GLASSES: Cat = cat!(109, What::Worn, is_glasses, None, Some((209, "remove_glasses_selected.png", "")), false, Some(14), Framing::Head { yaw: 25.0, y0: 0.12, y1: 0.85, dx: 0.0, dz: 0.0 }, true);
+static GLOVES: Cat = cat!(111, What::Worn, is_gloves, None, Some((210, "remove_gloves_selected.png", "")), false, Some(13), SIDE, false);
+static WRIST: Cat = cat!(114, What::Worn, is_wrist, None, Some((213, "remove_watch_selected.png", "")), false, Some(13), ITEM, false);
+static EARRINGS: Cat = cat!(107, What::Worn, is_earrings, None, Some((206, "remove_earring_selected.png", "")), false, Some(14), Framing::Head { yaw: 0.0, y0: -0.15, y1: 0.75, dx: 0.0, dz: 0.0 }, true);
+static RINGS: Cat = cat!(113, What::Worn, is_rings, None, Some((212, "remove_ring_selected.png", "")), false, Some(13), ITEM, false);
+static DRESS_UP: Cat = cat!(141, What::Worn, is_outfit, None, None, false, Some(15), ITEM, false);
 static PROPS: Cat = cat!(121, What::Worn, is_prop, None, Some((205, "remove_carry_selected.png", "")), false, None, ITEM, false);
 
 macro_rules! tile {
@@ -980,9 +991,13 @@ pub struct App {
     dialog_t: Option<(bool, f64)>,
     dialog_out: Option<Dialog>,
     dialog_last: Option<Dialog>,
-    clip: Arc<Clip>,
-    clip_t: f32,
-    from: Option<(Pose, f32)>,
+    /// The editor model's renderer (the avatar library's player, lineup::Player), the entries queued for its next
+    /// list ((slot, loops), at most four: 0x920f82a8), the examine animation an item choice leaves for the way
+    /// back (mgr+0x3b8) and the look animation (mgr+0x3b0) that slot 2 is on editor avatars.
+    av: crate::lineup::Player,
+    queue: Vec<(usize, bool)>,
+    pending: Option<usize>,
+    look_clip: Option<Arc<Clip>>,
     idle_pose: Arc<Pose>,
     rng: u64,
     yaw: f32,
@@ -1033,18 +1048,21 @@ pub struct App {
     trans: Option<(Trans, f64)>,
     leaving: Option<Screen>,
     exiting: Option<f64>,
-    /// Right stick look (smoothed, -1..1), the nine look poses and the bones they move.
+    /// Right stick look (smoothed, -1..1) and the nine look poses.
     gaze: [f32; 2],
     looks: Vec<Arc<Clip>>,
-    look_bones: Vec<bool>,
-    /// Trigger turning: speed factor 1..3 (0x920ca618), and whether the balance animation is on.
+    /// Trigger turning: speed factor 1..3 (0x920ca618), whether the balance animation is on, and the timer that
+    /// holds a change back (1 s before starting, 0.2 s before stopping).
     accel: f32,
     balancing: bool,
-    /// Seconds without input (a random idle from 10 s on, sleep after 180) and the 60 Hz checks of the first.
+    balance_t: f32,
+    /// Seconds without input (a random idle from 10 s on), the 60 Hz checks of it, and the timer that holds it at 0
+    /// while not below 0 (+0x61d7: 3 s on the start screen, 0.2 s while balancing).
     idle_t: f32,
     idle_acc: f32,
-    quiet_t: f32,
-    sleeping: bool,
+    idle_hold: f32,
+    /// The expression the look animation shows (0x920ac670's e).
+    expr: u8,
     /// The avatar each editing screen started from, by stack depth: focus tries things on over it, B puts it
     /// back (the editor keeps one per screen, 0x920c7d00 / 0x920c7e30).
     saved: HashMap<usize, (Vec<u8>, avatar::Look)>,
@@ -1058,11 +1076,8 @@ pub struct App {
     /// Popups already introduced (Props, Outfits), kept next to the avatar.
     seen: HashSet<u16>,
     outfits: Vec<Outfit>,
-    /// The face: this frame's expression slices, the eye shadow page's open-eyes timer and its 60 Hz checks,
-    /// the right stick's click and last direction.
-    face: [u8; 5],
-    /// An expression held for a time (0x18754 / 0x18758 of the control loop), the stick history, the turn-back
-    /// timer (+0x1875c), and the delayed spin sound.
+    /// An expression held for a time (0x18754 / 0x18758 of the control loop; also the eye shadow page's open-eyes
+    /// peeks), the stick history, the turn-back timer (+0x1875c), and the delayed spin sound.
     expr_held: u8,
     expr_t: f32,
     hist: Vec<(u8, f32)>,
@@ -1154,9 +1169,10 @@ impl App {
             dialog_t: None,
             dialog_out: None,
             dialog_last: None,
-            clip: idle,
-            clip_t: 0.0,
-            from: None,
+            av: crate::lineup::Player::new(idle, true),
+            queue: Vec::new(),
+            pending: None,
+            look_clip: None,
             idle_pose,
             rng: 0x2545_f491_4f6c_dd1d,
             yaw: 0.0,
@@ -1200,13 +1216,13 @@ impl App {
             exiting: None,
             gaze: [0.0; 2],
             looks: Vec::new(),
-            look_bones: Vec::new(),
             accel: 1.0,
             balancing: false,
+            balance_t: 1.0,
             idle_t: 0.0,
             idle_acc: 0.0,
-            quiet_t: 0.0,
-            sleeping: false,
+            idle_hold: 0.0,
+            expr: 0,
             saved: HashMap::new(),
             tried: None,
             normal_t: HashMap::new(),
@@ -1214,7 +1230,6 @@ impl App {
             colour_on: [true; 9],
             seen: HashSet::new(),
             outfits: Vec::new(),
-            face: [0; 5],
             expr_held: 0,
             expr_t: 0.0,
             hist: Vec::new(),
@@ -1252,20 +1267,17 @@ impl App {
                 film_asked: false,
             }),
         };
-        // The right stick's nine look poses, and the bones that differ between them (the head and neck chain).
+        // The look animation's nine poses (0x920ac6f8) and the clip it runs on: slot 2, record 30.
         let looks: Vec<Arc<Clip>> = crate::data::LOOKS.iter().filter_map(|&r| app.data.record_clip(r)).collect();
         if looks.len() == 9 {
-            let (l, r, u, d) = (looks[3].pose(0.0), looks[4].pose(0.0), looks[1].pose(0.0), looks[2].pose(0.0));
-            let differs = |a: &Pose, b: &Pose, i: usize| {
-                let (q, w) = (a[i].1, b[i].1);
-                (q[0] * w[0] + q[1] * w[1] + q[2] * w[2] + q[3] * w[3]).abs() < 0.9995
-            };
-            app.look_bones = (0..l.len()).map(|i| differs(&l, &r, i) || differs(&u, &d, i)).collect();
             app.looks = looks;
         }
-        // The base pose is slot 1, Animation Generic Stand 0, looping.
+        app.look_clip = app.data.slot(2);
+        // A new model's renderer starts on the library's default animation, Generic Stand 0 (slot 1), with its
+        // first random restart within 3 s.
         if let Some(c) = app.data.slot(1) {
-            app.clip = c;
+            let at = app.rand(3000) as f32 * 0.001;
+            app.av = crate::lineup::Player::library(c, at);
         }
         app.load_outfits();
         if let Ok(s) = std::fs::read_to_string(side_path(&app.data, "seen")) {
@@ -1438,95 +1450,138 @@ impl App {
 
     // ----- animation ----------------------------------------------------------------------------------
 
+    /// The editor avatar's pose: its renderer's tracks mixed (lineup::Player), the look animation's own where
+    /// slot 2 plays.
     fn pose(&self) -> Pose {
-        let p = self.clip.pose(self.clip_t);
-        let mut p = match &self.from {
-            Some((a, f)) => blend(a, &p, *f),
-            None => p,
+        let look = self.look_clip.clone();
+        self.av.pose_by(&|c, t| {
+            let l = look.as_ref()?;
+            (Arc::ptr_eq(c, l) && self.looks.len() == 9).then(|| self.look_pose(t))
+        })
+    }
+
+    /// The look animation's body (0x920ac900): the right stick, scaled down to length 1 when longer, picks the
+    /// Creator Look poses - up or down by its y, the avatar's left or right by its x (x >= 0 is Look Left) - and
+    /// blends them at the track's time: neutral to up/down by |y|, side to corner by |y|, then the two by |x|.
+    fn look_pose(&self, t: f32) -> Pose {
+        let (mut x, mut y) = (self.gaze[0], self.gaze[1]);
+        let mag = (x * x + y * y).sqrt();
+        if mag > 1.0 {
+            x /= mag;
+            y /= mag;
+        }
+        let at = |k: usize| self.looks[k].pose(t);
+        let (v, h, corner) = match (x >= 0.0, y >= 0.0) {
+            (true, true) => (1, 3, 5),
+            (false, true) => (1, 4, 6),
+            (true, false) => (2, 3, 7),
+            (false, false) => (2, 4, 8),
         };
-        // Right stick: the avatar looks that way, a bilinear blend of the nine "Creator Look" poses (centre to
-        // up or down by |y|, side to corner by |y|, then across by |x|; 0x920ac900), on the bones they move.
-        let mag = (self.gaze[0] * self.gaze[0] + self.gaze[1] * self.gaze[1]).sqrt();
-        if mag > 0.01 && self.looks.len() == 9 {
-            let (x, y) = (self.gaze[0] / mag.max(1.0), self.gaze[1] / mag.max(1.0));
-            let t = self.time as f32;
-            let at = |k: usize| {
-                let c = &self.looks[k];
-                c.pose(t % c.duration().max(0.05))
-            };
-            // The poses are the avatar's own sides and it faces the viewer: the stick to the right (the screen's
-            // right) is its left (measured: Look Left turns the head to +x).
-            let (v, h, corner) = match (x >= 0.0, y >= 0.0) {
-                (true, true) => (1, 3, 5),
-                (false, true) => (1, 4, 6),
-                (true, false) => (2, 3, 7),
-                (false, false) => (2, 4, 8),
-            };
-            let centre = blend(&at(0), &at(v), y.abs());
-            let side = blend(&at(h), &at(corner), y.abs());
-            let lp = blend(&centre, &side, x.abs());
-            let w = (mag * 3.0).min(1.0);
-            for i in 0..p.len().min(lp.len()).min(self.look_bones.len()) {
-                if self.look_bones[i] {
-                    let one = blend(&vec![p[i]], &vec![lp[i]], w);
-                    p[i].1 = one[0].1;
+        let centre = blend(&at(0), &at(v), y.abs());
+        let side = blend(&at(h), &at(corner), y.abs());
+        blend(&centre, &side, x.abs())
+    }
+
+    /// The face as the mix leaves it: the newest track with weight above 0 writes all five slices; the look
+    /// animation writes record 30's and then its expression over the channels that expression names
+    /// (0x920ac900), so an expression shows only while slot 2 is on top.
+    fn avatar_face(&self) -> [u8; 5] {
+        let look = self.look_clip.clone();
+        let (e, now) = (self.expr, self.time as f32);
+        self.av.face_by(&|c, t| {
+            let l = look.as_ref()?;
+            if !Arc::ptr_eq(c, l) {
+                return None;
+            }
+            let mut f = l.face(t);
+            match e {
+                1..=6 | 10 => f = expression_slices(e, now),
+                7 => {
+                    f[3] = 13;
+                    f[4] = 13;
                 }
+                8 => f[0] = 8,
+                9 => f[0] = 7,
+                _ => {}
+            }
+            Some(f)
+        })
+    }
+
+    /// An editor animation slot as the list builder resolves it (0x920c2e60): slot 2 is the look animation;
+    /// entry kind 3 (a held prop's own animation) is slot 2 too when the model has none, as the stock pack's
+    /// avatars do (0x920f84e8).
+    fn slot_clip(&self, n: usize) -> Option<Arc<Clip>> {
+        match n {
+            2 | 3 => self.look_clip.clone(),
+            _ => self.data.slot(n),
+        }
+    }
+
+    /// Queues a slot for the editor model's next list (0x920c2508 -> 0x920f82a8): at most four, and only the
+    /// balance loop is queued looping.
+    fn queue_slot(&mut self, n: usize, looping: bool) {
+        if self.queue.len() < 4 {
+            self.queue.push((n, looping));
+        }
+    }
+
+    /// The queue as one list (0x920f8890 -> 0x920f84e8, then PlayAnimations with flags 2): its entries up to the
+    /// first that loops; without one, slot 2 follows. The tracks already playing carry on under it.
+    fn flush_queue(&mut self) {
+        if self.queue.is_empty() {
+            return;
+        }
+        let mut list = Vec::new();
+        let mut looped = false;
+        for (n, l) in std::mem::take(&mut self.queue) {
+            if let Some(c) = self.slot_clip(n) {
+                list.push((c, false));
+            }
+            if l {
+                looped = true;
+                break;
             }
         }
-        p
-    }
-
-    fn play(&mut self, c: Arc<Clip>) {
-        let cur = self.pose();
-        self.from = Some((cur, 0.0));
-        self.clip = c;
-        self.clip_t = 0.0;
-    }
-
-    fn play_named(&mut self, name: &str) {
-        if let Some(c) = self.data.clips.get(name).cloned() {
-            self.play(c);
+        if !looped {
+            list.extend(self.slot_clip(2).map(|c| (c, false)));
+        }
+        if !list.is_empty() {
+            if std::env::var_os("AVEDIT_LOG").is_some() {
+                let names: Vec<&str> = list.iter().map(|(c, _)| c.name.as_str()).collect();
+                eprintln!("list at {:.2}s: {}", self.time, names.join(", "));
+            }
+            self.av.play(&list);
         }
     }
 
-    fn play_slot(&mut self, n: usize) {
-        if let Some(c) = self.data.slot(n) {
-            self.play(c);
-        }
-    }
-
-    /// Any input: the idle and sleep timers start over, and a sleeping avatar wakes.
+    /// Any input: the idle timer starts over.
     fn woke(&mut self) {
         self.idle_t = 0.0;
-        self.quiet_t = 0.0;
-        if self.sleeping {
-            self.sleeping = false;
-            self.play_slot(1);
-        }
     }
 
     fn animate(&mut self, dt: f32) {
         self.dialog_changed();
-        self.clip_t += dt;
-        if let Some((_, f)) = &mut self.from {
-            *f += dt / 0.35;
-            if *f >= 1.0 {
-                self.from = None;
-            }
+        // 0x920ca618: from 10 seconds without input an idle may start (idle_due); 0x920c87e8 picks what plays. The
+        // seconds stay at 0 on the start screen (stage id 3) and while the hold timer is not below 0.
+        let start = matches!(self.stack.last(), Some(Screen::NewAvatar { .. }));
+        if start {
+            self.idle_hold = 3.0;
         }
-        // 0x920ca618: from 10 seconds without input an idle may start (idle_due), after 180 the avatar sleeps
-        // (Animation Closet Sleep); 0x920c87e8 picks what plays.
-        self.idle_t += dt;
-        self.quiet_t += dt;
-        if self.quiet_t > 180.0 && !self.sleeping {
-            self.sleeping = true;
-            if let Some(c) = self.data.record_clip(37) {
-                self.play(c);
-            }
-        } else if !self.sleeping && self.exiting.is_none() && self.idle_due(dt) {
+        if self.balancing {
+            self.idle_hold = 0.2;
+        }
+        let held = start || self.idle_hold >= 0.0;
+        self.idle_hold -= dt;
+        if held {
+            self.idle_t = 0.0;
+        } else {
+            self.idle_t += dt;
+        }
+        if !held && self.exiting.is_none() && self.idle_due(dt) {
             self.idle_t = 0.0;
             // 0x920c87e8 weighs five kinds: 20 and 20 start a 5..9 s timer each and play nothing, 30 the held
-            // prop's own animation (slot 3, only with a prop; none in the stock pack is listed), 5 slots
+            // prop's own animation (entry kind 3, only with a prop; none in the stock pack is listed), 5 slots
             // 51..53 (inside the editor), 50 a random one of the sixteen idle slots (0x92006d38 male,
             // 0x92006de0 female).
             let w = [20usize, 20, 0, 5, 50];
@@ -1544,33 +1599,28 @@ impl App {
                 self.spring_t = 0.2;
             }
             match kind {
+                2 => self.queue_slot(3, false),
                 3 => {
                     let s = [51, 52, 53][self.rand(3)];
-                    self.play_slot(s);
+                    self.queue_slot(s, false);
                 }
                 4 => {
                     let s = if self.female() { crate::data::IDLES_F[self.rand(16)] } else { crate::data::IDLES_M[self.rand(16)] };
-                    self.play_slot(s);
+                    self.queue_slot(s, false);
                 }
                 // The other two start 5..9 s of looking at the focused button ("ItemButton%i", 0x920c9ae8).
                 k => self.look_t[k] = (self.rand(5) + 5) as f32,
             }
         }
-        if self.clip_t >= self.clip.duration() {
-            if self.balancing {
-                // Into the balance, then its loop.
-                match (self.data.slot(17), self.data.slot(18)) {
-                    (Some(into), Some(lp)) if Arc::ptr_eq(&into, &self.clip) => self.play(lp),
-                    _ => self.clip_t = 0.0,
-                }
-            } else if self.sleeping {
-                self.clip_t = 0.0;
-            } else {
-                // One-shots return to the base pose, Stand 0, which loops.
-                match self.data.slot(1) {
-                    Some(c) if !Arc::ptr_eq(&c, &self.clip) => self.play(c),
-                    _ => self.clip_t = 0.0,
-                }
+        // The model's frame (0x920f8a38): the queue played as a list, then the renderer advanced; with no list
+        // left on the default animation, the library's random restart (0x921405d8).
+        self.flush_queue();
+        self.av.advance(dt);
+        if self.av.restart_due() {
+            let r = self.rand(1 << 30) as u32;
+            let next = 3.0 + self.rand(6000) as f32 * 0.001;
+            if let Some(c) = crate::lineup::library_idle(&self.data, self.female(), r) {
+                self.av.restart(c, next);
             }
         }
     }
@@ -1766,7 +1816,8 @@ impl App {
         if self.rs_held {
             e = 9;
         }
-        self.face = expression_slices(e, self.time as f32);
+        // Handed to the look animation (0x920ac670), which shows it while slot 2 is on top.
+        self.expr = e;
         // Sound request 8 plays through EditorBG's scnPlaySoundSpin, whose timeline starts the sound 51 frames in.
         if let Some(t) = &mut self.spin_sfx_t {
             *t -= dt;
@@ -1879,7 +1930,7 @@ impl App {
             if std::env::var_os("AVEDIT_LOG").is_some() {
                 eprintln!("gesture spin slot {s} at {:.2}s", self.time);
             }
-            self.play_slot(s);
+            self.queue_slot(s, false);
             self.spring_t = 1.2;
             self.spin_sfx_t = Some(51.0 / 30.0);
             self.jitter_t = 0.2;
@@ -1923,9 +1974,9 @@ impl App {
             (false, false) => &crate::data::EMOTES_M,
         };
         let n = list[self.rand(list.len())];
-        if let Some(c) = self.data.slot(n) {
+        if self.data.slot(n).is_some() {
             self.audio.sfx("emote_trigger");
-            self.play(c);
+            self.queue_slot(n, false);
             // An emote turns the avatar back to the front for 0.2 s (0x920c8bc0).
             self.spring_t = 0.2;
         }
@@ -2214,6 +2265,8 @@ impl App {
         // The editor keeps each screen's focus on its stack entry and restores it on the way back (0x920ed2f0 /
         // 0x920ed5d8).
         self.focus_back.push(self.focus);
+        // A screen going on clears the examine animation left for the way back (0x920c3758).
+        self.pending = None;
         self.stack.push(s);
         if saves {
             self.saved.insert(self.stack.len(), (self.m.clone(), self.look.clone()));
@@ -2225,6 +2278,11 @@ impl App {
     }
 
     fn pop(&mut self) {
+        // A screen coming off plays the examine animation an item choice left (0x920c3820); B's pops never find
+        // one, since every screen going on clears it.
+        if let Some(n) = self.pending.take() {
+            self.queue_slot(n, false);
+        }
         self.saved.remove(&self.stack.len());
         self.leaving = self.stack.pop();
         self.trans = Some((Trans::Back, self.time));
@@ -2357,15 +2415,15 @@ impl App {
         let r = std::fs::write(p, &self.m).and_then(|_| std::fs::write(colours_path(&self.data), colours));
         match r {
             Ok(()) => {
-                // The outro: the avatar runs off (Turn_Right_Run_Off) to the outro music under the Saving screen;
-                // the window closes after.
+                // The outro music under the Saving screen; the window closes after. Nothing new plays on the avatar:
+                // no editor code queues the run-off slots 59..66 for the editor's models (only the start screen's
+                // buttons do, through 0x920f82a8).
                 self.exiting = Some(self.time);
                 self.dialog = Some(Dialog::Saving(self.time));
                 self.editing_music = false;
                 self.start_music = false;
                 self.gap_t = None;
                 self.music_want = Some(("avatar_steve_burke_ver3_outro_music", false));
-                self.play_named("turn_right_run_off");
             }
             Err(_) => self.dialog = Some(Dialog::Message(self.data.s(26).to_string())),
         }
@@ -2404,7 +2462,6 @@ impl App {
     fn try_on(&mut self, c: Cell) {
         let Some((m, look)) = self.saved.get(&self.stack.len()).cloned() else { return };
         let Some(s) = self.stack.last().cloned() else { return };
-        let before = edit::worn_records(&self.m, &self.data.toc);
         self.m = m;
         self.look = look;
         let data = self.data.clone();
@@ -2416,11 +2473,6 @@ impl App {
                     edit::wear(&mut self.m, t, i);
                     self.keep_dressed();
                     self.remember();
-                    if let Some(n) = cat.clip {
-                        if !before.contains(&i) {
-                            self.play_named(n);
-                        }
-                    }
                 }
                 What::Face(slot) => edit::set_face(&mut self.m, t, slot, Some(i)),
                 What::Shape(k) => edit::set_shape(&mut self.m, t, k, i),
@@ -2476,6 +2528,17 @@ impl App {
                 self.tried = Some((self.stack.len(), p / 6, p % 6));
                 return;
             }
+        }
+        // The item pages' A (0x920dee00, whichever cell): half the time (rand(100) < 50) the page leaves the
+        // examine animation its component mask picks (0x920dbe00) for the way back, where the first pop plays it
+        // (0x920c3820).
+        let examine = match &s {
+            Screen::Items { cat, .. } => cat.clip,
+            Screen::Variants { index, .. } => examine_slot(self.data.toc.rec(*index).flags()),
+            _ => None,
+        };
+        if self.rand(100) < 50 {
+            self.pending = examine;
         }
         self.saved.clear();
         self.pop_saving();
@@ -2769,12 +2832,15 @@ impl App {
     /// Timer 0x459 (0x920c64d0): the picked lineup avatar becomes the one being edited and the stack becomes the
     /// top menu (0x920edb00). The sound and the music changed at the press.
     fn take_lineup(&mut self, k: usize) {
-        let pressed_at = self.picked.map(|p| p.1).unwrap_or(self.time);
         self.picked = None;
         self.start_ready = false;
         // 0x920c64d0: the lineup's built model becomes the editor's (0x920f8350), its transform the stage placement,
         // snapped (0x920c2650 with 1.0), from which the editor blends to the top menu's; the celebration plays on.
-        let handed = self.stage.as_ref().and_then(|st| st.actors.iter().find(|a| !a.dummy && a.k == Some(k))).map(|a| (a.pos, a.yaw));
+        let actor = self.stage.as_mut().and_then(|st| st.actors.iter_mut().find(|a| !a.dummy && a.k == Some(k)));
+        let (handed, player) = match actor {
+            Some(a) => (Some((a.pos, a.yaw)), a.player.take()),
+            None => (None, None),
+        };
         let model = self.models.get(&k).cloned();
         if let Some(p) = self.lineup.get(k) {
             self.m = p.clone();
@@ -2802,10 +2868,9 @@ impl App {
                 let head = parts.iter().find(|p| p.mask == 1).map(|p| shade::bounds(std::slice::from_ref(p)));
                 self.built = Some(work::Built { seq: self.seq, parts, full, head, err: None });
             }
-            if let Some(c) = crate::lineup::clip(&self.data, crate::lineup::CELEBRATE) {
-                self.clip = c;
-                self.clip_t = (self.time - pressed_at) as f32;
-                self.from = None;
+            // Its renderer, tracks and all: the celebration and the list after it play on where they are.
+            if let Some(p) = player {
+                self.av = p;
             }
             self.lineup.clear();
             self.stage = None;
@@ -3111,7 +3176,7 @@ impl App {
         let size = Size::new(sw, sh, self.female());
         let pose = self.pose();
         let data = self.data.clone();
-        let face = self.face;
+        let face = self.avatar_face();
         let g = self.gpu.as_mut()?;
         g.draw(slot, &data, &parts, &pose, &size, &mvp, &nrm, eye, w, h, face, &rig);
         g.texture(slot)
@@ -3972,13 +4037,25 @@ impl App {
             self.accel = if turn.abs() > 0.8 { (self.accel + dt).min(3.0) } else { (self.accel - dt).max(1.0) };
             self.yaw += turn * 180.0 * self.accel * dt;
         }
+        // Past a factor of two the avatar balances (0x920ca618): a timer counts down every frame and is held at
+        // 1 s while it neither balances nor wants to; a change goes through once it is below 0 and sets it to
+        // 0.2 s. Starting queues the way in and its loop (slots 17, 18 looping) and asks for sound 10, Wobble;
+        // stopping queues the way out (19).
         let balance = self.accel > 2.0;
-        if balance != self.balancing {
+        self.balance_t -= dt;
+        if balance == self.balancing {
+            if !balance {
+                self.balance_t = 1.0;
+            }
+        } else if self.balance_t < 0.0 {
+            self.balance_t = 0.2;
             self.balancing = balance;
-            self.play_slot(if balance { 17 } else { 19 });
-            // Starting to balance also asks for sound 10, Wobble (0x920ca618 sets the sound request).
             if balance {
+                self.queue_slot(17, false);
+                self.queue_slot(18, true);
                 self.audio.sfx("wobble");
+            } else {
+                self.queue_slot(19, false);
             }
         }
         // The right stick's history, its click (held: expression 9; pressed: a belch by where the stick is) and,

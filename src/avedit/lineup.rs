@@ -34,9 +34,17 @@ struct Track {
 }
 
 impl Track {
-    fn pose(&self) -> Pose {
+    /// The clip's time as it plays: wrapped when looping, held at the end otherwise (0x92143260).
+    fn time(&self) -> f32 {
         let d = self.clip.duration().max(1e-3);
-        let mut p = self.clip.pose(if self.looping { self.t % d } else { self.t.min(d) });
+        if self.looping {
+            self.t % d
+        } else {
+            self.t.min(d)
+        }
+    }
+    fn pose(&self) -> Pose {
+        let mut p = self.clip.pose(self.time());
         if let (Some((off, true)), Some(root)) = (self.handover, p.first_mut()) {
             for k in 0..3 {
                 root.0[k] -= off[k];
@@ -45,8 +53,7 @@ impl Track {
         p
     }
     fn face(&self) -> [u8; 5] {
-        let d = self.clip.duration().max(1e-3);
-        self.clip.face(if self.looping { self.t % d } else { self.t.min(d) })
+        self.clip.face(self.time())
     }
     /// Its weight over the tracks under it: (1 - cos(pi * min(age / blend, 1))) / 2 (0x9214e920).
     fn weight(&self) -> f32 {
@@ -64,27 +71,81 @@ impl Track {
 pub struct Player {
     tracks: VecDeque<Track>,
     list: VecDeque<(Arc<Clip>, bool)>,
+    /// The library's default animation (L+700, Generic Stand 0): track 0 of a new renderer (0x9214e4b0), added
+    /// again, looping, when a list runs out on a clip that does not loop (0x921401f0).
+    default: Option<Arc<Clip>>,
+    /// Play flag 1: the next entry waits until 0.3 s before the newest track ends, or before its next loop
+    /// boundary when it loops. The scheduler sets it after a list's first entry; the random restart passes it.
+    wait: bool,
+    /// P+0x340: the newest track's time when the list was given; the first entry starts once past it.
+    anchor: f32,
+    /// P+0xc: the default animation's time past which the library plays a random idle (§6 of its notes).
+    restart_at: f32,
 }
 
 impl Player {
     pub fn new(start: Arc<Clip>, looping: bool) -> Player {
         let mut tracks = VecDeque::new();
         tracks.push_back(Track { clip: start, t: 0.0, looping, blend: 0.0, age: 0.0, handover: None });
-        Player { tracks, list: VecDeque::new() }
+        Player { tracks, list: VecDeque::new(), default: None, wait: false, anchor: 0.0, restart_at: f32::INFINITY }
+    }
+
+    /// A new renderer as the library makes one (0x92140b60): the default animation looping as track 0 and the
+    /// first random restart at `restart_at` seconds of it ((rand32 % 3000) x 0.001, 0x921412d4).
+    pub fn library(default: Arc<Clip>, restart_at: f32) -> Player {
+        let mut p = Player::new(default.clone(), true);
+        p.default = Some(default);
+        p.restart_at = restart_at;
+        p
+    }
+
+    /// The library's random restart is due (0x921405d8): no list left, the newest track is the default
+    /// animation and its time is past the threshold.
+    pub fn restart_due(&self) -> bool {
+        let (Some(d), Some(top)) = (&self.default, self.tracks.back()) else { return false };
+        self.list.is_empty() && Arc::ptr_eq(d, &top.clip) && top.t > self.restart_at
+    }
+
+    /// PlayAnimations(1, {null}, flags 1) for the restart: the idle, played once, waits for 0.3 s before the
+    /// default's next loop boundary; the default follows it again. `next_at` is the next threshold,
+    /// 3.0 + (rand32 % 6000) x 0.001 s of the default's new track.
+    pub fn restart(&mut self, idle: Arc<Clip>, next_at: f32) {
+        self.anchor = self.tracks.back().map(|t| t.t).unwrap_or(0.0);
+        self.list = VecDeque::from([(idle, false)]);
+        self.wait = true;
+        self.restart_at = next_at;
     }
 
     /// The face: every track with weight above 0 overwrites all five channels, oldest first, so the newest such
     /// track's own face shows (0x9214e920 over 0x921486c0).
     pub fn face(&self) -> [u8; 5] {
-        self.tracks.iter().filter(|t| t.weight() > 0.0 || std::ptr::eq(*t, self.tracks.front().unwrap())).last().map(|t| t.face()).unwrap_or([0; 5])
+        self.face_by(&|_, _| None)
+    }
+
+    /// `face`, with `special` giving a track's face itself where it returns one (the editor's look animation).
+    pub fn face_by(&self, special: &dyn Fn(&Arc<Clip>, f32) -> Option<[u8; 5]>) -> [u8; 5] {
+        let first = self.tracks.front();
+        self.tracks
+            .iter()
+            .filter(|t| t.weight() > 0.0 || first.map(|f| std::ptr::eq(*t, f)).unwrap_or(false))
+            .last()
+            .map(|t| special(&t.clip, t.time()).unwrap_or_else(|| t.face()))
+            .unwrap_or([0; 5])
     }
 
     pub fn pose(&self) -> Pose {
+        self.pose_by(&|_, _| None)
+    }
+
+    /// `pose`, with `special` evaluating a track itself where it returns a pose (the editor's look animation),
+    /// given the track's time as the clip plays it (wrapped when looping, held at the end otherwise).
+    pub fn pose_by(&self, special: &dyn Fn(&Arc<Clip>, f32) -> Option<Pose>) -> Pose {
+        let eval = |t: &Track| special(&t.clip, t.time()).unwrap_or_else(|| t.pose());
         let mut it = self.tracks.iter();
         let Some(first) = it.next() else { return Vec::new() };
-        let mut p = first.pose();
+        let mut p = eval(first);
         for t in it {
-            p = blend(&p, &t.pose(), t.weight());
+            p = blend(&p, &eval(t), t.weight());
         }
         p
     }
@@ -97,7 +158,7 @@ impl Player {
     }
 
     /// A new sequence as the editor submits it (PlayAnimations flags 2, 0x9213d118): the first clip blends in now
-    /// over 0.3 s, the rest follow it, and the last one loops.
+    /// over 0.3 s, the rest follow it, and the last one loops. The tracks already playing carry on under it.
     pub fn play(&mut self, seq: &[(Arc<Clip>, bool)]) {
         self.list = seq.iter().cloned().collect();
         if let Some(last) = self.list.back_mut() {
@@ -106,6 +167,8 @@ impl Player {
         if let Some((c, l)) = self.list.pop_front() {
             self.add(c, l, BLEND);
         }
+        self.anchor = 0.0;
+        self.wait = true;
     }
 
     /// `play` for a cross clip: past half its length its root travel is taken off (FUN_920ac518's callback),
@@ -163,22 +226,71 @@ impl Player {
             }
             self.tracks.drain(..k);
         }
-        // The next clip of the sequence starts 0.3 s before the one on top ends, already as far in as the top
-        // one overshot that point (0x921401f0).
-        if let Some(top) = self.tracks.back() {
-            let at = top.clip.duration() - BLEND;
-            if !top.looping && top.t >= at && !self.list.is_empty() {
-                let over = top.t - at;
-                if let Some((c, l)) = self.list.pop_front() {
-                    self.add(c, l, BLEND);
-                    if let Some(n) = self.tracks.back_mut() {
-                        n.t = over;
-                        n.age = over;
+        // The scheduler (0x921401f0): the next entry starts 0.3 s before the one on top ends (or, on top of a
+        // looping one, before its next loop boundary), already as far in as the top one overshot that point. A
+        // list that runs out on a clip that does not loop is followed by the default animation, looping.
+        loop {
+            let Some(top) = self.tracks.back() else { break };
+            if self.list.is_empty() && top.looping {
+                break;
+            }
+            let dur = top.clip.duration().max(1e-3);
+            let t = top.t;
+            let mut thr = self.anchor;
+            if self.wait {
+                if !top.looping {
+                    thr = thr.max(dur - BLEND);
+                } else {
+                    thr = ((t / dur).floor() + 1.0) * dur - BLEND;
+                    while thr < self.anchor {
+                        thr += dur;
                     }
                 }
             }
+            if t < thr {
+                break;
+            }
+            self.anchor = 0.0;
+            self.wait = true;
+            let over = t - thr;
+            let (c, l, last) = match self.list.pop_front() {
+                Some((c, l)) => (c, l, false),
+                None => match self.default.clone() {
+                    Some(d) => (d, true, true),
+                    None => break,
+                },
+            };
+            self.add(c, l, BLEND);
+            if let Some(n) = self.tracks.back_mut() {
+                n.t = over;
+                n.age = over;
+            }
+            if last {
+                break;
+            }
         }
     }
+}
+
+/// The library's random idle for a restart (0x9214a208, the normal set the editor's XAvatarInitialize flags pick):
+/// rand32 % 100 against the cumulative weights 14 28 42 51 57 66 71 82 88 94 100 at 0x9214b1a8, the first seven
+/// Generic Stand 1..7 (records 4, 5, 39, 40, 41, 42, 43), the last four by body: male records 21, 19, 20, 38,
+/// female records 11, 10, 12, 9 (Shifts Weight, Looks Around, Stretch / Fixes Shoe, Checks Hand / Check Nails).
+pub fn library_idle(data: &Data, female: bool, r: u32) -> Option<Arc<Clip>> {
+    const CUM: [u32; 11] = [14, 28, 42, 51, 57, 66, 71, 82, 88, 94, 100];
+    const NEUTRAL: [usize; 7] = [4, 5, 39, 40, 41, 42, 43];
+    const MALE: [usize; 4] = [21, 19, 20, 38];
+    const FEMALE: [usize; 4] = [11, 10, 12, 9];
+    let r = r % 100;
+    let i = CUM.iter().position(|&c| r < c).unwrap_or(10);
+    let rec = if i < 7 {
+        NEUTRAL[i]
+    } else if female {
+        FEMALE[i - 7]
+    } else {
+        MALE[i - 7]
+    };
+    data.record_clip(rec)
 }
 
 /// A named clip of the editor's media.
@@ -384,8 +496,10 @@ impl Lineup {
                     return;
                 }
                 if a.player.is_none() {
-                    let Some(base) = ctx.data.slot(2) else { return };
-                    a.player = Some(Player::new(base, true));
+                    // A new model's renderer starts on the library's default, Generic Stand 0 (slot 1).
+                    let Some(base) = ctx.data.slot(1) else { return };
+                    let at = (ctx.rand)(3000) as f32 * 0.001;
+                    a.player = Some(Player::library(base, at));
                 }
                 if a.reenter {
                     // A model that crossed into this place: no run on.
