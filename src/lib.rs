@@ -6,6 +6,7 @@ pub mod manifest;
 pub mod mesh;
 pub mod patch;
 pub mod png;
+pub mod random;
 pub mod shade;
 pub mod skeleton;
 pub mod stfs;

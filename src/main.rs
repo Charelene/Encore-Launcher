@@ -285,6 +285,7 @@ fn main() -> ExitCode {
         Some("skeleton") if args.len() >= 2 => skeleton_cmd(Path::new(&args[1]), args.get(2).map(Path::new)),
         Some("shaders") if args.len() >= 3 => shaders_cmd(Path::new(&args[1]), Path::new(&args[2])),
         Some("render") if args.len() >= 4 => render_cmd(&args[1..]),
+        Some("random") if args.len() >= 5 => random_cmd(&args[1..]),
         _ => Err("usage: avdump stfs <package> [<out-dir>] | imports <xex> <image> <tables-dir> | toc <AvatarAssetPack.toc> [<blob-dir>]".into()),
     };
     match r {
@@ -294,6 +295,81 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `random <xam.xex.image> <AvatarAssetPack.toc> <mask> <count> [<out-dir>]`: XAM's random avatars (random.rs),
+/// each checked against the generator's own rules, with counts of what they wear; written to <out-dir> as
+/// NNN.bin when given.
+fn random_cmd(a: &[String]) -> Result<(), String> {
+    let img = std::fs::read(&a[0]).map_err(|e| format!("{}: {e}", a[0]))?;
+    let data = std::fs::read(&a[1]).map_err(|e| format!("{}: {e}", a[1]))?;
+    let t = toc::Toc::open(&data)?;
+    let mask: u8 = a[2].parse().map_err(|_| "mask: 1 male, 2 female, 3 either")?;
+    let count: usize = a[3].parse().map_err(|_| "count")?;
+    let g = avatar_re::random::Generator::new(&img, &t)?;
+    let ms = g.generate(&t, mask, count, &mut avatar_re::random::os_random)?;
+    let mut bad = 0;
+    let mut worn_by = std::collections::BTreeMap::<u32, [usize; 2]>::new();
+    let mut sexes = [0usize; 2];
+    for (k, m) in ms.iter().enumerate() {
+        let mut err = |s: String| {
+            println!("avatar {k}: {s}");
+            bad += 1;
+        };
+        let body_id = &m[0x120..0x130];
+        let bt = match u16::from_be_bytes([body_id[4], body_id[5]]) {
+            0 => 0,
+            1 => 1,
+            x => {
+                err(format!("body record {x}"));
+                continue;
+            }
+        };
+        sexes[bt] += 1;
+        // Every id is the stock id of a record the generator may give this body type.
+        let mut ids: Vec<(usize, [u8; 16])> = vec![(0x0c, [0; 16]), (0x1c, [0; 16]), (0x2c, [0; 16])];
+        ids.extend((0..6).map(|s| (0x3c + 32 * s, [0; 16])));
+        ids.extend([(0x120, [0; 16]), (0x140, [0; 16])]);
+        ids.extend((0..13).map(|j| (0x160 + 32 * j, [0; 16])));
+        let mut have = 0u32;
+        for (o, id) in ids.iter_mut() {
+            id.copy_from_slice(&m[*o..*o + 16]);
+            if id.iter().all(|&b| b == 0) {
+                continue;
+            }
+            let idx = u16::from_be_bytes([id[4], id[5]]) as usize;
+            let r = t.rec(idx);
+            if *id != avatar::id_of(&t, idx) {
+                err(format!("{o:#x}: id {} is not record {idx}'s", toc::guid(id)));
+            }
+            if r.raw[6] & 3 != 1 || r.raw[5] & (1 << bt) == 0 || r.flags().count_ones() != 1 {
+                err(format!("{o:#x}: record {idx} is not one the generator gives"));
+            }
+            have |= r.flags();
+            if *o >= 0x160 {
+                worn_by.entry(r.flags()).or_default()[bt] += 1;
+            }
+        }
+        if have & 0x0038_e03f != 0x0038_e03f {
+            err(format!("components {have:08x} lack required {:08x}", 0x0038_e03f & !have));
+        }
+        for o in [4usize, 8] {
+            let v = f32::from_bits(u32::from_be_bytes(m[o..o + 4].try_into().unwrap()));
+            if ![-1.0, -0.5, 0.0, 0.5, 1.0].contains(&v) {
+                err(format!("size {o:#x} = {v}"));
+            }
+        }
+        if let Some(dir) = a.get(4) {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
+            std::fs::write(Path::new(dir).join(format!("{k:03}.bin")), m).map_err(|e| format!("{dir}: {e}"))?;
+        }
+    }
+    println!("{} avatars: {} male, {} female", ms.len(), sexes[0], sexes[1]);
+    for (c, n) in &worn_by {
+        println!("  worn {c:08x}: male {:3}  female {:3}", n[0], n[1]);
+    }
+    println!("rule breaks: {bad}");
+    if bad == 0 { Ok(()) } else { Err(format!("{bad} rule breaks")) }
 }
 
 /// Every embedded Xenos shader of an image, disassembled into <out-dir>/<name>.txt.

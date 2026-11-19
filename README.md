@@ -19,6 +19,10 @@ nothing from a console is in it. The findings are written up in the Forza Wiki (
     avdump render <manifest> <toc> <out.png> [--head] [--only <mask>] [--xam <xam.xex.image> --anim <record> [--frame n]]
                                                 a manifest's avatar from the stock pack, textured, patched, optionally
                                                 posed; --width / --height override body size, AVDUMP_SPAN fixes the framing
+    avdump random <xam.xex.image> <toc> <mask> <count> [<out-dir>]
+                                                XAM's random avatars (XamAvatarGetMetadataRandom; mask 1 male,
+                                                2 female, 3 either), checked against the generator's rules, with
+                                                counts of what they wear; NNN.bin manifests into <out-dir>
     avdump animorder|animraw|animscan|skinpair|dropcheck ...   checks used while decoding (see src/main.rs)
 
 Build (Git Bash): `PATH=/s/DevCache/cargo/bin:$PATH CARGO_TARGET_DIR=/s/DevCache/target/encore-avatar cargo build --release`
