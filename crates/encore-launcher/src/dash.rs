@@ -1526,7 +1526,7 @@ impl Dash {
         );
         for sc in self.stack.iter_mut() {
             if let Screen::Social(p) = sc {
-                p.encore = self.theme.encore;
+                p.encore = self.theme.guide_social();
             }
         }
         self.sounds.on = s.sounds && self.screenshot.is_none();
