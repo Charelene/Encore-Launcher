@@ -188,6 +188,8 @@ fn update(client: &Client, out: &Out, u: enums::Update) {
         enums::Update::Friends => spawn_cmd(client, out, Cmd::RefreshFriends),
         enums::Update::Notice(n) => out.send(ChatEvent::Notice(n.text)),
         enums::Update::LoggedOut(_) => {}
+        // end-to-end direct messages (board item "MTProto chat P3"): not handled yet
+        enums::Update::Encryption(_) | enums::Update::NewEncryptedMessage(_) | enums::Update::ChatDevice(_) => {}
     }
 }
 
