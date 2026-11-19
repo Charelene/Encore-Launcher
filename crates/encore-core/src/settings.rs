@@ -43,7 +43,8 @@ pub struct Settings {
     pub setup_revision: u32,
     /// The launcher's language (a locale such as de-DE); "" = the system's.
     pub language: String,
-    /// The dash's theme (Preferences > Theme): `360` (default, Xbox 360), `xb1` (Xbox One) or `encore` (the FH2MP Guide's flat look).
+    /// The dash's theme (Preferences > Theme): `encore` (the default: the 360's layout flat in the FH2MP Guide's style), `360` (Xbox 360)
+    /// or `xb1` (Xbox One). An install that never chose one (no `dash` in its file) takes the default.
     pub dash: String,
     /// The game picked on Home (the canvas's disc in the tray): what Play Game starts.
     pub selected_game: String,
@@ -106,7 +107,7 @@ impl Default for Settings {
         Settings {
             setup_revision: 0,
             language: String::new(),
-            dash: "360".into(),
+            dash: "encore".into(),
             selected_game: String::new(),
             theme: "encore".into(),
             gamerpic: 0,

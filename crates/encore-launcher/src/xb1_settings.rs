@@ -720,12 +720,13 @@ mod tests {
         assert_eq!(st.nav(&cats, Nav::A, &mut s).sound, Some("Focus"), "into General's tiles");
         st.nav(&cats, Nav::A, &mut s); // Language & dash
         st.nav(&cats, Nav::Down, &mut s); // Dashboard
+        assert_eq!(s.dash, "encore", "Encore by default");
         assert!(st.nav(&cats, Nav::A, &mut s).changed);
+        assert_eq!(s.dash, "360");
+        st.nav(&cats, Nav::A, &mut s);
         assert_eq!(s.dash, "xb1");
         st.nav(&cats, Nav::A, &mut s);
-        assert_eq!(s.dash, "encore");
-        st.nav(&cats, Nav::A, &mut s);
-        assert_eq!(s.dash, "360", "round again");
+        assert_eq!(s.dash, "encore", "round again");
 
         let mut st = State::at("settings/3/0", &cats); // Games, Forza Horizon 2
         let before = fh2(&s).achievements;

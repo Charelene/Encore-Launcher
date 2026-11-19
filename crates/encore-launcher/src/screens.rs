@@ -1542,7 +1542,7 @@ mod tests {
         let value = |f: &Form, k: &str| f.rows.iter().find(|r| r.key == k).and_then(|r| r.value.clone()).unwrap();
         assert_eq!(
             (value(&prefs, "theme"), value(&prefs, "type"), value(&prefs, "color")),
-            ("Xbox 360".to_string(), "Normal".to_string(), "Encore".to_string())
+            ("Encore".to_string(), "Normal".to_string(), "Encore".to_string())
         );
         assert!(!prefs.rows[1].enabled, "Encore comes in no plastic");
 

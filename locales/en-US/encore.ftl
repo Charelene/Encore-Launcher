@@ -352,7 +352,7 @@ mods-count-installed = { $count } installed
 mods-count-registry = { $count } in the registry
 mods-registry-unreachable = Cannot reach the mod registry
 # A mod FH2MP keeps at its own version, because online play needs it
-mod-locked = Locked for online
+mod-locked = Required for online
 mod-installed = Installed
 # A mod that installs with one press
 mod-install = Install
