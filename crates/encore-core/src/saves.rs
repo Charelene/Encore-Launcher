@@ -15,6 +15,8 @@ use crate::download::sha256_file;
 pub const LEGACY_SAVE_DIR: &str = "User_9000000000000";
 /// BinarySaveState of the newest revision: 4 bytes in a profile that only saw the prologue, ~110 KB with progress.
 pub const PROGRESS_MIN_BYTES: u64 = 1024;
+/// Where a copy keeps its backups: beside the profile it replaces (`player-N/fh2mp-save-backups/<when>/source`, `/destination`).
+pub const BACKUPS_DIR: &str = "fh2mp-save-backups";
 
 /// A save could not be copied or read. `permission`: an administrator could do it (the player is offered that).
 #[derive(Debug)]
@@ -162,7 +164,7 @@ pub fn copy_profile(source: &Path, target: &Path) -> Result<PathBuf, SaveError> 
         }
         let parent = target.parent().expect("a profile has a parent");
         std::fs::create_dir_all(parent)?;
-        let backups = parent.join("fh2mp-save-backups");
+        let backups = parent.join(BACKUPS_DIR);
         if is_link(&backups) {
             return Err(other("The save backup directory cannot be a link."));
         }
@@ -242,9 +244,9 @@ pub fn saved_at(profile: &Path) -> std::time::SystemTime {
     std::fs::metadata(p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH)
 }
 
-/// Every profile folder (User_<HEX>, not our .fresh-* / .adopting copies) in an Azimuth folder, in any of the layouts. `title_dir` is
-/// the title id upper case (`1A96545B`).
-pub fn save_profiles(folder: &Path, title_dir: &str) -> std::io::Result<Vec<PathBuf>> {
+/// The `player-N` folders of an Azimuth folder in every layout: the title's, 0.9.7's, and the old ones 0.9.10 kept as
+/// `saves-backup-<time>`.
+fn player_dirs(folder: &Path, title_dir: &str) -> std::io::Result<Vec<PathBuf>> {
     let data = folder.join("data");
     let mut bases = vec![data.join("titles").join(title_dir).join("saves"), data.join("saves")];
     bases.extend(
@@ -257,15 +259,82 @@ pub fn save_profiles(folder: &Path, title_dir: &str) -> std::io::Result<Vec<Path
     for base in bases {
         let mut players = listdir(&base)?;
         players.sort();
-        for p in players.into_iter().filter(|p| p.starts_with("player-")) {
-            let pdir = base.join(&p);
-            for n in listdir(&pdir)? {
-                if is_profile_name(&n) && pdir.join(&n).is_dir() {
-                    out.push(pdir.join(n));
+        out.extend(players.into_iter().filter(|p| p.starts_with("player-")).map(|p| base.join(p)));
+    }
+    Ok(out)
+}
+
+/// Every profile folder (User_<HEX>, not our .fresh-* / .adopting copies) in an Azimuth folder, in any of the layouts. `title_dir` is
+/// the title id upper case (`1A96545B`).
+pub fn save_profiles(folder: &Path, title_dir: &str) -> std::io::Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for pdir in player_dirs(folder, title_dir)? {
+        for n in listdir(&pdir)? {
+            if is_profile_name(&n) && pdir.join(&n).is_dir() {
+                out.push(pdir.join(n));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A profile Azimuth 0.9.10 kept when it moved the saves (`data/saves-backup-<time>/player-N/User_<HEX>`), not one the game plays.
+pub fn kept_by_azimuth(profile: &Path) -> bool {
+    profile
+        .ancestors()
+        .nth(2)
+        .and_then(Path::file_name)
+        .is_some_and(|n| n.to_string_lossy().starts_with("saves-backup-"))
+}
+
+/// The folder holds what `copy_profile` copies: a file among its revisions.
+pub fn holds_save(profile: &Path) -> bool {
+    fn any_file(dir: &Path) -> bool {
+        std::fs::read_dir(dir).is_ok_and(|rd| {
+            rd.flatten().any(|e| {
+                let p = e.path();
+                if p.is_dir() { any_file(&p) } else { p.is_file() }
+            })
+        })
+    }
+    any_file(&profile.join("revisions"))
+}
+
+/// One half of a copy's backup (`copy_profile`): the save that was copied (`source`), or the one the copy replaced (`destination`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Backup {
+    pub path: PathBuf,
+    /// When the copy was made: the backup's folder name (`20261119-013000`; the FH2MP launcher's has more after it).
+    pub when: String,
+    /// The half that holds the save the copy replaced.
+    pub replaced: bool,
+}
+
+/// Every copy's backup in an Azimuth folder, in each `player-N` folder `save_profiles` reads, newest first, the copied save before the
+/// one it replaced. A backups folder that is a link is passed over, as `copy_profile` refuses one.
+pub fn save_backups(folder: &Path, title_dir: &str) -> std::io::Result<Vec<Backup>> {
+    let mut out = Vec::new();
+    for pdir in player_dirs(folder, title_dir)? {
+        let base = pdir.join(BACKUPS_DIR);
+        if is_link(&base) {
+            continue;
+        }
+        let mut copies = listdir(&base)?;
+        copies.sort();
+        for when in copies {
+            for (half, replaced) in [("source", false), ("destination", true)] {
+                let p = base.join(&when).join(half);
+                if p.is_dir() && !is_link(&p) {
+                    out.push(Backup {
+                        path: p,
+                        when: when.clone(),
+                        replaced,
+                    });
                 }
             }
         }
     }
+    out.sort_by(|a, b| b.when.cmp(&a.when).then(a.replaced.cmp(&b.replaced)));
     Ok(out)
 }
 
@@ -403,6 +472,77 @@ mod tests {
         assert!(kept.contains(&"fh2mp-save-backups".to_string()));
         // a profile with progress is never touched again
         assert_eq!(adopt_saves(&az, T, 0x9000_0d75_b980, &[], &copy_profile).unwrap(), "");
+        std::fs::remove_dir_all(&az).ok();
+    }
+
+    /// Every file under `root` with its bytes (test_saves.py `profile_bytes`: the files themselves, not `manifest`).
+    fn bytes(root: &Path) -> BTreeMap<String, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        let mut todo = vec![root.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    todo.push(p);
+                } else {
+                    out.insert(p.strip_prefix(root).unwrap().display().to_string(), std::fs::read(&p).unwrap());
+                }
+            }
+        }
+        out
+    }
+
+    /// The save manager's sources beside the profiles (dialogs.py "Choose profile / backup folder": a backup's source or destination):
+    /// each copy's two halves, newest copy first, the copied save before the one it replaced, in every layout's player folders, the
+    /// FH2MP launcher's backups among them; another game's are not this game's. A backup's half copies back as any profile does
+    /// (test_saves.py test_both_profiles_backed_up_and_can_be_restored).
+    #[test]
+    fn the_copies_backups_are_found_newest_first() {
+        let az = tmp("backups");
+        let slot = az.join("data/titles").join(T).join("saves/player-1");
+        let (plain, mine) = (slot.join(LEGACY_SAVE_DIR), slot.join("User_123"));
+        profile(&plain, 3000);
+        profile(&mine, 2000);
+        let before = bytes(&mine);
+        let first = copy_profile(&plain, &mine).unwrap();
+        let second = copy_profile(&plain, &mine).unwrap();
+        let old = az.join("data/saves/player-1").join(BACKUPS_DIR).join("20250101-120000-k2j4f9");
+        profile(&old.join("source"), 2000);
+        profile(
+            &az.join("data/titles/OTHER/saves/player-1")
+                .join(BACKUPS_DIR)
+                .join("29990101-000000/source"),
+            2000,
+        );
+        let found = save_backups(&az, T).unwrap();
+        let name = |p: &Path| p.file_name().unwrap().to_string_lossy().into_owned();
+        let want = [
+            (second.join("source"), name(&second), false),
+            (second.join("destination"), name(&second), true),
+            (first.join("source"), name(&first), false),
+            (first.join("destination"), name(&first), true),
+            (old.join("source"), "20250101-120000-k2j4f9".to_string(), false),
+        ];
+        let got: Vec<(PathBuf, String, bool)> = found.into_iter().map(|b| (b.path, b.when, b.replaced)).collect();
+        assert_eq!(got, want);
+        // what the first copy replaced goes back
+        copy_profile(&first.join("destination"), &mine).unwrap();
+        assert_eq!(bytes(&mine), before);
+        assert!(save_profiles(&az, T).unwrap().iter().all(|p| !p.starts_with(slot.join(BACKUPS_DIR))));
+        std::fs::remove_dir_all(&az).ok();
+    }
+
+    #[test]
+    fn a_save_is_a_file_among_the_revisions_and_azimuths_moved_profiles_are_its_own() {
+        let az = tmp("holds");
+        let p = az.join("data/saves-backup-20250301/player-1").join(LEGACY_SAVE_DIR);
+        std::fs::create_dir_all(p.join("revisions/1a/data")).unwrap();
+        assert!(!holds_save(&p), "folders alone");
+        profile(&p, 4);
+        assert!(holds_save(&p));
+        assert!(kept_by_azimuth(&p));
+        assert!(!kept_by_azimuth(&account_save_path(&az, T, 1)));
+        assert_eq!(save_profiles(&az, T).unwrap(), [p]);
         std::fs::remove_dir_all(&az).ok();
     }
 
