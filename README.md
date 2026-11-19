@@ -115,7 +115,9 @@ key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-
   end-to-end, its seq_no and perfect forward secrecy pages): MTProto 2.0's key derivation, the sequence numbers and re-keying. The DH
   group is RFC 3526's 2048-bit MODP group 14. AES-256-IGE comes from the grammers project's `grammers-crypto` (Lonami Exo and
   contributors, MIT OR Apache-2.0); the constant-time modular exponentiation from RustCrypto's `crypto-bigint`, with RustCrypto's `sha2`,
-  `hmac` and `zeroize` (Apache-2.0 OR MIT), and dalek-cryptography's `subtle` (BSD-3-Clause) for constant-time comparisons.
+  `hmac` and `zeroize` (Apache-2.0 OR MIT), and dalek-cryptography's `subtle` (BSD-3-Clause) for constant-time comparisons. The
+  DMs' history on the PC (`encore-core/src/dmstore.rs`) is an SQLite database (SQLite, public domain, through `rusqlite` and its bundled
+  `libsqlite3-sys`, MIT) whose texts and keys are sealed with RustCrypto's `chacha20poly1305` (XChaCha20-Poly1305, Apache-2.0 OR MIT).
 - The Linux kernel's input subsystem (GPL-2.0): the Linux pad reader (`pad/evdev.rs`) follows its evdev interface (`linux/input.h`,
   `linux/input-event-codes.h`, Documentation/input/gamepad.rst) and the button and axis layouts of its xpad, hid-playstation and
   hid-steam drivers (hid-steam: Rodrigo Rivas Costa and Valve Software).
