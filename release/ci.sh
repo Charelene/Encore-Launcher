@@ -51,7 +51,7 @@ lane_guide() {
     run "guide header fh2mp_online.h" same_as_fh2mp guide/include/fh2mp_online.h shim/src/fh2mp_online.h 1
     run "guide header chat_link_wire.h" same_as_fh2mp guide/include/chat_link_wire.h shim/src/chat_link_wire.h 1
     run "guide build" bash guide/build.sh
-    for t in memtest:memnotice-test voicetest:voice-test chaintest:swapchain-test; do
+    for t in memtest:memnotice-test voicetest:voice-test chaintest:swapchain-test linktest:link-test; do
         run "guide $t" sh -c "bash guide/build.sh ${t%%:*} && guide/build/${t#*:}.exe"
     done
 }

@@ -458,6 +458,13 @@ async fn run_cmd(client: &Client, out: &Out, c: Cmd) -> Result<(), String> {
         },
         Cmd::ReadClub { club, max_id } => {
             call(client, &functions::clubs::ReadHistory { club_id: club, max_id }).await?;
+            // the read mark here as well, so the club's unread count drops at once (not only with the next history page)
+            out.send(ChatEvent::ClubPage {
+                club,
+                messages: vec![],
+                read_max_id: max_id,
+                fresh: false,
+            });
         }
         Cmd::Gamerpic(user) => {
             let enums::users::Gamerpic::Gamerpic(g) = call(client, &functions::users::GetGamerpic { user_id: user }).await?;
@@ -928,6 +935,46 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
+
+    /// A club read reported back (an empty page carrying the read mark) clears the club's unread count at once and keeps its messages.
+    #[test]
+    fn a_club_read_clears_its_unread_count_at_once() {
+        let post = |id: i64, from: i64| types::ClubMessage {
+            id,
+            club_id: 5,
+            sender: enums::User::User(types::User {
+                id: from,
+                gamertag: "x".into(),
+            }),
+            text: "t".into(),
+            date: 1,
+        };
+        let mut st = State {
+            status: Status::Online {
+                xuid: 1,
+                gamertag: "Me".into(),
+            },
+            club: Some(Club {
+                id: 5,
+                tag: "FOX".into(),
+                name: "Foxes".into(),
+                members: 2,
+                messages: vec![post(10, 2), post(11, 2)],
+                loaded: true,
+                read_max: 9,
+            }),
+            ..State::default()
+        };
+        assert_eq!(st.unread(), 2);
+        let page = ChatEvent::ClubPage {
+            club: 5,
+            messages: vec![],
+            read_max_id: 11,
+            fresh: false,
+        };
+        assert!(st.apply(page, &mut vec![]).is_none());
+        assert_eq!((st.unread(), st.club.as_ref().unwrap().messages.len()), (0, 2));
+    }
 
     /// The test server binary, built once per test run (two tests share it).
     fn server() -> Option<std::path::PathBuf> {
