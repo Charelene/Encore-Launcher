@@ -346,6 +346,10 @@ const GRID_MAIN: [(f32, f32); 8] = [(280.0, 66.77), (455.0, 66.77), (630.0, 66.7
 const GRID_2X3: [(f32, f32); 6] = [(0.0, 0.0), (0.0, 120.0), (0.0, 240.0), (631.0, 0.0), (631.0, 120.0), (631.0, 240.0)];
 /// Grid.xur's eight item buttons, slot 1 to 8: left and right in turn, four rows.
 const GRID8: [(f32, f32); 8] = [(0.0, 0.0), (631.0, 0.0), (0.0, 120.0), (631.0, 120.0), (0.0, 240.0), (631.0, 240.0), (0.0, 360.0), (631.0, 360.0)];
+/// EditorSkin's AvatarHeightWidthButton: where its `marker` group sits at each body size step (the visual's
+/// timeline, frames value0 to value4), in the button's own 310 x 131 units.
+const MARKERS: [f32; 5] = [1.0, 68.0, 133.0, 200.0, 263.0];
+
 /// EditorStart's avatar positions, left to right (the outer two are the half-hidden neighbours).
 const START: [(f32, f32); 7] = [(25.0, 166.97), (203.48, 220.37), (369.99, 229.97), (536.5, 238.37), (703.01, 229.97), (869.52, 220.37), (1048.0, 166.97)];
 
@@ -2771,21 +2775,26 @@ impl App {
         };
         let (wi, hi) = (nearest(&self.data.steps[0], w), nearest(&self.data.steps[1], h));
         let n = self.data.steps[0].len().max(1);
-        let pitch = 257.0 / (n.saturating_sub(1).max(1)) as f32;
+        // Each step's clasp sits where AvatarHeightWidthButton's own timeline puts its marker (value0..value4).
+        let at = |i: usize| MARKERS.get(i).copied().unwrap_or(*MARKERS.last().unwrap());
+        // A step's mouse strip runs from the middle of the gap either side of its clasp to the button's ends.
+        let band = |i: usize| (if i == 0 { 0.0 } else { (at(i - 1) + at(i)) / 2.0 }, if i + 1 >= n { 310.0 } else { (at(i) + at(i + 1)) / 2.0 });
         // Width: HeightAndWidth's ItemButton2 at (350.23, 540), 310 x 131.
         let (bx, by) = (350.23, 540.0);
         self.img(ctx, p, cv, "width_rail_bg.png", main_r(bx + 19.0, by + 26.0, 278.0, 83.0), Color32::WHITE);
         for i in 0..n {
-            self.hits.push((main_r(bx + 1.0 + i as f32 * pitch - 6.0, by, pitch, 131.0), Act::Step(0, i), false));
+            let (a, b) = band(i);
+            self.hits.push((main_r(bx + a, by, b - a, 131.0), Act::Step(0, i), false));
         }
-        self.img(ctx, p, cv, "clasp_width.png", main_r(bx + 1.0 + wi as f32 * pitch, by, 51.0, 131.0), Color32::WHITE);
+        self.img(ctx, p, cv, "clasp_width.png", main_r(bx + at(wi), by, 51.0, 131.0), Color32::WHITE);
         // Height: ItemButton1 at (713.63, 464.5), the same button turned a quarter (taller upwards).
         let (hx, hy) = (713.63, 464.5);
         self.img(ctx, p, cv, "height_rail_bg.png", main_r(hx + 26.0, hy - 19.0 - 278.0, 83.0, 278.0), Color32::WHITE);
         for i in 0..n {
-            self.hits.push((main_r(hx, hy - 1.0 - 51.0 - i as f32 * pitch - 6.0, 131.0, pitch), Act::Step(1, i), false));
+            let (a, b) = band(i);
+            self.hits.push((main_r(hx, hy - b, 131.0, b - a), Act::Step(1, i), false));
         }
-        self.img(ctx, p, cv, "clasp_height.png", main_r(hx, hy - 1.0 - 51.0 - hi as f32 * pitch, 131.0, 51.0), Color32::WHITE);
+        self.img(ctx, p, cv, "clasp_height.png", main_r(hx, hy - at(hi) - 51.0, 131.0, 51.0), Color32::WHITE);
         let r = main_r(172.23, 248.4, 120.0, 120.0);
         let sel = self.hit(r, Act::Accept, true);
         self.img(ctx, p, cv, if sel { "option_dialog_yes_selected.png" } else { "option_dialog_yes_unselected.png" }, r, Color32::WHITE);
