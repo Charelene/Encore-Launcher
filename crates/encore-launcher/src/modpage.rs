@@ -448,8 +448,10 @@ fn pin_item(p: &'static Upstream, o: Option<Optional>) -> Item {
     }
 }
 
+/// A registry mod's row. One FH2MP keeps at its pin shows the version it is kept at (the registry lists its newest), with the pin's
+/// licence and kind; Azimuth the version Encore installs.
 fn registry_item(m: &RegistryMod) -> Item {
-    Item {
+    let mut it = Item {
         of: Of::Registry(Box::new(m.clone())),
         slug: m.id.clone(),
         name: m.name.clone(),
@@ -458,7 +460,13 @@ fn registry_item(m: &RegistryMod) -> Item {
         licence: String::new(),
         icon: kind_icon(m),
         page: m.links.page.clone(),
+    };
+    if let Some(p) = pins::ALL.iter().find(|p| p.registry == m.id) {
+        (it.version, it.licence, it.icon) = (p.version.to_string(), p.license.to_string(), pin_icon(p));
+    } else if m.id == "azimuth" {
+        it.version = encore_core::azimuth::VERSION.to_string();
     }
+    it
 }
 
 pub struct Mods {
@@ -1288,7 +1296,7 @@ pub(crate) mod tests {
     /// A registry of the shapes fh2mods.com sends (2026-11-16, trimmed): a pinned add-on, Azimuth itself, an optional add-on, two
     /// one-press mods, a mod on an external host, and a program.
     pub(crate) const REGISTRY: &str = r#"[
-        {"id": "honkhonk", "name": "HonkHonk", "author": "suderek", "category": "Audio", "version": "0.4.0",
+        {"id": "honkhonk", "name": "HonkHonk", "author": "suderek", "category": "Audio", "version": "1.0.0",
          "links": {"page": "https://fh2mods.com/mods/honkhonk", "api": "https://fh2mods.com/api/mods/honkhonk",
                    "downloadMetadata": "https://fh2mods.com/api/mods/honkhonk/download?format=json"}},
         {"id": "azimuth", "name": "Azimuth", "author": "Almost There Games", "category": "Framework", "version": "1.0.4",
@@ -1495,6 +1503,8 @@ pub(crate) mod tests {
         }
         let state = |m: &Mods, slug: &str| m.state(m.browse.iter().find(|i| i.slug == slug).unwrap());
         assert_eq!(state(&m, "honkhonk"), State::Pinned);
+        // the registry lists HonkHonk 1.0.0; FH2MP keeps it at its pin, and that is the version shown
+        assert_eq!(m.meta_line(&m.browse[0]), format!("Version {} · GPL-3.0", pins::HONK_HONK.version));
         assert_eq!(state(&m, "azimuth"), State::Pinned);
         assert!(matches!(state(&m, "fh2underglow"), State::Optional(Optional::Underglow, _)));
         assert_eq!(state(&m, "fh2-car-sound-tuner"), State::Get);
