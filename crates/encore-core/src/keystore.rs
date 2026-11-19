@@ -2,6 +2,9 @@
 //! account (and a rolled-back FH2MP launcher) finds the same key: the system keyring as python-keyring writes it, service `fh2mp-launcher`,
 //! account `identity-v1` (dev launcher: `identity-v1-dev`), else the private file `<FH2MP config dir>/identity.key`
 //! (`{"v": 1, "seed": "<b64url>"}`). The seed never leaves this process and is never logged.
+//!
+//! The chat's own secrets of this install (its device key and the key of the local DM history, `ChatSecret`) rest the same way under the
+//! same service, with their private files in Encore's chat folder (`SecretPlace`).
 
 use std::path::{Path, PathBuf};
 
@@ -80,14 +83,130 @@ fn decode_seed(text: &str) -> Result<Zeroizing<[u8; 32]>, String> {
 
 /// The private-file fallback: `<config dir>/identity.key` = {"v": 1, "seed": "<b64url>"}.
 pub fn read_file(dir: &Path) -> Result<Option<Zeroizing<[u8; 32]>>, String> {
-    let raw = match std::fs::read(dir.join("identity.key")) {
+    read_seed_file(&dir.join("identity.key"))
+}
+
+/// `{"v": 1, "seed": "<b64url>"}` at `path`; Ok(None) when there is no file.
+fn read_seed_file(path: &Path) -> Result<Option<Zeroizing<[u8; 32]>>, String> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let raw = match std::fs::read(path) {
         Ok(r) => Zeroizing::new(r),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("identity.key: {e}")),
+        Err(e) => return Err(format!("{name}: {e}")),
     };
-    let v: serde_json::Value = serde_json::from_slice(&raw).map_err(|_| "identity.key is not JSON".to_string())?;
-    let seed = v.get("seed").and_then(|s| s.as_str()).ok_or("identity.key has no seed")?;
+    let v: serde_json::Value = serde_json::from_slice(&raw).map_err(|_| format!("{name} is not JSON"))?;
+    let seed = v.get("seed").and_then(|s| s.as_str()).ok_or(format!("{name} has no seed"))?;
     decode_seed(seed).map(Some)
+}
+
+/// The chat's own secrets on this install (board item "MTProto chat P3"), kept like the account key beside it: the keyring entry under the
+/// same service, else a private file in Encore's chat folder in the same JSON shape (`{"v": 1, "seed": "<b64url>"}`, 32 bytes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatSecret {
+    /// The chat device's Ed25519 seed (`chat-device-v1`, `<config>/chat/device.key`); only its public half is ever sent.
+    Device,
+    /// The XChaCha20-Poly1305 key the local DM history is sealed with (`chat-store-v1`, `<config>/chat/store.key`).
+    Store,
+}
+
+impl ChatSecret {
+    pub fn entry(self, dev: bool) -> &'static str {
+        match (self, dev) {
+            (ChatSecret::Device, false) => "chat-device-v1",
+            (ChatSecret::Device, true) => "chat-device-v1-dev",
+            (ChatSecret::Store, false) => "chat-store-v1",
+            (ChatSecret::Store, true) => "chat-store-v1-dev",
+        }
+    }
+
+    pub fn file(self) -> &'static str {
+        match self {
+            ChatSecret::Device => "device.key",
+            ChatSecret::Store => "store.key",
+        }
+    }
+}
+
+/// A secret and where it came from.
+pub type Loaded = (Zeroizing<[u8; 32]>, Source);
+
+/// Where one secret rests: a keyring entry of service `fh2mp-launcher` (None: no keyring) and the private file fallback.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecretPlace {
+    pub entry: Option<&'static str>,
+    pub file: PathBuf,
+}
+
+impl SecretPlace {
+    /// The channel's place for `which`: the keyring unless FH2MP_NO_KEYRING is set, and `<Encore config>/chat/<file>` (ENCORE_HOME first).
+    pub fn chat(which: ChatSecret, dev: bool) -> SecretPlace {
+        SecretPlace {
+            entry: std::env::var_os("FH2MP_NO_KEYRING").is_none().then(|| which.entry(dev)),
+            file: crate::paths::config_dir(dev).join("chat").join(which.file()),
+        }
+    }
+
+    /// Only the private file (tests, rigs).
+    pub fn file_only(file: PathBuf) -> SecretPlace {
+        SecretPlace { entry: None, file }
+    }
+
+    /// The keyring first, then the private file. Ok(None) = not made yet.
+    pub fn load(&self) -> Result<Option<Loaded>, String> {
+        if let Some(entry) = self.entry {
+            match read_seed(SERVICE, entry) {
+                Ok(Some(s)) => return Ok(Some((s, Source::Keyring))),
+                Ok(None) => {}
+                Err(e) => tracing::warn!(target: "keys", entry, error = %e, "keys.chat_keyring_unreadable"),
+            }
+        }
+        Ok(read_seed_file(&self.file)?.map(|s| (s, Source::File)))
+    }
+
+    /// Into the keyring (read back), else the private file; a secret that went into the keyring takes the file's place.
+    pub fn save(&self, secret: &[u8; 32]) -> Result<Source, String> {
+        let text = Zeroizing::new(URL_SAFE_NO_PAD.encode(secret));
+        if let Some(entry) = self.entry {
+            match write_seed(SERVICE, entry, &text) {
+                Ok(()) => match read_seed(SERVICE, entry) {
+                    Ok(Some(back)) if *back == *secret => {
+                        let _ = std::fs::remove_file(&self.file);
+                        return Ok(Source::Keyring);
+                    }
+                    _ => tracing::warn!(target: "keys", entry, then = "private file", "keys.keyring_write_lost"),
+                },
+                Err(kind) => tracing::warn!(target: "keys", entry, error = %kind, then = "private file", "keys.keyring_write_failed"),
+            }
+        }
+        if let Some(dir) = self.file.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        let body = Zeroizing::new(format!(r#"{{"v": 1, "seed": "{}"}}"#, *text));
+        crate::paths::atomic_write(&self.file, body.as_bytes(), 0o600, false).map_err(|e| format!("{}: {e}", self.file.display()))?;
+        Ok(Source::File)
+    }
+
+    /// The secret, made from the system's random source and kept the first time.
+    pub fn get_or_make(&self) -> Result<Loaded, String> {
+        if let Some(s) = self.load()? {
+            return Ok(s);
+        }
+        let mut fresh = Zeroizing::new([0u8; 32]);
+        getrandom::fill(fresh.as_mut()).map_err(|e| format!("random source: {e}"))?;
+        self.save(&fresh)?;
+        // what is kept is what is used: read it back
+        self.load()?.ok_or_else(|| "the new chat secret did not stay".to_string())
+    }
+
+    /// Removes it from the keyring and the private file.
+    pub fn delete(&self) {
+        if let Some(entry) = self.entry
+            && let Err(kind) = delete_seed(SERVICE, entry)
+        {
+            tracing::warn!(target: "keys", entry, error = %kind, "keys.keyring_delete_failed");
+        }
+        let _ = std::fs::remove_file(&self.file);
+    }
 }
 
 /// Windows: python-keyring's WinVaultKeyring writes a generic credential with TargetName = service and UserName = account; when a second
@@ -346,6 +465,36 @@ mod tests {
             std::env::remove_var("FH2MP_LAUNCHER_HOME");
             std::env::remove_var("FH2MP_NO_KEYRING");
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The chat's secrets without a keyring: made once into `<dir>/chat/<file>` in identity.key's shape, the same one read back after, and
+    /// the entry names the dev launcher keeps apart. Explicit paths: no environment variable is read, so it never meets the player's own.
+    #[test]
+    fn chat_secrets_are_made_once_into_the_private_file() {
+        let dir = std::env::temp_dir().join(format!("encore-chat-secrets-{}", std::process::id()));
+        let place = SecretPlace::file_only(dir.join("chat").join(ChatSecret::Device.file()));
+        assert!(place.load().unwrap().is_none());
+        let (made, src) = place.get_or_make().unwrap();
+        assert_eq!(src, Source::File);
+        let text = std::fs::read_to_string(dir.join("chat/device.key")).unwrap();
+        assert!(text.starts_with(r#"{"v": 1, "seed": ""#), "{text}");
+        assert_eq!(*read_seed_file(&place.file).unwrap().unwrap(), *made);
+        let (again, _) = place.get_or_make().unwrap();
+        assert_eq!(*again, *made, "made once");
+        let store = SecretPlace::file_only(dir.join("chat").join(ChatSecret::Store.file()));
+        assert_ne!(*store.get_or_make().unwrap().0, *made);
+        place.delete();
+        assert!(place.load().unwrap().is_none());
+        assert_eq!(
+            [
+                ChatSecret::Device.entry(false),
+                ChatSecret::Device.entry(true),
+                ChatSecret::Store.entry(false),
+                ChatSecret::Store.entry(true)
+            ],
+            ["chat-device-v1", "chat-device-v1-dev", "chat-store-v1", "chat-store-v1-dev"]
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
