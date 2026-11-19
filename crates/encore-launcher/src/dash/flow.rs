@@ -155,6 +155,24 @@ impl Dash {
             }
             // Settings > Account's question before the recovery code
             "recovery-question" => self.account_flow(crate::screens::AccountFlow::AskCode),
+            // Copy a Save's box over its second list (dash.rs copy_lists built the lists): as that list's row asks it
+            n if n.starts_with("details:saves:ask:") => {
+                let row = n.split(':').nth(4).and_then(|v| v.parse().ok()).unwrap_or(0);
+                let c = crate::screens::Ctx {
+                    dev: self.dev,
+                    strings: &self.strings,
+                    update: None,
+                };
+                let s = crate::details::load_settings(self.dev);
+                let asked = self
+                    .stack
+                    .last()
+                    .and_then(Screen::form)
+                    .and_then(|f| crate::screens::copy_pick(&c, &s, f, row));
+                if let Some(crate::screens::Outcome::SaveCopy(a)) = asked {
+                    self.ask_copy(a);
+                }
+            }
             // the boxes about a game: its memory stopped (the longest text), online not started, the close question, a new server
             "exit-memory" => self.ended_badly(
                 g,
@@ -425,10 +443,12 @@ impl Dash {
                     tracing::warn!(target: "settings", error = %e, "settings.not_saved");
                 }
             }
-            // Yes copies (as administrator after Windows refused it); No changes nothing
+            // Yes copies (Copy a Save's lists close onto the Saves page, where the copy is told); No changes nothing
             ("save-copy" | "save-admin", Answer::Button(b)) => {
                 let wake = ctx.clone();
-                self.copier.answer(b == 0, tag == "save-admin", move || wake.request_repaint());
+                if self.copier.answer(b == 0, tag == "save-admin", move || wake.request_repaint()) {
+                    self.close_copy_lists();
+                }
             }
             ("crash" | "crash-failed", Answer::Button(0)) => self.send_crash(ctx),
             ("crash" | "crash-failed", _) => self.crash_handled(),
@@ -612,6 +632,29 @@ impl Dash {
         self.copier.asked = Some((from, to, g));
         let b = self.message("save-copy", title, text, &["button-yes", "button-no"]);
         self.flow.raise(b);
+    }
+
+    /// Copy a Save's second list chose where: the Guide's Yes / No box names what is copied where (the save manager's "Replace
+    /// destination save?"); Yes copies as Import and Export do.
+    pub(super) fn ask_copy(&mut self, a: crate::savecopy::Ask) {
+        let text = self.strings.tr_args(
+            "save-copy-question",
+            &[("from", FluentValue::from(a.from_name)), ("to", FluentValue::from(a.to_name))],
+        );
+        self.copier.asked = Some((a.from, a.to, a.game));
+        let b = self.message("save-copy", self.tr("row-copy-save"), text, &["button-yes", "button-no"]);
+        self.flow.raise(b);
+    }
+
+    /// Copy a Save's lists close (the copy was said yes to), back onto the Saves page under them.
+    fn close_copy_lists(&mut self) {
+        if let Some(leaving) = super::close_copy_lists(&mut self.stack) {
+            self.fade = Some(Fade {
+                t: 0.0,
+                leaving: Some(leaving),
+                forward: false,
+            });
+        }
     }
 
     /// A copy came back: a notification and the saves read again; a refusal Windows would let an administrator past offers that.

@@ -331,6 +331,19 @@ save-copied = Save copied
 save-refused-title = Save Not Copied
 save-admin-question = Windows refused the copy. Try again as administrator?
 button-try-admin = Try as Administrator
+# The Saves page's row: any profile or backup copied onto any profile, picked in two lists
+row-copy-save = Copy a Save
+title-copy-from = Copy From
+title-copy-to = Copy To
+# In those lists: a profile with no save in it
+save-empty = Empty
+# A profile Azimuth kept when it moved its saves to a new folder; $name: the profile's name
+save-azimuth-backup = Azimuth Backup · { $name }
+# The two halves of a copy's backup: the save it copied, and the save it replaced; $when: when the copy was made
+save-backup-copied = Copied Save · { $when }
+save-backup-replaced = Replaced Save · { $when }
+# $from, $to: the two saves' names as the lists show them
+save-copy-question = Copy { $from } to { $to }? Both are backed up first.
 # Setup page: the table's columns (a part, its version here, the version needed)
 column-component = Component
 column-installed = Installed

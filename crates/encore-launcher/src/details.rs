@@ -306,6 +306,8 @@ enum Target {
     Repair,
     /// An achievement of the grid.
     Ach(usize),
+    /// Forza Horizon 2's Copy a Save row, under the saves.
+    CopySave,
 }
 
 impl Target {
@@ -322,6 +324,7 @@ impl Target {
             Target::Repair => 400,
             Target::Mods => 500,
             Target::Ach(i) => 600 + i,
+            Target::CopySave => 700,
         }
     }
     fn from_id(id: usize) -> Option<Target> {
@@ -333,6 +336,7 @@ impl Target {
             400 => Target::Repair,
             500 => Target::Mods,
             600..700 => Target::Ach(id - 600),
+            700 => Target::CopySave,
             _ => return None,
         })
     }
@@ -361,6 +365,25 @@ struct Save {
     sub: String,
     mine: bool,
     path: PathBuf,
+}
+
+/// A save Copy a Save's lists offer: where it is, its name and picture, and what the right panel says of it (when it last saved, and
+/// where it is).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pick {
+    pub path: PathBuf,
+    pub name: String,
+    pub icon: &'static str,
+    pub value: String,
+    pub note: String,
+    /// It can be chosen: a save to copy holds one (copy_profile refuses an empty profile); a profile to copy onto is not that save.
+    pub enabled: bool,
+}
+
+/// `--screen details:saves:copy|from|to|ask...`: Copy a Save's row, its lists or its box.
+pub fn copy_screen(id: &str) -> bool {
+    let mut p = id.split(':');
+    p.next() == Some("saves") && matches!(p.next(), Some("copy" | "from" | "to" | "ask"))
 }
 
 // --- the board's layout (GameDetails.dc.html) ------------------------------------------------------------------------------------------
@@ -473,6 +496,11 @@ fn save_rect(i: usize) -> R {
 fn save_tile_rect(i: usize) -> R {
     r(SAVE_TILE.0, SAVE_TILE.1 + i as f32 * SAVE_TILE.4, SAVE_TILE.2, SAVE_TILE.3)
 }
+/// Copy a Save: an options row (52 high, its label and the chevron of a row that opens a list) in the saves' column, in the place of the
+/// next save (`shown`: the saves on the page, or the one line saying there are none).
+fn copy_rect(shown: usize) -> R {
+    r(SAVE.0, SAVE.1 + shown.max(1) as f32 * SAVE.4, SAVE.2, OPT.3)
+}
 
 /// The whole setup as the FH2MP launcher copies it for a support request (dialogs.py `_status_text`): one line a part, marked `ok `,
 /// `!! ` or nothing, its name padded to the longest, what is installed, and what is needed where that differs and there is a verdict.
@@ -534,6 +562,11 @@ pub struct Details {
     save_tiles: Vec<Tile>,
     save_side: Option<usize>,
     no_saves: String,
+    /// Forza Horizon 2's Copy a Save row under the saves (the save manager's More options: any profile or backup onto any profile), whether
+    /// it has the list's focus, and whether there is anything to copy.
+    copy_row: Option<String>,
+    copy_f: bool,
+    copy_any: bool,
     repair_label: String,
     heads: [String; 3],
     /// The items' focus weights and the press in flight (timeline::Focus): tiles morph and press as the hub's do, rows are drawn as a
@@ -655,6 +688,9 @@ impl Details {
             save_tiles,
             save_side: None,
             no_saves: strings.tr("saves-none"),
+            copy_row: (game == Game::Fh2).then(|| strings.tr("row-copy-save")),
+            copy_f: false,
+            copy_any: false,
             repair_label: strings.tr("tile-repair"),
             heads: [
                 strings.tr("column-component"),
@@ -683,6 +719,7 @@ impl Details {
         if game == Game::Fh2 {
             d.read_achievements(strings);
         }
+        d.copy_any = d.copy_row.is_some() && !d.copy_sources(strings).is_empty();
         if d.saves.is_empty() {
             d.save_side = Some(0);
         }
@@ -697,13 +734,37 @@ impl Details {
         d
     }
 
-    /// `--screen details:<page>...`: the Mods page's half, focused row and tile (`mods:browse:3:act`; screenshots).
+    /// `--screen details:<page>...`: the Mods page's half, focused row and tile (`mods:browse:3:act`; screenshots); on the Saves page Copy
+    /// a Save focused (`saves:copy`, and under its lists `saves:from...`).
     pub fn screen(&mut self, id: &str) {
         if self.pages[self.page] == Page::Mods
             && let Some(m) = &mut self.mods
         {
             m.screen(id);
         }
+        if self.pages[self.page] == Page::Saves && copy_screen(id) && self.copy_row.is_some() {
+            self.copy_f = true;
+            self.save_side = None;
+            self.weights.snap(self.current());
+        }
+    }
+
+    /// Copy a Save's first list: what can be copied (`copy_sources`).
+    pub fn copy_sources(&self, strings: &Strings) -> Vec<Pick> {
+        copy_sources(self.game, &self.folder, self.xuid, &self.gamertag, strings)
+    }
+
+    /// The game's Azimuth folder, the account and its gamertag as a test's own (a temporary folder), the saves read from it.
+    #[cfg(test)]
+    pub(crate) fn with_saves_of(&mut self, folder: &Path, xuid: u64, gamertag: &str, strings: &Strings) {
+        self.folder = folder.to_path_buf();
+        self.xuid = xuid;
+        self.gamertag = gamertag.to_string();
+        self.reload_saves(strings);
+        self.save_f = 0;
+        self.save_side = self.saves.is_empty().then_some(0);
+        self.copy_f = false;
+        self.weights.snap(self.current());
     }
 
     /// What the Mods page asked for and said, and its sounds, taken up into this screen's.
@@ -758,6 +819,7 @@ impl Details {
     pub fn reload_saves(&mut self, strings: &Strings) {
         self.saves = read_saves(&self.folder, self.game.title_dir(), self.xuid, &self.gamertag, strings);
         self.save_f = self.save_f.min(self.saves.len().saturating_sub(1));
+        self.copy_any = self.copy_row.is_some() && !self.copy_sources(strings).is_empty();
     }
 
     /// The Achievements mod's file read again (the page shows it as it is now: the mod writes it while the game runs).
@@ -882,6 +944,7 @@ impl Details {
             Target::Tile(i) => self.tiles.get(i).is_some_and(|x| x.enabled),
             Target::SaveTile(i) => self.save_tiles.get(i).is_some_and(|x| x.enabled),
             Target::Repair => !self.repairing,
+            Target::CopySave => self.copy_any,
             _ => true,
         }
     }
@@ -894,6 +957,7 @@ impl Details {
             Page::Options => Target::Opt(self.opt_f),
             Page::Saves => match self.save_side {
                 Some(i) => Target::SaveTile(i),
+                None if self.copy_f => Target::CopySave,
                 None => Target::Save(self.save_f),
             },
             Page::Setup => Target::Repair,
@@ -909,6 +973,7 @@ impl Details {
             Target::SaveTile(i) => i < self.save_tiles.len(),
             Target::Repair => true,
             Target::Ach(i) => i < encore_fh2::achievements::defs().len(),
+            Target::CopySave => self.copy_row.is_some(),
         }
     }
 
@@ -919,7 +984,7 @@ impl Details {
             (Page::Overview, Target::Tile(_))
                 | (Page::Options, Target::Opt(_))
                 | (Page::Mods, Target::Mods)
-                | (Page::Saves, Target::Save(_) | Target::SaveTile(_))
+                | (Page::Saves, Target::Save(_) | Target::SaveTile(_) | Target::CopySave)
                 | (Page::Setup, Target::Repair)
                 | (Page::Achievements, Target::Ach(_))
         )
@@ -953,8 +1018,13 @@ impl Details {
             Target::Save(i) => {
                 self.save_f = i;
                 self.save_side = None;
+                self.copy_f = false;
             }
             Target::SaveTile(i) => self.save_side = Some(i),
+            Target::CopySave => {
+                self.copy_f = true;
+                self.save_side = None;
+            }
             Target::Repair => {}
             Target::Ach(i) => {
                 self.ach_f = i;
@@ -1037,7 +1107,15 @@ impl Details {
                     // lists wrap (List_1line_icon_1text Wrap); tile columns do not
                     Target::Opt(i) => Target::Opt(step(i, self.opts.len(), down, true)),
                     Target::Mods => Target::Mods,
-                    Target::Save(i) => Target::Save(step(i, self.saves.len(), down, true)),
+                    // the saves and Copy a Save under them are one list
+                    Target::Save(_) | Target::CopySave => {
+                        let n = self.saves.len();
+                        let at = if cur == Target::CopySave { n } else { self.save_f };
+                        match step(at, n + usize::from(self.copy_row.is_some()), down, true) {
+                            i if i < n => Target::Save(i),
+                            _ => Target::CopySave,
+                        }
+                    }
                     Target::SaveTile(i) => Target::SaveTile(step(i, self.save_tiles.len(), down, false)),
                     Target::Repair => Target::Repair,
                     Target::Ach(i) => Target::Ach(i),
@@ -1045,15 +1123,20 @@ impl Details {
                 self.move_to(to);
             }
             PadEvent::Right => {
-                if let Target::Save(i) = cur {
-                    self.move_to(Target::SaveTile(i.min(self.save_tiles.len() - 1)));
-                }
+                let at = match cur {
+                    Target::Save(i) => i,
+                    Target::CopySave => self.saves.len(),
+                    _ => return,
+                };
+                self.move_to(Target::SaveTile(at.min(self.save_tiles.len() - 1)));
             }
             PadEvent::Left => {
-                if let Target::SaveTile(_) = cur
-                    && !self.saves.is_empty()
-                {
-                    self.move_to(Target::Save(self.save_f));
+                if let Target::SaveTile(_) = cur {
+                    if self.copy_f || (self.saves.is_empty() && self.copy_row.is_some()) {
+                        self.move_to(Target::CopySave);
+                    } else if !self.saves.is_empty() {
+                        self.move_to(Target::Save(self.save_f));
+                    }
                 }
             }
             _ => {}
@@ -1081,10 +1164,12 @@ impl Details {
                 self.weights.press(t);
             }
         } else {
-            if let Some(s) = lr::sound(lr::PRESS) {
+            if let Some(s) = lr::sound(if enabled { lr::PRESS } else { lr::PRESS_DISABLE }) {
                 self.sounds.push(s.into());
             }
-            self.act(t);
+            if enabled {
+                self.act(t);
+            }
         }
     }
 
@@ -1101,6 +1186,8 @@ impl Details {
             }
             Target::Repair => self.activated = Some(Act::Repair),
             Target::SaveTile(i) => self.activated = self.save_tiles[i].act,
+            // its first list over this screen (screens.rs builds it)
+            Target::CopySave => self.open_form = Some(format!("savefrom:{}", self.game.id())),
             Target::Save(_) | Target::Ach(_) | Target::Mods => {}
         }
     }
@@ -1138,7 +1225,8 @@ impl Details {
                     (0..self.save_tiles.len())
                         .find(|&i| save_tile_rect(i).contains(x, y))
                         .map(Target::SaveTile)
-                }),
+                })
+                .or_else(|| (self.copy_row.is_some() && copy_rect(self.saves.len()).contains(x, y)).then_some(Target::CopySave)),
             Page::Setup => REPAIR.contains(x, y).then_some(Target::Repair),
             Page::Achievements => (self.ach_top * ACH_COLS..encore_fh2::achievements::defs().len().min((self.ach_top + ACH_ROWS) * ACH_COLS))
                 .find(|&i| ach_rect(i, self.ach_top).contains(x, y))
@@ -1478,6 +1566,24 @@ impl Details {
                 s.image("ico_32x_Friend.png", r(a.x + a.w - 14.0 - 26.0, a.y + 29.0, 26.0, 26.0), INK, alpha);
             }
         }
+        // Copy a Save as the options' rows are drawn, its label and chevron at half when there is nothing to copy
+        if let Some(label) = &self.copy_row {
+            let a = copy_rect(self.saves.len());
+            s.fill(a, WHITE, self.wash(Target::CopySave) * alpha);
+            let ink = alpha * self.values(Target::CopySave)[lr::I_TEXT_OPACITY];
+            s.text(
+                label,
+                r(a.x + 14.0, a.y, a.w, a.h),
+                14.0,
+                Face::Regular,
+                INK,
+                [0; 4],
+                Al::Start,
+                Al::Center,
+                ink,
+            );
+            crate::guideui::icon_mid(s, 26.0 * s.s, a.x + a.w - 14.0 - 13.0, a.y + a.h / 2.0, colour(INK, ink), 0xe5cc);
+        }
         let mut order: Vec<usize> = (0..self.save_tiles.len()).collect();
         order.sort_by_key(|i| Some(*i) == self.save_side);
         let block = [livetile::bounds(&(0..self.save_tiles.len()).map(save_tile_rect).collect::<Vec<_>>())];
@@ -1583,16 +1689,9 @@ fn read_saves(folder: &Path, title_dir: &str, xuid: u64, gamertag: &str, strings
         return vec![];
     }
     let mine = (xuid != 0).then(|| saves::account_save_path(folder, title_dir, xuid));
-    let mut found: Vec<(PathBuf, std::time::SystemTime, bool)> = saves::save_profiles(folder, title_dir)
-        .inspect_err(|e| tracing::warn!(target: "details", error = %e, "details.saves_unreadable"))
-        .unwrap_or_default()
+    let mut found: Vec<(PathBuf, std::time::SystemTime, bool)> = profiles(folder, title_dir)
         .into_iter()
-        .filter(|p| {
-            !p.ancestors()
-                .nth(2)
-                .and_then(|b| b.file_name())
-                .is_some_and(|n| n.to_string_lossy().starts_with("saves-backup-"))
-        })
+        .filter(|p| !saves::kept_by_azimuth(p))
         .map(|p| {
             let at = saves::saved_at(&p);
             let m = mine.as_ref() == Some(&p);
@@ -1603,17 +1702,9 @@ fn read_saves(folder: &Path, title_dir: &str, xuid: u64, gamertag: &str, strings
     found
         .into_iter()
         .map(|(p, at, m)| {
-            let dir = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let name = if m && !gamertag.is_empty() {
-                gamertag.to_string()
-            } else if dir == saves::LEGACY_SAVE_DIR {
-                "Azimuth".to_string()
-            } else {
-                dir
-            };
             let date = [("date", FluentValue::from(chrome::day(at)))];
             Save {
-                name,
+                name: profile_name(&p, m, gamertag),
                 sub: strings.tr_args(if m { "saved-on-mine" } else { "saved-on" }, &date),
                 mine: m,
                 path: p,
@@ -1622,9 +1713,270 @@ fn read_saves(folder: &Path, title_dir: &str, xuid: u64, gamertag: &str, strings
         .collect()
 }
 
+/// Every profile of the folder (saves::save_profiles), none when it cannot be read.
+fn profiles(folder: &Path, title_dir: &str) -> Vec<PathBuf> {
+    encore_core::saves::save_profiles(folder, title_dir)
+        .inspect_err(|e| tracing::warn!(target: "details", error = %e, "details.saves_unreadable"))
+        .unwrap_or_default()
+}
+
+/// What the Saves page calls a profile: the account's by its gamertag, plain Azimuth's "Azimuth", any other by its folder.
+fn profile_name(p: &Path, mine: bool, gamertag: &str) -> String {
+    let dir = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if mine && !gamertag.is_empty() {
+        gamertag.to_string()
+    } else if dir == encore_core::saves::LEGACY_SAVE_DIR {
+        "Azimuth".to_string()
+    } else {
+        dir
+    }
+}
+
+/// A save as Copy a Save's lists show it: its name and picture; when it last saved (as the Saves page says it), or that it holds none;
+/// its folder.
+fn pick(path: PathBuf, name: String, mine: bool, strings: &Strings) -> Pick {
+    use encore_core::saves;
+    let value = if saves::holds_save(&path) {
+        let date = [("date", FluentValue::from(chrome::day(saves::saved_at(&path))))];
+        strings.tr_args(if mine { "saved-on-mine" } else { "saved-on" }, &date)
+    } else {
+        strings.tr("save-empty")
+    };
+    Pick {
+        note: path.display().to_string(),
+        enabled: saves::holds_save(&path),
+        icon: if mine { "ico_32x_Friend.png" } else { "ico_32x_MU.png" },
+        path,
+        name,
+        value,
+    }
+}
+
+/// A copy's time as its backup's folder name has it (`20261119-013000`, the FH2MP launcher's with more after it), as "2026-11-19 01:30";
+/// a name that is not one, as it is.
+fn backup_time(when: &str) -> String {
+    when.get(..15)
+        .and_then(|t| chrono::NaiveDateTime::parse_from_str(t, "%Y%m%d-%H%M%S").ok())
+        .map_or_else(|| when.to_string(), |t| t.format("%Y-%m-%d %H:%M").to_string())
+}
+
+/// Copy a Save's first list, what can be copied: the FH2MP launcher's save manager offered every profile of the Azimuth folder and any
+/// backup's half (dialogs.py SaveManagerDialog: Source profile, "Choose profile / backup folder"). The profiles as the Saves page lists
+/// them, then the ones Azimuth kept when it moved them, then the copies' backups, newest first (saves::save_backups). One that holds no
+/// save is listed, not chosen.
+pub fn copy_sources(game: Game, folder: &Path, xuid: u64, gamertag: &str, strings: &Strings) -> Vec<Pick> {
+    if folder.as_os_str().is_empty() || !folder.is_dir() {
+        return vec![];
+    }
+    let t = game.title_dir();
+    let mut out: Vec<Pick> = read_saves(folder, t, xuid, gamertag, strings)
+        .into_iter()
+        .map(|s| pick(s.path, s.name, s.mine, strings))
+        .collect();
+    for p in profiles(folder, t).into_iter().filter(|p| encore_core::saves::kept_by_azimuth(p)) {
+        let name = strings.tr_args("save-azimuth-backup", &[("name", FluentValue::from(profile_name(&p, false, "")))]);
+        out.push(Pick {
+            icon: "ico_64x_clock.png",
+            ..pick(p, name, false, strings)
+        });
+    }
+    let backups = encore_core::saves::save_backups(folder, t)
+        .inspect_err(|e| tracing::warn!(target: "details", error = %e, "details.backups_unreadable"))
+        .unwrap_or_default();
+    for b in backups {
+        let id = if b.replaced { "save-backup-replaced" } else { "save-backup-copied" };
+        let name = strings.tr_args(id, &[("when", FluentValue::from(backup_time(&b.when)))]);
+        out.push(Pick {
+            icon: "ico_64x_clock.png",
+            ..pick(b.path, name, false, strings)
+        });
+    }
+    out
+}
+
+/// Copy a Save's second list, the profiles to copy onto: the game's profiles as the Saves page lists them, and the save manager's two
+/// destinations before they exist, the account's (first) and plain Azimuth's (dialogs.py: "FH2MP account", "Azimuth default"). `from`
+/// itself is listed, not chosen: a profile is never copied onto itself.
+pub fn copy_targets(game: Game, folder: &Path, xuid: u64, gamertag: &str, from: &Path, strings: &Strings) -> Vec<Pick> {
+    use encore_core::saves;
+    if folder.as_os_str().is_empty() || !folder.is_dir() {
+        return vec![];
+    }
+    let t = game.title_dir();
+    let mut out: Vec<Pick> = read_saves(folder, t, xuid, gamertag, strings)
+        .into_iter()
+        .map(|s| pick(s.path, s.name, s.mine, strings))
+        .collect();
+    let plain = saves::account_save_path(folder, t, 1).with_file_name(saves::LEGACY_SAVE_DIR);
+    if !out.iter().any(|p| p.path == plain) {
+        out.push(pick(plain.clone(), profile_name(&plain, false, gamertag), false, strings));
+    }
+    let account = (xuid != 0).then(|| saves::account_save_path(folder, t, xuid));
+    if let Some(a) = account.filter(|a| !out.iter().any(|p| p.path == *a)) {
+        out.insert(0, pick(a.clone(), profile_name(&a, true, gamertag), true, strings));
+    }
+    for p in &mut out {
+        p.enabled = p.path != from;
+    }
+    out
+}
+
+/// A temporary Azimuth folder with Forza Horizon 2's saves (tests): in `player-1` the account 0x123's profile, User_ABC, plain Azimuth's
+/// (saved in that order, newest first) and User_DEF with no save; the profile Azimuth 0.9.10 kept when it moved them; one copy's backup
+/// made 2026-11-18 21:05, both halves.
+#[cfg(test)]
+pub(crate) fn save_fixture(name: &str) -> PathBuf {
+    let az = std::env::temp_dir().join(format!("encore-details-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&az);
+    let slot = encore_core::saves::account_save_path(&az, encore_fh2::TITLE_DIR, 1)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let profile = |dir: &Path, age_days: u64| {
+        let data = dir.join("revisions/1a/data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("BinarySaveState"), vec![7u8; 2048]).unwrap();
+        let at = std::time::SystemTime::now() - std::time::Duration::from_secs(age_days * 86_400);
+        std::fs::File::options()
+            .write(true)
+            .open(data.join("BinarySaveState"))
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    };
+    profile(&slot.join("User_123"), 30);
+    profile(&slot.join("User_ABC"), 1);
+    profile(&slot.join(encore_core::saves::LEGACY_SAVE_DIR), 2);
+    std::fs::create_dir_all(slot.join("User_DEF/revisions/1a/data")).unwrap();
+    profile(
+        &az.join("data/saves-backup-20250301/player-1").join(encore_core::saves::LEGACY_SAVE_DIR),
+        300,
+    );
+    let backup = slot.join(encore_core::saves::BACKUPS_DIR).join("20261118-210500");
+    profile(&backup.join("source"), 3);
+    profile(&backup.join("destination"), 4);
+    az
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn names(p: &[Pick]) -> Vec<(&str, bool)> {
+        p.iter().map(|p| (p.name.as_str(), p.enabled)).collect()
+    }
+
+    /// Copy a Save's lists, as the save manager offered (dialogs.py SaveManagerDialog: every profile and any backup's half as the source,
+    /// the account's and plain Azimuth's profiles as destinations): what can be copied is the profiles as the Saves page lists them
+    /// (the account's first, then the newest), the one Azimuth kept, then the copy's backup, the empty profile listed but not chosen;
+    /// what it is copied onto is the profiles, never the save itself, never a backup.
+    #[test]
+    fn copy_a_saves_lists_hold_the_profiles_and_their_backups() {
+        let strings = Strings::new("en-US");
+        let az = save_fixture("lists");
+        let slot = encore_core::saves::account_save_path(&az, encore_fh2::TITLE_DIR, 1)
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let from = copy_sources(Game::Fh2, &az, 0x123, "Tester", &strings);
+        assert_eq!(
+            names(&from),
+            [
+                ("Tester", true),
+                ("User_ABC", true),
+                ("Azimuth", true),
+                ("User_DEF", false),
+                ("Azimuth Backup · Azimuth", true),
+                ("Copied Save · 2026-11-18 21:05", true),
+                ("Replaced Save · 2026-11-18 21:05", true),
+            ]
+        );
+        let backup = slot.join(encore_core::saves::BACKUPS_DIR).join("20261118-210500");
+        assert_eq!(from[5].path, backup.join("source"));
+        assert_eq!(from[6].path, backup.join("destination"));
+        assert_eq!(
+            (from[3].value.as_str(), from[3].note.clone()),
+            ("Empty", slot.join("User_DEF").display().to_string())
+        );
+        assert!(
+            from[0].value.ends_with("· this account") && from[1].value.starts_with("Saved "),
+            "{from:?}"
+        );
+        assert_eq!(
+            (from[0].icon, from[1].icon, from[6].icon),
+            ("ico_32x_Friend.png", "ico_32x_MU.png", "ico_64x_clock.png")
+        );
+
+        // onto: the profiles, the one copied listed but not chosen
+        let to = copy_targets(Game::Fh2, &az, 0x123, "Tester", &slot.join("User_ABC"), &strings);
+        assert_eq!(names(&to), [("Tester", true), ("User_ABC", false), ("Azimuth", true), ("User_DEF", true)]);
+        // a backup copies onto any of them
+        let to = copy_targets(Game::Fh2, &az, 0x123, "Tester", &backup.join("destination"), &strings);
+        assert!(to.iter().all(|p| p.enabled));
+        // an account without a profile yet, and no plain Azimuth's: both are there to copy onto, the account's first, empty
+        std::fs::remove_dir_all(slot.join(encore_core::saves::LEGACY_SAVE_DIR)).unwrap();
+        let to = copy_targets(Game::Fh2, &az, 0x456, "Tester", &slot.join("User_ABC"), &strings);
+        assert_eq!(
+            names(&to),
+            [
+                ("Tester", true),
+                ("User_ABC", false),
+                ("User_123", true),
+                ("User_DEF", true),
+                ("Azimuth", true)
+            ]
+        );
+        assert_eq!((to[0].path.clone(), to[0].value.as_str()), (slot.join("User_456"), "Empty"));
+        assert_eq!(to[4].path, slot.join(encore_core::saves::LEGACY_SAVE_DIR));
+        assert!(copy_sources(Game::Fh2, &az.join("none"), 0x123, "", &strings).is_empty());
+        std::fs::remove_dir_all(&az).ok();
+    }
+
+    /// Copy a Save is Forza Horizon 2's row under the saves, one list with them (Up from the first save wraps onto it); Right goes to the
+    /// tiles and Left comes back to it; A opens its first list; with nothing to copy it is there at half and A only answers that.
+    /// `--screen details:saves:copy` opens on it. Forza Horizon 3's Saves page has none.
+    #[test]
+    fn copy_a_save_is_forza_horizon_2s_row_under_the_saves() {
+        let strings = Strings::new("en-US");
+        let az = save_fixture("row");
+        let mut d = Details::new(Game::Fh2, &strings, true, "", 0, Page::Saves);
+        d.with_saves_of(&az, 0x123, "Tester", &strings);
+        assert_eq!((d.saves.len(), d.current()), (4, Target::Save(0)));
+        d.pad(PadEvent::Up);
+        assert_eq!(d.current(), Target::CopySave);
+        d.pad(PadEvent::Down);
+        assert_eq!(d.current(), Target::Save(0));
+        for _ in 0..4 {
+            d.pad(PadEvent::Down);
+        }
+        assert_eq!(d.current(), Target::CopySave);
+        d.pad(PadEvent::Right);
+        assert_eq!(d.current(), Target::SaveTile(2));
+        d.pad(PadEvent::Left);
+        assert_eq!(d.current(), Target::CopySave);
+        d.pad(PadEvent::A);
+        assert_eq!(d.open_form.take().as_deref(), Some("savefrom:fh2"));
+        assert_eq!(d.sounds.last().map(String::as_str), Some("xam/btn_Select"));
+        let a = copy_rect(4);
+        assert_eq!(d.hit(a.x + 1.0, a.y + 1.0), Some(Target::CopySave.id()));
+
+        let mut d = Details::new(Game::Fh2, &strings, true, "", 0, Page::named("saves:copy"));
+        d.with_saves_of(&az, 0x123, "Tester", &strings);
+        d.screen("saves:copy");
+        assert_eq!(d.current(), Target::CopySave);
+        // nothing to copy: the row stays, A does nothing but its sound
+        d.with_saves_of(&az.join("none"), 0x123, "Tester", &strings);
+        d.screen("saves:copy");
+        d.pad(PadEvent::A);
+        assert_eq!(
+            (d.open_form.as_deref(), d.sounds.last().map(String::as_str)),
+            (None, Some("xam/btn_InactiveSelect"))
+        );
+
+        let fh3 = Details::new(Game::Fh3, &strings, true, "", 0, Page::Saves);
+        assert!(fh3.copy_row.is_none() && !fh3.exists(Target::CopySave));
+        std::fs::remove_dir_all(&az).ok();
+    }
 
     /// Canvas A1-2: FH3's overview has the Lobbies row after Server, its count kept when the setup is read again; FH2's has none yet.
     #[test]
@@ -1727,7 +2079,14 @@ ok Azimuth       1.0.4
 
     #[test]
     fn pointer_ids_round_trip() {
-        for t in [Target::Tile(3), Target::Opt(4), Target::Save(1), Target::SaveTile(2), Target::Repair] {
+        for t in [
+            Target::Tile(3),
+            Target::Opt(4),
+            Target::Save(1),
+            Target::SaveTile(2),
+            Target::Repair,
+            Target::CopySave,
+        ] {
             assert_eq!(Target::from_id(t.id()), Some(t));
         }
         assert_eq!(Target::from_id(1000), None);
@@ -1758,6 +2117,14 @@ ok Azimuth       1.0.4
             "tile-import-save",
             "tile-export-save",
             "tile-backups",
+            "row-copy-save",
+            "title-copy-from",
+            "title-copy-to",
+            "save-empty",
+            "save-azimuth-backup",
+            "save-backup-copied",
+            "save-backup-replaced",
+            "save-copy-question",
             "column-component",
             "column-installed",
             "column-needed",

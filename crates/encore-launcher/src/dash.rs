@@ -399,15 +399,22 @@ fn build(
         };
         // `details` or `details:<page>`, or a settings tile
         let sc = if let Some(page) = id.strip_prefix("details") {
-            // `details:mods[:installed|browse[:<row>[:act]]]`: the Mods page is Forza Horizon 2's, whichever game is chosen
+            // `details:mods[:installed|browse[:<row>[:act]]]` and `details:saves:copy|from|to|ask...`: the Mods page and Copy a Save are
+            // Forza Horizon 2's, whichever game is chosen
             let id = page.trim_start_matches(':');
             let page = details::Page::named(id);
-            let g = if page == details::Page::Mods { Game::Fh2 } else { g };
+            let g = if page == details::Page::Mods || details::copy_screen(id) {
+                Game::Fh2
+            } else {
+                g
+            };
             load(g);
             loading += 1;
             let mut d = details::Details::new(g, &strings, dev, &settings.gamertag, settings.gamerpic, page);
             d.screen(id);
-            Some(Screen::Details(Box::new(d)))
+            stack.push(Screen::Details(Box::new(d)));
+            stack.extend(copy_lists(&c, &settings, id));
+            None
         } else if matches!(id, "theme" | "type" | "color") {
             Some(Screen::Form(Box::new(screens::theme_list(&c, id))))
         } else if let Some(flow) = sample_flow(id, dev, &strings) {
@@ -678,6 +685,51 @@ fn sample_news(c: &screens::Ctx, id: &str) -> Option<Screen> {
         _ => screens::reader(c, items.get(id.strip_prefix("reader:")?.parse::<usize>().ok()?)?, now),
     };
     Some(Screen::Form(Box::new(f)))
+}
+
+/// B on the screens: a HUD scene goes back a scene itself (or its blade closes); any other screen closes, uncovering the one under it as
+/// it was. -> the screen that closed.
+fn step_back(stack: &mut Vec<Screen>) -> Option<Screen> {
+    if stack.last_mut().is_some_and(Screen::hud_back) {
+        return None;
+    }
+    stack.pop()
+}
+
+/// Copy a Save's lists once the copy is said yes to: both close, down to the screen they were opened over. -> the top one, for the fade.
+fn close_copy_lists(stack: &mut Vec<Screen>) -> Option<Screen> {
+    let mut top = None;
+    while stack.last().is_some_and(|s| screens::is_copy_list(&s.tag())) {
+        let s = stack.pop();
+        top = top.or(s);
+    }
+    top
+}
+
+/// `--screen details:saves:from[:<row>]`, `details:saves:to:<from row>[:<row>]`, `details:saves:ask:<from row>:<to row>` (screenshots):
+/// Copy a Save's lists over Forza Horizon 2's Saves page, as its rows lead to them (the box over them: dash/flow.rs `demo`).
+fn copy_lists(c: &screens::Ctx, s: &encore_core::settings::Settings, id: &str) -> Vec<Screen> {
+    let p: Vec<&str> = id.split(':').collect();
+    let n = |i: usize| p.get(i).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let (from_row, to_row) = match p.get(1).copied() {
+        Some("from") => (n(2), None),
+        Some("to" | "ask") => (n(2), Some(n(3))),
+        _ => return Vec::new(),
+    };
+    let settle = |mut f: crate::form::Form, row: usize| {
+        f.set_focus(row);
+        f.sounds.clear();
+        f.snap();
+        Screen::Form(Box::new(f))
+    };
+    let Some(from) = screens::build(c, s, &format!("savefrom:{}", Game::Fh2.id())) else {
+        return Vec::new();
+    };
+    let to = match (to_row, screens::copy_pick(c, s, &from, from_row)) {
+        (Some(row), Some(screens::Outcome::Open(f))) => Some(settle(*f, row)),
+        _ => None,
+    };
+    std::iter::once(settle(from, from_row)).chain(to).collect()
 }
 
 /// Where cover and key art are: `ENCORE_ART_DIR`, else the art pack's folder in the cache (`<cache>/art/<sha>`, fetched from the mirror
@@ -1144,10 +1196,7 @@ impl Dash {
 
     /// Back one screen (the same movement played backwards). A HUD scene takes B itself: back a scene, or its blade closes.
     fn back(&mut self) {
-        if self.stack.last_mut().is_some_and(Screen::hud_back) {
-            return;
-        }
-        let Some(f) = self.stack.pop() else { return };
+        let Some(f) = step_back(&mut self.stack) else { return };
         self.sounds.play("cue/snd_buttonback"); // legend_B
         self.fade = Some(Fade {
             t: 0.0,
@@ -2212,6 +2261,7 @@ impl eframe::App for Dash {
                 screens::Outcome::Link(url) => crate::notices::open_link(&url),
                 screens::Outcome::InstallAzimuth(zip) => self.install_azimuth(zip, ctx),
                 screens::Outcome::Read(i) => self.read(i),
+                screens::Outcome::SaveCopy(a) => self.ask_copy(a),
                 screens::Outcome::Nothing => {}
             }
         }
@@ -2377,6 +2427,61 @@ pub(crate) fn save_png(path: &std::path::Path, image: &Arc<egui::ColorImage>) {
 
 #[cfg(test)]
 mod tests {
+    /// Copy a Save's two lists are screens over the Saves page, so B walks back one at a time: the second list closes onto the first as
+    /// it was, the first onto the Saves page with Copy a Save still focused (A there opens the first list again). Yes to the box closes
+    /// both at once, back onto the Saves page, where the copy is told; nothing else closes with them.
+    #[test]
+    fn b_walks_back_through_copy_a_saves_lists_and_yes_closes_them() {
+        use super::{Screen, close_copy_lists, screens, step_back};
+        use crate::details::{Details, Game, Page};
+        use crate::pad::PadEvent;
+        let strings = encore_core::i18n::Strings::new("en-US");
+        let c = screens::Ctx {
+            dev: false,
+            strings: &strings,
+            update: None,
+        };
+        let az = crate::details::save_fixture("dash");
+        let s = encore_core::settings::Settings {
+            azimuth_dir: az.display().to_string(),
+            xuid: 0x123,
+            gamertag: "Tester".into(),
+            ..Default::default()
+        };
+        let lists = |d: Details| {
+            let mut d = d;
+            d.pad(PadEvent::A);
+            let mut from = screens::build(&c, &s, &d.open_form.take().unwrap()).unwrap();
+            from.set_focus(1);
+            let Some(screens::Outcome::Open(to)) = screens::copy_pick(&c, &s, &from, 1) else {
+                panic!("User_ABC opens the profiles")
+            };
+            vec![Screen::Details(Box::new(d)), Screen::Form(Box::new(from)), Screen::Form(to)]
+        };
+        let details = || {
+            let mut d = Details::new(Game::Fh2, &strings, true, "", 0, Page::Saves);
+            d.with_saves_of(&az, 0x123, "Tester", &strings);
+            d.screen("saves:copy");
+            d
+        };
+        let mut stack = lists(details());
+        assert!(step_back(&mut stack).is_some_and(|f| f.tag().starts_with("saveto:fh2:")));
+        assert_eq!(
+            (stack.len(), stack[1].tag().as_str(), stack[1].form().map(|f| f.focus)),
+            (2, "savefrom:fh2", Some(1))
+        );
+        assert!(step_back(&mut stack).is_some_and(|f| f.tag() == "savefrom:fh2"));
+        let Some(Screen::Details(d)) = stack.last_mut() else { panic!() };
+        d.pad(PadEvent::A);
+        assert_eq!(d.open_form.as_deref(), Some("savefrom:fh2"), "Copy a Save still has the focus");
+
+        let mut stack = lists(details());
+        assert!(close_copy_lists(&mut stack).is_some_and(|f| f.tag().starts_with("saveto:")));
+        assert_eq!((stack.len(), stack[0].tag()), (1, "details:fh2".to_string()));
+        assert!(close_copy_lists(&mut stack).is_none());
+        std::fs::remove_dir_all(&az).ok();
+    }
+
     /// main_window.py start: a key reads the profile; none opens the first run; a keyring that failed is said, then the first run.
     #[test]
     fn the_keys_answer_opens_the_profile_or_the_first_run() {

@@ -67,6 +67,8 @@ pub enum Outcome {
     AzimuthWindow(crate::details::Game),
     /// Azimuth into its folder (System > Game Folders > Azimuth): downloaded from the mirror, or from this ZIP.
     InstallAzimuth(Option<PathBuf>),
+    /// Copy a Save's second list chose: the box asks about this copy.
+    SaveCopy(crate::savecopy::Ask),
 }
 
 /// Azimuth's author's Ko-fi, as the FH2MP launcher's setup credits it (wizard.py _acquire_page).
@@ -131,7 +133,7 @@ fn on_off(c: &Ctx, on: bool) -> String {
 /// Whether a row opens a list of its own (the Encore theme draws a chevron on it): a sub-list, a list of choices, a folder list, a game's
 /// settings. On / Off rows open their pair too, but the board shows them as values, without one.
 fn opens_list(key: &str) -> bool {
-    ["open:", "az:", "eo:", "game-"].iter().any(|p| key.starts_with(p))
+    ["open:", "az:", "eo:", "game-", "from:"].iter().any(|p| key.starts_with(p))
         || matches!(
             key,
             "theme" | "type" | "color" | "language" | "channel" | "gamerpic" | "proton" | "prefix" | "azimuth" | "run-with"
@@ -393,6 +395,8 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
             let id = &t["game-extra:".len()..];
             encore_fh2::extra::SETTING_GROUPS.iter().find(|g| g.0 == id)?.1.to_string()
         }
+        t if t.starts_with("savefrom:") => c.tr("title-copy-from"),
+        t if t.starts_with("saveto:") => c.tr("title-copy-to"),
         t => c.tr(&format!("tile-{t}")),
     };
     // a row that opens a sub-list of this map
@@ -571,6 +575,24 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
             toggle_row(c, s, "crash-reports", toggle_label(c, "crash-reports"), "ico_32x_info.png"),
         ],
         "game-online:fh3" => vec![toggle_row(c, s, "crash-reports", toggle_label(c, "crash-reports"), "ico_32x_info.png")],
+        // Game Details > saves > Copy a Save (the FH2MP launcher's save manager, More options): what is copied, then onto which profile
+        t if t.starts_with("savefrom:") => {
+            let g = crate::details::Game::from_id(&t["savefrom:".len()..]);
+            let folder = crate::details::folder(g, s, c.dev);
+            crate::details::copy_sources(g, &folder, s.xuid, &s.gamertag, c.strings)
+                .into_iter()
+                .map(|p| pick_row("from", p))
+                .collect()
+        }
+        t if t.starts_with("saveto:") => {
+            let (g, from) = t["saveto:".len()..].split_once(':')?;
+            let g = crate::details::Game::from_id(g);
+            let folder = crate::details::folder(g, s, c.dev);
+            crate::details::copy_targets(g, &folder, s.xuid, &s.gamertag, Path::new(from), c.strings)
+                .into_iter()
+                .map(|p| pick_row("to", p))
+                .collect()
+        }
         // the gamer picture: the 360's stock ones, one from this PC, or none (the server keeps the one the others see)
         "gamerpic" => vec![
             Row::new("stock", c.tr("row-stock-pictures")).icon("ico_32x_GamerPics.png"),
@@ -646,7 +668,51 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
     if tile == "azimuth" {
         f.body = Some(c.tr("azimuth-credit"));
     }
+    // saves are not settings: no "Current Setting" over them (the panel reads the save itself, as the news list's)
+    if is_copy_list(tile) {
+        f.current.clear();
+    }
     Some(f)
+}
+
+/// A save of Copy a Save's lists as a row: `from:<folder>` or `to:<folder>`.
+fn pick_row(side: &str, p: crate::details::Pick) -> Row {
+    Row::new(format!("{side}:{}", p.path.display()), p.name)
+        .icon(p.icon)
+        .value(p.value)
+        .note(p.note)
+        .enabled(p.enabled)
+}
+
+/// Copy a Save's lists: `savefrom:<game>`, `saveto:<game>:<from folder>`.
+pub fn is_copy_list(tag: &str) -> bool {
+    tag.starts_with("savefrom:") || tag.starts_with("saveto:")
+}
+
+/// A row of Copy a Save's lists, for the settings `s`: a save to copy opens the profiles to copy it onto (a list over this one, so B
+/// comes back to it); a profile there is the copy the box asks about. None for any other list.
+pub fn copy_pick(c: &Ctx, s: &Settings, form: &Form, row: usize) -> Option<Outcome> {
+    let r = form.rows.get(row)?;
+    if let Some(g) = form.tag.strip_prefix("savefrom:") {
+        let from = r.key.strip_prefix("from:")?;
+        return Some(build(c, s, &format!("saveto:{g}:{from}")).map_or(Outcome::Nothing, open));
+    }
+    let (g, from) = form.tag.strip_prefix("saveto:")?.split_once(':')?;
+    let to = r.key.strip_prefix("to:")?;
+    let game = crate::details::Game::from_id(g);
+    // the save by the name its list gave it
+    let folder = crate::details::folder(game, s, c.dev);
+    let from_name = crate::details::copy_sources(game, &folder, s.xuid, &s.gamertag, c.strings)
+        .into_iter()
+        .find(|p| p.path == Path::new(from))
+        .map_or_else(|| from.to_string(), |p| p.name);
+    Some(Outcome::SaveCopy(crate::savecopy::Ask {
+        game,
+        from: PathBuf::from(from),
+        to: PathBuf::from(to),
+        from_name,
+        to_name: r.label.clone(),
+    }))
 }
 
 /// Preferences > Theme, Type or Color (`which`): its choices, opening on the one in use, whose name is the right panel's value. Theme is
@@ -840,6 +906,9 @@ pub fn use_folder(c: &Ctx, key: &str, path: &str) -> Outcome {
 /// What pressing `row` of `form` does with the settings `s`: the outcome, and the settings to save when they changed.
 fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Settings>) {
     let Some(r) = form.rows.get(row) else { return (Outcome::Nothing, None) };
+    if is_copy_list(&form.tag) {
+        return (copy_pick(c, &s, form, row).unwrap_or(Outcome::Nothing), None);
+    }
     if let Some(key) = form.tag.strip_prefix("choice:") {
         let mut s = s;
         match key {
@@ -1800,5 +1869,93 @@ mod tests {
         assert_eq!(f.scroll_marks(), (true, false), "at its end, more above only");
         f.step(false);
         assert_eq!(f.scroll_marks(), (true, true));
+    }
+
+    /// Copy a Save (the save manager's More options: Source profile, Destination, then "Replace destination save?"): its first list is
+    /// what can be copied, not settings (no "Current Setting"), each opening the second list over it; the second is the profiles, the
+    /// save itself not chosen; a profile there is the copy the box asks about, by the names the lists gave the two. A row with no save
+    /// in it does not act.
+    #[test]
+    fn copy_a_save_picks_what_then_where_then_asks() {
+        let strings = Strings::new("en-US");
+        let c = ctx(&strings, false);
+        let az = crate::details::save_fixture("screens");
+        let slot = encore_core::saves::account_save_path(&az, encore_fh2::TITLE_DIR, 1)
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let s = Settings {
+            azimuth_dir: az.display().to_string(),
+            xuid: 0x123,
+            gamertag: "Tester".into(),
+            ..Settings::default()
+        };
+        let mut from = build(&c, &s, "savefrom:fh2").unwrap();
+        assert_eq!((from.title.as_str(), from.current.as_str()), ("Copy From", ""));
+        let labels: Vec<&str> = from.rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Tester",
+                "User_ABC",
+                "Azimuth",
+                "User_DEF",
+                "Azimuth Backup · Azimuth",
+                "Copied Save · 2026-11-18 21:05",
+                "Replaced Save · 2026-11-18 21:05"
+            ]
+        );
+        assert_eq!(from.rows[1].key, format!("from:{}", slot.join("User_ABC").display()));
+        assert!(from.rows.iter().all(|r| r.more), "each opens a list");
+        from.set_focus(3);
+        from.press();
+        assert_eq!(from.activated, None, "the empty profile is not chosen");
+
+        let Some(Outcome::Open(mut to)) = copy_pick(&c, &s, &from, 1) else {
+            panic!("a save opens the profiles to copy it onto")
+        };
+        assert_eq!(to.tag, format!("saveto:fh2:{}", slot.join("User_ABC").display()));
+        assert_eq!((to.title.as_str(), to.current.as_str()), ("Copy To", ""));
+        let rows: Vec<(&str, bool, bool)> = to.rows.iter().map(|r| (r.label.as_str(), r.enabled, r.more)).collect();
+        assert_eq!(
+            rows,
+            [
+                ("Tester", true, false),
+                ("User_ABC", false, false),
+                ("Azimuth", true, false),
+                ("User_DEF", true, false)
+            ]
+        );
+        to.set_focus(1);
+        to.press();
+        assert_eq!(to.activated, None, "a profile is never copied onto itself");
+
+        let ask = crate::savecopy::Ask {
+            game: crate::details::Game::Fh2,
+            from: slot.join("User_ABC"),
+            to: slot.join(encore_core::saves::LEGACY_SAVE_DIR),
+            from_name: "User_ABC".into(),
+            to_name: "Azimuth".into(),
+        };
+        assert!(matches!(copy_pick(&c, &s, &to, 2), Some(Outcome::SaveCopy(a)) if a == ask));
+        // pressed, the row goes the same way (act's path), and nothing is saved in the settings
+        let (o, changed) = decide(&c, s.clone(), &to, 2);
+        assert!(matches!(o, Outcome::SaveCopy(a) if a == ask) && changed.is_none());
+
+        // a backup's half is copied as a profile is, by its name
+        let Some(Outcome::Open(to)) = copy_pick(&c, &s, &from, 6) else {
+            panic!()
+        };
+        assert!(to.rows.iter().all(|r| r.enabled));
+        let Some(Outcome::SaveCopy(a)) = copy_pick(&c, &s, &to, 0) else {
+            panic!()
+        };
+        assert_eq!((a.from_name.as_str(), a.to_name.as_str()), ("Replaced Save · 2026-11-18 21:05", "Tester"));
+        assert_eq!(a.to, slot.join("User_123"));
+        assert!(
+            copy_pick(&c, &s, &build(&c, &s, "folders").unwrap(), 0).is_none(),
+            "other lists are not Copy a Save's"
+        );
+        std::fs::remove_dir_all(&az).ok();
     }
 }

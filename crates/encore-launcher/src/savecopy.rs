@@ -19,6 +19,17 @@ pub enum Done {
     },
 }
 
+/// A copy Copy a Save's lists lead to (the save manager's More options: any profile or backup onto any profile), with the names the
+/// lists give the two, for the box that asks about it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ask {
+    pub game: Game,
+    pub from: PathBuf,
+    pub to: PathBuf,
+    pub from_name: String,
+    pub to_name: String,
+}
+
 /// The save manager's copy as the dash runs it: the one its box asks about, then that copy on its thread.
 #[derive(Default)]
 pub struct Copier {
