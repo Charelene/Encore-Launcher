@@ -123,12 +123,22 @@ pub struct Flow {
     /// Seconds since the flow opened, and since it began to close (None while open): the Guide's dim and open zoom follow them.
     opened_t: f32,
     closing_t: Option<f32>,
+    /// It was last drawn as canvas A0's card (the Encore theme), whose rows the pointer then finds.
+    drawn_a0: std::cell::Cell<bool>,
 }
 
 /// guide.cpp Guide::draw: what is behind the Guide is dimmed (guideui DIM) as it opens (0.26 s, eased), and it zooms from 0.92 to 1
 /// over the same time.
 const OPEN_SECONDS: f32 = 0.26;
 const OPEN_ZOOM: f32 = 0.92;
+
+/// Canvas A0: the card (640 wide from (320, 178), at least 120 high), its rows, the code's box, and how many pages the first run has.
+const A0_CARD: R = r(320.0, 178.0, 640.0, 120.0);
+const A0_ROW_H: f32 = 46.0;
+/// The code's box: 16 above and under its lines of 24 px on 32.
+const A0_CODE_PAD: f32 = 16.0;
+const A0_CODE_LINE: f32 = 32.0;
+const A0_STEPS: u32 = 6;
 
 /// The flow's words, read once from the strings.
 struct Words {
@@ -154,6 +164,12 @@ struct Words {
     copied: String,
     select: String,
     back: String,
+    welcome: String,
+    create_account: String,
+    have_code: String,
+    your_gamertag: String,
+    recovery_title: String,
+    your_code: String,
     strings: Strings,
 }
 
@@ -183,6 +199,12 @@ impl Words {
             copied: t("copied"),
             select: t("button-select"),
             back: t("button-back"),
+            welcome: t("setup-welcome"),
+            create_account: t("setup-create-account"),
+            have_code: t("setup-have-code"),
+            your_gamertag: t("setup-your-gamertag"),
+            recovery_title: t("setup-recovery-code"),
+            your_code: t("setup-your-code"),
             strings: Strings::new(s.locale),
         }
     }
@@ -190,7 +212,14 @@ impl Words {
 
 /// The ids the flow reads, for the strings test.
 #[cfg(test)]
-pub const IDS: [&str; 29] = [
+pub const IDS: [&str; 36] = [
+    "setup-welcome",
+    "setup-create-account",
+    "setup-have-code",
+    "setup-your-gamertag",
+    "setup-recovery-code",
+    "setup-your-code",
+    "setup-step",
     "signin-title",
     "row-create-profile",
     "row-recover-profile",
@@ -256,6 +285,7 @@ impl Flow {
             next: None,
             opened_t: 0.0,
             closing_t: None,
+            drawn_a0: std::cell::Cell::new(false),
         };
         f.rows = f.rows_for();
         f
@@ -493,7 +523,10 @@ impl Flow {
         if self.hud.target() == Blade::Closed {
             return;
         }
-        let refuse = matches!(self.scene, Scene::Working(..)) || (matches!(self.scene, Scene::Code) && self.mode == Mode::FirstRun);
+        // canvas A0's Welcome has no way back (the first run is the page there is)
+        let refuse = matches!(self.scene, Scene::Working(..))
+            || (matches!(self.scene, Scene::Code) && self.mode == Mode::FirstRun)
+            || (matches!(self.scene, Scene::Choose) && self.drawn_a0.get() && self.page());
         if refuse {
             self.sounds.push(hud::INACTIVE_SELECT.into());
             return;
@@ -745,6 +778,7 @@ impl Flow {
             Scene::Keys(..) => Vec::new(),
             Scene::Working(..) => Vec::new(),
             Scene::Code if self.mode == Mode::FirstRun => vec![sel],
+            Scene::Choose if self.drawn_a0.get() && self.page() => vec![sel],
             _ => vec![sel, back],
         }
     }
@@ -763,6 +797,9 @@ impl Flow {
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
         if let Scene::Keys(k, _) = &self.scene {
             return k.hit(x, y);
+        }
+        if self.drawn_a0.get() {
+            return (0..self.rows.len()).find(|&i| self.a0_row(i).contains(x, y));
         }
         let (hx, hy) = hud::to_hud(x, y);
         (0..self.rows.len()).find(|&i| self.row_rect(i).contains(hx, hy))
@@ -789,6 +826,31 @@ impl Flow {
         let open = ease_guide(self.opened_t / OPEN_SECONDS);
         let shut = self.closing_t.map_or(0.0, |t| ease_guide(t / OPEN_SECONDS));
         let dim = open * (1.0 - shut) * alpha;
+        let a0 = th.encore && self.mode != Mode::Rename;
+        self.drawn_a0.set(a0);
+        if a0 && self.page() {
+            // canvas A0: the first run is a page of its own, the dash's backdrop and vignette under it, its title over them
+            let view = s.visible();
+            s.gradient(view, &th.backdrop, -90.0, dim);
+            s.radial(
+                r(
+                    view.x + view.w * (0.5 - 905.0 / 1280.0),
+                    view.y + view.h * (396.0 - 560.0) / 720.0,
+                    view.w * 1810.0 / 1280.0,
+                    view.h * 1120.0 / 720.0,
+                ),
+                &[(0.0, [0, 0, 0, 0]), (0.5, [0, 0, 0, 0]), (1.0, [0, 0, 0, 97])],
+                dim,
+            );
+            self.draw_a0_head(s, dim);
+        }
+        if a0 && !matches!(self.scene, Scene::Keys(..)) {
+            if !self.page() {
+                s.fill(s.visible(), [0, 0, 0, DIM], dim);
+                self.draw_a0_head(s, dim);
+            }
+            return self.draw_a0(s, th, dim);
+        }
         s.fill(s.visible(), [0, 0, 0, DIM], dim);
         if let Scene::Keys(k, _) = &self.scene {
             // the Guide's keyboard page, opening with the Guide's zoom
@@ -823,6 +885,176 @@ impl Flow {
             }
             hud::legend(&s, self.hud.legend_at(), &self.legend(), th.encore, a);
         }
+    }
+
+    // ---- the Encore theme: canvas A0 ("Initial Setup"), the same scenes as one centred card under a title
+
+    /// The first run proper is a page of its own; the flows opened from Settings stand over the screen they came from.
+    fn page(&self) -> bool {
+        self.mode == Mode::FirstRun && !self.from_keys
+    }
+
+    /// The page's title and which of A0's six pages it is (None: no count, as Settings' flows and the signed-in card have none).
+    fn a0_title(&self) -> (String, Option<u32>) {
+        let w = &self.words;
+        let first = self.mode == Mode::FirstRun;
+        let field = match &self.scene {
+            Scene::Keys(_, f) | Scene::Working(_, _, f) => Some(*f),
+            _ => None,
+        };
+        match (&self.scene, field) {
+            (Scene::Choose, _) => (w.welcome.clone(), Some(1)),
+            (_, Some(Field::Recovery)) => (w.recovery_title.clone(), first.then_some(1)),
+            (_, Some(_)) => (w.your_gamertag.clone(), first.then_some(1)),
+            (Scene::Code, _) => (w.your_code.clone(), first.then_some(2)),
+            _ => (w.signed_in.clone(), None),
+        }
+    }
+
+    /// A0's title (32 px light from (320, 118) on a 40 line) and its count at the card's right edge (18.67 px).
+    fn draw_a0_head(&self, s: &Surface, op: f32) {
+        let (title, step) = self.a0_title();
+        let ink = rgb(235, 235, 235);
+        s.text(
+            &title,
+            r(A0_CARD.x, 118.0, A0_CARD.w - 210.0, 40.0),
+            24.0,
+            Face::Light,
+            ink,
+            [15, 15, 15, 102],
+            Al::Start,
+            Al::Center,
+            op,
+        );
+        if let Some(n) = step {
+            let words = self
+                .words
+                .strings
+                .tr_args("setup-step", &[("step", FluentValue::from(n)), ("total", FluentValue::from(A0_STEPS))]);
+            s.text(
+                &words,
+                r(A0_CARD.x + A0_CARD.w - 200.0, 128.0, 200.0, 22.0),
+                14.0,
+                Face::Regular,
+                ink,
+                [0; 4],
+                Al::End,
+                Al::Center,
+                op,
+            );
+        }
+    }
+
+    /// Where the rows start in the card: under the code's box (18 above it, 64 high, 6 under), under the signed-in line, or at the top.
+    fn a0_rows_top(&self) -> f32 {
+        match self.scene {
+            Scene::Code => A0_CARD.y + 18.0 + self.a0_code_h() + 6.0,
+            Scene::Done | Scene::Working(..) => A0_CARD.y + A0_ROW_H,
+            _ => A0_CARD.y,
+        }
+    }
+
+    /// The code in lines that fit its box: a code of more than six groups breaks after the dash half way (the board's sample is one
+    /// line; Encore's codes are longer).
+    fn a0_code_lines(&self) -> Vec<String> {
+        let groups: Vec<&str> = self.code.split('-').collect();
+        if groups.len() <= 6 {
+            return vec![self.code.clone()];
+        }
+        let half = groups.len().div_ceil(2);
+        vec![format!("{}-", groups[..half].join("-")), groups[half..].join("-")]
+    }
+
+    fn a0_code_h(&self) -> f32 {
+        2.0 * A0_CODE_PAD + A0_CODE_LINE * self.a0_code_lines().len() as f32
+    }
+
+    fn a0_row(&self, i: usize) -> R {
+        r(A0_CARD.x, self.a0_rows_top() + A0_ROW_H * i as f32, A0_CARD.w, A0_ROW_H)
+    }
+
+    /// A row's words on A0 (its first page says it as the board does) and its picture at the row's right end (the console's own; my
+    /// picks for the board's symbols).
+    fn a0_row_words(&self, key: &str) -> Option<(&str, &'static str)> {
+        let w = &self.words;
+        Some(match key {
+            "create" => (w.create_account.as_str(), "dash/ico_64x_AddFriends.png"),
+            "recover" => (w.have_code.as_str(), "ico_32x_lock.png"),
+            "copy" => (w.copy.as_str(), "ico_64x_TransferCable.png"),
+            "save" => (w.save.as_str(), "ico_32x_MU.png"),
+            "saved" => (w.saved_it.as_str(), "ico_32x_next.png"),
+            "customize" => (w.customize.as_str(), "ico_64x_friend.png"),
+            "azimuth" => (w.set_up_azimuth.as_str(), "ico_32x_next.png"),
+            "done" => (w.done.as_str(), "ico_32x_home.png"),
+            _ => return None,
+        })
+    }
+
+    /// The card (640 wide from (320, 178), PANE, its soft shadow), its rows 46 high (22 px words 18 in, a 1.5 rule in LINE under each,
+    /// the accent's bar with INK on the focused one, the picture 26 across 14 from the right), the code's box on the code's page (white,
+    /// 1.5 border, 24 px), and the keys under it all from (90, 655) as the Guide's rings. Mine (the board has neither): the working line
+    /// and the signed-in line as the card's first line in MUTED, and what Copy or Save did and why the code matters under the card.
+    fn draw_a0(&self, s: &Surface, th: &Theme, op: f32) {
+        let g = &th.guide;
+        let n = self.rows.len() as f32;
+        let bottom = self.a0_rows_top() + A0_ROW_H * n;
+        let card = r(A0_CARD.x, A0_CARD.y, A0_CARD.w, (bottom - A0_CARD.y).max(A0_CARD.h));
+        crate::chrome::soft_shadow(s, card, 9.0, 0.22 * op);
+        s.fill(card, g.n.pane, op);
+        let (x, w) = (A0_CARD.x + 18.0, A0_CARD.w - 36.0);
+        match &self.scene {
+            Scene::Code => {
+                let b = r(x, A0_CARD.y + 18.0, w, self.a0_code_h());
+                s.fill(b, rgb(255, 255, 255), op);
+                s.p.rect_stroke(
+                    s.rect(b),
+                    0.0,
+                    eframe::egui::Stroke::new(1.5 * s.s, crate::art::colour(rgb(0x9a, 0xa1, 0xa6), op)),
+                    eframe::egui::StrokeKind::Inside,
+                );
+                for (i, line) in self.a0_code_lines().iter().enumerate() {
+                    let l = r(b.x, b.y + A0_CODE_PAD + A0_CODE_LINE * i as f32, b.w, A0_CODE_LINE);
+                    s.text(line, l, 18.0, Face::Regular, rgb(0x1f, 0x24, 0x28), [0; 4], Al::Center, Al::Center, op);
+                }
+            }
+            Scene::Working(text, _, _) => {
+                crate::encore::text(s, 20.0, x, A0_CARD.y + A0_ROW_H / 2.0, w, Al::Start, g.n.muted, text, op);
+            }
+            Scene::Done => {
+                let line = self
+                    .words
+                    .strings
+                    .tr_args("signed-in-as", &[("gamertag", FluentValue::from(self.gamertag.clone()))]);
+                crate::encore::text(s, 20.0, x, A0_CARD.y + A0_ROW_H / 2.0, w, Al::Start, g.n.muted, &line, op);
+            }
+            _ => {}
+        }
+        for (i, row) in self.rows.iter().enumerate() {
+            let a = self.a0_row(i);
+            let lit = i == self.focus;
+            if lit {
+                s.fill(a, g.accent, op);
+            }
+            s.fill(r(a.x, a.y + a.h - 1.5, a.w, 1.5), g.n.line, op);
+            let (label, pic) = self.a0_row_words(&row.key).unwrap_or((row.label.as_str(), ""));
+            let ink = if lit { g.ink } else { g.n.tab_text };
+            let cy = a.y + a.h / 2.0;
+            crate::encore::text(s, 22.0, a.x + 18.0, cy, a.w - 80.0, Al::Start, ink, label, op);
+            if !pic.is_empty() {
+                s.image(pic, r(a.x + a.w - 14.0 - 28.0, cy - 13.0, 26.0, 26.0), ink, op);
+            }
+        }
+        // under the card (mine): why the code matters, and what Copy or Save did
+        let mut y = card.y + card.h + 16.0;
+        if matches!(self.scene, Scene::Code) {
+            let lines = crate::encore::para(s, 18.0, A0_CARD.x, y, A0_CARD.w, 3, g.n.muted, &self.words.explain, op);
+            y += lines as f32 * 24.0 + 8.0;
+        }
+        if let Some(note) = &self.note {
+            crate::encore::para(s, 18.0, A0_CARD.x, y, A0_CARD.w, 2, rgb(235, 235, 235), note, op);
+        }
+        let keys: Vec<(&str, String)> = self.legend().into_iter().map(|(k, t)| (if k == 'A' { "A" } else { "B" }, t)).collect();
+        crate::encore::legend(s, g, &keys, 90.0, 655.0, op);
     }
 
     fn draw_rows(&self, s: &Surface, th: &Theme, v: RowVisual, alpha: f32) {
@@ -915,6 +1147,25 @@ fn gamer_card(s: &Surface, th: &Theme, x: f32, y: f32, gamertag: &str, gamerpic:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Canvas A0: drawn as the Encore theme's card, the pointer finds the rows 46 high from the card's top at y 178; the first page has
+    /// no Back; a code of Encore's length breaks over two lines at a dash and the rows move down under its box.
+    #[test]
+    fn a0s_card_finds_its_rows_and_has_no_way_back_from_welcome() {
+        let strings = Strings::new("en-US");
+        let mut f = Flow::first_run(false, &strings);
+        f.drawn_a0.set(true);
+        assert_eq!(f.hit(400.0, 178.0 + 10.0), Some(0));
+        assert_eq!(f.hit(400.0, 178.0 + 46.0 + 10.0), Some(1));
+        assert_eq!(f.hit(300.0, 178.0 + 10.0), None, "left of the card");
+        assert_eq!(f.legend().len(), 1, "Select alone");
+        f.back();
+        assert!(matches!(f.scene, Scene::Choose) && f.closing_t.is_none());
+        f.code = "FH2R1-AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-FFFFF-GGGGG".into();
+        f.goto(Scene::Code);
+        assert_eq!(f.a0_code_lines(), ["FH2R1-AAAAA-BBBBB-CCCCC-", "DDDDD-EEEEE-FFFFF-GGGGG"]);
+        assert_eq!(f.hit(400.0, 178.0 + 18.0 + 96.0 + 6.0 + 10.0), Some(0), "Copy, under the box");
+    }
 
     /// The launch command (dialogs.py Settings > Command) is a setting of this PC: what is typed is what is kept, and it opens on the
     /// one there is.

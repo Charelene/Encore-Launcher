@@ -377,6 +377,15 @@ invite-needed = This server takes new accounts with an invite code.
 signin-title = Sign In
 row-create-profile = Create Profile
 row-recover-profile = Recover Profile
+# The Encore theme's first run (canvas A0): its pages' titles, its first rows, and which page of the six it is
+setup-welcome = Welcome
+setup-create-account = Create a New Account
+setup-have-code = I Have a Recovery Code
+setup-your-gamertag = Your gamertag
+setup-recovery-code = Recovery code
+setup-your-code = Your recovery code
+# $step (number): this page; $total (number): how many there are
+setup-step = { $step } of { $total }
 # Beside a new account's recovery code
 recovery-explain = This code is the only way back into your account on another PC. Keep it somewhere safe and private: whoever has it can play as you.
 row-saved-it = I've Saved It
