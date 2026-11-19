@@ -34,6 +34,7 @@ pub mod realm;
 pub mod relay;
 pub mod saves;
 pub mod selfupdate;
+pub mod session;
 pub mod settings;
 pub mod steps;
 pub mod tunnel;

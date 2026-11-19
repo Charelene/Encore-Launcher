@@ -1,5 +1,6 @@
-//! The community on a thread of its own (the Guide's net.cpp worker, in the launcher): signed in with this PC's account key, it reads
-//! `/v1/community` every 30 s (every 5 s while a social screen is open, at once on a change), runs the player's actions, reads a
+//! The community on a thread of its own (the Guide's net.cpp worker, in the launcher): signed in with this PC's account key through the
+//! launcher's shared session (encore_core::session: Play's sign-in once Play has signed in, never a sign-in of its own while a game runs),
+//! it reads `/v1/community` every 30 s (every 5 s while a social screen is open, at once on a change), runs the player's actions, reads a
 //! conversation when asked, and keeps the players' pictures in the cache (`<cache>/gamerpics/<xuid>-<version>.png`). The dash only takes
 //! copies of what it reports.
 //!
@@ -29,6 +30,7 @@ use encore_core::identity::Identity;
 use encore_core::link_wire::{self as wire, Discovery};
 use encore_core::lobbies::{Lobbies, LobbyApi, LobbyServer};
 use encore_core::mtbridge::{self, CLUB_CHAT};
+use encore_core::session::{self, Ask, Sessions};
 use encore_core::{keystore, paths};
 
 use crate::chatlink::{self, Feed, GuideCmd};
@@ -173,6 +175,9 @@ pub fn start(dev: bool, wake: impl Fn() + Send + 'static) -> Net {
             chat_open: None,
             link: feeder,
             guide: GuideSide::default(),
+            sessions: session::global(),
+            id: None,
+            rig: None,
         };
         let mut next = Instant::now();
         loop {
@@ -428,35 +433,82 @@ struct Worker {
     /// The in-game Guide's chat link, fed what changes; the Guide's own conversation and posts.
     link: Option<chatlink::Feeder>,
     guide: GuideSide,
-}
-
-/// A refusal that means the sign-in is no longer good (net.cpp: 401 drops the session).
-fn signed_out(e: &ApiError) -> bool {
-    e.status() == 401 || matches!(e.code(), "token_expired" | "invalid_token" | "not_signed_in")
+    /// The launcher's sessions (encore_core::session::global), which every sign-in goes through.
+    sessions: &'static Sessions,
+    /// The account key the community signed in with.
+    id: Option<Identity>,
+    /// A test's own server and key instead of the channel's server and this PC's key.
+    rig: Option<(String, Identity)>,
 }
 
 impl Worker {
-    /// Signs in with this PC's key when not signed in. -> why not.
-    fn sign_in(&mut self) -> Result<&Community, String> {
-        if self.com.is_none() {
+    /// The community's server: the channel's (a test's own).
+    fn api(&self) -> Result<Api, String> {
+        match &self.rig {
+            Some((base, _)) => Api::new(base, false),
+            None => Ok(Api::for_channel(self.dev)),
+        }
+    }
+
+    /// The account key: this PC's, read again whenever the community has no sign-in (a test's own).
+    fn identity(&mut self) -> Result<Identity, String> {
+        if let Some((_, id)) = &self.rig {
+            return Ok(id.clone());
+        }
+        if self.com.is_none() || self.id.is_none() {
             let (k, _) = keystore::load(self.dev)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| "No account key on this PC.".to_string())?;
-            let mut api = Api::for_channel(self.dev);
-            let r = api.login(&Identity::from_key(k), &crate::account::client()).map_err(|e| friendly(&e))?;
-            let token = r["token"].as_str().unwrap_or("").to_string();
-            tracing::info!(target: "social", "social.signed_in");
-            self.com = Some(Community::new(api, token));
+            self.id = Some(Identity::from_key(k));
         }
+        Ok(self.id.clone().expect("read"))
+    }
+
+    /// The community signed in with the launcher's shared session (encore_core::session): the kept sign-in, Play's once Play has signed
+    /// in; with none kept, a sign-in of its own, only while no game runs (the server keeps one session per account: a sign-in would end
+    /// the game's). -> why not.
+    fn sign_in(&mut self) -> Result<&Community, String> {
+        let id = self.identity()?;
+        let mut api = self.api()?;
+        let r = self
+            .sessions
+            .login(&mut api, &id, &crate::account::client(), Ask::Shared)
+            .map_err(|e| friendly(&e))?;
+        self.take(api, session::token_of(&r));
         Ok(self.com.as_ref().expect("signed in"))
     }
 
-    /// Runs `f` signed in, once more after a fresh sign-in when the old one has expired.
+    /// The community on `token`, unless it is on it already.
+    fn take(&mut self, api: Api, token: &str) {
+        if self.com.as_ref().is_none_or(|c| c.token() != token) {
+            tracing::info!(target: "social", "social.signed_in");
+            self.com = Some(Community::new(api, token));
+        }
+    }
+
+    /// A call with the community's token was refused as signed out (`e`): that token goes (the FH3MP lobbies' with it), and the shared
+    /// session says what comes instead (session::after_refusal): Play's newer token; a new sign-in when the token expired, or when the
+    /// session was ended here, while no game runs; else the refusal, in the player's words. Another refusal never signs in: the token may
+    /// have been ended by another launcher's sign-in on this account, which a sign-in here would end in turn.
+    fn refresh(&mut self, e: ApiError) -> Result<(), String> {
+        let failed = self.com.take().map(|c| c.token().to_string()).unwrap_or_default();
+        self.lobby = None;
+        let id = self.identity()?;
+        let mut api = self.api()?;
+        let r = self
+            .sessions
+            .after_refusal(&mut api, &id, &crate::account::client(), &failed, e)
+            .map_err(|e| friendly(&e))?;
+        self.take(api, session::token_of(&r));
+        Ok(())
+    }
+
+    /// Runs `f` signed in; once more when its token was refused as signed out and `refresh` has another.
     fn with<T>(&mut self, f: impl Fn(&Community) -> Result<T, ApiError>) -> Result<T, String> {
-        for _ in 0..2 {
-            let c = self.sign_in()?;
-            match f(c) {
-                Err(e) if signed_out(&e) => self.com = None,
+        for attempt in 0..2 {
+            match f(self.sign_in()?) {
+                Err(e) if session::signed_out(&e) && attempt == 0 => self.refresh(e)?,
+                Err(e) if session::signed_out(&e) => break,
                 r => return r.map_err(|e| friendly(&e)),
             }
         }
@@ -545,10 +597,10 @@ impl Worker {
         true
     }
 
-    /// Runs `f` on game `g`'s lobby server, signed in as the community is (once more after a fresh sign-in when that has expired): FH2's
+    /// Runs `f` on game `g`'s lobby server, signed in as the community is (once more as `with` does when its token was refused): FH2's
     /// is the FH2MP server itself, FH3's the FH3MP server, which takes the same token.
     fn with_lobbies<T>(&mut self, g: Game, f: impl Fn(&dyn LobbyServer) -> Result<T, ApiError>) -> Result<T, String> {
-        for _ in 0..2 {
+        for attempt in 0..2 {
             let r = match g {
                 Game::Fh2 => {
                     let l = self.sign_in()?.lobbies();
@@ -565,10 +617,8 @@ impl Worker {
                 }
             };
             match r {
-                Err(e) if signed_out(&e) => {
-                    self.com = None;
-                    self.lobby = None;
-                }
+                Err(e) if session::signed_out(&e) && attempt == 0 => self.refresh(e)?,
+                Err(e) if session::signed_out(&e) => break,
                 r => return r.map_err(|e| friendly(&e)),
             }
         }
@@ -1240,5 +1290,194 @@ mod tests {
         assert_eq!(p.len(), 3, "kept to keep a late refusal from the dash");
         assert!(overdue(&mut p, Some(&st), start + POST_KEEP).is_empty());
         assert!(p.is_empty());
+    }
+
+    /// What the fake server was asked: (method, path, the session token the call carried).
+    type Seen = (String, String, String);
+
+    /// A server on this PC that signs in as the FH2MP server does (a challenge, then `fh2.session-000<n>` for its n-th sign-in) and
+    /// answers every other route with `answer(method, path, token)` -> (status, body). -> its address and what it was asked.
+    fn server(answer: impl Fn(&str, &str, &str) -> (u16, String) + Send + 'static) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Seen>>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            let mut n = 0;
+            for c in l.incoming() {
+                let Ok(mut c) = c else { return };
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut line = String::new();
+                if r.read_line(&mut line).is_err() {
+                    continue;
+                }
+                let (mut len, mut token) = (0usize, String::new());
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                        break;
+                    }
+                    let (k, v) = h.split_once(':').map_or((h.as_str(), ""), |(k, v)| (k, v.trim()));
+                    match k.to_ascii_lowercase().as_str() {
+                        "content-length" => len = v.parse().unwrap_or(0),
+                        "authorization" => token = v.trim_start_matches("Bearer ").to_string(),
+                        _ => {}
+                    }
+                }
+                let mut body = vec![0; len];
+                let _ = r.read_exact(&mut body);
+                let mut p = line.split_whitespace();
+                let (m, path) = (p.next().unwrap_or("").to_string(), p.next().unwrap_or("").to_string());
+                log.lock().unwrap().push((m.clone(), path.clone(), token.clone()));
+                let (status, a) = match (m.as_str(), path.as_str()) {
+                    ("POST", "/v1/auth/challenge") => (
+                        200,
+                        serde_json::json!({"challenge": encore_core::identity::b64u(&[7; 32]), "realm": "test"}).to_string(),
+                    ),
+                    ("POST", "/v1/auth/login") => {
+                        n += 1;
+                        let account = serde_json::json!({"xuid": 0x0009_0000_0000_0042u64, "gamertag": "Tester"});
+                        (
+                            200,
+                            serde_json::json!({"token": format!("fh2.session-{n:04}"), "account": account}).to_string(),
+                        )
+                    }
+                    _ => answer(&m, &path, &token),
+                };
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{a}",
+                    a.len()
+                );
+            }
+        });
+        (base, seen)
+    }
+
+    const READ: &str = r#"{"me": {"xuid": 1, "gamertag": "Tester"}, "friends": []}"#;
+    const LOBBIES: &str = r#"{"lobbies": [], "reservation": null}"#;
+
+    fn key() -> Identity {
+        Identity::from_seed(&[3; 32])
+    }
+
+    /// The community thread on the fake server, with its own sessions (no keyring, no settings, no real server).
+    fn worker(base: &str) -> Worker {
+        let (pump, _) = channel();
+        Worker {
+            dev: true,
+            com: None,
+            open: false,
+            pics: HashMap::new(),
+            watch_lobbies: None,
+            lobby: None,
+            pump,
+            mt: None,
+            mt_tried: None,
+            rest: None,
+            chat_open: None,
+            link: None,
+            guide: GuideSide::default(),
+            sessions: Box::leak(Box::new(Sessions::new())),
+            id: None,
+            rig: Some((base.to_string(), key())),
+        }
+    }
+
+    /// Play's sign-in on the same server and key, as Forza Horizon 2's and Forza Horizon 3's Play make it.
+    fn play_signs_in(w: &Worker, base: &str) -> String {
+        let r = w
+            .sessions
+            .login(&mut Api::new(base, false).unwrap(), &key(), "launcher/2.0.0 windows", Ask::Fresh);
+        session::token_of(&r.unwrap()).to_string()
+    }
+
+    fn logins(seen: &std::sync::Mutex<Vec<Seen>>) -> usize {
+        seen.lock().unwrap().iter().filter(|s| s.1 == "/v1/auth/login").count()
+    }
+
+    fn tokens_on(seen: &std::sync::Mutex<Vec<Seen>>, path: &str) -> Vec<String> {
+        seen.lock().unwrap().iter().filter(|s| s.1 == path).map(|s| s.2.clone()).collect()
+    }
+
+    /// The bug: a friends refresh a few seconds after Play signed in again and ended the running game's session. Now the community takes
+    /// Play's sign-in (the one the game holds), and the FH2MP lobbies the same token; nothing signs in after Play.
+    #[test]
+    fn a_friends_refresh_after_play_takes_plays_session() {
+        let (base, seen) = server(|_, p, t| match (p, t) {
+            (_, "fh2.session-0001") => (401, r#"{"error":"invalid_token","message":""}"#.into()),
+            ("/v1/community/lobbies", _) => (200, LOBBIES.into()),
+            _ => (200, READ.into()),
+        });
+        let mut w = worker(&base);
+        assert_eq!(w.sign_in().unwrap().token(), "fh2.session-0001", "the community signed in before Play");
+        let play = play_signs_in(&w, &base);
+        let _run = w.sessions.game_started();
+        for _ in 0..3 {
+            assert!(w.with(|c| c.snapshot()).is_ok());
+            assert!(w.with_lobbies(Game::Fh2, |l| l.list()).is_ok());
+        }
+        assert_eq!(logins(&seen), 2, "the community's own and Play's");
+        assert_eq!(tokens_on(&seen, "/v1/community"), vec![play.clone(); 3]);
+        assert_eq!(tokens_on(&seen, "/v1/community/lobbies"), vec![play; 3]);
+    }
+
+    /// An expired token signs in again only while no game runs (core.py community): while one runs the player reads the refusal.
+    #[test]
+    fn an_expired_token_signs_in_again_only_with_no_game_running() {
+        let (base, seen) = server(|_, _, t| match t {
+            "fh2.session-0001" => (401, r#"{"error":"token_expired","message":"the session expired"}"#.into()),
+            _ => (200, READ.into()),
+        });
+        let mut w = worker(&base);
+        let run = w.sessions.game_started();
+        let _ = play_signs_in(&w, &base);
+        for _ in 0..3 {
+            assert_eq!(w.with(|c| c.snapshot()).unwrap_err(), "Session expired. Press Play.");
+        }
+        assert_eq!(logins(&seen), 1, "only Play's");
+        drop(run);
+        assert!(w.with(|c| c.snapshot()).is_ok());
+        assert_eq!(logins(&seen), 2);
+        assert_eq!(tokens_on(&seen, "/v1/community").last().map(String::as_str), Some("fh2.session-0002"));
+    }
+
+    /// Any other refusal of the token never signs in, with a game or without (test_community.py: a revoked token may be another
+    /// launcher's sign-in on this account, which a sign-in here would end in turn): the player reads the server's word, as often as asked.
+    #[test]
+    fn a_revoked_token_never_signs_in() {
+        let (base, seen) = server(|_, _, _| (401, r#"{"error":"invalid_token","message":""}"#.into()));
+        let mut w = worker(&base);
+        for running in [false, true] {
+            let run = running.then(|| w.sessions.game_started());
+            for _ in 0..15 {
+                let e = w.with(|c| c.snapshot()).unwrap_err();
+                assert_eq!(
+                    e,
+                    "Session ended. Close other launcher windows, then restart the game from this launcher."
+                );
+                assert_eq!(w.with_lobbies(Game::Fh2, |l| l.list()).unwrap_err(), e);
+            }
+            drop(run);
+        }
+        assert_eq!(logins(&seen), 1, "the first call's sign-in only");
+    }
+
+    /// While a game runs, with nothing kept, the community does not sign in: the old launcher's words, and the server is not asked.
+    #[test]
+    fn nothing_signs_in_while_a_game_runs() {
+        let (base, seen) = server(|_, _, _| (200, READ.into()));
+        let mut w = worker(&base);
+        let run = w.sessions.game_started();
+        assert_eq!(w.with(|c| c.snapshot()).unwrap_err(), session::GAME_RUNNING_TEXT);
+        let done = std::cell::RefCell::new(vec![]);
+        w.run(Cmd::AddFriend("Pixelwolf".into()), &|e| done.borrow_mut().push(e));
+        let refused = Err(session::GAME_RUNNING_TEXT.to_string());
+        assert_eq!(done.into_inner(), vec![Event::Done(Act::AddFriend("Pixelwolf".into()), refused)]);
+        assert!(seen.lock().unwrap().is_empty(), "the server was not asked");
+        drop(run);
+        assert!(w.with(|c| c.snapshot()).is_ok());
+        assert_eq!(logins(&seen), 1);
     }
 }

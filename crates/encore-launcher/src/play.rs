@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 use eframe::egui;
 use encore_core::crashreport::{self, Crash, Report};
 use encore_core::link_wire::Discovery;
+use encore_core::session::{self, GameRun};
 use encore_core::steps::Steps;
 use serde_json::Value;
 
@@ -125,8 +126,10 @@ pub const QUICK: Duration = Duration::from_secs(25);
 
 /// Watches the game until it has ended: the session file touched every minute, the shim's online note passed on as it comes, an end that
 /// lasts two looks (a game that restarts itself starts its new process a moment after the old one ended; main_window.py waited three
-/// one-second ticks), then the end written down and the pack's clean-up. -> how it ended, when that is worth telling.
-pub fn watch(s: &mut dyn Session, sleep: &mut dyn FnMut(Duration), note: &mut dyn FnMut(String)) -> Option<Exit> {
+/// one-second ticks), then the end written down and the pack's clean-up. `run` counts the game as running for the launcher's sign-ins
+/// (encore_core::session) until it has ended, however it ended; the clean-up already sees it ended. -> how it ended, when that is worth
+/// telling.
+pub fn watch(s: &mut dyn Session, sleep: &mut dyn FnMut(Duration), note: &mut dyn FnMut(String), run: GameRun<'_>) -> Option<Exit> {
     // the graphics check counts from a little before the game started (main_window.py: _launched_at - 5)
     let since = SystemTime::now() - Duration::from_secs(5);
     let (mut since_touch, mut ran) = (Duration::ZERO, Duration::ZERO);
@@ -150,6 +153,8 @@ pub fn watch(s: &mut dyn Session, sleep: &mut dyn FnMut(Duration), note: &mut dy
             break;
         }
     }
+    // the game has ended: a sign-in no longer ends a session it holds (Forza Horizon 2's clean-up ends that session itself)
+    drop(run);
     let code = s.exit_code();
     let stopped = s.exited(code);
     s.after();
@@ -231,8 +236,8 @@ pub fn start(
                     f.play(window)
                 };
                 let notes = notes.map_err(|b| (b.code, b.message))?;
-                running(&set, &send, game, notes);
-                Ok(watch(&mut f, &mut sleep, &mut note))
+                let run = running(&set, &send, game, notes);
+                Ok(watch(&mut f, &mut sleep, &mut note, run))
             }),
             Game::Fh3 => crate::cli::fh3(dev, &[]).map_err(|e| ("setup", e)).and_then(|mut f| {
                 f.steps = steps;
@@ -240,8 +245,8 @@ pub fn start(
                     return Err(("no_key", "No account key on this PC.".to_string()));
                 }
                 let notes = f.play(window).map_err(|b| (b.code, b.message))?;
-                running(&set, &send, game, notes);
-                Ok(watch(&mut f, &mut sleep, &mut note))
+                let run = running(&set, &send, game, notes);
+                Ok(watch(&mut f, &mut sleep, &mut note, run))
             }),
         };
         set(PlayState::Idle);
@@ -260,12 +265,16 @@ pub fn start(
     });
 }
 
-fn running(set: &impl Fn(PlayState), send: &impl Fn(PlayMsg), game: Game, notes: Vec<String>) {
+/// The game's process started (online or offline): from now until `watch` has seen it end, no sign-in but Play's (encore_core::session),
+/// which would end the session the game holds.
+fn running(set: &impl Fn(PlayState), send: &impl Fn(PlayMsg), game: Game, notes: Vec<String>) -> GameRun<'static> {
+    let run = session::global().game_started();
     for n in &notes {
         tracing::info!(target: "play", note = %n, "note");
     }
     set(PlayState::Running);
     send(PlayMsg::Running(game, notes));
+    run
 }
 
 /// Which game a crash belongs to, by the package its session's game folder holds (Anthem: Forza Horizon 2, Opus: Forza Horizon 3). A
@@ -361,11 +370,16 @@ mod tests {
         gpu: bool,
         stopped: Option<Value>,
         note_at: Option<u32>,
+        /// The launcher's sessions the watch counts the game in; whether they had it running at each look, and at the clean-up.
+        sessions: &'static session::Sessions,
+        flagged: Vec<bool>,
+        flagged_after: Option<bool>,
     }
 
     impl Session for Fake {
         fn running(&mut self) -> bool {
             self.looked += 1;
+            self.flagged.push(self.sessions.game_running());
             self.gone_at != Some(self.looked) && self.looked <= self.polls
         }
         fn touch(&self) {
@@ -380,6 +394,7 @@ mod tests {
         }
         fn after(&mut self) {
             self.after += 1;
+            self.flagged_after = Some(self.sessions.game_running());
         }
         fn gpu_stopped(&self, _since: SystemTime) -> bool {
             self.gpu
@@ -406,13 +421,17 @@ mod tests {
             gpu: false,
             stopped: None,
             note_at: None,
+            sessions: Box::leak(Box::new(session::Sessions::new())),
+            flagged: vec![],
+            flagged_after: None,
         }
     }
 
     fn run_fake(mut f: Fake) -> (Fake, Option<Exit>, Vec<String>) {
         let clock = f.clock.clone();
         let mut notes = vec![];
-        let exit = watch(&mut f, &mut |d| clock.set(clock.get() + d), &mut |n| notes.push(n));
+        let run = f.sessions.game_started();
+        let exit = watch(&mut f, &mut |d| clock.set(clock.get() + d), &mut |n| notes.push(n), run);
         (f, exit, notes)
     }
 
@@ -478,6 +497,23 @@ mod tests {
             Some(Exit::GpuCheck(encore_core::launch::gpu_check_advice().into()))
         };
         assert_eq!(run_fake(f).1, want);
+    }
+
+    /// The game counts as running for the launcher's sign-ins from its start until the watch has seen it end, whether it ran long, closed
+    /// at once with an error, restarted itself or was stopped by the memory watch; the clean-up after it (where Forza Horizon 2 ends its
+    /// session) sees it ended. Before the fix nothing knew a game ran, and a friends refresh signed in and ended the game's session.
+    #[test]
+    fn the_game_counts_as_running_until_it_has_ended() {
+        let mut quick = fake(3, None);
+        quick.code = Some(-1073741819);
+        let mut stopped = fake(10, None);
+        stopped.stopped = Some(json!({"grew_mb": 3584, "seconds": 9.5, "free_mb": 512}));
+        for f in [fake(100, None), quick, fake(10, Some(5)), stopped] {
+            let (f, _, _) = run_fake(f);
+            assert!(!f.flagged.is_empty() && f.flagged.iter().all(|r| *r), "{:?}", f.flagged);
+            assert_eq!(f.flagged_after, Some(false));
+            assert!(!f.sessions.game_running());
+        }
     }
 
     /// The shim's note that online never started reaches the dash while the game still runs (main_window.py _tick).

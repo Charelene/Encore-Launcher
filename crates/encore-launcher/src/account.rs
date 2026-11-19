@@ -6,6 +6,7 @@ use std::sync::mpsc::Sender;
 
 use encore_core::api::{Api, ApiError, friendly};
 use encore_core::identity::Identity;
+use encore_core::session::{self, Ask};
 use encore_core::settings::Settings;
 use encore_core::{keystore, paths};
 use serde_json::Value;
@@ -85,14 +86,19 @@ fn set_cached(field: &str, text: &str) {
     v[field] = Value::String(text.to_string());
 }
 
-/// Reads the profile's texts on a thread (a sign-in, then GET /v1/community/profile).
+/// `f` with the account's session token (`api`, the token): the launcher's shared session (encore_core::session), so that nothing here
+/// ends a running game's session: the kept sign-in (Play's, once Play has signed in), else a sign-in while no game runs, else the
+/// `game_running` refusal. Once more with a new token when its token was refused as signed out (session::after_refusal's rule).
+fn signed_in<T>(api: &mut Api, id: &Identity, f: impl Fn(&Api, &str) -> Result<T, ApiError>) -> Result<T, ApiError> {
+    session::global().with_token(api, id, &client(), f)
+}
+
+/// Reads the profile's texts on a thread (signed in, then GET /v1/community/profile).
 pub fn load_profile(dev: bool) {
     std::thread::spawn(move || {
         let Ok(Some((k, _))) = keystore::load(dev) else { return };
         let mut api = Api::for_channel(dev);
-        let r = api
-            .login(&Identity::from_key(k), &client())
-            .and_then(|r| api.community(r["token"].as_str().unwrap_or(""), "/profile", "GET", None));
+        let r = signed_in(&mut api, &Identity::from_key(k), |a, token| a.community(token, "/profile", "GET", None));
         match r {
             Ok(v) => *PROFILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(v),
             Err(e) => tracing::warn!(target: "auth", error = %e, "account.profile_unread"),
@@ -250,14 +256,10 @@ pub fn work(job: Job, dev: bool) -> Done {
             let Ok(Some((k, _))) = keystore::load(dev) else {
                 return Done::Failed("No account key on this PC.".into());
             };
-            let token = match api.login(&Identity::from_key(k), &client()) {
-                Ok(r) => r["token"].as_str().unwrap_or("").to_string(),
-                Err(e) => return Done::Failed(friendly(&e)),
-            };
-            let r = match &png {
-                Some(p) => api.upload_gamerpic(&token, p).map(|_| ()),
-                None => api.clear_gamerpic(&token).map(|_| ()),
-            };
+            let r = signed_in(&mut api, &Identity::from_key(k), |a, token| match &png {
+                Some(p) => a.upload_gamerpic(token, p).map(|_| ()),
+                None => a.clear_gamerpic(token).map(|_| ()),
+            });
             match r {
                 Ok(()) => {
                     keep_own_picture(png.as_deref());
@@ -271,12 +273,10 @@ pub fn work(job: Job, dev: bool) -> Done {
             let Ok(Some((k, _))) = keystore::load(dev) else {
                 return Done::Failed("No account key on this PC.".into());
             };
-            let token = match api.login(&Identity::from_key(k), &client()) {
-                Ok(r) => r["token"].as_str().unwrap_or("").to_string(),
-                Err(e) => return Done::Failed(friendly(&e)),
-            };
             let body = serde_json::json!({ field: text });
-            match api.community(&token, "/profile", "POST", Some(&body)) {
+            match signed_in(&mut api, &Identity::from_key(k), |a, token| {
+                a.community(token, "/profile", "POST", Some(&body))
+            }) {
                 Ok(_) => {
                     set_cached(field, &text);
                     Done::ProfileSet { field, text }
@@ -288,12 +288,7 @@ pub fn work(job: Job, dev: bool) -> Done {
             let Ok(Some((k, _))) = keystore::load(dev) else {
                 return Done::Failed("No account key on this PC.".into());
             };
-            let id = Identity::from_key(k);
-            let token = match api.login(&id, &client()) {
-                Ok(r) => r["token"].as_str().unwrap_or("").to_string(),
-                Err(e) => return Done::Failed(friendly(&e)),
-            };
-            match api.rename(&token, &gamertag) {
+            match signed_in(&mut api, &Identity::from_key(k), |a, token| a.rename(token, &gamertag)) {
                 Ok(acct) => {
                     // the answer is the account, or the account under "account"
                     let a = if acct.get("account").is_some() { &acct["account"] } else { &acct };
@@ -314,7 +309,8 @@ pub fn work(job: Job, dev: bool) -> Done {
                 Ok(id) => id,
                 Err(e) => return Done::Failed(capital(&e.to_string())),
             };
-            match api.login(&id, &client()) {
+            // the shared session: a sign-in while no game runs (the restored account may be the one a running game holds)
+            match session::global().login(&mut api, &id, &client(), Ask::Shared) {
                 Ok(r) => {
                     if let Err(e) = keystore::save(dev, id.key()) {
                         return Done::Failed(format!("The key could not be kept on this PC: {e}"));
@@ -354,7 +350,7 @@ pub fn work(job: Job, dev: bool) -> Done {
                     code,
                 },
                 Err(e) => {
-                    let after = (e.uncertain() || e.code() == "key_exists").then(|| api.login(&id, &client()));
+                    let after = (e.uncertain() || e.code() == "key_exists").then(|| session::global().login(&mut api, &id, &client(), Ask::Shared));
                     if let Some(Ok(r)) = &after {
                         return Done::Registered {
                             gamertag: remember(dev, &r["account"]),

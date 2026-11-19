@@ -14,6 +14,7 @@ use encore_core::identity::Identity;
 use encore_core::link_wire::Discovery;
 use encore_core::manifest::{Releases, entry};
 use encore_core::memguard::Guard;
+use encore_core::session::{self, Ask};
 use encore_core::settings::Settings;
 use encore_core::steps::{self, Steps};
 use encore_core::tunnel::{self, UdpOverTcp};
@@ -536,23 +537,21 @@ impl Fh2 {
         }
     }
 
-    /// Signs in with the account key. -> the account.
+    /// Signs in with the account key, fresh, before the game starts: the server keeps one session per account, so this one becomes the
+    /// launcher's shared session (encore_core::session, which logs auth.signed_in), and the friends and lobbies take it. -> the account.
     pub fn sign_in(&mut self) -> Result<Value, ApiError> {
         let id = self.identity.clone().ok_or(ApiError::Refused {
             status: 0,
             code: "no_key".into(),
             message: "no key yet".into(),
         })?;
-        let replacing = !self.token.is_empty();
-        let t0 = std::time::Instant::now();
         let mut api = self.api().map_err(|b| ApiError::Unreachable { detail: b.message })?;
-        let r = api.login(&id, &format!("launcher/{} {}", encore_core::version(), std::env::consts::OS))?;
-        self.token = r["token"].as_str().unwrap_or("").to_string();
+        let client = format!("launcher/{} {}", encore_core::version(), std::env::consts::OS);
+        let r = session::global().login(&mut api, &id, &client, Ask::Fresh)?;
+        self.token = session::token_of(&r).to_string();
         self.account = r["account"].clone();
         self.login = r;
         let xuid = self.account["xuid"].as_u64().unwrap_or(0);
-        tracing::info!(target: "auth", xuid = %format!("{xuid:#x}"), replacing_session = replacing, game_running = self.game_running(),
-            elapsed_ms = t0.elapsed().as_millis() as u64, "auth.signed_in");
         self.settings.gamertag = self.account["gamertag"].as_str().unwrap_or("").to_string();
         self.settings.xuid = xuid;
         self.save();
@@ -1042,7 +1041,8 @@ impl Fh2 {
         }
     }
 
-    /// After the game: the session file goes, the aero unlock comes back, offline switches are undone, the session ends.
+    /// After the game: the session file goes, the aero unlock comes back, offline switches are undone, the session ends (and is forgotten
+    /// as the launcher's shared one, so the friends sign in again).
     pub fn after_game(&mut self) {
         let folder = self.folder();
         shim::clear_session(&folder);
@@ -1056,7 +1056,7 @@ impl Fh2 {
         }
         if !self.token.is_empty() {
             if let Ok(a) = self.api() {
-                a.logout(&self.token);
+                session::global().end(&a, &self.token);
             }
             self.token.clear();
         }

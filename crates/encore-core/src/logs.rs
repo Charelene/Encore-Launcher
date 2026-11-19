@@ -238,6 +238,29 @@ impl<S: Subscriber> Layer<S> for FileLayer {
     }
 }
 
+/// The lines `f` logs on this thread, as launcher.log has them (with `-` for the time), at every level. For tests.
+#[cfg(test)]
+pub(crate) fn lines_of(f: impl FnOnce()) -> Vec<String> {
+    use std::sync::Arc;
+    struct Capture(Arc<Mutex<Vec<String>>>);
+    impl<S: Subscriber> Layer<S> for Capture {
+        fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+            let meta = event.metadata();
+            let mut f = Fields::default();
+            event.record(&mut f);
+            let l = line("-", meta.level(), meta.target(), &f.message, &f.rest);
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).push(l);
+        }
+    }
+    // a second dispatcher for good: while there is only one, a callsite first reached on another test's thread takes that thread's (none)
+    // for its interest, and the line is lost here
+    static OTHER: OnceLock<tracing::Dispatch> = OnceLock::new();
+    OTHER.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
+    let out = Arc::new(Mutex::new(Vec::new()));
+    tracing::subscriber::with_default(tracing_subscriber::registry().with(Capture(out.clone())), f);
+    std::mem::take(&mut *out.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 /// Starts logging to `<cache dir>/launcher.log` (and to stderr too when `stderr`), records what is needed to read every later line, and
 /// sends panics to the file. Call once, first thing.
 pub fn start(dev: bool, stderr: bool) {

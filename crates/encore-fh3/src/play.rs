@@ -23,6 +23,7 @@ use encore_core::identity::Identity;
 use encore_core::manifest::{entry, refuse_replay};
 use encore_core::memguard::Guard;
 use encore_core::relay::UdpRelay;
+use encore_core::session::{self, Ask};
 use encore_core::settings::Settings;
 use encore_core::steps::{self, Steps};
 use encore_core::{launch, logs};
@@ -308,7 +309,9 @@ impl Fh3 {
         Ok(())
     }
 
-    /// Signs in with the account key. -> the account.
+    /// Signs in with the account key on the account server, fresh, before the game starts: the server keeps one session per account, so
+    /// this one becomes the launcher's shared session (encore_core::session, which logs auth.signed_in), and the friends and lobbies take
+    /// it. -> the account.
     pub fn sign_in(&mut self) -> Result<Value, ApiError> {
         let id = self.identity.clone().ok_or(ApiError::Refused {
             status: 0,
@@ -316,11 +319,12 @@ impl Fh3 {
             message: "no key yet".into(),
         })?;
         let mut api = self.accounts().map_err(|b| ApiError::Unreachable { detail: b.message })?;
-        let r = api.login(&id, &format!("launcher/{} {}", encore_core::version(), std::env::consts::OS))?;
-        self.token = r["token"].as_str().unwrap_or("").to_string();
+        tracing::info!(target: "auth", why = "play", game = "fh3", "auth.sign_in_needed");
+        let client = format!("launcher/{} {}", encore_core::version(), std::env::consts::OS);
+        let r = session::global().login(&mut api, &id, &client, Ask::Fresh)?;
+        self.token = session::token_of(&r).to_string();
         self.account = r["account"].clone();
         let xuid = self.account["xuid"].as_u64().unwrap_or(0);
-        tracing::info!(target: "auth", xuid = %format!("{xuid:#x}"), game = "fh3", "auth.signed_in");
         self.settings.gamertag = self.account["gamertag"].as_str().unwrap_or("").to_string();
         self.settings.xuid = xuid;
         self.save();
