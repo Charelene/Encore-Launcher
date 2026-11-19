@@ -321,10 +321,11 @@ impl Canvas {
     fn r(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect::from_min_size(self.p(x, y), Vec2::new(w * self.k * self.s, h * self.k * self.s))
     }
-    /// A glyph size authored in scnMain's units: the scene scales 0.88 onto the canvas (EditorMain's
-    /// XuiPerspectiveScene), and a transition's own zoom multiplies it, as the tiles do.
+    /// A glyph size authored in scnMain's units. XUI's PointSize is in points, drawn at 96 dpi, so a 24 point
+    /// label is 32 pixels; and scnMain scales 0.88 onto the canvas (EditorMain's XuiPerspectiveScene), with a
+    /// transition's own zoom multiplying it as it does the tiles.
     fn tp(&self, pt: f32) -> f32 {
-        pt * 0.88 * self.s
+        pt * (4.0 / 3.0) * 0.88 * self.s
     }
     /// A colour at the layer's opacity.
     fn t(&self, c: Color32) -> Color32 {
@@ -2589,9 +2590,11 @@ impl App {
         sel
     }
 
-    /// A screen's category name (EditorSkin's category_header, PointSize 24) centred in its box.
+    /// A screen's category name (EditorSkin's category_header, PointSize 24): the label box runs from 142.84 to
+    /// 838.15 of scnMain and the text is set against its left, level with its middle, as the console shows
+    /// ("Dress Up", "Headwear" at the left of the screen).
     fn header(&self, p: &egui::Painter, cv: Canvas, r: [f32; 4], s: &str) {
-        self.text(p, cv, [r[0] + r[2] / 2.0, r[1] + r[3] / 2.0], s, cv.tp(24.0), Align2::CENTER_CENTER, TEXT);
+        self.text(p, cv, [r[0], r[1] + r[3] / 2.0], s, cv.tp(24.0), Align2::LEFT_CENTER, TEXT);
     }
 
     fn draw_avatar(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas) {
@@ -2935,8 +2938,9 @@ impl App {
     }
 
     fn draw_new_avatar(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, first: usize) {
-        // EditorStart is its own 1280 x 720 canvas (not scnMain), so the title is its 24 points unscaled.
-        self.text_box(p, cv, [231.98, 55.73, 816.0, 104.0], CHOOSE_START, 24.0 * cv.s, TEXT);
+        // EditorStart is its own 1280 x 720 canvas (not scnMain): the title's XuiText is 816 x 104 at
+        // (231.976, 55.73), centred both ways in it, at 24 points.
+        self.text_box_at(p, cv, [231.98, 55.73, 816.0, 104.0], CHOOSE_START, 24.0 * (4.0 / 3.0) * cv.s, TEXT, true);
         let n = self.data.presets.len();
         if n == 0 {
             return;
@@ -3085,8 +3089,7 @@ impl App {
             labels.push(gw.max(LABEL) + p.layout_no_wrap(label.clone(), f.clone(), Color32::WHITE).size().x / cv.k);
         }
         let widths = labels;
-        let total: f32 = widths.iter().sum::<f32>() + GAP * entries.len().saturating_sub(1) as f32;
-        let mut x = 640.0 - total / 2.0;
+        let mut x = 96.0;
         let mut rects = Vec::new();
         for ((glyph, label, act), w) in entries.into_iter().zip(&widths) {
             let mut gw = GLYPH;
