@@ -1043,6 +1043,8 @@ impl Dash {
                 self.open(Screen::Form(Box::new(f)));
             }
             Some(id @ ("friends" | "messages")) => self.open_social(community::tab_of(id).unwrap_or(crate::social::FRIENDS)),
+            // Home's Lobbies are the lobbies of the game Home shows, the Social page's the selected game's
+            Some("lobbies") if it.page() == 0 => self.open_lobbies(self.home_game()),
             Some("lobbies") => self.open_social(crate::social::LOBBIES),
             Some("mygames") => {
                 let g = self.my_games(None);
