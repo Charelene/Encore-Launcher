@@ -32,6 +32,8 @@ tracing = { workspace = true }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+# the in-game Guide over the dash (dash/guide.rs): guide/src compiled into Encore
+encore-guide = { path = "../encore-guide" }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]

@@ -311,6 +311,10 @@ pub struct Social {
     watching: bool,
     /// Play was chosen in a lobby: the dash starts the game.
     pub play: bool,
+    /// Forza Horizon 2's players' cards are the Guide's (the Guide over the dash, dash/guide.rs): a player chosen in a lobby is asked
+    /// of the dash (`profile`) instead of opening this page's card.
+    pub guide_cards: bool,
+    pub profile: Option<u64>,
 }
 
 impl Social {
@@ -348,6 +352,8 @@ impl Social {
             lobby: None,
             watching: false,
             play: false,
+            guide_cards: false,
+            profile: None,
         };
         s.sounds.append(&mut s.hud.sounds);
         s.watch();

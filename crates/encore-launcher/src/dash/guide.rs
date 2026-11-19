@@ -1,0 +1,263 @@
+//! The Guide in the dash: the in-game Guide's own code (crates/encore-guide: guide/src compiled into Encore), over whatever the dash
+//! shows, as the 360's Guide was one module (hud.xex) over whatever ran, the dashboard included (17559 firmware: GuideMain.xur's Y is
+//! "Xbox Home", Friends and chat are Guide.Friends.xex and Guide.ChatAndMessenger.xex, not dash.xex). The Guide button (held) or Home
+//! opens and closes it; while it is open it takes the pad and the keys. It asks with the session the dash signed in with
+//! (encore_core::session, so it never signs in itself) and talks over the chat link the dash serves, except while a game Encore started
+//! runs, whose own Guide has the link then.
+//!
+//! Windows only for now (the Guide's network part is WinHTTP): elsewhere `Host` is never made and the dash keeps its own Friends and
+//! Messages pages (social.rs).
+
+use super::Dash;
+use crate::pad::PadEvent;
+use eframe::egui;
+
+/// What the dash opens the Guide on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Open {
+    Friends,
+    Messages,
+    /// A player's card (a lobby's player), as the 360's gamer card was the Guide's.
+    Profile(u64),
+}
+
+#[cfg(windows)]
+pub(super) struct Host {
+    guide: encore_guide::Guide,
+    session: Option<encore_guide::Session>,
+    link: Option<(u16, [u8; 32])>,
+    /// art::PICTURE_VERSION and the stock picture chosen when the player's picture was last handed over (None: never).
+    picture: Option<(u32, u32)>,
+}
+
+#[cfg(not(windows))]
+pub(super) struct Host;
+
+/// The Guide's own files (theme, layout, notifications, voice) are where the game's Guide keeps them, in Azimuth's data\bin, so a choice
+/// made in either Guide is the other's too; with no Azimuth yet, in Encore's settings folder.
+#[cfg(windows)]
+pub(super) fn start(dev: bool, s: &encore_core::settings::Settings) -> Option<Host> {
+    let azimuth = std::path::Path::new(&s.azimuth_dir);
+    let dir = if azimuth.join("azimuth.exe").is_file() {
+        azimuth.to_path_buf()
+    } else {
+        encore_core::paths::config_dir(dev)
+    };
+    let guide = encore_guide::Guide::start(encore_guide::Config {
+        dir,
+        gamertag: s.gamertag.clone(),
+        log: |line| tracing::info!(target: "guide", "{line}"),
+    })?;
+    tracing::info!(target: "guide", "guide.started");
+    Some(Host {
+        guide,
+        session: None,
+        link: None,
+        picture: None,
+    })
+}
+
+#[cfg(not(windows))]
+pub(super) fn start(_dev: bool, _s: &encore_core::settings::Settings) -> Option<Host> {
+    None
+}
+
+/// The Guide's pad event for the dash's: the right stick has none (the Guide turns no carousel).
+#[cfg(windows)]
+fn pad_of(e: PadEvent) -> Option<encore_guide::Pad> {
+    use encore_guide::Pad;
+    Some(match e {
+        PadEvent::Toggle => Pad::Toggle,
+        PadEvent::Up => Pad::Up,
+        PadEvent::Down => Pad::Down,
+        PadEvent::Left => Pad::Left,
+        PadEvent::Right => Pad::Right,
+        PadEvent::A => Pad::A,
+        PadEvent::B => Pad::B,
+        PadEvent::X => Pad::X,
+        PadEvent::Y => Pad::Y,
+        PadEvent::Lb => Pad::Lb,
+        PadEvent::Rb => Pad::Rb,
+        PadEvent::Start => Pad::Start,
+        PadEvent::Lt => Pad::Lt,
+        PadEvent::Rt => Pad::Rt,
+        PadEvent::Ls => Pad::L3,
+        PadEvent::RsLeft | PadEvent::RsRight => return None,
+    })
+}
+
+/// A PC's keys while the Guide is open, as the game's Guide takes them (overlay.cpp's window procedure): typing, the keys go into the
+/// keyboard's line (Backspace, Enter as Done, Escape as B, Left and Right as LB and RB, the caret); else the arrows, Enter and Space as
+/// A, Escape and Backspace as B. The dash's own X, Y and shoulder keys too, as the rest of the dash has them.
+#[cfg(windows)]
+fn keys(i: &egui::InputState, typing: bool) -> (Vec<PadEvent>, Vec<char>) {
+    use egui::Key;
+    let (mut pads, mut chars) = (Vec::new(), Vec::new());
+    if typing {
+        for ev in &i.events {
+            match ev {
+                egui::Event::Text(t) | egui::Event::Paste(t) => chars.extend(t.chars().filter(|c| !c.is_control())),
+                egui::Event::Key { key, pressed: true, .. } => match key {
+                    Key::Backspace => chars.push('\u{8}'),
+                    Key::Enter => chars.push('\r'),
+                    Key::Escape => pads.push(PadEvent::B),
+                    Key::ArrowLeft => pads.push(PadEvent::Lb),
+                    Key::ArrowRight => pads.push(PadEvent::Rb),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        return (pads, chars);
+    }
+    for (k, e) in [
+        (Key::ArrowUp, PadEvent::Up),
+        (Key::ArrowDown, PadEvent::Down),
+        (Key::ArrowLeft, PadEvent::Left),
+        (Key::ArrowRight, PadEvent::Right),
+        (Key::Enter, PadEvent::A),
+        (Key::Space, PadEvent::A),
+        (Key::Escape, PadEvent::B),
+        (Key::Backspace, PadEvent::B),
+        (Key::X, PadEvent::X),
+        (Key::Y, PadEvent::Y),
+        (Key::PageUp, PadEvent::Lb),
+        (Key::PageDown, PadEvent::Rb),
+        (Key::Q, PadEvent::Lb),
+        (Key::E, PadEvent::Rb),
+    ] {
+        if i.key_pressed(k) && !(k == Key::Enter && i.modifiers.alt) {
+            pads.push(e);
+        }
+    }
+    if i.pointer.secondary_clicked() || i.pointer.button_clicked(egui::PointerButton::Extra1) {
+        pads.push(PadEvent::B);
+    }
+    (pads, chars)
+}
+
+impl Dash {
+    /// Whether the Guide hosts Friends, Messages and players' cards here (Windows), instead of the dash's own pages.
+    pub(super) fn guide_hosts(&self) -> bool {
+        self.guide.is_some()
+    }
+
+    /// Opens the Guide on Friends, Messages or a player's card. -> false where there is no Guide (the dash's own pages then).
+    pub(super) fn guide_open(&mut self, what: Open) -> bool {
+        #[cfg(windows)]
+        if let Some(h) = &mut self.guide {
+            match what {
+                Open::Friends => h.guide.open_friends(),
+                Open::Messages => h.guide.open_messages(),
+                Open::Profile(x) => h.guide.open_profile(x),
+            }
+            tracing::info!(target: "guide", what = ?what, "guide.opened_by_dash");
+            return true;
+        }
+        let _ = what;
+        false
+    }
+
+    /// The pad's and the keys' events for the Guide: the Guide button opens or closes it over anything; while it is open everything goes
+    /// to it and nothing to the dash under it. -> whether the Guide took the input.
+    pub(super) fn guide_input(&mut self, ctx: &egui::Context, events: &mut Vec<PadEvent>) -> bool {
+        #[cfg(windows)]
+        if let Some(h) = &mut self.guide {
+            let toggles = events.iter().filter(|e| **e == PadEvent::Toggle).count();
+            events.retain(|e| *e != PadEvent::Toggle);
+            for _ in 0..toggles {
+                h.guide.toggle();
+            }
+            if !h.guide.is_open() {
+                return toggles > 0;
+            }
+            let (keyed, chars) = ctx.input(|i| keys(i, h.guide.typing()));
+            for e in events.drain(..).chain(keyed) {
+                if let Some(p) = pad_of(e) {
+                    h.guide.pad(p);
+                }
+            }
+            for c in chars {
+                h.guide.type_char(c);
+            }
+            return true;
+        }
+        let _ = (ctx, events);
+        false
+    }
+
+    /// Each frame: the session and the chat link the Guide uses follow the dash's, the player's picture follows a change, and what the
+    /// Guide asked of the dash is done (Play for a place held in someone's game, a toast's sound).
+    pub(super) fn guide_logic(&mut self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        {
+            let Some(h) = &mut self.guide else { return };
+            let base = encore_core::api::Api::for_channel(self.dev).base().to_string();
+            let session = encore_core::session::global().kept(&base).and_then(|r| {
+                let token = encore_core::session::token_of(&r);
+                let a = &r["account"];
+                (!token.is_empty()).then(|| encore_guide::Session {
+                    server: base.clone(),
+                    xuid: a["xuid"].as_u64().unwrap_or(0),
+                    token: token.to_string(),
+                    gamertag: a["gamertag"].as_str().unwrap_or("").to_string(),
+                })
+            });
+            if session != h.session {
+                tracing::info!(target: "guide", signed_in = session.is_some(), "guide.session");
+                h.guide.set_session(session.as_ref());
+                h.session = session;
+            }
+            // the game's own Guide has the link while a game Encore started runs (one Guide at a time, chatlink.rs)
+            let link = (!encore_core::session::global().game_running())
+                .then(|| self.community.net.as_ref().and_then(|n| n.chat_link()))
+                .flatten()
+                .map(|d| (d.port, d.secret));
+            if link != h.link {
+                tracing::info!(target: "guide", linked = link.is_some(), "guide.chat_link");
+                h.guide.set_chat_link(link);
+                h.link = link;
+            }
+            // the player's picture as the dash shows it: their own, else the stock one chosen (the game's Guide reads Azimuth's
+            // data\player.png, which Play writes from the same)
+            let v = (crate::art::PICTURE_VERSION.load(std::sync::atomic::Ordering::Relaxed), self.gamerpic);
+            if h.picture != Some(v) {
+                h.picture = Some(v);
+                let own = crate::art::OWN_PICTURE
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .then(|| crate::art::OWN_PICTURE_PATH.get().and_then(|p| std::fs::read(p).ok()))
+                    .flatten();
+                let png = own.or_else(|| self.art.picture_bytes(&crate::art::stock_picture(self.gamerpic)));
+                h.guide.set_gamerpic(png.as_deref());
+            }
+            let commands = h.guide.take_commands();
+            for c in commands {
+                match c {
+                    encore_guide::DashCommand::Resume => {}
+                    encore_guide::DashCommand::JoinGame { gamertag, kind, .. } => {
+                        tracing::info!(target: "guide", host = %gamertag, kind = %kind, "guide.join_game");
+                        self.start_play_from_lobby(crate::details::Game::Fh2, ctx);
+                    }
+                    encore_guide::DashCommand::Sound(t) => self.sounds.play(match t {
+                        encore_guide::Tone::Toast => "ach/normal",
+                        encore_guide::Tone::Rare => "ach/rare",
+                        encore_guide::Tone::Mythic => "ach/mythic",
+                    }),
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = ctx;
+    }
+}
+
+/// The Guide over everything the dash drew (its boxes and notifications too), as the game's Guide is over the game: every frame, open
+/// or not, since its notifications come while it is closed. A function of the Guide alone, so the dash can call it while its surface
+/// still borrows the rest of it.
+pub(super) fn paint(host: &mut Option<Host>, ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect) {
+    #[cfg(windows)]
+    if let Some(h) = host {
+        h.guide.paint(ctx, painter, rect);
+    }
+    let _ = (host, ctx, painter, rect);
+}

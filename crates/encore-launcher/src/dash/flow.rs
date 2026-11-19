@@ -199,6 +199,13 @@ impl Dash {
             // the Friends page as the community thread fills it (a chat server through FH2MP_CHAT_ADDR / FH2MP_CHAT_KEY, MTProto P2)
             "friends-live" => self.open_social(crate::social::FRIENDS),
             "messages-live" => self.open_social(crate::social::MESSAGES),
+            // the in-game Guide over the dash (dash/guide.rs), as Y or the tiles open it
+            "guide-friends" => {
+                self.guide_open(super::guide::Open::Friends);
+            }
+            "guide-messages" => {
+                self.guide_open(super::guide::Open::Messages);
+            }
             "friends" | "messages" | "chat" | "card" | "card-personal" | "lobbies" | "lobby" | "lobby-players" | "lobby-held" | "fh2-lobbies"
             | "fh2-lobby" | "fh2-lobby-players" | "fh2-lobby-held" => self.demo_social(name),
             "toast" => self

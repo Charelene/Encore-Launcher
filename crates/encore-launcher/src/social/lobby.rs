@@ -302,7 +302,11 @@ impl Social {
             LobbyRow::Player(i) => {
                 if let Some(m) = room.members.get(i) {
                     let c = self.member_card(m);
-                    self.open_card(c);
+                    if self.guide_cards && self.game == Game::Fh2 {
+                        self.profile = Some(c.xuid);
+                    } else {
+                        self.open_card(c);
+                    }
                 }
             }
         }

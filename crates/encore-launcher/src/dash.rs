@@ -121,10 +121,13 @@ struct Dash {
     language: String,
     /// Friends, Messages and Lobbies: the community thread and what it last read (dash/community.rs).
     community: community::State,
+    /// The in-game Guide over the dash (dash/guide.rs; Windows), which has Friends, Messages and players' cards there.
+    guide: Option<guide::Host>,
 }
 
 mod community;
 mod flow;
+mod guide;
 
 /// What the update threads report.
 enum UpdateMsg {
@@ -504,6 +507,7 @@ fn build(
         update_rx: urx,
         flow: flow::Flow::new(),
         community: community::State::default(),
+        guide: guide::start(dev, &settings),
         dash_style: settings.dash.clone(),
         language: settings.language.clone(),
     };
@@ -1088,7 +1092,12 @@ impl Dash {
                 let f = screens::news_form(&c, &self.news_items(), screens::unix_now());
                 self.open(Screen::Form(Box::new(f)));
             }
-            Some(id @ ("friends" | "messages")) => self.open_social(community::tab_of(id).unwrap_or(crate::social::FRIENDS)),
+            Some(id @ ("friends" | "messages")) => {
+                let open = if id == "friends" { guide::Open::Friends } else { guide::Open::Messages };
+                if !self.guide_open(open) {
+                    self.open_social(community::tab_of(id).unwrap_or(crate::social::FRIENDS));
+                }
+            }
             // Home's Lobbies are the lobbies of the game Home shows, the Social page's the selected game's
             Some("lobbies") if it.page() == 0 => self.open_lobbies(self.home_game()),
             Some("lobbies") => self.open_social(crate::social::LOBBIES),
@@ -1745,6 +1754,10 @@ impl Dash {
         // the pad reader asks it on Linux, where no system query says which window is in front (pad::in_front)
         crate::pad::window_focused(ctx.input(|i| i.viewport().focused.unwrap_or(true)));
         let mut events: Vec<PadEvent> = self.pad.try_iter().collect();
+        // the Guide over the dash: its button opens and closes it, and while it is open it takes the pad and the keys (dash/guide.rs)
+        if self.guide_input(ctx, &mut events) {
+            return;
+        }
         // a message box over everything takes the pad, the keys and the mouse (dash/flow.rs)
         let boxed = self.flow.box_up();
         // the on-screen keyboard takes the physical one: what is typed or pasted goes into its line, Backspace deletes, Enter is Done,
@@ -1909,10 +1922,12 @@ impl Dash {
                     self.open_details(g, ctx);
                 }
                 // Start plays Home's game from any page of the hub (gamepad.py: Start = Play)
-                // Y opens Friends (gamepad.py: Y = friends panel)
+                // Y opens Friends (gamepad.py: Y = friends panel): the Guide's where it is here
                 PadEvent::Y if !self.hub.arriving() => {
                     self.sounds.play("cue/snd_buttonselect"); // legend_Y
-                    self.open_social(crate::social::FRIENDS);
+                    if !self.guide_open(guide::Open::Friends) {
+                        self.open_social(crate::social::FRIENDS);
+                    }
                 }
                 PadEvent::Start if !self.hub.arriving() && !self.busy() => {
                     self.sounds.play("cue/snd_buttonselect");
@@ -2270,6 +2285,7 @@ impl eframe::App for Dash {
         self.update_messages(ctx);
         moving |= self.flow_logic(ctx);
         moving |= self.community_logic(ctx);
+        self.guide_logic(ctx);
         if let Ok(news) = self.news_rx.try_recv() {
             self.news = news;
             self.refresh_news();
@@ -2384,6 +2400,8 @@ impl eframe::App for Dash {
             self.legend(&s);
             // the HUD's boxes and notifications over everything (dash/flow.rs)
             self.flow_draw(&s);
+            // the Guide over all of it, its notifications too, as the game's Guide is over the game (dash/guide.rs)
+            guide::paint(&mut self.guide, &ctx, &s.p, full);
             let on_window = window::draw(&s, &self.theme, &ctx, full, pointer.filter(|_| self.screenshot.is_none()), self.hover);
             let hit = match pointer.filter(|_| on_window == window::Spot::Dash).map(|p| s.design(p)) {
                 Some((x, y)) if self.flow.box_up() => self.flow.box_hit(x, y).map(Hit::Box).unwrap_or(Hit::None),

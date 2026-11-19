@@ -18,7 +18,8 @@ use crate::toast::ToastKind;
 
 #[derive(Default)]
 pub struct State {
-    net: Option<socialnet::Net>,
+    /// The community thread; the Guide over the dash takes its chat link from it (dash/guide.rs).
+    pub(super) net: Option<socialnet::Net>,
     /// The community as last read, and why there is none.
     pub data: Option<Snapshot>,
     pub why: Option<String>,
@@ -65,6 +66,7 @@ impl Dash {
             self.community.why.clone(),
         );
         page.encore = self.theme.guide_social();
+        page.guide_cards = self.guide_hosts();
         self.open(Screen::Social(Box::new(page)));
     }
 
@@ -137,6 +139,8 @@ impl Dash {
                 }
                 Event::Picture(_) => {}
                 // MTProto chat P3: a friend's chat device changed, so their end-to-end DMs start again
+                // (the Guide over the dash says it itself: the chat link's NOTICE 3 reaches whichever Guide holds the link)
+                Event::NewPc(_) if self.guide_hosts() => {}
                 Event::NewPc(tag) => {
                     let text = self.strings.tr_args("chat-new-pc", &[("gamertag", FluentValue::from(tag))]);
                     self.flow
@@ -146,7 +150,7 @@ impl Dash {
             }
         }
         let clock = chrono::Local::now().format("%-I:%M %p").to_string();
-        let (mut cmds, mut ask, mut note, mut closed, mut play) = (vec![], None, None, false, None);
+        let (mut cmds, mut ask, mut note, mut closed, mut play, mut profile) = (vec![], None, None, false, None, None);
         if let Some(p) = self.social_page() {
             p.clock = clock;
             cmds = std::mem::take(&mut p.cmds);
@@ -154,6 +158,7 @@ impl Dash {
             note = p.note.take();
             closed = p.closed();
             play = std::mem::take(&mut p.play).then(|| p.lobby_game());
+            profile = p.profile.take();
             if let Some(t) = p.copy.take() {
                 ctx.copy_text(t);
             }
@@ -175,6 +180,10 @@ impl Dash {
         if let Some(g) = play {
             self.start_play_from_lobby(g, ctx);
         }
+        // a Forza Horizon 2 lobby's player: their card in the Guide (dash/guide.rs)
+        if let Some(x) = profile {
+            self.guide_open(super::guide::Open::Profile(x));
+        }
         if closed {
             self.stack.retain(|s| !matches!(s, Screen::Social(_)));
             self.rebuild_top();
@@ -184,7 +193,7 @@ impl Dash {
 
     /// Play, chosen in a lobby: that lobby's game, which becomes the selected one, started as Play Game starts it; the spot held waits on
     /// the server for the game's next search of its kind (FH2: "Press PLAY, then enter Online Free Roam", ui/community.py).
-    fn start_play_from_lobby(&mut self, g: Game, ctx: &egui::Context) {
+    pub(super) fn start_play_from_lobby(&mut self, g: Game, ctx: &egui::Context) {
         if self.busy() {
             return;
         }
@@ -211,7 +220,8 @@ impl Dash {
 
     /// The Guide's notifications for what is new since the last read (net.cpp: GotRequest, GotText; nothing on the first read).
     fn notify_new(&mut self, s: &Snapshot) {
-        let first = !self.community.read_once;
+        // the Guide over the dash tells these itself, as the game's Guide does (dash/guide.rs): the dash's would be the same twice
+        let first = !self.community.read_once || self.guide_hosts();
         self.community.read_once = true;
         for c in &s.incoming {
             if self.community.told_requests.insert(c.xuid) && !first {

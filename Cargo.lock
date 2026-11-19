@@ -1508,6 +1508,7 @@ dependencies = [
  "encore-core",
  "encore-fh2",
  "encore-fh3",
+ "encore-guide",
  "fh2mp-mtproto",
  "getrandom 0.4.3",
  "image",
