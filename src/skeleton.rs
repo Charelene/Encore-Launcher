@@ -11,6 +11,25 @@
 use crate::anim::Quant;
 use crate::mesh::Bits;
 
+/// Bone names: the XNA Framework 4.0 `AvatarBone` enumeration (Microsoft's XNA Game Studio 4.0 documentation,
+/// "AvatarBone Enumeration") for the 55 bones it lists. It leaves 16 out ("used only when building an animation in
+/// an animation package"); those carry a `~` and a name of ours from where they sit in the bind skeleton and which
+/// bones they hang from (reading).
+pub const NAMES: [&str; 71] = [
+    "Root", "BackLower", "HipLeft", "HipRight", "~Waist", "BackUpper", "KneeLeft", "~ThighLeft", "KneeRight",
+    "~ThighRight", "~BackMiddle", "AnkleLeft", "CollarLeft", "~CalfLeft", "Neck", "AnkleRight", "CollarRight",
+    "~CalfRight", "~Chest", "Head", "ShoulderLeft", "ToeLeft", "ShoulderRight", "ToeRight", "~NeckUpper", "ElbowLeft",
+    "~UpperArmLeft", "~DeltoidLeft", "ElbowRight", "~UpperArmRight", "~DeltoidRight", "~ForearmTwistLeft",
+    "~ForearmLeft", "WristLeft", "~ForearmTwistRight", "~ForearmRight", "WristRight", "FingerIndexLeft",
+    "FingerMiddleLeft", "FingerRingLeft", "FingerSmallLeft", "PropLeft", "SpecialLeft", "FingerThumbLeft",
+    "FingerIndexRight", "FingerMiddleRight", "FingerRingRight", "FingerSmallRight", "PropRight", "SpecialRight",
+    "FingerThumbRight", "FingerIndex2Left", "FingerMiddle2Left", "FingerRing2Left", "FingerSmall2Left",
+    "FingerThumb2Left", "FingerIndex2Right", "FingerMiddle2Right", "FingerRing2Right", "FingerSmall2Right",
+    "FingerThumb2Right", "FingerIndex3Left", "FingerMiddle3Left", "FingerRing3Left", "FingerSmall3Left",
+    "FingerThumb3Left", "FingerIndex3Right", "FingerMiddle3Right", "FingerRing3Right", "FingerSmall3Right",
+    "FingerThumb3Right",
+];
+
 #[derive(Debug, Clone)]
 pub struct Bone {
     pub parent: Option<usize>,

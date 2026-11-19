@@ -5,7 +5,7 @@
 //!                                       every import record (address, type, lib, ordinal, name) and every export
 //!                                       (address, 2, self, ordinal, name) as TSV; names from Xenia's *_table.inc
 
-use avatar_re::{anim, avatar, manifest, mesh, patch, png, shade, skeleton, stfs, strb, texture, toc, xenos, xex};
+use avatar_re::{anim, avatar, bake, manifest, mesh, patch, png, shade, skeleton, stfs, strb, texture, toc, xenos, xex};
 
 
 /// Every texture of each STRB file, one PNG per slice: <stem>_b<block>_t<index>_s<slice>.png (RGBA).
@@ -286,6 +286,7 @@ fn main() -> ExitCode {
         Some("shaders") if args.len() >= 3 => shaders_cmd(Path::new(&args[1]), Path::new(&args[2])),
         Some("render") if args.len() >= 4 => render_cmd(&args[1..]),
         Some("random") if args.len() >= 5 => random_cmd(&args[1..]),
+        Some("driver") if args.len() >= 5 => driver_cmd(&args[1..]),
         _ => Err("usage: avdump stfs <package> [<out-dir>] | imports <xex> <image> <tables-dir> | toc <AvatarAssetPack.toc> [<blob-dir>]".into()),
     };
     match r {
@@ -746,5 +747,108 @@ fn dropcheck_cmd(template: &Path, body: &Path) -> Result<(), String> {
     let ntri = sm.idx.len() / 3;
     report("as triangle, reversed", ids.iter().map(|v| ntri - 1 - v).collect());
     report("all triangles", (0..ntri).collect());
+    Ok(())
+}
+
+/// `driver <manifest> <AvatarAssetPack.toc> <xam.xex.image> <out-dir> [--tex <size>]`: an avatar as a driver
+/// model's source for another engine, written to <out-dir>:
+///   avatar.json  the skeleton (71 bones: name, parent, joint position with the manifest's body size applied) and
+///                every part (one per material: asset name, component mask, shader, transparency, texture file,
+///                positions and normals in the sized bind pose, first UV set, four (bone, weight) pairs, triangles)
+///   partNN.png   each part's surface colour (the avatar shaders' colour math before light, `bake`), the head with
+///                the neutral face (expression slice 0)
+/// Positions are the avatar library's model space: metres (reading), y up, the avatar facing +z, its left at +x.
+fn driver_cmd(args: &[String]) -> Result<(), String> {
+    let (manifest_path, toc_path, xam, out) = (Path::new(&args[0]), Path::new(&args[1]), Path::new(&args[2]), Path::new(&args[3]));
+    let tex = arg(args, "--tex").and_then(|v| v.parse().ok()).unwrap_or(512usize);
+    let m = std::fs::read(manifest_path).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+    let td = std::fs::read(toc_path).map_err(|e| format!("{}: {e}", toc_path.display()))?;
+    let t = toc::Toc::open(&td)?;
+    let (mut parts, log) = avatar::build(&m, &t)?;
+    for l in &log {
+        println!("{l}");
+    }
+    let bones = xam_skeleton(xam)?;
+    let fl = |o: usize| f32::from_bits(u32::from_be_bytes([m[o], m[o + 1], m[o + 2], m[o + 3]]));
+    let (width, height) = (fl(4), fl(8));
+    let female = u16::from_be_bytes([m[0x124], m[0x125]]) == 1;
+    let (scale, root_pos) = skeleton::body_size(width, height, female);
+    let rot = vec![[0.0, 0.0, 0.0, 1.0]; bones.len()];
+    let dt = vec![[0.0; 3]; bones.len()];
+    let bind = skeleton::bind_positions(&bones);
+    let sized = skeleton::pose_scaled(&bones, &rot, &dt, &scale, root_pos);
+    println!("body size: width {width}, height {height}, {}", if female { "female" } else { "male" });
+    // Names of worn parts by component mask, from the manifest's asset list.
+    let mut names = std::collections::HashMap::new();
+    for i in 0..15 {
+        let o = 0x120 + 32 * i;
+        if let Some(a) = avatar::stock(&t, &m[o..o + 16]) {
+            names.entry(a.mask).or_insert(a.name.clone());
+        }
+    }
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let mut usage = vec![0f64; bones.len()];
+    let mut js = String::from("{\n");
+    js.push_str(&format!("\"female\": {female},\n\"width\": {width},\n\"height\": {height},\n\"bones\": [\n"));
+    for (i, b) in bones.iter().enumerate() {
+        let p = sized[i].1;
+        js.push_str(&format!(
+            "  {{\"name\": \"{}\", \"parent\": {}, \"pos\": [{}, {}, {}]}}{}\n",
+            skeleton::NAMES.get(i).copied().unwrap_or("?"),
+            b.parent.map(|p| p as i64).unwrap_or(-1),
+            p[0], p[1], p[2],
+            if i + 1 < bones.len() { "," } else { "" }
+        ));
+    }
+    js.push_str("],\n\"parts\": [\n");
+    let np = parts.len();
+    for (k, p) in parts.iter_mut().enumerate() {
+        for v in p.verts.iter_mut() {
+            let (pos, n) = skeleton::skin_m(&bind, &sized, &v.skin, v.pos, v.nrm);
+            v.pos = pos;
+            let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
+            v.nrm = [n[0] / l, n[1] / l, n[2] / l];
+            for &(b, w) in &v.skin {
+                if (b as usize) < usage.len() {
+                    usage[b as usize] += w as f64;
+                }
+            }
+        }
+        let size = if p.mask == 1 { tex * 2 } else { tex };
+        let b = bake::bake(p, size, size);
+        let file = format!("part{k:02}.png");
+        std::fs::write(out.join(&file), png::rgba(b.w, b.h, &b.rgba)).map_err(|e| format!("{file}: {e}"))?;
+        let (shader, transparent, shiny) = match &p.mat {
+            shade::Mat::Body { transparency, reflect, .. } => (if transparency.is_some() { "body_transparent" } else { "body" }, transparency.is_some(), reflect.is_some()),
+            shade::Mat::Head { .. } => ("head", false, false),
+        };
+        let name = names.get(&p.mask).cloned().unwrap_or_default();
+        println!("part {k:2}: mask {:08x} \"{name}\" {shader}: {} vertices, {} triangles, {file} {size}px, {} texels in conflict, {} UVs outside 0..1",
+            p.mask, p.verts.len(), p.tris.len(), b.conflicts, b.outside);
+        let f3 = |v: [f32; 3]| format!("[{:.5},{:.5},{:.5}]", v[0], v[1], v[2]);
+        let list = |it: Vec<String>| it.join(",");
+        js.push_str(&format!(
+            "  {{\"name\": \"{}\", \"mask\": {}, \"shader\": \"{shader}\", \"transparent\": {transparent}, \"shiny\": {shiny}, \"texture\": \"{file}\",\n",
+            name.replace('"', "'"), p.mask
+        ));
+        js.push_str(&format!("   \"pos\": [{}],\n", list(p.verts.iter().map(|v| f3(v.pos)).collect())));
+        js.push_str(&format!("   \"nrm\": [{}],\n", list(p.verts.iter().map(|v| f3(v.nrm)).collect())));
+        js.push_str(&format!(
+            "   \"uv\": [{}],\n",
+            list(p.verts.iter().map(|v| v.uv.first().map(|u| format!("[{:.6},{:.6}]", u[0], u[1])).unwrap_or("[0,0]".into())).collect())
+        ));
+        js.push_str(&format!("   \"joints\": [{}],\n", list(p.verts.iter().map(|v| format!("[{},{},{},{}]", v.skin[0].0, v.skin[1].0, v.skin[2].0, v.skin[3].0)).collect())));
+        js.push_str(&format!(
+            "   \"weights\": [{}],\n",
+            list(p.verts.iter().map(|v| format!("[{:.4},{:.4},{:.4},{:.4}]", v.skin[0].1, v.skin[1].1, v.skin[2].1, v.skin[3].1)).collect())
+        ));
+        js.push_str(&format!("   \"tris\": [{}]}}{}\n", list(p.tris.iter().map(|t| format!("[{},{},{}]", t[0], t[1], t[2])).collect()), if k + 1 < np { "," } else { "" }));
+    }
+    js.push_str("]\n}\n");
+    std::fs::write(out.join("avatar.json"), js).map_err(|e| format!("avatar.json: {e}"))?;
+    println!("weight per bone (sum over vertices):");
+    for (i, u) in usage.iter().enumerate() {
+        println!("  {i:2} {:<20} {u:8.1}", skeleton::NAMES[i]);
+    }
     Ok(())
 }

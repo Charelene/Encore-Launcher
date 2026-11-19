@@ -2,6 +2,7 @@
 
 pub mod anim;
 pub mod avatar;
+pub mod bake;
 pub mod manifest;
 pub mod mesh;
 pub mod patch;

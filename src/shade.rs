@@ -107,7 +107,7 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 }
 
 /// Surface colour and alpha before lighting.
-fn albedo(m: &Mat, uv: &[[f32; 2]], col: [f32; 3], valpha: f32) -> [f32; 4] {
+pub fn albedo(m: &Mat, uv: &[[f32; 2]], col: [f32; 3], valpha: f32) -> [f32; 4] {
     let tap = |t: &Option<Tex>, k: usize| -> [f32; 4] {
         match (t, uv.get(k)) {
             (Some(t), Some(c)) => t.sample(c[0], c[1]),
