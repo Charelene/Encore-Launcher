@@ -2485,10 +2485,12 @@ fn inside(r: [f32; 4], p: Pos2) -> bool {
 }
 
 impl App {
+    /// Text with the skin's drop shadow: 15,15,15 at 128/255, one unit down and right - the styles give
+    /// category_header, DialogText, GridTopLevel and the legend 128, and only category_page_number 196.
     fn text(&self, p: &egui::Painter, cv: Canvas, at: [f32; 2], s: &str, px: f32, anchor: Align2, col: Color32) {
         let f = FontId::new(px * cv.k, FontFamily::Proportional);
         let pos = cv.p(at[0], at[1]);
-        p.text(pos + Vec2::splat(1.5 * cv.k), anchor, s, f.clone(), cv.t(Color32::from_rgba_unmultiplied(15, 15, 15, 150)));
+        p.text(pos + Vec2::splat(cv.k * cv.s), anchor, s, f.clone(), cv.t(Color32::from_rgba_unmultiplied(15, 15, 15, 128)));
         p.text(pos, anchor, s, f, cv.t(col));
     }
 
