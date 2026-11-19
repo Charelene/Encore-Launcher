@@ -28,10 +28,15 @@ pub struct State {
 }
 
 impl Dash {
-    /// The community thread, from the dash's start.
+    /// The community thread, from the dash's start (with the in-game Guide's chat link, chatlink.rs).
     pub(super) fn start_community(&mut self, ctx: &egui::Context) {
         let wake = ctx.clone();
         self.community.net = Some(socialnet::start(self.dev, move || wake.request_repaint()));
+    }
+
+    /// Where the chat link listens and its secret, while it does: Forza Horizon 2's Play hands them to the Guide.
+    pub(super) fn chat_link(&self) -> Option<encore_core::link_wire::Discovery> {
+        self.community.net.as_ref().and_then(socialnet::Net::chat_link)
     }
 
     /// The Friends (`tab` social::FRIENDS) or Messages page over what is open.

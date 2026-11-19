@@ -243,6 +243,7 @@ impl Dash {
             self.play.clone(),
             self.flow.play_tx.clone(),
             self.flow.cancel.clone(),
+            self.chat_link(),
             ctx.clone(),
         );
     }

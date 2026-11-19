@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use eframe::egui;
 use encore_core::crashreport::{self, Crash, Report};
+use encore_core::link_wire::Discovery;
 use encore_core::steps::Steps;
 use serde_json::Value;
 
@@ -183,7 +184,7 @@ pub fn exit_of(stopped: Option<&Value>, quick: bool, gpu_stop: bool, gpu_advice:
 }
 
 /// Play (online, or offline for Forza Horizon 2; `window`: Azimuth's own window first) on a thread of its own. `cancel` set before the
-/// sign-in stops it.
+/// sign-in stops it. `chat_link`: the dash's chat link, which Forza Horizon 2's online Play hands the in-game Guide.
 #[allow(clippy::too_many_arguments)]
 pub fn start(
     game: Game,
@@ -193,6 +194,7 @@ pub fn start(
     state: Arc<Mutex<PlayState>>,
     tx: Sender<PlayMsg>,
     cancel: Arc<AtomicBool>,
+    chat_link: Option<Discovery>,
     ctx: egui::Context,
 ) {
     let set = {
@@ -220,6 +222,7 @@ pub fn start(
         let r = match game {
             Game::Fh2 => crate::cli::fh2(dev, &[]).map_err(|e| ("setup", e)).and_then(|mut f| {
                 f.steps = steps;
+                f.chat_link = chat_link;
                 let notes = if offline {
                     f.play_offline(window).map(|_| Vec::new())
                 } else if f.identity.is_none() {

@@ -1499,6 +1499,7 @@ dependencies = [
  "encore-fh2",
  "encore-fh3",
  "fh2mp-mtproto",
+ "getrandom 0.4.3",
  "image",
  "libc",
  "serde_json",

@@ -11,6 +11,7 @@
 mod account;
 mod art;
 mod carousel;
+mod chatlink;
 mod chrome;
 mod cli;
 mod dash;

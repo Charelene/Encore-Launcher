@@ -18,7 +18,9 @@ Forza Motorsport 4, 5 and 6 are listed as not available.
 - `crates/encore-fh3/`: Forza Horizon 3: the FH3MP pack from the signed releases of Charelene/FH3MP, the shim's settings, the save
   profile, the relay of the game's UDP and the Play checklist. FH3 needs an Azimuth folder of its own (FH2's mod platform is a DWrite.dll
   as well).
-- `crates/encore-launcher/`: the program (`encore-launcher`): the dash, and `--cli` for tests, rigs and support.
+- `crates/encore-launcher/`: the program (`encore-launcher`): the dash, the in-game Guide's chat link (`chatlink.rs`, chat link v2 of
+  `encore-core::link_wire`: the Guide's conversations and posts through Encore, so DM keys stay in Encore), and `--cli` for tests, rigs
+  and support.
 - `crates/fh2mp-tl/`, `crates/fh2mp-mtproto/`: the chat schema's Rust types and the MTProto 2.0 client, carried from FH2MP's `client/`
   with their history. The chat itself (session, friends, presence, club chat) is `encore-core::chat`; the dash draws it.
 - `proto/fh2mp.tl`, `testdata/`: copies of FH2MP's chat schema and cross-language vectors at the commit in `proto/FH2MP_COMMIT`. FH2MP's
