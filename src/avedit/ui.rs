@@ -403,11 +403,12 @@ enum Act {
     Preset(usize),
     Scroll(i32),
     Back,
-    Emote,
     Yes,
     No,
     /// A dialog's second choice (Delete Outfit).
     Alt,
+    /// The legend's Avatar Store entry (it stops at the signed-out message, as the top menu's does).
+    Store,
 }
 
 /// The grid scenes' transitions: page turns (LeftOut + RightIn, RightOut + LeftIn), into a menu (ForwardOut +
@@ -2221,8 +2222,11 @@ impl App {
             self.audio.sfx("passing_over_an_item");
         }
         match a {
+            Act::Store => {
+                self.audio.sfx("popup_appearing");
+                self.dialog = Some(Dialog::Message(self.data.s(22).to_string()));
+            }
             Act::Back => self.back(),
-            Act::Emote => self.emote(),
             Act::Open(k) => {
                 if let Some(Screen::Menu { menu }) = self.stack.last() {
                     if let Some(e) = menu_entries(menu, self.female()).get(k).copied() {
@@ -3067,11 +3071,13 @@ impl App {
         if !(new_avatar && !self.have_avatar) && (self.stack.len() > 1 || self.dialog.is_some()) {
             entries.push(("dash/Legend_B.png", self.data.s(9).to_string(), Some(Act::Back)));
         }
-        if !new_avatar {
-            entries.push(("legend_LB.png", EMOTE.to_string(), Some(Act::Emote)));
-            entries.push(("legend_LT.png", ROTATE_LEFT.to_string(), None));
-            entries.push(("legend_RT.png", ROTATE_RIGHT.to_string(), None));
+        // The footage's item pages read "A Select   B Back   Y Avatar Store": the emote and the turning are not
+        // in the legend (turning is the LT/RT bar under the avatar's feet), and the store is the Y entry.
+        let store = !new_avatar && matches!(self.stack.last(), Some(Screen::Items { .. } | Screen::Variants { .. } | Screen::Colours { .. } | Screen::Outfits { .. }));
+        if store {
+            entries.push(("dash/Legend_Y.png", self.data.s(215).to_string(), Some(Act::Store)));
         }
+        let _ = (EMOTE, ROTATE_LEFT, ROTATE_RIGHT);
         // The row is packed glyph, label, gap and centred on the canvas (the row itself is 96 .. 1184). The
         // scene's four buttons are square 32 x 32 glyphs with the label at 30; the shoulder glyphs are wider,
         // so their label starts past the glyph instead.
