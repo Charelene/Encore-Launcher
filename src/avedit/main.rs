@@ -148,7 +148,22 @@ fn selftest(paths: data::Paths, out: &Path) -> Result<(), String> {
         let mut m2 = m.clone();
         edit::set_worn(&mut m2, t, &edit::worn(m));
         check("worn lists rewritten".into(), &m[0x160..0x3e8], &m2[0x160..0x3e8]);
+        // A colour a preset carries must be one its table offers, for the parts the avatar has: the skin, lip,
+        // eye, eyebrow and hair tones are always shown. The eye shadow (face slot 4), facial hair (3) and facial
+        // feature (5) tones are only when that part is worn - the console's own preset 05 keeps ffb07e29 as its
+        // facial hair colour and wears none, and that colour is in none of the eighteen tables.
         for tone in 0..8 {
+            let slot = match tone {
+                5 => Some(4),
+                6 => Some(3),
+                7 => Some(5),
+                _ => None,
+            };
+            if let Some(slot) = slot {
+                if edit::face(m, t, slot).is_none() {
+                    continue;
+                }
+            }
             let c = edit::tone(m, tone);
             if !data.palettes[tone].contains(&c) {
                 println!("preset {k:02}: tone {tone} {c:08x} is not in table {tone}");
