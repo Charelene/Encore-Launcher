@@ -123,6 +123,12 @@ impl Sessions {
         self.games.load(Ordering::SeqCst) > 0
     }
 
+    /// The sign-in kept for `base` (any key), as `login` answered it, without signing in: the dash's Guide takes its token from here,
+    /// so it never signs in itself and follows Play's fresh sign-in.
+    pub fn kept(&self, base: &str) -> Option<Value> {
+        self.slots_of(base).iter().find_map(|s| hold(s).clone())
+    }
+
     /// The sign-in for `id` on `api`'s server (`client`: `launcher/<version> <os>`, what the server compares with minLauncher). Fresh:
     /// a sign-in now. Shared: the kept answer; with none, a sign-in while no game runs, else the `GAME_RUNNING` refusal.
     /// -> {token, account, lsp, game, idleSeconds}.
@@ -338,6 +344,21 @@ mod tests {
         assert_eq!(token(s.login(&mut api, &me(), CLIENT, Ask::Fresh)), "fh2.session-0002");
         assert_eq!(token(s.login(&mut srv.api(), &me(), CLIENT, Ask::Shared)), "fh2.session-0002");
         assert_eq!(srv.logins(), 2, "a shared call takes Play's sign-in");
+    }
+
+    /// The dash's Guide reads the kept sign-in without signing in: nothing before the first sign-in, then Play's newest, and nothing
+    /// for another server.
+    #[test]
+    fn the_kept_sign_in_is_read_without_signing_in() {
+        let srv = server(ok());
+        let s = Sessions::new();
+        assert!(s.kept(srv.api().base()).is_none());
+        assert_eq!(srv.logins(), 0, "reading signs nothing in");
+        let mut api = srv.api();
+        s.login(&mut api, &me(), CLIENT, Ask::Fresh).unwrap();
+        s.login(&mut api, &me(), CLIENT, Ask::Fresh).unwrap();
+        assert_eq!(token(s.kept(api.base()).ok_or(refused("none"))), "fh2.session-0002");
+        assert!(s.kept("http://127.0.0.1:9").is_none());
     }
 
     /// With nothing kept and no game running, the first call signs in, and every later one takes that sign-in.
