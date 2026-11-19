@@ -84,7 +84,48 @@ enum Scene {
     Working(String, Box<Keyboard>, Field),
     Code,
     Done,
+    /// Canvas A0's setup pages after the account (the Encore theme's first run; the FH2MP launcher's wizard.py pages): Azimuth, the
+    /// game's folder, its parts set up, Linux's Proton, ready to play.
+    Azimuth,
+    GameFolder,
+    SettingUp,
+    Linux,
+    Ready,
 }
+
+/// What a setup page asks of the dash (dash.rs `flow_requests`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum SetupAsk {
+    /// A System row by its key and words (screens::act_key): a folder or ZIP list over the page, Azimuth's download, Proton's list.
+    Key(String, String),
+    /// This folder as the game's (screens::use_folder).
+    UseFolder(String),
+    /// The game's setup read and its parts installed (details::load, details::install).
+    Install,
+    /// The game started, once the flow has closed.
+    Play,
+}
+
+/// What the setup pages know of this PC: read again whenever the page is back on top, and told by the dash as its work ends.
+#[derive(Default)]
+struct Setup {
+    /// azimuth.exe is in Azimuth's folder; its download or ZIP is going in.
+    azimuth: bool,
+    az_busy: bool,
+    /// The game's folder as Azimuth has it, and the one the page offers (that one, or the first install found on this PC).
+    game_dir: String,
+    found: Option<String>,
+    proton: String,
+    prefix: String,
+    report: Option<crate::details::Report>,
+    progress: Option<(u64, u64)>,
+    installing: bool,
+    /// A row asked the dash for something: the next read may move on to the next page.
+    asked: bool,
+}
+
+/// Linux's page is there only on Linux (wizard.py's Proton page).
+const LINUX: bool = cfg!(target_os = "linux");
 
 /// The name check waits this long after the last key (the FH2MP launcher's NameCheck: 400 ms).
 const CHECK_AFTER: f32 = 0.4;
@@ -125,6 +166,11 @@ pub struct Flow {
     closing_t: Option<f32>,
     /// It was last drawn as canvas A0's card (the Encore theme), whose rows the pointer then finds.
     drawn_a0: std::cell::Cell<bool>,
+    /// The game the setup pages set up (the one selected in the settings).
+    pub game: crate::details::Game,
+    /// What a setup page asked the dash for, and what those pages know.
+    pub setup_ask: Option<SetupAsk>,
+    setup: Setup,
 }
 
 /// guide.cpp Guide::draw: what is behind the Guide is dimmed (guideui DIM) as it opens (0.26 s, eased), and it zooms from 0.92 to 1
@@ -170,6 +216,23 @@ struct Words {
     your_gamertag: String,
     recovery_title: String,
     your_code: String,
+    use_az_folder: String,
+    download_azimuth: String,
+    azimuth_zip: String,
+    support_azimuth: String,
+    az_installing: String,
+    found: String,
+    choose_another: String,
+    choose_folder: String,
+    setting_up: String,
+    cont: String,
+    cancel: String,
+    linux: String,
+    proton: String,
+    prefix: String,
+    automatic: String,
+    ready: String,
+    to_dash: String,
     strings: Strings,
 }
 
@@ -205,6 +268,23 @@ impl Words {
             your_gamertag: t("setup-your-gamertag"),
             recovery_title: t("setup-recovery-code"),
             your_code: t("setup-your-code"),
+            use_az_folder: t("setup-use-azimuth-folder"),
+            download_azimuth: t("row-download-azimuth"),
+            azimuth_zip: t("row-azimuth-zip"),
+            support_azimuth: t("row-support-azimuth"),
+            az_installing: t("azimuth-installing"),
+            found: t("setup-found"),
+            choose_another: t("setup-choose-another"),
+            choose_folder: t("setup-choose-folder"),
+            setting_up: t("setup-setting-up"),
+            cont: t("setup-continue"),
+            cancel: t("button-cancel"),
+            linux: t("setup-linux"),
+            proton: t("row-proton-version"),
+            prefix: t("row-proton-prefix"),
+            automatic: t("value-automatic"),
+            ready: t("setup-ready"),
+            to_dash: t("setup-to-dash"),
             strings: Strings::new(s.locale),
         }
     }
@@ -212,7 +292,17 @@ impl Words {
 
 /// The ids the flow reads, for the strings test.
 #[cfg(test)]
-pub const IDS: [&str; 36] = [
+pub const IDS: [&str; 46] = [
+    "setup-use-azimuth-folder",
+    "setup-found",
+    "setup-choose-another",
+    "setup-choose-folder",
+    "setup-setting-up",
+    "setup-continue",
+    "setup-linux",
+    "setup-ready",
+    "setup-to-dash",
+    "setup-play",
     "setup-welcome",
     "setup-create-account",
     "setup-have-code",
@@ -286,6 +376,9 @@ impl Flow {
             opened_t: 0.0,
             closing_t: None,
             drawn_a0: std::cell::Cell::new(false),
+            game: crate::details::Game::from_id(&s.selected_game),
+            setup_ask: None,
+            setup: Setup::default(),
         };
         f.rows = f.rows_for();
         f
@@ -386,6 +479,31 @@ impl Flow {
                 f.goto(Scene::Working(w, kb, Field::Gamertag))
             }
             "code" => f.goto(Scene::Code),
+            // canvas A0's setup pages, with a sample of what they know (no disk read, no install)
+            "azimuth" => f.goto(Scene::Azimuth),
+            "gamefolder" => {
+                let dir = r"S:\Forza\Games\ForzaHorizon3".to_string();
+                f.setup.found = Some(dir.clone());
+                f.setup.game_dir = dir;
+                f.goto(Scene::GameFolder);
+            }
+            "settingup" => {
+                let l = |p: &str, have: &str, need: &str, ok: Option<bool>| (p.to_string(), have.to_string(), need.to_string(), ok);
+                f.setup.report = Some(crate::details::Report {
+                    lines: vec![
+                        l("Azimuth", "1.0.4", "1.0.4", Some(true)),
+                        l("FH3MP shim", "24", "25", Some(false)),
+                        l("Forza Horizon 3", "1.0.125.0", "", Some(true)),
+                    ],
+                    reachable: true,
+                    players: None,
+                });
+                f.setup.installing = true;
+                f.setup.progress = Some((60, 100));
+                f.goto(Scene::SettingUp);
+            }
+            "linux" => f.goto(Scene::Linux),
+            "ready" => f.goto(Scene::Ready),
             "done" => f.goto(Scene::Done),
             _ => {}
         }
@@ -451,7 +569,142 @@ impl Flow {
                 hud::Row::new("azimuth", &w.set_up_azimuth),
                 hud::Row::new("done", &w.done),
             ],
+            // canvas A0's setup pages (my wiring of the board's rows to System's own: the folder lists, the mirror's download, the
+            // ZIP list, details.rs install)
+            Scene::Azimuth => vec![
+                hud::Row::new("az-folder", &w.use_az_folder),
+                hud::Row::new("az-download", &w.download_azimuth),
+                hud::Row::new("az-zip", &w.azimuth_zip),
+                // Azimuth's author and Ko-fi, as the FH2MP launcher's setup credits them (wizard.py _acquire_page; not on the board)
+                hud::Row::new("az-support", &w.support_azimuth),
+            ],
+            Scene::GameFolder => {
+                let mut v = Vec::new();
+                if let Some(f) = &self.setup.found {
+                    v.push(hud::Row::new("gf-found", f.clone()));
+                }
+                let choose = if v.is_empty() { &w.choose_folder } else { &w.choose_another };
+                v.push(hud::Row::new("gf-choose", choose));
+                v
+            }
+            Scene::SettingUp => {
+                let mut cont = hud::Row::new("su-continue", &w.cont);
+                cont.enabled = !self.setup.installing;
+                vec![hud::Row::new("su-cancel", &w.cancel), cont]
+            }
+            Scene::Linux => vec![
+                hud::Row::new("lx-proton", &w.proton),
+                hud::Row::new("lx-prefix", &w.prefix),
+                hud::Row::new("lx-continue", &w.cont),
+            ],
+            Scene::Ready => vec![
+                hud::Row::new(
+                    "play",
+                    self.words.strings.tr_args("setup-play", &[("game", FluentValue::from(self.game.name()))]),
+                ),
+                hud::Row::new("to-dash", &w.to_dash),
+            ],
             _ => Vec::new(),
+        }
+    }
+
+    /// A0's setup pages: whether this flow goes on to them after the account (the Encore theme's first run proper).
+    fn sets_up(&self) -> bool {
+        self.drawn_a0.get() && self.page()
+    }
+
+    /// The next setup page, with what entering it takes: the game's folder looked for, its parts installed.
+    fn goto_setup(&mut self, s: Scene) {
+        let installs = matches!(s, Scene::SettingUp);
+        self.goto(s);
+        if installs {
+            self.setup.installing = true;
+            self.setup.progress = None;
+            self.ask(SetupAsk::Install);
+        }
+        self.setup_refresh();
+    }
+
+    fn ask(&mut self, a: SetupAsk) {
+        self.setup_ask = Some(a);
+        self.setup.asked = true;
+    }
+
+    /// What the setup pages know, read again (the dash calls it once the page is back on top): Azimuth's folder, the game's, Proton's;
+    /// on the game's page an install found on this PC when Azimuth has none. A row that asked for something moves on once it is done:
+    /// Azimuth there, the game's folder set.
+    pub fn setup_refresh(&mut self) {
+        let s = crate::screens::settings_of(self.dev);
+        let t = self.game.title();
+        let az = std::path::Path::new(&s.azimuth_dir);
+        self.setup.azimuth = !s.azimuth_dir.is_empty() && az.join("azimuth.exe").is_file();
+        self.setup.game_dir = encore_core::azimuth::Ini::read(az)
+            .map(|i| encore_core::azimuth::title_folder(&i, t))
+            .unwrap_or_default();
+        self.setup.proton = s.proton;
+        self.setup.prefix = s.prefix;
+        if matches!(self.scene, Scene::GameFolder) {
+            self.setup.found = if self.setup.game_dir.is_empty() {
+                encore_core::azimuth::find_game_installs(t)
+                    .into_iter()
+                    .next()
+                    .map(|(host, _)| host.display().to_string())
+            } else {
+                Some(self.setup.game_dir.clone())
+            };
+        }
+        let asked = std::mem::take(&mut self.setup.asked);
+        let focus = self.focus;
+        match self.scene {
+            Scene::Azimuth if asked && self.setup.azimuth && !self.setup.az_busy => self.goto_setup(Scene::GameFolder),
+            Scene::GameFolder if asked && !self.setup.game_dir.is_empty() => self.goto_setup(Scene::SettingUp),
+            _ => {
+                self.rows = self.rows_for();
+                self.focus = focus.min(self.rows.len().saturating_sub(1));
+            }
+        }
+    }
+
+    /// Azimuth's ZIP is going in (the dash closed the ZIP list back to the page).
+    pub fn azimuth_going(&mut self) {
+        self.setup.az_busy = true;
+        self.setup.asked = true;
+        let focus = self.focus;
+        self.rows = self.rows_for();
+        self.focus = focus;
+    }
+
+    /// Why the page could not do what was asked (a folder that is not the game's), under the card.
+    pub fn setup_note(&mut self, why: String) {
+        self.note = Some(why);
+    }
+
+    /// Azimuth's download or ZIP ended (dash.rs `azimuth_logic`): on to the game's folder, or why not under the card.
+    pub fn azimuth_done(&mut self, r: Result<String, String>) {
+        self.setup.az_busy = false;
+        self.setup.asked = true;
+        self.setup_refresh();
+        if let Err(e) = r {
+            self.note = Some(e);
+        }
+    }
+
+    /// The game's setup as read (details::Msg::Status), how far its install is, and its end.
+    pub fn setup_status(&mut self, report: crate::details::Report) {
+        self.setup.report = Some(report);
+    }
+
+    pub fn setup_progress(&mut self, done: u64, total: u64) {
+        self.setup.progress = Some((done, total));
+    }
+
+    pub fn setup_installed(&mut self, r: Result<Vec<String>, String>) {
+        self.setup.installing = false;
+        self.rows = self.rows_for();
+        if matches!(self.scene, Scene::SettingUp) {
+            // set up: Continue takes the focus from Cancel
+            self.focus = self.rows.iter().position(|r| r.key == "su-continue").unwrap_or(0);
+            self.note = r.err();
         }
     }
 
@@ -526,7 +779,10 @@ impl Flow {
         // canvas A0's Welcome has no way back (the first run is the page there is)
         let refuse = matches!(self.scene, Scene::Working(..))
             || (matches!(self.scene, Scene::Code) && self.mode == Mode::FirstRun)
-            || (matches!(self.scene, Scene::Choose) && self.drawn_a0.get() && self.page());
+            || (matches!(self.scene, Scene::Choose) && self.drawn_a0.get() && self.page())
+            // A0's setup pages go back a page, but not to the account, nor away from parts going in
+            || matches!(self.scene, Scene::Azimuth)
+            || (matches!(self.scene, Scene::SettingUp) && self.setup.installing);
         if refuse {
             self.sounds.push(hud::INACTIVE_SELECT.into());
             return;
@@ -534,6 +790,10 @@ impl Flow {
         self.sounds.push(hud::BACK.into());
         match self.scene {
             Scene::Keys(..) if !self.from_keys && self.mode == Mode::FirstRun => self.goto(Scene::Choose),
+            Scene::GameFolder => self.goto_setup(Scene::Azimuth),
+            Scene::SettingUp => self.goto_setup(Scene::GameFolder),
+            Scene::Linux => self.goto(Scene::SettingUp),
+            Scene::Ready => self.goto(if LINUX { Scene::Linux } else { Scene::SettingUp }),
             _ => self.close(),
         }
         self.sounds.append(&mut self.hud.sounds);
@@ -598,7 +858,7 @@ impl Flow {
                 let s = crate::screens::settings_of(self.dev);
                 self.gamertag = s.gamertag;
                 self.gamerpic = s.gamerpic;
-                self.goto(Scene::Done);
+                self.after_account();
             }
             "customize" => {
                 self.next = Some("profile".into());
@@ -608,9 +868,44 @@ impl Flow {
                 self.next = Some("azimuth".into());
                 self.close();
             }
+            // canvas A0's setup pages
+            "az-folder" if self.setup.azimuth => self.goto_setup(Scene::GameFolder),
+            "az-folder" => self.ask(SetupAsk::Key("azimuth".into(), self.words.use_az_folder.clone())),
+            "az-download" if self.setup.az_busy => {}
+            "az-download" => {
+                self.setup.az_busy = true;
+                self.ask(SetupAsk::Key("azimuth-download".into(), String::new()));
+                self.rows = self.rows_for();
+            }
+            "az-zip" => self.ask(SetupAsk::Key("azimuth-zip".into(), self.words.azimuth_zip.clone())),
+            "az-support" => self.ask(SetupAsk::Key("support-azimuth".into(), String::new())),
+            "gf-found" => match self.setup.found.clone() {
+                Some(f) if f == self.setup.game_dir => self.goto_setup(Scene::SettingUp),
+                Some(f) => self.ask(SetupAsk::UseFolder(f)),
+                None => {}
+            },
+            "gf-choose" => self.ask(SetupAsk::Key(format!("game-{}", self.game.id()), self.game.name().to_string())),
+            "su-cancel" => self.close(),
+            "su-continue" => self.goto(if LINUX { Scene::Linux } else { Scene::Ready }),
+            "lx-proton" => self.ask(SetupAsk::Key("proton".into(), self.words.proton.clone())),
+            "lx-prefix" => self.ask(SetupAsk::Key("prefix".into(), self.words.prefix.clone())),
+            "lx-continue" => self.goto(Scene::Ready),
+            "play" => {
+                self.setup_ask = Some(SetupAsk::Play);
+                self.close();
+            }
             _ => self.close(),
         }
         self.sounds.append(&mut self.hud.sounds);
+    }
+
+    /// The account is made or back: canvas A0's setup pages from Azimuth on in the Encore theme's first run, else the signed-in card.
+    fn after_account(&mut self) {
+        if self.sets_up() {
+            self.goto_setup(Scene::Azimuth);
+        } else {
+            self.goto(Scene::Done);
+        }
     }
 
     /// The text a keyboard sent goes to the account thread.
@@ -654,7 +949,7 @@ impl Flow {
                 self.changed = true;
                 self.gamertag = gamertag;
                 self.gamerpic = crate::screens::settings_of(self.dev).gamerpic;
-                self.goto(Scene::Done);
+                self.after_account();
             }
             AccountDone::Renamed { gamertag } => {
                 self.changed = true;
@@ -779,6 +1074,8 @@ impl Flow {
             Scene::Working(..) => Vec::new(),
             Scene::Code if self.mode == Mode::FirstRun => vec![sel],
             Scene::Choose if self.drawn_a0.get() && self.page() => vec![sel],
+            Scene::Azimuth => vec![sel],
+            Scene::SettingUp if self.setup.installing => vec![sel],
             _ => vec![sel, back],
         }
     }
@@ -882,6 +1179,8 @@ impl Flow {
                 }
                 Scene::Code => self.draw_code(&s, th, a),
                 Scene::Done => self.draw_done(&s, th, a),
+                // A0's setup pages are the Encore theme's only
+                _ => {}
             }
             hud::legend(&s, self.hud.legend_at(), &self.legend(), th.encore, a);
         }
@@ -907,6 +1206,11 @@ impl Flow {
             (_, Some(Field::Recovery)) => (w.recovery_title.clone(), first.then_some(1)),
             (_, Some(_)) => (w.your_gamertag.clone(), first.then_some(1)),
             (Scene::Code, _) => (w.your_code.clone(), first.then_some(2)),
+            (Scene::Azimuth, _) => (format!("Azimuth {}", encore_core::azimuth::VERSION), Some(3)),
+            (Scene::GameFolder, _) => (self.game.name().to_string(), Some(4)),
+            (Scene::SettingUp, _) => (w.setting_up.clone(), Some(5)),
+            (Scene::Linux, _) => (w.linux.clone(), Some(5)),
+            (Scene::Ready, _) => (w.ready.clone(), Some(6)),
             _ => (w.signed_in.clone(), None),
         }
     }
@@ -950,6 +1254,7 @@ impl Flow {
         match self.scene {
             Scene::Code => A0_CARD.y + 18.0 + self.a0_code_h() + 6.0,
             Scene::Done | Scene::Working(..) => A0_CARD.y + A0_ROW_H,
+            Scene::SettingUp if !self.a0_parts().is_empty() => A0_CARD.y + 6.0 + A0_ROW_H * self.a0_parts().len() as f32 + 6.0,
             _ => A0_CARD.y,
         }
     }
@@ -975,19 +1280,94 @@ impl Flow {
 
     /// A row's words on A0 (its first page says it as the board does) and its picture at the row's right end (the console's own; my
     /// picks for the board's symbols).
-    fn a0_row_words(&self, key: &str) -> Option<(&str, &'static str)> {
-        let w = &self.words;
-        Some(match key {
-            "create" => (w.create_account.as_str(), "dash/ico_64x_AddFriends.png"),
-            "recover" => (w.have_code.as_str(), "ico_32x_lock.png"),
-            "copy" => (w.copy.as_str(), "ico_64x_TransferCable.png"),
-            "save" => (w.save.as_str(), "ico_32x_MU.png"),
-            "saved" => (w.saved_it.as_str(), "ico_32x_next.png"),
-            "customize" => (w.customize.as_str(), "ico_64x_friend.png"),
-            "azimuth" => (w.set_up_azimuth.as_str(), "ico_32x_next.png"),
-            "done" => (w.done.as_str(), "ico_32x_home.png"),
-            _ => return None,
-        })
+    fn a0_label<'a>(&'a self, row: &'a hud::Row) -> &'a str {
+        match row.key.as_str() {
+            "create" => &self.words.create_account,
+            "recover" => &self.words.have_code,
+            _ => &row.label,
+        }
+    }
+
+    fn a0_icon(&self, key: &str) -> &'static str {
+        match key {
+            "create" => "dash/ico_64x_AddFriends.png",
+            "recover" => "ico_32x_lock.png",
+            "copy" => "ico_64x_TransferCable.png",
+            "save" | "az-zip" => "ico_32x_MU.png",
+            "saved" | "azimuth" | "su-continue" | "lx-continue" => "ico_32x_next.png",
+            "customize" => "ico_64x_friend.png",
+            "done" | "to-dash" => "ico_32x_home.png",
+            "az-folder" | "gf-choose" | "lx-prefix" => "ico_32x_Folder.png",
+            "az-download" => "ico_32x_Download.png",
+            "az-support" => "ico_32x_weblink.png",
+            "gf-found" => "ico_32x_check.png",
+            "su-cancel" => "ico_64x_cancel.png",
+            "lx-proton" => "ico_32x_systemSet.png",
+            "play" => "ico_96x_play.png",
+            _ => "",
+        }
+    }
+
+    /// What a setup row says at its right: Azimuth found, its download going, the game's folder found, Proton's choices.
+    fn a0_meta(&self, key: &str) -> String {
+        let (w, st) = (&self.words, &self.setup);
+        let or_auto = |v: &str| if v.is_empty() { w.automatic.clone() } else { v.to_string() };
+        match key {
+            "az-folder" if st.azimuth => w.found.clone(),
+            "az-download" if st.az_busy => w.az_installing.clone(),
+            "gf-found" => w.found.clone(),
+            "lx-proton" => or_auto(&st.proton),
+            "lx-prefix" => or_auto(&st.prefix),
+            _ => String::new(),
+        }
+    }
+
+    /// The game's parts on the setting-up page: its setup as read (details.rs setup_rows), what is fine and what is not.
+    fn a0_parts(&self) -> Vec<&crate::details::Line> {
+        self.setup
+            .report
+            .as_ref()
+            .map(|r| crate::details::setup_rows(&r.lines))
+            .unwrap_or_default()
+    }
+
+    /// Board A0's progress list: each part 46 high from 6 into the card, its state's picture (done, going in, waiting), its name, its
+    /// version in MUTED and a 120 x 8 bar (the accent on (183, 189, 193)): full when the part is fine, the install's share on the
+    /// first part that is not while it goes in.
+    fn draw_a0_parts(&self, s: &Surface, g: &crate::theme::Guide, op: f32) {
+        let parts = self.a0_parts();
+        let first_open = parts.iter().position(|l| l.3 == Some(false));
+        for (i, l) in parts.iter().enumerate() {
+            let a = r(A0_CARD.x, A0_CARD.y + 6.0 + A0_ROW_H * i as f32, A0_CARD.w, A0_ROW_H);
+            let cy = a.y + a.h / 2.0;
+            s.fill(r(a.x, a.y + a.h - 1.5, a.w, 1.5), g.n.line, op);
+            let fine = l.3 != Some(false);
+            let going = !fine && self.setup.installing && Some(i) == first_open;
+            let pic = if fine {
+                "ico_32x_check.png"
+            } else if going {
+                "ico_32x_Download.png"
+            } else {
+                ""
+            };
+            if !pic.is_empty() {
+                let tint = if fine { rgb(255, 255, 255) } else { g.n.tab_text };
+                s.image(pic, r(a.x + 18.0, cy - 12.0, 24.0, 24.0), tint, op);
+            }
+            crate::encore::text(s, 20.0, a.x + 18.0 + 28.0 + 12.0, cy, 300.0, Al::Start, g.n.tab_text, &l.0, op);
+            let bar = r(a.x + a.w - 18.0 - 120.0, cy - 4.0, 120.0, 8.0);
+            let version = if fine || l.2.is_empty() { &l.1 } else { &l.2 };
+            crate::encore::text(s, 17.0, bar.x - 12.0, cy, 200.0, Al::End, g.n.muted, version, op);
+            s.fill(bar, rgb(0xb7, 0xbd, 0xc1), op);
+            let share = match (fine, going, self.setup.progress) {
+                (true, _, _) => 1.0,
+                (false, true, Some((d, t))) if t > 0 => (d as f32 / t as f32).clamp(0.0, 1.0),
+                _ => 0.0,
+            };
+            if share > 0.0 {
+                s.fill(r(bar.x, bar.y, bar.w * share, bar.h), g.accent, op);
+            }
+        }
     }
 
     /// The card (640 wide from (320, 178), PANE, its soft shadow), its rows 46 high (22 px words 18 in, a 1.5 rule in LINE under each,
@@ -1027,6 +1407,7 @@ impl Flow {
                     .tr_args("signed-in-as", &[("gamertag", FluentValue::from(self.gamertag.clone()))]);
                 crate::encore::text(s, 20.0, x, A0_CARD.y + A0_ROW_H / 2.0, w, Al::Start, g.n.muted, &line, op);
             }
+            Scene::SettingUp => self.draw_a0_parts(s, g, op),
             _ => {}
         }
         for (i, row) in self.rows.iter().enumerate() {
@@ -1036,12 +1417,27 @@ impl Flow {
                 s.fill(a, g.accent, op);
             }
             s.fill(r(a.x, a.y + a.h - 1.5, a.w, 1.5), g.n.line, op);
-            let (label, pic) = self.a0_row_words(&row.key).unwrap_or((row.label.as_str(), ""));
-            let ink = if lit { g.ink } else { g.n.tab_text };
+            let label = self.a0_label(row);
+            let pic = self.a0_icon(&row.key);
+            let ink = match (lit, row.enabled) {
+                (true, _) => g.ink,
+                (false, true) => g.n.tab_text,
+                (false, false) => g.n.disabled,
+            };
             let cy = a.y + a.h / 2.0;
-            crate::encore::text(s, 22.0, a.x + 18.0, cy, a.w - 80.0, Al::Start, ink, label, op);
+            // the value at the right, before the picture's 30-unit box (17 px; MUTED, INK on the bar)
+            let meta = self.a0_meta(&row.key);
+            let right = a.x + a.w - 14.0 - 30.0 - 10.0;
+            let mw = if meta.is_empty() {
+                0.0
+            } else {
+                crate::encore::text(s, 17.0, right, cy, a.w * 0.45, Al::End, if lit { g.ink } else { g.n.muted }, &meta, op) + 12.0
+            };
+            crate::encore::text(s, 22.0, a.x + 18.0, cy, (right - mw - a.x - 18.0).max(0.0), Al::Start, ink, label, op);
             if !pic.is_empty() {
-                s.image(pic, r(a.x + a.w - 14.0 - 28.0, cy - 13.0, 26.0, 26.0), ink, op);
+                // the green tick is a picture in its own colours (the pack has no white one); the others are glyphs in the row's ink
+                let tint = if pic == "ico_32x_check.png" { rgb(255, 255, 255) } else { ink };
+                s.image(pic, r(a.x + a.w - 14.0 - 28.0, cy - 13.0, 26.0, 26.0), tint, op);
             }
         }
         // under the card (mine): why the code matters, and what Copy or Save did
@@ -1147,6 +1543,58 @@ fn gamer_card(s: &Surface, th: &Theme, x: f32, y: f32, gamertag: &str, gamerpic:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Canvas A0's setup pages: Azimuth asks for System's own rows and has no way back; the game's folder found is used; while the
+    /// parts go in there is no Continue nor Back, and once in Continue has the focus; Ready plays the game once the flow has closed.
+    #[test]
+    fn a0s_setup_pages_ask_the_dash_and_move_on() {
+        let strings = Strings::new("en-US");
+        let mut f = Flow::first_run(false, &strings);
+        f.drawn_a0.set(true);
+        f.goto(Scene::Azimuth);
+        assert_eq!(
+            f.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
+            ["az-folder", "az-download", "az-zip", "az-support"]
+        );
+        assert_eq!(f.legend().len(), 1, "Select alone");
+        f.back();
+        assert!(matches!(f.scene, Scene::Azimuth), "no way back to the account");
+        f.setup.azimuth = false;
+        f.press();
+        assert!(
+            matches!(&f.setup_ask, Some(SetupAsk::Key(k, _)) if k == "azimuth"),
+            "a folder list over the page"
+        );
+        f.setup_ask = None;
+        f.set_focus(1);
+        f.press();
+        assert!(matches!(&f.setup_ask, Some(SetupAsk::Key(k, _)) if k == "azimuth-download"));
+        assert!(f.setup.az_busy);
+        f.setup_ask = None;
+        f.press();
+        assert_eq!(f.setup_ask, None, "not twice while it goes in");
+
+        f.setup.found = Some(r"D:\Games\ForzaHorizon3".into());
+        f.setup.game_dir = String::new();
+        f.goto(Scene::GameFolder);
+        assert_eq!(f.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["gf-found", "gf-choose"]);
+        f.press();
+        assert_eq!(f.setup_ask, Some(SetupAsk::UseFolder(r"D:\Games\ForzaHorizon3".into())));
+
+        f.setup.installing = true;
+        f.goto(Scene::SettingUp);
+        assert!(!f.rows[1].enabled, "no Continue while the parts go in");
+        assert_eq!(f.legend().len(), 1);
+        f.setup_installed(Ok(vec![]));
+        assert_eq!((f.focus, f.rows[1].enabled), (1, true));
+        f.press();
+        assert!(matches!(f.scene, Scene::Ready) || (LINUX && matches!(f.scene, Scene::Linux)));
+        f.goto(Scene::Ready);
+        assert_eq!(f.rows[0].label, "Play Forza Horizon 3".replace("Forza Horizon 3", f.game.name()));
+        f.press();
+        assert_eq!(f.setup_ask, Some(SetupAsk::Play));
+        assert!(f.closing_t.is_some());
+    }
 
     /// Canvas A0: drawn as the Encore theme's card, the pointer finds the rows 46 high from the card's top at y 178; the first page has
     /// no Back; a code of Encore's length breaks over two lines at a dash and the rows move down under its box.

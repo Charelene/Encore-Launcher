@@ -59,6 +59,10 @@ struct Dash {
     key_rx: Option<Receiver<Result<bool, String>>>,
     /// Azimuth being installed (install_azimuth): the folder it went into, or why it did not.
     az_rx: Option<Receiver<Result<String, String>>>,
+    /// The first run's setup page opened a list over itself (canvas A0): it reads the settings again once it is back on top.
+    flow_waits: bool,
+    /// The game the first run's Ready page started, once the flow has closed.
+    play_after_flow: Option<Game>,
     key_asked: std::time::Instant,
     key_wait_told: bool,
     first_run_ok: bool,
@@ -462,6 +466,8 @@ fn build(
         art_rx: art_fetch(dev, ctx.clone()),
         key_rx,
         az_rx: None,
+        flow_waits: false,
+        play_after_flow: None,
         key_asked: std::time::Instant::now(),
         key_wait_told: false,
         first_run_ok,
@@ -1255,6 +1261,13 @@ impl Dash {
         }
         let changed = std::mem::take(&mut flow.changed);
         let (closed, next) = (flow.closed(), flow.next.clone());
+        if std::mem::take(&mut self.flow_waits) {
+            flow.setup_refresh();
+        }
+        let (ask, game) = (flow.setup_ask.take(), flow.game);
+        if ask == Some(crate::firstrun::SetupAsk::Play) {
+            self.play_after_flow = Some(game);
+        }
         if changed {
             self.apply_settings();
         }
@@ -1271,7 +1284,57 @@ impl Dash {
                     self.open(Screen::Form(Box::new(f)));
                 }
             }
+            if let Some(g) = self.play_after_flow.take() {
+                self.select(g);
+                if !self.busy() {
+                    self.begin_play(g, false, false, ctx);
+                }
+            }
         }
+        self.setup_ask(ask, game, ctx);
+    }
+
+    /// What a first-run setup page asked for (canvas A0): System's own rows, a folder as the game's, the game's parts installed.
+    fn setup_ask(&mut self, ask: Option<crate::firstrun::SetupAsk>, game: Game, ctx: &egui::Context) {
+        use crate::firstrun::SetupAsk;
+        let c = screens::Ctx {
+            dev: self.dev,
+            strings: &self.strings,
+            update: self.update_row.clone(),
+        };
+        match ask {
+            Some(SetupAsk::Key(key, label)) => match screens::act_key(&c, &key, &label) {
+                screens::Outcome::Open(f) => {
+                    self.sounds.play("cue/snd_buttonselect");
+                    self.open(Screen::Form(f));
+                    self.flow_waits = true;
+                }
+                screens::Outcome::InstallAzimuth(zip) => self.install_azimuth(zip, ctx),
+                screens::Outcome::Link(url) => crate::notices::open_link(&url),
+                _ => {}
+            },
+            Some(SetupAsk::UseFolder(path)) => {
+                let o = screens::use_folder(&c, &format!("game-{}", game.id()), &path);
+                if let Some(f) = self.setup_flow() {
+                    f.setup_refresh();
+                    if let screens::Outcome::Note(why) = o {
+                        f.setup_note(why);
+                    }
+                }
+            }
+            Some(SetupAsk::Install) => {
+                let wake = ctx.clone();
+                details::load(game, self.dev, self.details_tx.clone(), move || wake.request_repaint());
+                let wake = ctx.clone();
+                details::install(game, self.dev, self.details_tx.clone(), move || wake.request_repaint());
+            }
+            Some(SetupAsk::Play) | None => {}
+        }
+    }
+
+    /// The first run under way, wherever it is in the stack.
+    fn setup_flow(&mut self) -> Option<&mut crate::firstrun::Flow> {
+        self.stack.iter_mut().find_map(Screen::flow_mut)
     }
 
     /// A picture file as the account's gamer picture: squared to 256 (images::square_png, as the FH2MP launcher sized it for the game)
@@ -1393,6 +1456,15 @@ impl Dash {
             folder.display().to_string(),
             crate::guideui::I_SETTINGS,
         );
+        // the first run's Azimuth page: the ZIP list closes back to it, which shows the install going
+        if self.stack.iter().any(|s| matches!(s, Screen::Flow(_))) {
+            while self.stack.last().is_some_and(|s| s.tag().starts_with("zipfile:")) {
+                self.stack.pop();
+            }
+            if let Some(f) = self.setup_flow() {
+                f.azimuth_going();
+            }
+        }
         let wake = ctx.clone();
         std::thread::spawn(move || {
             let r = match zip {
@@ -1413,6 +1485,9 @@ impl Dash {
         let Some(rx) = &self.az_rx else { return };
         let Ok(r) = rx.try_recv() else { return };
         self.az_rx = None;
+        if let Some(f) = self.setup_flow() {
+            f.azimuth_done(r.clone());
+        }
         let toast = match r {
             Ok(folder) => {
                 let t = self
@@ -1543,6 +1618,11 @@ impl Dash {
             match m {
                 details::Msg::Status(g, report) => {
                     self.loading = self.loading.saturating_sub(1);
+                    if let Some(f) = self.setup_flow()
+                        && f.game == g
+                    {
+                        f.setup_status(report.clone());
+                    }
                     for sc in self.stack.iter_mut() {
                         if let Screen::Details(d) = sc
                             && d.game == g
@@ -1552,6 +1632,11 @@ impl Dash {
                     }
                 }
                 details::Msg::Progress(g, done, total) => {
+                    if let Some(f) = self.setup_flow()
+                        && f.game == g
+                    {
+                        f.setup_progress(done, total);
+                    }
                     let pct = (done * 100).checked_div(total).unwrap_or(0) as i64;
                     let text = self
                         .strings
@@ -1565,6 +1650,11 @@ impl Dash {
                     }
                 }
                 details::Msg::Installed(g, r) => {
+                    if let Some(f) = self.setup_flow()
+                        && f.game == g
+                    {
+                        f.setup_installed(r.clone());
+                    }
                     // what Repair installed is news: a toast each (FH2MP shim installed, Azimuth installed)
                     if let Ok(notes) = &r {
                         for n in notes {

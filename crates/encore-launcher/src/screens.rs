@@ -827,6 +827,16 @@ pub fn act(c: &Ctx, form: &Form, row: usize) -> Outcome {
     outcome
 }
 
+/// A System row's action by its key and words alone: the first run's setup pages (canvas A0) act as System's rows do.
+pub fn act_key(c: &Ctx, key: &str, label: &str) -> Outcome {
+    act(c, &Form::new("setup", "", vec![Row::new(key, label)], "", 0), 0)
+}
+
+/// `path` as the folder of `key` (azimuth, prefix, game-<id>), as X on its folder list chooses it: Back once set, else a Note why not.
+pub fn use_folder(c: &Ctx, key: &str, path: &str) -> Outcome {
+    choose_folder(c, &Form::new(format!("folder:{key}:{path}"), "", vec![], "", 0))
+}
+
 /// What pressing `row` of `form` does with the settings `s`: the outcome, and the settings to save when they changed.
 fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Settings>) {
     let Some(r) = form.rows.get(row) else { return (Outcome::Nothing, None) };

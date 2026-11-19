@@ -386,6 +386,18 @@ setup-recovery-code = Recovery code
 setup-your-code = Your recovery code
 # $step (number): this page; $total (number): how many there are
 setup-step = { $step } of { $total }
+setup-use-azimuth-folder = Use My Azimuth Folder
+# A folder the first run found or was given, beside its path
+setup-found = Found
+setup-choose-another = Choose Another Folder
+setup-choose-folder = Choose a Folder
+setup-setting-up = Setting up
+setup-continue = Continue
+setup-linux = Linux support
+setup-ready = Ready to play
+# $game: the game's name
+setup-play = Play { $game }
+setup-to-dash = Go to the Dash
 # Beside a new account's recovery code
 recovery-explain = This code is the only way back into your account on another PC. Keep it somewhere safe and private: whoever has it can play as you.
 row-saved-it = I've Saved It
