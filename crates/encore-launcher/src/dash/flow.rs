@@ -181,9 +181,8 @@ impl Dash {
             // the Friends page as the community thread fills it (a chat server through FH2MP_CHAT_ADDR / FH2MP_CHAT_KEY, MTProto P2)
             "friends-live" => self.open_social(crate::social::FRIENDS),
             "messages-live" => self.open_social(crate::social::MESSAGES),
-            "friends" | "messages" | "chat" | "card" | "card-personal" | "lobbies" | "lobby" | "lobby-players" | "lobby-held" => {
-                self.demo_social(name)
-            }
+            "friends" | "messages" | "chat" | "card" | "card-personal" | "lobbies" | "lobby" | "lobby-players" | "lobby-held" | "fh2-lobbies"
+            | "fh2-lobby" | "fh2-lobby-players" | "fh2-lobby-held" => self.demo_social(name),
             "toast" => self
                 .flow
                 .toasts
@@ -441,8 +440,8 @@ impl Dash {
                 let settings = crate::details::load_settings(self.dev);
                 super::reveal(&encore_core::crashreport::logs_dir(&crate::details::folder(g, &settings, self.dev)));
             }
-            // a player's card: Yes to removing a friend (dash/community.rs)
-            (t, Answer::Button(b)) if t.starts_with("remove-friend:") => {
+            // a player's card: Yes to removing a friend; the Lobbies tab's Y: the kind of a new lobby (dash/community.rs)
+            (t, Answer::Button(b)) if t.starts_with("remove-friend:") || t.starts_with("new-lobby:") => {
                 self.community_answer(t, b);
             }
             ("update", Answer::Button(0)) => self.update_from_box(ctx),
