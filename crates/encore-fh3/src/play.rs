@@ -715,6 +715,8 @@ mod tests {
         let d = std::env::temp_dir().join(format!("encore-fh3-play-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
+        // an azimuth.exe already there, so Play's Azimuth step downloads nothing and the server is the first thing it reaches
+        std::fs::write(d.join("azimuth.exe"), b"").unwrap();
         let mut s = Settings::default();
         s.set_game("fh3", json!({"azimuth_dir": d.display().to_string()}));
         let mut f = Fh3::new(s, true, d.join("config"), d.join("cache"));
