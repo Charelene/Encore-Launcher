@@ -96,7 +96,8 @@ without them the dash is silent.
 
 Encore keeps its settings in `%APPDATA%\Encore` (`~/.config/encore`); `ENCORE_HOME` puts everything in one folder. `ENCORE_NO_GAMEPAD=1` (or the FH2MP launcher's
 `FH2MP_NO_GAMEPAD=1`) turns the gamepad off. The account
-key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-launcher`), so both launchers use the same account.
+key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-launcher`), so both launchers use the same account. The chat's own keys
+(this PC's chat device key and the key its direct-message history is sealed with) stay on this PC, under the keyring service `fh2mp-chat`.
 
 ## Credits
 

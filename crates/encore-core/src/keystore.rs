@@ -4,7 +4,8 @@
 //! (`{"v": 1, "seed": "<b64url>"}`). The seed never leaves this process and is never logged.
 //!
 //! The chat's own secrets of this install (its device key and the key of the local DM history, `ChatSecret`) rest the same way under the
-//! same service, with their private files in Encore's chat folder (`SecretPlace`).
+//! service `fh2mp-chat` (never `fh2mp-launcher`, whose entries stay untouched), with their private files in Encore's chat folder
+//! (`SecretPlace`).
 
 use std::path::{Path, PathBuf};
 
@@ -14,6 +15,9 @@ use ed25519_dalek::SigningKey;
 use zeroize::Zeroizing;
 
 pub const SERVICE: &str = "fh2mp-launcher";
+/// The chat's own secrets rest under a service of their own: python-keyring re-files an entry already under a service's plain target as
+/// "account@service" when another account of that service is saved, so keeping them apart leaves the account key's entries as they are.
+pub const CHAT_SERVICE: &str = "fh2mp-chat";
 
 pub fn account(dev: bool) -> &'static str {
     if dev { "identity-v1-dev" } else { "identity-v1" }
@@ -100,7 +104,7 @@ fn read_seed_file(path: &Path) -> Result<Option<Zeroizing<[u8; 32]>>, String> {
 }
 
 /// The chat's own secrets on this install (board item "MTProto chat P3"), kept like the account key beside it: the keyring entry under the
-/// same service, else a private file in Encore's chat folder in the same JSON shape (`{"v": 1, "seed": "<b64url>"}`, 32 bytes).
+/// service `fh2mp-chat`, else a private file in Encore's chat folder in the same JSON shape (`{"v": 1, "seed": "<b64url>"}`, 32 bytes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChatSecret {
     /// The chat device's Ed25519 seed (`chat-device-v1`, `<config>/chat/device.key`); only its public half is ever sent.
@@ -130,7 +134,7 @@ impl ChatSecret {
 /// A secret and where it came from.
 pub type Loaded = (Zeroizing<[u8; 32]>, Source);
 
-/// Where one secret rests: a keyring entry of service `fh2mp-launcher` (None: no keyring) and the private file fallback.
+/// Where one secret rests: a keyring entry of service `fh2mp-chat` (None: no keyring) and the private file fallback.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SecretPlace {
     pub entry: Option<&'static str>,
@@ -154,7 +158,7 @@ impl SecretPlace {
     /// The keyring first, then the private file. Ok(None) = not made yet.
     pub fn load(&self) -> Result<Option<Loaded>, String> {
         if let Some(entry) = self.entry {
-            match read_seed(SERVICE, entry) {
+            match read_seed(CHAT_SERVICE, entry) {
                 Ok(Some(s)) => return Ok(Some((s, Source::Keyring))),
                 Ok(None) => {}
                 Err(e) => tracing::warn!(target: "keys", entry, error = %e, "keys.chat_keyring_unreadable"),
@@ -167,8 +171,8 @@ impl SecretPlace {
     pub fn save(&self, secret: &[u8; 32]) -> Result<Source, String> {
         let text = Zeroizing::new(URL_SAFE_NO_PAD.encode(secret));
         if let Some(entry) = self.entry {
-            match write_seed(SERVICE, entry, &text) {
-                Ok(()) => match read_seed(SERVICE, entry) {
+            match write_seed(CHAT_SERVICE, entry, &text) {
+                Ok(()) => match read_seed(CHAT_SERVICE, entry) {
                     Ok(Some(back)) if *back == *secret => {
                         let _ = std::fs::remove_file(&self.file);
                         return Ok(Source::Keyring);
@@ -201,7 +205,7 @@ impl SecretPlace {
     /// Removes it from the keyring and the private file.
     pub fn delete(&self) {
         if let Some(entry) = self.entry
-            && let Err(kind) = delete_seed(SERVICE, entry)
+            && let Err(kind) = delete_seed(CHAT_SERVICE, entry)
         {
             tracing::warn!(target: "keys", entry, error = %kind, "keys.keyring_delete_failed");
         }
