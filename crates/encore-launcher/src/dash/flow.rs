@@ -425,9 +425,11 @@ impl Dash {
                     tracing::warn!(target: "settings", error = %e, "settings.not_saved");
                 }
             }
-            ("save-copy", Answer::Button(0)) => self.run_save_copy(false, ctx),
-            ("save-admin", Answer::Button(0)) => self.run_save_copy(true, ctx),
-            ("save-copy" | "save-admin", _) => self.save_copy = None,
+            // Yes copies (as administrator after Windows refused it); No changes nothing
+            ("save-copy" | "save-admin", Answer::Button(b)) => {
+                let wake = ctx.clone();
+                self.copier.answer(b == 0, tag == "save-admin", move || wake.request_repaint());
+            }
             ("crash" | "crash-failed", Answer::Button(0)) => self.send_crash(ctx),
             ("crash" | "crash-failed", _) => self.crash_handled(),
             ("new-server", Answer::Button(0)) => self.account_flow(crate::screens::AccountFlow::Create),
@@ -607,29 +609,19 @@ impl Dash {
         } else {
             (self.tr("tile-export-save"), self.tr("save-export-question"))
         };
-        self.save_copy = Some((from, to, g));
+        self.copier.asked = Some((from, to, g));
         let b = self.message("save-copy", title, text, &["button-yes", "button-no"]);
         self.flow.raise(b);
     }
 
-    /// The copy the box asked about, on a thread (as administrator after Windows refused it).
-    fn run_save_copy(&mut self, elevated: bool, ctx: &egui::Context) {
-        let Some((from, to, _)) = self.save_copy.clone() else { return };
-        let (tx, rx) = channel();
-        let wake = ctx.clone();
-        crate::savecopy::start(from, to, elevated, tx, move || wake.request_repaint());
-        self.save_rx = Some(rx);
-    }
-
     /// A copy came back: a notification and the saves read again; a refusal Windows would let an administrator past offers that.
     fn save_results(&mut self) {
-        let Some(done) = self.save_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+        let Some((done, game)) = self.copier.done() else {
             return;
         };
-        self.save_rx = None;
         match done {
             crate::savecopy::Done::Copied => {
-                if let Some((_, _, g)) = self.save_copy.take() {
+                if let Some(g) = game {
                     let strings = &self.strings;
                     for sc in self.stack.iter_mut() {
                         if let Screen::Details(d) = sc
@@ -648,7 +640,6 @@ impl Dash {
                 self.flow.raise(b);
             }
             crate::savecopy::Done::Refused { cause, admin: false } => {
-                self.save_copy = None;
                 let b = self.message("save-failed", self.tr("save-refused-title"), cause, &["button-ok"]);
                 self.flow.raise(b);
             }

@@ -105,9 +105,8 @@ struct Dash {
     /// row's value (Settings > Preferences).
     update: Option<Update>,
     updating: bool,
-    /// The save manager: the copy a box asks about (from, to, the game), and the copy running.
-    save_copy: Option<(std::path::PathBuf, std::path::PathBuf, Game)>,
-    save_rx: Option<Receiver<crate::savecopy::Done>>,
+    /// The save manager: the copy a box asks about, and the copy running.
+    copier: crate::savecopy::Copier,
     /// The gamer picture being uploaded or removed, and the picture's version last drawn (art::PICTURE_VERSION).
     pic_rx: Option<Receiver<crate::account::Done>>,
     pic_seen: u32,
@@ -492,8 +491,7 @@ fn build(
         fullscreen: None,
         update: None,
         updating: false,
-        save_copy: None,
-        save_rx: None,
+        copier: Default::default(),
         pic_rx: None,
         pic_seen: 0,
         update_row: None,
