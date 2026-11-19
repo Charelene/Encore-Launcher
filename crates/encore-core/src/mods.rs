@@ -53,6 +53,8 @@ pub struct ConflictDetail {
 pub struct Links {
     pub page: String,
     pub download_metadata: String,
+    /// The mod's own record (`/api/mods/<slug>`): its description and screenshots.
+    pub api: String,
 }
 
 /// What `/download?format=json` says.
@@ -90,19 +92,40 @@ impl std::fmt::Display for ModError {
 
 impl std::error::Error for ModError {}
 
-fn get_json(url: &str, limit: u64) -> Result<Value, ModError> {
+/// The body of `url`, at most `limit` bytes; only over https.
+pub fn get_bytes(url: &str, limit: u64) -> Result<Vec<u8>, ModError> {
     if !url.starts_with("https://") {
         return Err(ModError("the mod registry is only read over https".into()));
     }
     let resp =
         crate::api::get_stream(url, std::time::Duration::from_secs(20)).map_err(|e| ModError(format!("cannot reach the mod registry ({e})")))?;
-    let raw = resp
-        .into_body()
+    resp.into_body()
         .with_config()
         .limit(limit)
         .read_to_vec()
-        .map_err(|e| ModError(format!("cannot reach the mod registry ({e})")))?;
-    serde_json::from_slice(&raw).map_err(|_| ModError("the mod registry sent something unexpected".into()))
+        .map_err(|e| ModError(format!("cannot reach the mod registry ({e})")))
+}
+
+fn get_json(url: &str, limit: u64) -> Result<Value, ModError> {
+    serde_json::from_slice(&get_bytes(url, limit)?).map_err(|_| ModError("the mod registry sent something unexpected".into()))
+}
+
+/// The first screenshot a mod's own record (`links.api`) names, over https; None when it has none.
+pub fn screenshot_url(record: &Value) -> Option<String> {
+    record["screenshots"]
+        .as_array()?
+        .iter()
+        .filter_map(|s| s["src"].as_str())
+        .find(|u| u.starts_with("https://"))
+        .map(str::to_string)
+}
+
+/// The address of `m`'s first screenshot, read from its own record; None when it has none.
+pub fn fetch_screenshot_url(m: &RegistryMod) -> Result<Option<String>, ModError> {
+    if m.links.api.is_empty() {
+        return Ok(None);
+    }
+    Ok(screenshot_url(&get_json(&m.links.api, 2_000_000)?))
 }
 
 /// The registry's list for `game` (its `game` field must match).
@@ -181,6 +204,9 @@ pub struct Installed {
     pub sha256: String,
     pub files: BTreeMap<String, String>,
     pub installed_at: i64,
+    /// The mod's name and author as the registry gave them when it was installed (shown while the registry is not read).
+    pub name: String,
+    pub author: String,
 }
 
 /// The installs of one game in one Azimuth folder: `<config>/mods/<game>.json`.
@@ -241,12 +267,14 @@ pub fn install(folder: &Path, record: &mut Record, slug: &str, version: &str, do
         files.insert(rel.clone(), sha256_bytes(data));
     }
     // files of the previous version that the new one no longer has go
+    let (mut name, mut author) = (String::new(), String::new());
     if let Some(prev) = previous {
         for (rel, h) in prev.files.iter().filter(|(r, _)| !files.contains_key(*r)) {
             if sha256_file(&folder.join(rel)).ok().as_deref() == Some(h.as_str()) {
                 let _ = std::fs::remove_file(folder.join(rel));
             }
         }
+        (name, author) = (prev.name, prev.author);
     }
     let written: Vec<String> = files.keys().cloned().collect();
     record.folder = folder.display().to_string();
@@ -258,6 +286,8 @@ pub fn install(folder: &Path, record: &mut Record, slug: &str, version: &str, do
             sha256: sha,
             files,
             installed_at: chrono::Utc::now().timestamp(),
+            name,
+            author,
         },
     );
     tracing::info!(target: "mods", m = slug, version, files = written.len(), "mods.installed");
@@ -423,6 +453,33 @@ mod tests {
             vec!["fh2-wheels: crashes reported", "needs extra-options 0.6.0+"]
         );
         assert!(checks(&m, &["extra-options".into()]).is_empty());
+    }
+
+    /// A mod's own record (`/api/mods/honkhonk`, 2026-11-16, trimmed): its first https screenshot; none when it has none or only others.
+    #[test]
+    fn the_screenshot_is_the_records_first_https_picture() {
+        let honk = serde_json::json!({
+            "slug": "honkhonk",
+            "screenshots": [
+                {"src": "http://example.invalid/plain.png", "alt": "not over https"},
+                {"src": "https://media.refil.cc/fh2/3c403658-cda1-4e9c-91f9-1db1e577079e/4b34c8f2-b30b-44a1-95ca-9aa09b47a058.png",
+                 "alt": "FH2 screenshot of HonkHonk"}
+            ]
+        });
+        assert_eq!(
+            screenshot_url(&honk).as_deref(),
+            Some("https://media.refil.cc/fh2/3c403658-cda1-4e9c-91f9-1db1e577079e/4b34c8f2-b30b-44a1-95ca-9aa09b47a058.png")
+        );
+        assert_eq!(screenshot_url(&serde_json::json!({"screenshots": []})), None);
+        assert_eq!(screenshot_url(&serde_json::json!({})), None);
+        // the registry's list names each mod's own record
+        let m: RegistryMod = serde_json::from_value(serde_json::json!({
+            "id": "honkhonk",
+            "links": {"api": "https://fh2mods.com/api/mods/honkhonk", "page": "https://fh2mods.com/mods/honkhonk"}
+        }))
+        .unwrap();
+        assert_eq!(m.links.api, "https://fh2mods.com/api/mods/honkhonk");
+        assert_eq!(fetch_screenshot_url(&RegistryMod::default()), Ok(None), "no record, no request");
     }
 
     /// The live registry (ENCORE_LIVE_REGISTRY=1): it parses, and HonkHonk's metadata names the file our pin names.

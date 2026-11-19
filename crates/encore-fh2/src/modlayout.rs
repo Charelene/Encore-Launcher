@@ -18,9 +18,10 @@ pub const REGISTRY_URL: &str = "https://fh2mods.com/api/registry/v1";
 /// Loaders the pinned platform and Extra Options own.
 const LOADERS: [&str; 3] = ["dwrite.dll", "d3dcompiler_47.dll", "winmm.dll"];
 
-/// The registry slugs the launcher keeps at its own pins (online play depends on them), and its own shim.
+/// The registry slugs the launcher keeps at its own pins (online play depends on them), its own shim, and Azimuth (Encore installs its
+/// pinned build, encore_core::azimuth_install).
 pub fn locked(slug: &str) -> bool {
-    slug == "fh2mp" || pins::ALL.iter().any(|p| p.registry == slug)
+    slug == "fh2mp" || slug == "azimuth" || pins::ALL.iter().any(|p| p.registry == slug)
 }
 
 /// The registry slugs this game always has once set up (for dependency checks).
@@ -137,6 +138,7 @@ mod tests {
             "fh2-nitrosystem",
             "fh2underglow",
             "achievements",
+            "azimuth",
         ] {
             assert!(locked(s), "{s}");
         }

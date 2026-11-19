@@ -33,6 +33,11 @@ impl Upstream {
     pub fn zip_name(&self) -> &'static str {
         self.url.rsplit('/').next().unwrap_or(self.url)
     }
+
+    /// The author's own page of the mod: the GitHub repository its release is in.
+    pub fn page(&self) -> String {
+        self.url.split("/releases/").next().unwrap_or(self.url).to_string()
+    }
 }
 
 macro_rules! same {
@@ -435,5 +440,14 @@ mod tests {
             }
         }
         assert_eq!(EXTRA_OPTIONS.files.iter().filter(|(_, d)| d.ends_with(".xaml")).count(), 16);
+    }
+
+    #[test]
+    fn a_pins_page_is_its_authors_repository() {
+        assert_eq!(HONK_HONK.page(), "https://github.com/suderek22/FH2_HonkHonk");
+        assert_eq!(PLATFORM.page(), "https://github.com/Trinculo54/fh2-mod-platform");
+        for p in ALL {
+            assert_eq!(p.page().matches('/').count(), 4, "{}", p.key);
+        }
     }
 }
