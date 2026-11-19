@@ -475,10 +475,14 @@ pub fn layer_bytes(in_seq_no: i32, out_seq_no: i32, message: enums::DecryptedMes
     .to_bytes()
 }
 
-/// Decodes an opened inner layer: it must name a layer and carry at least 15 random bytes.
+/// Decodes an opened inner layer: it must be layer 1 with nothing after it, and carry at least 15 random bytes.
 pub fn parse_layer(inner: &[u8]) -> Result<types::DecryptedMessageLayer, Refused> {
-    let enums::DecryptedMessageLayer::Layer(l) = enums::DecryptedMessageLayer::from_bytes(inner).map_err(|_| Refused::Layer)?;
-    if l.layer < 1 {
+    let whole = enums::DecryptedMessageLayer::from_bytes(inner).map_err(|_| Refused::Layer)?;
+    if whole.to_bytes().len() != inner.len() {
+        return Err(Refused::Layer);
+    }
+    let enums::DecryptedMessageLayer::Layer(l) = whole;
+    if l.layer != LAYER {
         return Err(Refused::Layer);
     }
     if l.random_bytes.len() < 15 {
@@ -571,7 +575,7 @@ pub enum Exchange {
     },
 }
 
-/// A chat's keys: the current one, the previous one (kept to open late messages), and the re-key exchange.
+/// A chat's keys: the current one, the previous one (kept to open late messages), and the re-key exchanges in flight.
 #[derive(Debug)]
 pub struct Keys {
     pub current: ChatKey,
@@ -580,6 +584,8 @@ pub struct Keys {
     /// Messages sealed or opened with the current key.
     pub used: u32,
     pub previous: Option<ChatKey>,
+    /// How many more messages the previous key may open before it is forgotten.
+    pub previous_left: u32,
     pub exchange: Exchange,
 }
 
@@ -599,6 +605,7 @@ impl Keys {
             made: now,
             used: 0,
             previous: None,
+            previous_left: 0,
             exchange: Exchange::None,
         }
     }
@@ -615,19 +622,18 @@ impl Keys {
         enums::DecryptedMessageAction::RequestKey(types::DecryptedMessageActionRequestKey { exchange_id: id, g_a })
     }
 
-    /// The peer's RequestKey. When both sides started, the exchange with the larger exchange_id (as u64) wins and the other is aborted.
+    /// The peer's RequestKey: AcceptKey with this side's g_b'. When both sides started at once, the exchange with the larger exchange_id
+    /// (as u64) wins and the other is answered with AbortKey; a second request while one accepted waits for its CommitKey is aborted too.
     pub fn on_request(&mut self, id: i64, g_a: &[u8], secret: impl FnOnce() -> Secret) -> KeyStep {
-        if let Exchange::Requested { id: ours, .. } = &self.exchange {
-            let ours = *ours;
-            if (id as u64) <= (ours as u64) {
-                if id == ours {
-                    self.exchange = Exchange::None;
-                }
-                return abort(id);
-            }
+        match &self.exchange {
+            Exchange::Requested { id: ours, .. } if (id as u64) <= (*ours as u64) => return abort(id),
+            Exchange::Accepted { .. } => return abort(id),
+            _ => {}
         }
         let b = secret();
         let Ok(key) = b.shared(g_a) else {
+            // a value out of range: this exchange ends, ours (if any) was the smaller one and is dropped as well
+            self.exchange = Exchange::None;
             return abort(id);
         };
         let fp = key.fingerprint();
@@ -640,13 +646,14 @@ impl Keys {
         }))
     }
 
-    /// The peer's AcceptKey to our RequestKey: CommitKey, and the new key to switch to once it is sent.
+    /// The peer's AcceptKey to our RequestKey: CommitKey, and the new key to switch to once it is sent. An AcceptKey for no exchange of ours
+    /// is ignored; a bad g_b' or a fingerprint that does not match ends the exchange with AbortKey.
     pub fn on_accept(&mut self, id: i64, g_b: &[u8], key_fingerprint: i64) -> (KeyStep, Option<ChatKey>) {
         let Exchange::Requested { id: ours, secret } = &self.exchange else {
-            return (abort(id), None);
+            return (KeyStep::Nothing, None);
         };
         if *ours != id {
-            return (abort(id), None);
+            return (KeyStep::Nothing, None);
         }
         let key = match secret.shared(g_b) {
             Ok(k) if k.fingerprint() == key_fingerprint => k,
@@ -667,18 +674,20 @@ impl Keys {
         self.switch(key, now);
     }
 
-    /// The peer's CommitKey to our AcceptKey: switch. Anything else means the peer now seals with a key this side does not have.
-    pub fn on_commit(&mut self, id: i64, key_fingerprint: i64, now: i64) -> Result<(), Refused> {
-        match std::mem::replace(&mut self.exchange, Exchange::None) {
-            Exchange::Accepted { id: ours, key } if ours == id && key.fingerprint() == key_fingerprint => {
-                self.switch(key, now);
-                Ok(())
-            }
-            other => {
-                self.exchange = other;
-                Err(Refused::Rekey)
-            }
+    /// The peer's CommitKey to our AcceptKey: switch. A CommitKey for no exchange of ours is ignored; one naming another fingerprint ends
+    /// the exchange with AbortKey.
+    pub fn on_commit(&mut self, id: i64, key_fingerprint: i64, now: i64) -> KeyStep {
+        if !matches!(&self.exchange, Exchange::Accepted { id: ours, .. } if *ours == id) {
+            return KeyStep::Nothing;
         }
+        let Exchange::Accepted { key, .. } = std::mem::replace(&mut self.exchange, Exchange::None) else {
+            unreachable!("checked above")
+        };
+        if key.fingerprint() != key_fingerprint {
+            return abort(id);
+        }
+        self.switch(key, now);
+        KeyStep::Nothing
     }
 
     /// The peer's AbortKey: the exchange of that id ends.
@@ -694,6 +703,7 @@ impl Keys {
 
     fn switch(&mut self, key: ChatKey, now: i64) {
         self.previous = Some(std::mem::replace(&mut self.current, key));
+        self.previous_left = KEEP_PREVIOUS_MESSAGES;
         self.made = now;
         self.used = 0;
         self.exchange = Exchange::None;
@@ -713,11 +723,14 @@ impl Keys {
         }
     }
 
-    /// A message was sealed or opened under `fp`: messages on the current key are counted, and the previous key goes after 100 of them.
+    /// A message was sealed or opened under `fp`: those on the current key count towards the next re-key; the previous key opens 100
+    /// more and is then forgotten.
     pub fn used_once(&mut self, fp: i64) {
         if fp == self.current.fingerprint() {
             self.used = self.used.saturating_add(1);
-            if self.used >= KEEP_PREVIOUS_MESSAGES {
+        } else if self.previous.as_ref().is_some_and(|p| p.fingerprint() == fp) {
+            self.previous_left = self.previous_left.saturating_sub(1);
+            if self.previous_left == 0 {
                 self.previous = None;
             }
         }
@@ -982,6 +995,16 @@ mod tests {
         })
         .to_bytes();
         assert_eq!(parse_layer(&short).unwrap_err(), Refused::RandomBytes);
+        // bytes after the layer, or another layer number
+        let mut trailing = text_layer(1, 0, "x");
+        trailing.extend_from_slice(&[0; 4]);
+        assert_eq!(parse_layer(&trailing).unwrap_err(), Refused::Layer);
+        let mut l2 = parse_layer(&text_layer(1, 0, "x")).unwrap();
+        l2.layer = 2;
+        assert_eq!(
+            parse_layer(&enums::DecryptedMessageLayer::Layer(l2).to_bytes()).unwrap_err(),
+            Refused::Layer
+        );
         assert_eq!(parse_layer(&[1, 2, 3, 4]).unwrap_err(), Refused::Layer);
     }
 
@@ -1051,13 +1074,16 @@ mod tests {
         assert_eq!(a.current.fingerprint(), acc.key_fingerprint);
         assert_eq!(a.previous.as_ref().unwrap().fingerprint(), old);
         assert_eq!((a.used, a.made), (0, 50));
-        b.on_commit(c.exchange_id, c.key_fingerprint, 51).unwrap();
+        assert_eq!(b.on_commit(c.exchange_id, c.key_fingerprint, 51), KeyStep::Nothing);
         assert_eq!(*a.current.to_bytes(), *b.current.to_bytes());
-        // the old key opens late messages until 100 went on the new one
+        // the old key opens 100 late messages, then it is forgotten; messages on the new key count towards the next re-key
         assert!(b.find(old).is_some());
         for _ in 0..100 {
-            b.used_once(b.current.fingerprint());
+            assert!(b.find(old).is_some());
+            b.used_once(old);
         }
+        b.used_once(b.current.fingerprint());
+        assert_eq!(b.used, 1);
         assert!(b.find(old).is_none());
         // seven days
         assert!(b.due(51 + REKEY_AFTER_SECS));
@@ -1077,14 +1103,24 @@ mod tests {
         assert!(new.is_none());
         assert_eq!(step, abort(1));
         assert!(matches!(a.exchange, Exchange::None));
-        assert_eq!(b.on_commit(1, acc.key_fingerprint ^ 1, 5), Err(Refused::Rekey));
-        assert_eq!(b.on_commit(2, acc.key_fingerprint, 5), Err(Refused::Rekey));
-        b.on_abort(1);
+        // a CommitKey for another exchange is ignored; one with another fingerprint is aborted and b keeps its key
+        let before = b.current.fingerprint();
+        assert_eq!(b.on_commit(2, acc.key_fingerprint, 5), KeyStep::Nothing);
+        assert!(matches!(b.exchange, Exchange::Accepted { id: 1, .. }));
+        assert_eq!(b.on_commit(1, acc.key_fingerprint ^ 1, 5), abort(1));
         assert!(matches!(b.exchange, Exchange::None));
+        assert_eq!(b.current.fingerprint(), before);
         // an out-of-range g_a is aborted
         assert_eq!(b.on_request(3, &[0u8; 256], || secret(5)), abort(3));
-        // AcceptKey nobody asked for
-        assert_eq!(a.on_accept(7, &acc.g_b, acc.key_fingerprint).0, abort(7));
+        // a second request while one accepted waits for its CommitKey is aborted
+        let KeyStep::Send(_) = b.on_request(4, &r.g_a, || secret(6)) else {
+            panic!()
+        };
+        assert_eq!(b.on_request(5, &r.g_a, || secret(7)), abort(5));
+        b.on_abort(4);
+        assert!(matches!(b.exchange, Exchange::None));
+        // an AcceptKey nobody asked for is ignored
+        assert!(matches!(a.on_accept(7, &acc.g_b, acc.key_fingerprint), (KeyStep::Nothing, None)));
     }
 
     #[test]
@@ -1113,7 +1149,7 @@ mod tests {
             panic!()
         };
         b.commit_switch(new, 1);
-        a.on_commit(c.exchange_id, c.key_fingerprint, 1).unwrap();
+        assert_eq!(a.on_commit(c.exchange_id, c.key_fingerprint, 1), KeyStep::Nothing);
         assert_eq!(a.current.fingerprint(), b.current.fingerprint());
         assert_ne!(a.current.fingerprint(), key(11).fingerprint());
     }
