@@ -1,0 +1,20 @@
+[package]
+name = "encore-guide"
+version.workspace = true
+description = "The in-game Guide (guide/, C++) in Encore's dash: the same sources as FH2MPGuide.dll, drawn through egui"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+links = "encore_guide_host"
+
+# Windows only for now: the Guide's network part is WinHTTP and Win32. Elsewhere the crate is empty (build.rs compiles nothing).
+[target.'cfg(windows)'.dependencies]
+egui = { version = "0.37", default-features = false }
+
+[build-dependencies]
+cc = "1"
+
+# examples/shot.rs: a picture of the Guide through eframe and wgpu, as the dash draws it
+[dev-dependencies]
+eframe = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png"] }

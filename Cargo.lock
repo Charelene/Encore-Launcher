@@ -1479,6 +1479,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "encore-guide"
+version = "2.0.0"
+dependencies = [
+ "cc",
+ "eframe",
+ "egui",
+ "image",
+]
+
+[[package]]
 name = "encore-icon"
 version = "0.1.0"
 dependencies = [

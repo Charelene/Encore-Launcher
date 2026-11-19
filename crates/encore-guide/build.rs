@@ -1,0 +1,110 @@
+//! Compiles the in-game Guide's C++ (guide/src: the Guide, its pages, fonts, themes, net.cpp's worker, the chat link) with Dear ImGui
+//! 1.92.9b's core (guide/third_party/imgui, MIT, Omar Cornut) and the dash's host for it (guide/src/dash_host.cpp) into one static
+//! library, as guide/build.sh compiles them for FH2MPGuide.dll: the same flags and defines, the MinGW g++ of the GNU toolchain. What only
+//! a game needs stays out (overlay.cpp's hooks, Direct3D 12's backend, d3dcompile.cpp, probe.cpp, sysui.cpp, join.cpp, voice.cpp).
+//! Google's Material Icons font (guide/third_party/material-icons, Apache-2.0) is embedded as build.sh's objcopy embeds it: its bytes
+//! between `_binary_MaterialIcons_Regular_ttf_start` and `_end`. libstdc++ is linked statically, so encore-launcher.exe needs no MinGW DLL.
+//! Nothing is built for other systems (the Guide's network part is WinHTTP).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const SOURCES: &[&str] = &[
+    "guide.cpp",
+    "theme.cpp",
+    "theme_page.cpp",
+    "voice_page.cpp",
+    "notify_page.cpp",
+    "community.cpp",
+    "messages.cpp",
+    "achievements.cpp",
+    "assets.cpp",
+    "gfx.cpp",
+    "net.cpp",
+    "chatlink.cpp",
+    "dash_host.cpp",
+];
+
+fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    // crates/encore-guide -> the repository's guide/ (no canonicalize: g++ does not take Windows' \\?\ paths)
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let guide = manifest.parent().and_then(Path::parent).expect("the repository").join("guide");
+    let src = guide.join("src");
+    let third = guide.join("third_party");
+    let imgui = third.join("imgui");
+    let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+
+    // the icon font's bytes, as `objcopy -I binary` names them (assets.cpp reads them)
+    let ttf = third.join("material-icons").join("MaterialIcons-Regular.ttf");
+    let icons = out.join("icons.cpp");
+    let asm_path = ttf.display().to_string().replace('\\', "/");
+    std::fs::write(
+        &icons,
+        format!(
+            "// Material Icons (Apache-2.0, Google), embedded as guide/build.sh's objcopy embeds it\n\
+             __asm__(\".section .rdata,\\\"dr\\\"\\n\"\n\
+             \".global _binary_MaterialIcons_Regular_ttf_start\\n\"\n\
+             \".global _binary_MaterialIcons_Regular_ttf_end\\n\"\n\
+             \"_binary_MaterialIcons_Regular_ttf_start:\\n\"\n\
+             \".incbin \\\"{asm_path}\\\"\\n\"\n\
+             \"_binary_MaterialIcons_Regular_ttf_end:\\n\"\n\
+             \".text\\n\");\n"
+        ),
+    )
+    .expect("icons.cpp");
+
+    let mut b = cc::Build::new();
+    b.cpp(true)
+        .cpp_link_stdlib(None)
+        .opt_level(2)
+        .debug(false)
+        .warnings(false)
+        .flag("-std=c++17")
+        .define("WIDL_EXPLICIT_AGGREGATE_RETURNS", None)
+        .define("NOMINMAX", None)
+        .include(&src)
+        .include(guide.join("include"))
+        .include(&imgui)
+        .include(third.join("fh2-mod-platform"))
+        .include(third.join("stb"));
+    for s in SOURCES {
+        b.file(src.join(s));
+    }
+    for s in ["imgui.cpp", "imgui_draw.cpp", "imgui_tables.cpp", "imgui_widgets.cpp"] {
+        b.file(imgui.join(s));
+    }
+    b.file(&icons);
+    let compiler = b.get_compiler();
+    b.compile("encore_guide_host");
+
+    // libstdc++ (and the winpthread it uses) from the compiler's own folder, statically
+    for lib in ["libstdc++.a", "libwinpthread.a"] {
+        if let Some(dir) = lib_dir(compiler.path(), lib) {
+            println!("cargo:rustc-link-search=native={}", dir.display());
+        }
+    }
+    println!("cargo:rustc-link-lib=static:-bundle=stdc++");
+    println!("cargo:rustc-link-lib=static:-bundle=winpthread");
+    // what g++ links by default and rustc does not (it links with -nodefaultlibs): Dear ImGui's default shell and IME functions
+    for lib in [
+        "winhttp", "ws2_32", "ole32", "user32", "gdi32", "shell32", "imm32", "advapi32", "kernel32",
+    ] {
+        println!("cargo:rustc-link-lib=dylib={lib}");
+    }
+    println!("cargo:rerun-if-changed={}", src.display());
+    println!("cargo:rerun-if-changed={}", guide.join("include").display());
+    println!("cargo:rerun-if-changed={}", imgui.display());
+    println!("cargo:rerun-if-changed={}", ttf.display());
+    println!("cargo:rerun-if-changed=build.rs");
+}
+
+/// The folder the compiler finds `lib` in (`g++ -print-file-name=<lib>`), when it has it.
+fn lib_dir(compiler: &Path, lib: &str) -> Option<PathBuf> {
+    let o = Command::new(compiler).arg(format!("-print-file-name={lib}")).output().ok()?;
+    let p = PathBuf::from(String::from_utf8_lossy(&o.stdout).trim());
+    // an unknown library is printed back as its bare name
+    p.is_absolute().then(|| p.parent().map(Path::to_path_buf)).flatten()
+}

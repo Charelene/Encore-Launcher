@@ -1,0 +1,376 @@
+// The Guide in Encore's dash: the same Guide as FH2MPGuide.dll (guide.cpp and its pages, the fonts, the themes, net.cpp's worker and
+// the chat link), hosted in Encore's own process instead of a game's (overlay.cpp). Encore draws what Dear ImGui makes of it in its
+// window (crates/encore-guide), passes its pad and keys, gives the session it is signed in with and the chat link it serves, and does
+// what the Guide asks of it (Play for a place held in a player's game).
+//
+// What only a game has is not here: the swap chain and Direct3D 12, the pad and window hooks, the game's system UI (keyboard, people
+// picker, gamercard), handing a session to the game's own matchmaking, voice, the memory notice, achievement toasts and the report of
+// achievements to the server (the game's Guide does those). The Guide's files are the game's: data\bin under the folder given (Azimuth's),
+// so a theme, layout or notification style chosen in either Guide is the other's too.
+#define WIN32_LEAN_AND_MEAN
+#include "dash_host.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <string>
+#include <vector>
+
+#include "achievements.h"
+#include "gfx.h"
+#include "guide.h"
+#include "net.h"
+#include "theme.h"
+
+namespace {
+
+bool g_started;
+std::wstring g_dir;
+void (*g_log)(const char*);
+Guide g_guide;
+GuideAssets g_assets;
+double g_last_frame;
+bool g_was_open;
+bool g_theme_from_file;
+std::deque<GhCommand> g_commands;
+// the player's picture waiting for a frame to become a texture (g_pic_set: a new one, or none, was given)
+bool g_pic_set;
+std::vector<unsigned char> g_pic_rgba;
+int g_pic_w, g_pic_h;
+// one frame's lists, kept until the next call
+std::vector<GhVert> g_verts;
+std::vector<uint32_t> g_idx;
+std::vector<GhCmd> g_cmds;
+
+void logf(const char* fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (g_log) g_log(buf);
+}
+
+void net_log(const char* line) { logf("%s", line); }
+
+double now_s() {
+    static LARGE_INTEGER freq, start;
+    if (!freq.QuadPart) QueryPerformanceFrequency(&freq), QueryPerformanceCounter(&start);
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return double(t.QuadPart - start.QuadPart) / double(freq.QuadPart);
+}
+
+std::vector<unsigned char> read_file(const std::wstring& path) {
+    std::vector<unsigned char> out;
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return out;
+    out.resize(GetFileSize(f, nullptr));
+    DWORD got = 0;
+    if (!ReadFile(f, out.data(), DWORD(out.size()), &got, nullptr)) got = 0;
+    out.resize(got);
+    CloseHandle(f);
+    return out;
+}
+
+void write_file(const std::wstring& path, const std::string& text) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    DWORD wrote = 0;
+    WriteFile(f, text.data(), DWORD(text.size()), &wrote, nullptr);
+    CloseHandle(f);
+}
+
+// The Guide's files, as overlay.cpp keeps them (the same names, the same contents).
+std::wstring file(const wchar_t* name) { return g_dir + L"\\data\\bin\\" + name; }
+
+void load_settings() {
+    std::vector<unsigned char> b = read_file(file(L"fh2mp-guide-theme.txt"));
+    std::string key(b.begin(), b.end());
+    while (!key.empty() && (key.back() == '\n' || key.back() == '\r' || key.back() == ' ')) key.pop_back();
+    if (!key.empty()) {
+        theme_apply(key);
+        g_theme_from_file = true;
+        logf("guide: theme %s (data\\bin\\fh2mp-guide-theme.txt)", theme_name(theme_current()).c_str());
+    }
+    b = read_file(file(L"fh2mp-guide-voice.txt"));
+    std::string text(b.begin(), b.end());
+    int mic = 1, chat = 1, volume = 2;
+    if (sscanf(text.c_str(), "%d %d %d", &mic, &chat, &volume) != 3) mic = 1, chat = 1, volume = 2;
+    g_guide.set_voice(mic != 0, chat != 0, std::clamp(volume, 0, 4));
+    b = read_file(file(L"fh2mp-guide-notify.txt"));
+    g_guide.set_notify(b.empty() ? 0 : b[0] - '0');
+    b = read_file(file(L"fh2mp-guide-layout.txt"));
+    g_guide.set_guide_style(!b.empty() && b[0] == '1' ? 1 : 0);
+}
+
+void command(int kind, const GuideRequest* r, int tier) {
+    GhCommand c{};
+    c.kind = kind, c.tier = tier;
+    if (r) {
+        c.xuid = r->xuid;
+        snprintf(c.name, sizeof c.name, "%s", r->name.c_str());
+        snprintf(c.kind_of, sizeof c.kind_of, "%s", r->kind.c_str());
+        snprintf(c.session, sizeof c.session, "%s", r->text.c_str());
+        snprintf(c.scid, sizeof c.scid, "%s", r->scid.c_str());
+    }
+    if (g_commands.size() < 32) g_commands.push_back(c);
+}
+
+// What the Guide asked: the server's part as overlay.cpp's ask() does it, the game's part for the dash.
+void ask(const GuideRequest& r) {
+    switch (r.action) {
+    case GuideAction::Invite: net_invite(r.xuid, r.name, r.text); break;
+    case GuideAction::AcceptInvite: net_accept(r.id, r.xuid, r.name); break;
+    case GuideAction::DeclineInvite: net_decline(r.id, r.xuid, r.name); break;
+    case GuideAction::FriendRequest: net_friend_request(r.name, r.xuid); break;
+    case GuideAction::AcceptFriend: net_accept_friend(r.xuid, r.name); break;
+    case GuideAction::DeclineFriend: net_decline_friend(r.xuid, r.name); break;
+    case GuideAction::RemoveFriend: net_remove_friend(r.xuid, r.name); break;
+    case GuideAction::SendText: net_send_text(r.xuid, r.name, r.text); break;
+    case GuideAction::ReadChat: net_read_chat(r.name, r.id); break;
+    case GuideAction::HideText: net_hide_text(r.id); break;
+    case GuideAction::Join: net_join(r.xuid, r.name, r.text, r.kind); break;
+    case GuideAction::SetProfile: net_set_profile(r.name, r.text); break;
+    case GuideAction::SetVoice: {
+        // kept for the game's Guide, which applies it to its voice; the dash has no voice
+        bool mic = r.id & 1, chat = r.id & 2;
+        int volume = int(r.id >> 2);
+        g_guide.set_voice(mic, chat, volume);
+        char line[32];
+        snprintf(line, sizeof line, "%d %d %d\n", mic ? 1 : 0, chat ? 1 : 0, volume);
+        write_file(file(L"fh2mp-guide-voice.txt"), line);
+        break;
+    }
+    case GuideAction::SetLayout:
+        write_file(file(L"fh2mp-guide-layout.txt"), r.id == 1 ? "1\n" : "0\n");
+        logf("guide: the Guide is laid out as %s: kept in data\\bin\\fh2mp-guide-layout.txt", r.id == 1 ? "the Xbox One's" : "the Xbox 360's");
+        break;
+    case GuideAction::SetNotify: {
+        const char line[3] = {char('0' + int(r.id)), '\n', 0};
+        write_file(file(L"fh2mp-guide-notify.txt"), line);
+        break;
+    }
+    case GuideAction::SetTheme:
+        write_file(file(L"fh2mp-guide-theme.txt"), r.name + "\n");
+        g_theme_from_file = true;
+        net_set_profile("theme", r.name);
+        logf("guide: theme set to %s: kept in data\\bin\\fh2mp-guide-theme.txt and on the player's profile", theme_name(r.name).c_str());
+        break;
+    case GuideAction::JoinGame: command(GH_JOIN_GAME, &r, 0); break;
+    case GuideAction::Resume: command(GH_RESUME, &r, 0); break;
+    case GuideAction::Lookup: net_lookup(r.xuid); break;
+    case GuideAction::Achievements: net_achievements(r.xuid, r.name); break;
+    case GuideAction::None: break;
+    }
+}
+
+void asks(const std::vector<GuideRequest>& rs) {
+    for (const GuideRequest& r : rs) ask(r);
+}
+
+// RGBA pixels of a block of an ImGui texture (Alpha8 atlases become white with that alpha).
+std::vector<unsigned char> rgba_of(ImTextureData* t, int x, int y, int w, int h) {
+    std::vector<unsigned char> out(size_t(w) * size_t(h) * 4);
+    for (int row = 0; row < h; row++) {
+        const unsigned char* src = (const unsigned char*)t->GetPixelsAt(x, y + row);
+        unsigned char* dst = out.data() + size_t(row) * size_t(w) * 4;
+        if (t->Format == ImTextureFormat_RGBA32) memcpy(dst, src, size_t(w) * 4);
+        else
+            for (int i = 0; i < w; i++) dst[4 * i] = dst[4 * i + 1] = dst[4 * i + 2] = 255, dst[4 * i + 3] = src[i];
+    }
+    return out;
+}
+
+// ImGui's textures (the font atlas, which grows as sizes are drawn) made, updated and dropped in Encore's renderer, as a renderer
+// backend with ImGuiBackendFlags_RendererHasTextures does it (Dear ImGui's docs/BACKENDS.md).
+void textures(ImDrawData* dd, const GhTextures* tex) {
+    if (!dd->Textures) return;
+    for (ImTextureData* t : *dd->Textures) {
+        if (t->Status == ImTextureStatus_WantCreate) {
+            std::vector<unsigned char> px = rgba_of(t, 0, 0, t->Width, t->Height);
+            t->SetTexID(ImTextureID(tex->create(tex->user, t->Width, t->Height, px.data())));
+            t->SetStatus(ImTextureStatus_OK);
+        } else if (t->Status == ImTextureStatus_WantUpdates) {
+            for (const ImTextureRect& r : t->Updates) {
+                std::vector<unsigned char> px = rgba_of(t, r.x, r.y, r.w, r.h);
+                tex->update(tex->user, uint64_t(t->GetTexID()), r.x, r.y, r.w, r.h, px.data());
+            }
+            t->SetStatus(ImTextureStatus_OK);
+        } else if (t->Status == ImTextureStatus_WantDestroy && t->UnusedFrames > 0) {
+            tex->destroy(tex->user, uint64_t(t->GetTexID()));
+            t->SetTexID(ImTextureID_Invalid);
+            t->SetStatus(ImTextureStatus_Destroyed);
+        }
+    }
+}
+
+// The server's side, as overlay.cpp's social_and_toasts has it: the friend list (read twice a second at most), this player's
+// achievements for the Guide's Achievements page, pictures that arrived, and what came of the player's actions.
+void social(double now, const GhTextures* tex) {
+    static double last_read = -1;
+    static uint64_t version = ~0ull;
+    if (now - last_read > 0.5) {
+        last_read = now;
+        Social so = net_social();
+        if (so.version != version) {
+            version = so.version, g_guide.set_social(so);
+            if (!g_theme_from_file && so.loaded && !so.me.theme.empty() && so.me.theme != theme_current()) {
+                theme_apply(so.me.theme);
+                write_file(file(L"fh2mp-guide-theme.txt"), so.me.theme + "\n");
+                g_theme_from_file = true;
+                logf("guide: theme %s, as the player's profile on the server has it", theme_name(so.me.theme).c_str());
+            }
+        }
+    }
+    static double last_ach = -10;
+    static uint64_t ach_stamp;
+    if (now - last_ach > 3) {
+        last_ach = now;
+        AchUnlocks u;
+        if (ach_refresh(g_dir, &ach_stamp, &u)) g_guide.set_achievements(u);
+    }
+    if (g_pic_set) {
+        g_pic_set = false;
+        if (g_assets.gamerpic) tex->destroy(tex->user, uint64_t(g_assets.gamerpic));
+        g_assets.gamerpic = g_pic_rgba.empty() ? 0 : ImTextureID(tex->create(tex->user, g_pic_w, g_pic_h, g_pic_rgba.data()));
+        g_pic_rgba.clear();
+    }
+    PicReady pic;
+    while (net_take_pic(&pic)) {
+        auto it = g_assets.pics.find(pic.xuid);
+        if (it != g_assets.pics.end()) tex->destroy(tex->user, uint64_t(it->second));
+        g_assets.pics[pic.xuid] = ImTextureID(tex->create(tex->user, pic.w, pic.h, pic.rgba.data()));
+    }
+    NetResult r;
+    while (net_take_result(&r)) g_guide.on_result(r, g_assets, now);
+}
+
+void sync_open() {
+    if (g_guide.open != g_was_open) net_guide_open(g_guide.open), g_was_open = g_guide.open;
+}
+
+}  // namespace
+
+extern "C" int guide_host_start(const GhConfig* cfg) {
+    if (g_started) return 0;
+    g_started = true;
+    g_dir = cfg->dir ? cfg->dir : L"";
+    g_log = cfg->log;
+    if (cfg->gamertag && *cfg->gamertag) g_guide.gamertag = cfg->gamertag;
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr, io.LogFilename = nullptr;
+    io.BackendRendererName = "encore-guide";
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
+    load_fonts(g_assets);
+    load_settings();
+    // a place held in a player's game is handed to the dash, which starts Play, rather than told to be taken by hand
+    g_guide.game_joins = true;
+    net_start_given(g_dir, net_log);
+    logf("guide: in Encore's dash");
+    return 1;
+}
+
+extern "C" void guide_host_set_session(int on, const char* server, uint64_t xuid, const char* token, const char* gamertag) {
+    if (on && gamertag && *gamertag) g_guide.gamertag = gamertag;
+    net_set_session(on != 0, server ? server : "", xuid, token ? token : "");
+}
+
+extern "C" void guide_host_set_chat_link(int on, unsigned port, const uint8_t* secret) {
+    static const uint8_t none[32] = {};
+    net_set_chat_link(on != 0, port, secret ? secret : none);
+}
+
+extern "C" void guide_host_set_gamerpic(const uint8_t* png, size_t len) {
+    g_pic_set = true, g_pic_rgba.clear();
+    if (png && len && !decode_png(png, len, &g_pic_rgba, &g_pic_w, &g_pic_h)) g_pic_rgba.clear();
+}
+
+extern "C" void guide_host_pad(int event) {
+    if (event < int(PadEvent::Toggle) || event > int(PadEvent::Start)) return;
+    double now = now_s();
+    PadEvent e = PadEvent(event);
+    if (!g_guide.open) {
+        if (e == PadEvent::Toggle) g_guide.toggle(now);
+    } else {
+        asks(g_guide.handle(e, now));
+    }
+    sync_open();
+}
+
+extern "C" void guide_host_char(uint32_t codepoint) {
+    if (g_guide.open) asks(g_guide.type_char(codepoint, now_s()));
+}
+
+extern "C" void guide_host_toggle(void) {
+    g_guide.toggle(now_s());
+    sync_open();
+}
+
+extern "C" void guide_host_open_community(int tab) {
+    g_guide.open_community(std::clamp(tab, 0, 3), now_s());
+    sync_open();
+}
+
+extern "C" void guide_host_open_profile(uint64_t xuid) {
+    g_guide.open_profile_for_game(xuid, now_s());
+    asks(g_guide.take_requests());  // the server is asked for a stranger's card
+    sync_open();
+}
+
+extern "C" int guide_host_is_open(void) { return g_guide.open ? 1 : 0; }
+
+extern "C" int guide_host_typing(void) { return g_guide.typing() ? 1 : 0; }
+
+extern "C" int guide_host_busy(void) { return g_guide.busy(now_s()) ? 1 : 0; }
+
+extern "C" int guide_host_frame(float w, float h, const GhTextures* tex, GhFrame* out) {
+    *out = GhFrame{};
+    if (!g_started || w < 1 || h < 1) return 0;
+    double now = now_s();
+    social(now, tex);
+    asks(g_guide.take_requests());
+    sync_open();
+    AchTier tier;
+    if (g_guide.take_ach_sound(&tier)) command(GH_SOUND, nullptr, int(tier));
+    if (!g_guide.busy(now)) return 0;
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(w, h);
+    io.DeltaTime = g_last_frame > 0 ? float(std::min(0.25, std::max(1e-4, now - g_last_frame))) : 1.0f / 60;
+    g_last_frame = now;
+    ImGui::NewFrame();
+    g_guide.draw(ImGui::GetForegroundDrawList(), g_assets, w, h, now);
+    ImGui::Render();
+    ImDrawData* dd = ImGui::GetDrawData();
+    textures(dd, tex);
+    g_verts.clear(), g_idx.clear(), g_cmds.clear();
+    for (const ImDrawList* l : dd->CmdLists) {
+        uint32_t base = uint32_t(g_verts.size());
+        for (const ImDrawVert& v : l->VtxBuffer) g_verts.push_back({v.pos.x, v.pos.y, v.uv.x, v.uv.y, v.col});
+        for (const ImDrawCmd& c : l->CmdBuffer) {
+            if (c.UserCallback || !c.ElemCount) continue;
+            GhCmd g{};
+            g.tex = uint64_t(c.GetTexID());
+            g.clip_x0 = c.ClipRect.x, g.clip_y0 = c.ClipRect.y, g.clip_x1 = c.ClipRect.z, g.clip_y1 = c.ClipRect.w;
+            g.first = uint32_t(g_idx.size()), g.count = c.ElemCount;
+            for (unsigned i = 0; i < c.ElemCount; i++) g_idx.push_back(base + c.VtxOffset + l->IdxBuffer[int(c.IdxOffset + i)]);
+            g_cmds.push_back(g);
+        }
+    }
+    out->verts = g_verts.data(), out->nverts = uint32_t(g_verts.size());
+    out->idx = g_idx.data(), out->nidx = uint32_t(g_idx.size());
+    out->cmds = g_cmds.data(), out->ncmds = uint32_t(g_cmds.size());
+    return g_cmds.empty() ? 0 : 1;
+}
+
+extern "C" int guide_host_take_command(GhCommand* out) {
+    if (g_commands.empty()) return 0;
+    *out = g_commands.front();
+    g_commands.pop_front();
+    return 1;
+}

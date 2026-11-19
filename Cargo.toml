@@ -5,6 +5,7 @@ members = [
     "crates/encore-core",
     "crates/encore-fh2",
     "crates/encore-fh3",
+    "crates/encore-guide",
     "crates/encore-launcher",
     "crates/fh2mp-tl",
     "crates/fh2mp-mtproto",

@@ -21,6 +21,9 @@ Forza Motorsport 4, 5 and 6 are listed as not available.
 - `crates/encore-launcher/`: the program (`encore-launcher`): the dash, the in-game Guide's chat link (`chatlink.rs`, chat link v2 of
   `encore-core::link_wire`: the Guide's conversations and posts through Encore, so DM keys stay in Encore), and `--cli` for tests, rigs
   and support.
+- `crates/encore-guide/`: the in-game Guide in the dash (Windows): `guide/`'s C++ compiled into Encore from the same sources as
+  FH2MPGuide.dll and hosted by `guide/src/dash_host.cpp` instead of the game's overlay; the dash paints its Dear ImGui lists with egui
+  and gives it the session and the chat link (`cargo run -p encore-guide --example shot -- out.png friends` draws it on its own).
 - `crates/fh2mp-tl/`, `crates/fh2mp-mtproto/`: the chat schema's Rust types and the MTProto 2.0 client, carried from FH2MP's `client/`
   with their history. The chat itself (session, friends, presence, club chat) is `encore-core::chat`; the dash draws it.
 - `proto/fh2mp.tl`, `testdata/`: copies of FH2MP's chat schema and cross-language vectors at the commit in `proto/FH2MP_COMMIT`. FH2MP's
@@ -118,7 +121,10 @@ key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-
   Messages page takes its order, words and page frame from his Guide's Community page (`social.rs`, from `guide/src/community.cpp`); the
   Encore theme's pad keys are his Guide's badges (`encore.rs`, as `keyboard.rs` ports them).
 - Google's Material Icons (Apache-2.0, `guide/third_party/material-icons`): the Guide's icons, and the dash's on its Guide pages and in
-  the Encore theme (`guideui.rs` ICONS).
+  the Encore theme (`guideui.rs` ICONS); embedded with the Guide that `encore-guide/build.rs` compiles into Encore.
+- Dear ImGui 1.92.9b by Omar Cornut (MIT, `guide/third_party/imgui`): what the Guide draws with, in the game and, compiled into
+  Encore by `encore-guide/build.rs`, in the dash; and Sean Barrett's stb_image (public domain or MIT, `guide/third_party/stb`),
+  which reads the players' pictures for it.
 - The AppImage project: appimagetool and the type 2 runtime (MIT, github.com/AppImage) build and start the Linux AppImage
   (`packaging/linux/build-appimage.sh` downloads pinned releases of both; the runtime is part of every AppImage).
 - The chat's end-to-end direct messages (`fh2mp-mtproto/src/secret.rs`) follow Telegram's end-to-end encryption (core.telegram.org/api/

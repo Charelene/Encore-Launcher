@@ -99,7 +99,43 @@ struct Conn {
     FILETIME written{};
 };
 
-bool load_conn(Conn* c, std::string* why) {
+// Encore's dash (net_start_given): the session it gave instead of the files, under g_mu; g_given_gen counts every change.
+bool g_given_mode, g_given_on;
+std::string g_given_base, g_given_token;
+uint64_t g_given_xuid, g_given_gen;
+
+// A server URL into the connection's base, scheme, host and port. False: not an http(s) URL.
+bool parse_base(std::string url, Conn* n) {
+    url = trim(url);
+    n->base = url;
+    std::string rest;
+    if (url.rfind("https://", 0) == 0) n->https = true, rest = url.substr(8);
+    else if (url.rfind("http://", 0) == 0) rest = url.substr(7);
+    else return false;
+    std::string hostport = rest.substr(0, rest.find('/'));
+    size_t colon = hostport.rfind(':');
+    std::string host = colon == std::string::npos ? hostport : hostport.substr(0, colon);
+    n->port = colon == std::string::npos ? (n->https ? 443 : 80) : INTERNET_PORT(atoi(hostport.c_str() + colon + 1));
+    n->host.assign(host.begin(), host.end());
+    return true;
+}
+
+// gen: Encore's dash's session count when it was read (0 for the files).
+bool load_conn(Conn* c, std::string* why, uint64_t* gen) {
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        if (g_given_mode) {
+            *gen = g_given_gen;
+            if (!g_given_on) return *why = "Encore is not signed in", false;
+            Conn n;
+            n.token = g_given_token, n.xuid = g_given_xuid;
+            if (!parse_base(g_given_base, &n)) return *why = "Encore's server URL is not http(s)", false;
+            if (n.token.empty() || n.host.empty()) return *why = "Encore's session has no token", false;
+            *c = n;
+            return true;
+        }
+    }
+    *gen = 0;
     std::wstring bin = g_dir + L"\\data\\bin\\";
     std::string session, url;
     FILETIME w{};
@@ -115,17 +151,7 @@ bool load_conn(Conn* c, std::string* why) {
         if (line.rfind("token=", 0) == 0) n.token = line.substr(6);
         if (line.rfind("xuid=", 0) == 0) n.xuid = strtoull(line.c_str() + 5, nullptr, 16);
     }
-    url = trim(url);
-    n.base = url;
-    std::string rest;
-    if (url.rfind("https://", 0) == 0) n.https = true, rest = url.substr(8);
-    else if (url.rfind("http://", 0) == 0) rest = url.substr(7);
-    else return *why = "fh2mp-lsp.txt holds no http(s) URL", false;
-    std::string hostport = rest.substr(0, rest.find('/'));
-    size_t colon = hostport.rfind(':');
-    std::string host = colon == std::string::npos ? hostport : hostport.substr(0, colon);
-    n.port = colon == std::string::npos ? (n.https ? 443 : 80) : INTERNET_PORT(atoi(hostport.c_str() + colon + 1));
-    n.host.assign(host.begin(), host.end());
+    if (!parse_base(url, &n)) return *why = "fh2mp-lsp.txt holds no http(s) URL", false;
     if (n.token.empty() || n.host.empty()) return *why = "the session file has no token", false;
     *c = n;
     return true;
@@ -271,24 +297,35 @@ DWORD WINAPI worker(LPVOID) {
     std::map<uint64_t, Friend::State> was_state;
     std::map<uint64_t, ULONGLONG> online_told;
     std::set<uint64_t> seen_requests;
+    uint64_t conn_gen = 0, last_xuid = 0;  // Encore's dash: the session given that conn holds; the player the caches above are for
     load_hidden();
     for (;;) {
         Op op{};
-        bool has_op = false, open = false;
+        bool has_op = false, open = false, given = false;
         {
             std::unique_lock<std::mutex> l(g_mu);
             ULONGLONG now = GetTickCount64();
             ULONGLONG due = std::min(next_comm, next_inv);
+            // Encore's dash signed out: nothing is asked until it gives a session (net_set_session wakes the worker)
+            if (g_given_mode && !have) due = next_session;
             if (g_ops.empty() && !g_wake && due > now) g_cv.wait_for(l, std::chrono::milliseconds(std::min<ULONGLONG>(due - now, 2000)));
             if (g_wake) next_comm = next_inv = 0, g_wake = false;
             if (!g_ops.empty()) op = g_ops.front(), g_ops.pop_front(), has_op = true;
-            open = g_open;
+            open = g_open, given = g_given_mode;
+            // a session the dash gave since: the old token is no longer good, so it is read again now
+            if (g_given_mode && g_given_gen != conn_gen) have = false, next_session = 0, conn_gen = g_given_gen;
         }
         ULONGLONG now = GetTickCount64();
         if (!have && now >= next_session) {
             next_session = now + 10000;
             std::string why;
-            have = load_conn(&conn, &why);
+            have = load_conn(&conn, &why, &conn_gen);
+            if (given && have && conn.xuid != last_xuid) {
+                // another player than before (the dash signed in as someone else): what was seen is theirs no longer
+                seen_invites.clear(), threads.clear(), was_state.clear(), online_told.clear(), seen_requests.clear();
+                first_invites = first_comm = true;
+                last_xuid = conn.xuid;
+            }
             if (have) {
                 logf("guide: server %s, player %llx: friends and invites on", conn.base.c_str(), (unsigned long long)conn.xuid);
                 next_comm = next_inv = 0;
@@ -522,7 +559,9 @@ DWORD WINAPI worker(LPVOID) {
                 std::lock_guard<std::mutex> l(g_mu);
                 g_social.error = refusal(status, out, err);
                 if (reachable) logf("guide: friends could not be read: %s", g_social.error.c_str()), reachable = false;
-                if (status == 401) have = false, next_session = 0;  // the launcher may have written a new session
+                // the launcher may have written a new session; Encore's dash gives a new one itself (net_set_session), so its refused
+                // token is not tried again meanwhile
+                if (status == 401) have = false, next_session = g_given_mode ? now + 60000 : 0;
             }
             std::set<int64_t> to_save;
             {
@@ -609,6 +648,39 @@ void net_start(const std::wstring& azimuth_dir, void (*log)(const char*)) {
     g_dir = azimuth_dir, g_log = log;
     CloseHandle(CreateThread(nullptr, 0, worker, nullptr, 0, nullptr));
     chat_link_start(azimuth_dir, log, link_changed);
+}
+
+void net_start_given(const std::wstring& dir, void (*log)(const char*)) {
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        g_given_mode = true;
+    }
+    g_dir = dir, g_log = log;
+    CloseHandle(CreateThread(nullptr, 0, worker, nullptr, 0, nullptr));
+    chat_link_start_given(log, link_changed);
+}
+
+void net_set_session(bool on, const std::string& base, uint64_t xuid, const std::string& token) {
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        if (on == g_given_on && (!on || (base == g_given_base && xuid == g_given_xuid && token == g_given_token))) return;
+        // signed out, or someone else: the last player's friends, invites and messages go at once
+        if (!on || xuid != g_given_xuid) {
+            uint64_t v = g_social.version;
+            g_social = Social();
+            g_social.version = v + 1;
+            g_others.clear(), g_ach_of.clear();
+        }
+        g_given_on = on, g_given_base = base, g_given_xuid = xuid, g_given_token = token;
+        g_given_gen++, g_wake = true;
+        g_cv.notify_all();
+    }
+    chat_link_given_player(on ? xuid : 0);
+}
+
+void net_set_chat_link(bool on, unsigned port, const uint8_t secret[32]) {
+    static const uint8_t none[32] = {};
+    chat_link_given(on, port, on ? secret : none);
 }
 
 // The server's picture, with the conversations and messages Encore's chat link gives while it is up (without the ones deleted here).

@@ -1,0 +1,624 @@
+//! The Guide's host in the dash (guide/src/dash_host.h, its C interface) and the painting of its Dear ImGui lists as egui meshes.
+
+use std::collections::HashMap;
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::os::windows::ffi::OsStrExt;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use egui::epaint::{Mesh, Vertex};
+use egui::{Color32, ColorImage, Context, Painter, Pos2, Rect, Shape, TextureHandle, TextureOptions, pos2, vec2};
+
+#[repr(C)]
+struct GhConfig {
+    dir: *const u16,
+    gamertag: *const c_char,
+    log: Option<extern "C" fn(*const c_char)>,
+}
+
+#[repr(C)]
+struct GhTextures {
+    user: *mut c_void,
+    create: extern "C" fn(*mut c_void, c_int, c_int, *const u8) -> u64,
+    update: extern "C" fn(*mut c_void, u64, c_int, c_int, c_int, c_int, *const u8),
+    destroy: extern "C" fn(*mut c_void, u64),
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct GhVert {
+    x: f32,
+    y: f32,
+    u: f32,
+    v: f32,
+    col: u32,
+}
+
+#[repr(C)]
+struct GhCmd {
+    tex: u64,
+    clip: [f32; 4],
+    first: u32,
+    count: u32,
+}
+
+#[repr(C)]
+struct GhFrame {
+    verts: *const GhVert,
+    nverts: u32,
+    idx: *const u32,
+    nidx: u32,
+    cmds: *const GhCmd,
+    ncmds: u32,
+}
+
+#[repr(C)]
+struct GhCommand {
+    kind: c_int,
+    tier: c_int,
+    xuid: u64,
+    name: [c_char; 64],
+    kind_of: [c_char; 64],
+    session: [c_char; 256],
+    scid: [c_char; 128],
+}
+
+const GH_RESUME: c_int = 1;
+const GH_JOIN_GAME: c_int = 2;
+const GH_SOUND: c_int = 3;
+
+unsafe extern "C" {
+    fn guide_host_start(cfg: *const GhConfig) -> c_int;
+    fn guide_host_set_session(on: c_int, server: *const c_char, xuid: u64, token: *const c_char, gamertag: *const c_char);
+    fn guide_host_set_chat_link(on: c_int, port: u32, secret: *const u8);
+    fn guide_host_set_gamerpic(png: *const u8, len: usize);
+    fn guide_host_pad(event: c_int);
+    fn guide_host_char(codepoint: u32);
+    fn guide_host_toggle();
+    fn guide_host_open_community(tab: c_int);
+    fn guide_host_open_profile(xuid: u64);
+    fn guide_host_is_open() -> c_int;
+    fn guide_host_typing() -> c_int;
+    fn guide_host_busy() -> c_int;
+    fn guide_host_frame(w: f32, h: f32, tex: *const GhTextures, out: *mut GhFrame) -> c_int;
+    fn guide_host_take_command(out: *mut GhCommand) -> c_int;
+}
+
+/// A pad event, as the Guide's PadEvent (guide.h) has them. While the Guide is closed only `Toggle` (the Guide button) opens it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Pad {
+    Toggle = 0,
+    Up,
+    Down,
+    Left,
+    Right,
+    A,
+    B,
+    X,
+    Y,
+    Lb,
+    Rb,
+    Lt,
+    Rt,
+    L3,
+    Start,
+}
+
+/// Where the Guide keeps its files and what it is called before the server says.
+pub struct Config {
+    /// The folder whose `data\bin` keeps the Guide's own files (theme, layout, notifications, voice, deleted messages): Azimuth's, so a
+    /// choice made in the game's Guide is the dash's too. `data\bin` is made when it is not there.
+    pub dir: PathBuf,
+    /// The player's name until the server's profile says it.
+    pub gamertag: String,
+    /// One line of the Guide's log at a time; called from the Guide's network threads too.
+    pub log: fn(&str),
+}
+
+/// The session Encore is signed in with (encore_core::session): the Guide's friends, invites and messages are asked with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Session {
+    /// The server's base URL (http or https).
+    pub server: String,
+    pub xuid: u64,
+    pub token: String,
+    pub gamertag: String,
+}
+
+/// A toast's sound, as the game's Guide plays it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    /// A toast (a message, an invite, a friend online) or an achievement.
+    Toast,
+    Rare,
+    Mythic,
+}
+
+/// What the Guide asks of the dash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DashCommand {
+    /// The game's row on the Guide's first blade ("Forza Horizon 2", Now playing) was chosen; the Guide has closed.
+    Resume,
+    /// A place is held for the player in someone's game (an accepted game invite, or Join Session In Progress on their card): the dash
+    /// starts Play. `kind`: the lobby's kind (the session's template), `session` and `scid` the session's name and service
+    /// configuration where the server gave them.
+    JoinGame {
+        xuid: u64,
+        gamertag: String,
+        kind: String,
+        session: String,
+        scid: String,
+    },
+    /// A toast started: its sound.
+    Sound(Tone),
+}
+
+static STARTED: AtomicBool = AtomicBool::new(false);
+static LOG: OnceLock<fn(&str)> = OnceLock::new();
+
+extern "C" fn log_line(line: *const c_char) {
+    if line.is_null() {
+        return;
+    }
+    if let Some(f) = LOG.get() {
+        // SAFETY: the Guide passes a NUL-terminated line that lives for the call
+        f(&unsafe { CStr::from_ptr(line) }.to_string_lossy());
+    }
+}
+
+/// The Guide. One per process (its C++ side is one Guide with one network worker); every call from the dash's UI thread.
+pub struct Guide {
+    textures: HashMap<u64, TextureHandle>,
+    next_texture: u64,
+}
+
+/// What a frame's texture calls reach: the dash's egui and the Guide's textures.
+struct TexUser<'a> {
+    ctx: &'a Context,
+    map: &'a mut HashMap<u64, TextureHandle>,
+    next: &'a mut u64,
+}
+
+fn image(w: c_int, h: c_int, rgba: *const u8) -> ColorImage {
+    let (w, h) = (w.max(0) as usize, h.max(0) as usize);
+    // SAFETY: the Guide hands w * h RGBA pixels that live for the call
+    let px = unsafe { std::slice::from_raw_parts(rgba, w * h * 4) };
+    ColorImage::from_rgba_unmultiplied([w, h], px)
+}
+
+extern "C" fn tex_create(user: *mut c_void, w: c_int, h: c_int, rgba: *const u8) -> u64 {
+    // SAFETY: user is the TexUser of the guide_host_frame call this runs inside
+    let u = unsafe { &mut *(user as *mut TexUser) };
+    *u.next += 1;
+    let id = *u.next;
+    let handle = u
+        .ctx
+        .load_texture(format!("encore-guide-{id}"), image(w, h, rgba), TextureOptions::LINEAR);
+    u.map.insert(id, handle);
+    id
+}
+
+extern "C" fn tex_update(user: *mut c_void, id: u64, x: c_int, y: c_int, w: c_int, h: c_int, rgba: *const u8) {
+    // SAFETY: as tex_create
+    let u = unsafe { &mut *(user as *mut TexUser) };
+    if let Some(t) = u.map.get_mut(&id) {
+        t.set_partial([x.max(0) as usize, y.max(0) as usize], image(w, h, rgba), TextureOptions::LINEAR);
+    }
+}
+
+extern "C" fn tex_destroy(user: *mut c_void, id: u64) {
+    // SAFETY: as tex_create
+    let u = unsafe { &mut *(user as *mut TexUser) };
+    u.map.remove(&id);
+}
+
+fn cstring(s: &str) -> CString {
+    CString::new(s.replace('\0', "")).unwrap_or_default()
+}
+
+fn text(chars: &[c_char]) -> String {
+    let bytes: Vec<u8> = chars.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+impl Guide {
+    /// Starts the Guide: its fonts, theme and settings from `cfg.dir`, its network worker and its chat link's thread, with no session
+    /// and no link until given. None when this process already started it.
+    pub fn start(cfg: Config) -> Option<Guide> {
+        if STARTED.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        let _ = LOG.set(cfg.log);
+        let _ = std::fs::create_dir_all(cfg.dir.join("data").join("bin"));
+        let dir: Vec<u16> = cfg.dir.as_os_str().encode_wide().chain(Some(0)).collect();
+        let tag = cstring(&cfg.gamertag);
+        let c = GhConfig {
+            dir: dir.as_ptr(),
+            gamertag: tag.as_ptr(),
+            log: Some(log_line),
+        };
+        // SAFETY: c and the strings it points at live for the call; the host copies them
+        unsafe { guide_host_start(&c) };
+        Some(Guide {
+            textures: HashMap::new(),
+            next_texture: 0,
+        })
+    }
+
+    /// The session Encore is signed in with, or None (signed out: the Guide asks the server nothing). Any time after start; a new one
+    /// replaces the old at once (Play signs in afresh and the old token stops working).
+    pub fn set_session(&mut self, s: Option<&Session>) {
+        match s {
+            Some(s) => {
+                let (server, token, tag) = (cstring(&s.server), cstring(&s.token), cstring(&s.gamertag));
+                // SAFETY: the strings live for the call; the host copies them
+                unsafe { guide_host_set_session(1, server.as_ptr(), s.xuid, token.as_ptr(), tag.as_ptr()) };
+            }
+            // SAFETY: no pointers are read when off
+            None => unsafe { guide_host_set_session(0, std::ptr::null(), 0, std::ptr::null(), std::ptr::null()) },
+        }
+    }
+
+    /// The chat link Encore serves (its port and this run's secret), or None while a game Encore started holds it: the dash's Guide
+    /// then lets go of the link (BYE) and does not try again until it is given back.
+    pub fn set_chat_link(&mut self, link: Option<(u16, [u8; 32])>) {
+        match link {
+            // SAFETY: the secret is 32 bytes that live for the call
+            Some((port, secret)) => unsafe { guide_host_set_chat_link(1, u32::from(port), secret.as_ptr()) },
+            // SAFETY: no pointer is read when off
+            None => unsafe { guide_host_set_chat_link(0, 0, std::ptr::null()) },
+        }
+    }
+
+    /// The player's own picture as a PNG, or None.
+    pub fn set_gamerpic(&mut self, png: Option<&[u8]>) {
+        let png = png.unwrap_or(&[]);
+        // SAFETY: the bytes live for the call; the host decodes them at once
+        unsafe { guide_host_set_gamerpic(png.as_ptr(), png.len()) };
+    }
+
+    pub fn pad(&mut self, e: Pad) {
+        // SAFETY: plain call
+        unsafe { guide_host_pad(e as c_int) };
+    }
+
+    /// A typed character while the Guide's keyboard is up (`typing`): '\u{8}' backspace, '\r' done.
+    pub fn type_char(&mut self, c: char) {
+        // SAFETY: plain call
+        unsafe { guide_host_char(c as u32) };
+    }
+
+    /// The Guide button: opens the Guide on its blades, or closes it.
+    pub fn toggle(&mut self) {
+        // SAFETY: plain call
+        unsafe { guide_host_toggle() };
+    }
+
+    /// Opens the Guide on Community's Friends tab.
+    pub fn open_friends(&mut self) {
+        // SAFETY: plain call
+        unsafe { guide_host_open_community(1) };
+    }
+
+    /// Opens the Guide on Messages.
+    pub fn open_messages(&mut self) {
+        // SAFETY: plain call
+        unsafe { guide_host_open_community(2) };
+    }
+
+    /// Opens the Guide on a player's card alone (B closes the Guide), as the 360's gamercard was the Guide's; a player the friend list
+    /// does not have is asked of the server.
+    pub fn open_profile(&mut self, xuid: u64) {
+        // SAFETY: plain call
+        unsafe { guide_host_open_profile(xuid) };
+    }
+
+    pub fn is_open(&self) -> bool {
+        // SAFETY: plain call
+        unsafe { guide_host_is_open() != 0 }
+    }
+
+    /// The Guide's keyboard is up: typed characters go to `type_char`.
+    pub fn typing(&self) -> bool {
+        // SAFETY: plain call
+        unsafe { guide_host_typing() != 0 }
+    }
+
+    /// Something of the Guide is on screen (the Guide, a toast) or still moving.
+    pub fn busy(&self) -> bool {
+        // SAFETY: plain call
+        unsafe { guide_host_busy() != 0 }
+    }
+
+    /// What the Guide asked of the dash since the last call.
+    pub fn take_commands(&mut self) -> Vec<DashCommand> {
+        let mut out = Vec::new();
+        loop {
+            // SAFETY: GhCommand is plain data the host fills
+            let mut c: GhCommand = unsafe { std::mem::zeroed() };
+            // SAFETY: c is a GhCommand to fill
+            if unsafe { guide_host_take_command(&mut c) } == 0 {
+                break;
+            }
+            out.push(match c.kind {
+                GH_RESUME => DashCommand::Resume,
+                GH_JOIN_GAME => DashCommand::JoinGame {
+                    xuid: c.xuid,
+                    gamertag: text(&c.name),
+                    kind: text(&c.kind_of),
+                    session: text(&c.session),
+                    scid: text(&c.scid),
+                },
+                GH_SOUND => DashCommand::Sound(match c.tier {
+                    1 => Tone::Rare,
+                    2 => Tone::Mythic,
+                    _ => Tone::Toast,
+                }),
+                _ => continue,
+            });
+        }
+        out
+    }
+
+    /// One frame of the Guide over `rect` (the dash's whole window, as the game's Guide has the game's): takes what the server sent,
+    /// answers what the Guide asked, and when the Guide or a toast is on screen paints it with `painter`, at the window's own pixels
+    /// (the Guide's text is rasterised at the size it is shown). Call it every frame of the dash, open or not: toasts come while it is
+    /// closed. It asks egui for the next frame (at once while something moves, else in half a second, to look for what arrived).
+    pub fn paint(&mut self, ctx: &Context, painter: &Painter, rect: Rect) {
+        let ppp = ctx.pixels_per_point();
+        let mut frame = GhFrame {
+            verts: std::ptr::null(),
+            nverts: 0,
+            idx: std::ptr::null(),
+            nidx: 0,
+            cmds: std::ptr::null(),
+            ncmds: 0,
+        };
+        let drew = {
+            let mut user = TexUser {
+                ctx,
+                map: &mut self.textures,
+                next: &mut self.next_texture,
+            };
+            let tex = GhTextures {
+                user: &mut user as *mut TexUser as *mut c_void,
+                create: tex_create,
+                update: tex_update,
+                destroy: tex_destroy,
+            };
+            // SAFETY: tex and its user live for the call; the frame's lists stay valid until the next guide_host_frame
+            unsafe { guide_host_frame(rect.width() * ppp, rect.height() * ppp, &tex, &mut frame) != 0 }
+        };
+        if drew {
+            self.paint_frame(&frame, painter, rect, ppp);
+        }
+        if self.busy() {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+    }
+
+    /// Dear ImGui's lists as egui meshes: one per command (its texture, its clip rectangle), with the vertices it uses.
+    fn paint_frame(&self, f: &GhFrame, painter: &Painter, rect: Rect, ppp: f32) {
+        // SAFETY: the host's arrays of the lengths it gave, valid until its next frame
+        let (verts, idx, cmds) = unsafe {
+            (
+                std::slice::from_raw_parts(f.verts, f.nverts as usize),
+                std::slice::from_raw_parts(f.idx, f.nidx as usize),
+                std::slice::from_raw_parts(f.cmds, f.ncmds as usize),
+            )
+        };
+        let at = |x: f32, y: f32| -> Pos2 { rect.min + vec2(x, y) / ppp };
+        // the vertex's place in the mesh being made, and which command made it
+        let (mut local, mut made_by) = (vec![0u32; verts.len()], vec![u32::MAX; verts.len()]);
+        for (n, c) in cmds.iter().enumerate() {
+            let Some(texture) = self.textures.get(&c.tex).map(TextureHandle::id) else {
+                continue;
+            };
+            let (first, end) = (c.first as usize, (c.first as usize + c.count as usize).min(idx.len()));
+            if first >= end {
+                continue;
+            }
+            let mut mesh = Mesh::with_texture(texture);
+            for &i in &idx[first..end] {
+                let i = i as usize;
+                let Some(v) = verts.get(i) else { continue };
+                if made_by[i] != n as u32 {
+                    made_by[i] = n as u32;
+                    local[i] = mesh.vertices.len() as u32;
+                    let [r, g, b, a] = v.col.to_le_bytes();
+                    mesh.vertices.push(Vertex {
+                        pos: at(v.x, v.y),
+                        uv: pos2(v.u, v.v),
+                        color: Color32::from_rgba_unmultiplied(r, g, b, a),
+                    });
+                }
+                mesh.indices.push(local[i]);
+            }
+            let clip = Rect::from_min_max(at(c.clip[0], c.clip[1]), at(c.clip[2], c.clip[3])).intersect(painter.clip_rect());
+            if clip.is_positive() && mesh.indices.len() >= 3 {
+                painter.with_clip_rect(clip).add(Shape::mesh(mesh));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    /// The one Guide of the test process, started once; the tests take turns with it.
+    fn guide() -> std::sync::MutexGuard<'static, Guide> {
+        static G: OnceLock<Mutex<Guide>> = OnceLock::new();
+        let g = G.get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("encore-guide-test-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let g = Guide::start(Config {
+                dir: dir.clone(),
+                gamertag: "Tester".into(),
+                log: |_| {},
+            })
+            .expect("the first start");
+            assert!(dir.join("data").join("bin").is_dir());
+            Mutex::new(g)
+        });
+        g.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The next connection to `l` within `secs`, or None.
+    fn accept(l: &TcpListener, secs: f32) -> Option<TcpStream> {
+        l.set_nonblocking(true).unwrap();
+        let until = Instant::now() + Duration::from_secs_f32(secs);
+        while Instant::now() < until {
+            if let Ok((s, _)) = l.accept() {
+                s.set_nonblocking(false).unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                return Some(s);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        None
+    }
+
+    /// One chat link frame (u32 LE length of type and payload, u16 LE type, payload), or None at the stream's end.
+    fn frame(s: &mut TcpStream) -> Option<(u16, Vec<u8>)> {
+        let mut len = [0u8; 4];
+        s.read_exact(&mut len).ok()?;
+        let mut body = vec![0u8; u32::from_le_bytes(len) as usize];
+        s.read_exact(&mut body).ok()?;
+        Some((u16::from_le_bytes([body[0], body[1]]), body[2..].to_vec()))
+    }
+
+    /// HELLO (1): version 2, the secret, the pid, the player. -> the player.
+    fn hello(s: &mut TcpStream, secret: &[u8; 32]) -> u64 {
+        let (t, p) = frame(s).expect("HELLO");
+        assert_eq!(t, 1);
+        assert_eq!(&p[0..2], &2u16.to_le_bytes());
+        assert_eq!(&p[2..34], secret);
+        assert_eq!(u32::from_le_bytes(p[34..38].try_into().unwrap()), std::process::id());
+        u64::from_le_bytes(p[38..46].try_into().unwrap())
+    }
+
+    /// The dash's chat link: the Guide connects to the port it is given with the secret and the session's player; None says BYE 1 and
+    /// it does not come back until given again; another player signed in connects anew with that player.
+    #[test]
+    fn the_dash_gives_the_chat_link_and_takes_it_back() {
+        let mut g = guide();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let secret: [u8; 32] = std::array::from_fn(|i| i as u8 + 1);
+        let me = 0x0009_0000_0000_0d01u64;
+        let session = |xuid| Session {
+            server: "http://127.0.0.1:9".into(),
+            xuid,
+            token: "test-token".into(),
+            gamertag: "Tester".into(),
+        };
+        g.set_session(Some(&session(me)));
+        g.set_chat_link(Some((port, secret)));
+        let mut s = accept(&l, 5.0).expect("the Guide connects");
+        assert_eq!(hello(&mut s, &secret), me);
+        // WELCOME (2): version 2, DMs end to end, the player
+        let mut w = vec![13, 0, 0, 0, 2, 0, 2, 0, 1];
+        w.extend_from_slice(&me.to_le_bytes());
+        s.write_all(&w).unwrap();
+
+        g.set_chat_link(None);
+        let mut bye = None;
+        while let Some((t, p)) = frame(&mut s) {
+            if t == 9 {
+                bye = Some(p[0]);
+            }
+        }
+        assert_eq!(bye, Some(1), "BYE 1 when the dash takes the link back");
+        assert!(accept(&l, 1.5).is_none(), "not tried again while there is no link");
+
+        g.set_chat_link(Some((port, secret)));
+        let mut s = accept(&l, 5.0).expect("back when given again");
+        assert_eq!(hello(&mut s, &secret), me);
+
+        let other = 0x0009_0000_0000_0d03u64;
+        g.set_session(Some(&session(other)));
+        let mut s2 = accept(&l, 5.0).expect("another player: connected anew");
+        assert_eq!(hello(&mut s2, &secret), other);
+        drop(s);
+        g.set_chat_link(None);
+        g.set_session(None);
+    }
+
+    /// The Guide starts once per process with no session, opens on Friends, and a frame of it through egui is meshes on the Guide's own
+    /// textures (Dear ImGui's font atlas, made through the texture calls), clipped to the window; it closes again with the Guide button.
+    #[test]
+    fn the_guide_draws_its_friends_page_through_egui() {
+        let mut g = guide();
+        assert!(
+            Guide::start(Config {
+                dir: std::env::temp_dir(),
+                gamertag: "Again".into(),
+                log: |_| {},
+            })
+            .is_none(),
+            "one Guide per process"
+        );
+        assert!(!g.is_open());
+        g.open_friends();
+        assert!(g.is_open() && !g.typing());
+
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0));
+        let mut made = 0;
+        let mut last = None;
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut out = ctx.run_pass(input, |ctx| {
+                let painter = ctx.layer_painter(egui::LayerId::background());
+                g.paint(ctx, &painter, screen);
+            });
+            made += out.textures_delta.set.len();
+            // no renderer here to apply them
+            out.textures_delta.clear();
+            last = Some(out);
+        }
+        assert!(made >= 1, "the atlas was made through the texture calls");
+        assert!(!g.textures.is_empty());
+        let out = last.unwrap();
+        let ours: Vec<egui::TextureId> = g.textures.values().map(TextureHandle::id).collect();
+        let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
+        let meshes: Vec<&Mesh> = prims
+            .iter()
+            .filter_map(|p| match &p.primitive {
+                egui::epaint::Primitive::Mesh(m) => Some(m),
+                _ => None,
+            })
+            .collect();
+        let drawn: usize = meshes.iter().filter(|m| ours.contains(&m.texture_id)).map(|m| m.indices.len()).sum();
+        assert!(drawn > 300, "the Guide's page in triangles on its own textures ({drawn} indices)");
+        assert!(
+            meshes
+                .iter()
+                .flat_map(|m| m.vertices.iter())
+                .all(|v| v.pos.x >= -1.0 && v.pos.y >= -1.0 && v.pos.x <= 1281.0 && v.pos.y <= 721.0)
+        );
+
+        g.pad(Pad::Toggle);
+        assert!(!g.is_open(), "the Guide button closes it");
+        g.pad(Pad::A);
+        assert!(!g.is_open(), "closed, only the Guide button opens it");
+        g.pad(Pad::Toggle);
+        assert!(g.is_open());
+        g.toggle();
+        assert!(!g.is_open());
+        assert!(g.take_commands().iter().all(|c| matches!(c, DashCommand::Sound(_))));
+    }
+}

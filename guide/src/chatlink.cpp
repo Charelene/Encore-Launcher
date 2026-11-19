@@ -95,9 +95,22 @@ struct Found {
     unsigned port = 0;
     uint8_t secret[32] = {};
     uint64_t xuid = 0;  // fh2mp-session.txt's xuid= (hex, as net.cpp reads it), 0 without a session
+    uint64_t gen = 0;   // Encore's dash: which of the links it gave this one is
 };
 
+// Encore's dash (chat_link_start_given): the link it gives instead of the discovery file, under g_mu; each change counts up g_given.gen.
+bool g_given_mode, g_given_on;
+Found g_given;
+
 bool discover(Found* d, std::string* why) {
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        if (g_given_mode) {
+            if (!g_given_on) return *why = "Encore's dash has no link for its Guide now (a game Encore started holds it)", false;
+            *d = g_given;
+            return true;
+        }
+    }
     std::wstring bin = g_dir + L"\\data\\bin\\";
     std::string text;
     if (!read_small(bin + L"fh2mp-chat.txt", &text)) return *why = "no data\\bin\\fh2mp-chat.txt (the game was not started by Encore)", false;
@@ -392,15 +405,21 @@ std::string run(const Found& d, bool* was_up) {
     k.hello_by = GetTickCount64() + 5000;
     std::string ended;
     for (;;) {
-        bool stop;
+        bool stop, taken;
         {
             std::lock_guard<std::mutex> l(g_mu);
-            stop = g_stop;
+            stop = g_stop, taken = g_given_mode && (!g_given_on || g_given.gen != d.gen);
         }
         if (stop) {
             put(k, cl_put_bye(g_frame, sizeof g_frame, CL_BYE_GAME));
             flush(k);
             ended = "the game is closing (BYE 1 sent)";
+            break;
+        }
+        if (taken) {
+            put(k, cl_put_bye(g_frame, sizeof g_frame, CL_BYE_GAME));
+            flush(k);
+            ended = "Encore's dash took the link back or gave another (BYE 1 sent)";
             break;
         }
         if (k.welcomed) take_ops(k), sweep(k);
@@ -498,9 +517,10 @@ DWORD WINAPI link_thread(LPVOID) {
         if (discover(&d, &why)) why = run(d, &was_up);
         if (was_up) said.clear();
         unsigned retry;
+        bool regiven;  // Encore's dash gave another link (or player) while this one ran: that one is tried at once
         {
             std::lock_guard<std::mutex> l(g_mu);
-            stop = g_stop, retry = g_retry;
+            stop = g_stop, retry = g_retry, regiven = g_given_mode && g_given_on && g_given.gen != d.gen;
         }
         if (why != said) {
             if (stop) logf("guide: chat link down: %s", why.c_str());
@@ -508,7 +528,7 @@ DWORD WINAPI link_thread(LPVOID) {
         }
         said = why;
         if (stop) break;
-        WaitForSingleObject(g_wake, retry);
+        if (!regiven) WaitForSingleObject(g_wake, retry);
     }
     return 0;
 }
@@ -530,6 +550,32 @@ void chat_link_start(const std::wstring& dir, void (*log)(const char*), void (*c
     HANDLE t = CreateThread(nullptr, 0, link_thread, nullptr, 0, nullptr);
     std::lock_guard<std::mutex> l(g_mu);
     g_thread = t;
+}
+
+void chat_link_start_given(void (*log)(const char*), void (*changed)()) {
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        if (g_wake) return;
+        g_given_mode = true;
+    }
+    chat_link_start(L"", log, changed);
+}
+
+void chat_link_given(bool on, unsigned port, const uint8_t secret[32]) {
+    std::lock_guard<std::mutex> l(g_mu);
+    bool same = on == g_given_on && (!on || (port == g_given.port && !memcmp(secret, g_given.secret, 32)));
+    if (same) return;
+    g_given_on = on;
+    if (on) g_given.port = port, memcpy(g_given.secret, secret, 32);
+    g_given.gen++;
+    if (g_wake) SetEvent(g_wake);
+}
+
+void chat_link_given_player(uint64_t xuid) {
+    std::lock_guard<std::mutex> l(g_mu);
+    if (xuid == g_given.xuid) return;
+    g_given.xuid = xuid, g_given.gen++;
+    if (g_wake) SetEvent(g_wake);
 }
 
 ChatLinkView chat_link_view() {

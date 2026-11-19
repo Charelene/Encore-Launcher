@@ -1,0 +1,90 @@
+// The Guide in Encore's dash (dash_host.cpp): a C interface for crates/encore-guide, which paints what the Guide draws in Encore's
+// window. Every call comes from the dash's one UI thread.
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+#include <wchar.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct GhConfig {
+    const wchar_t* dir;    // the folder whose data\bin keeps the Guide's own files (theme, layout, notifications, voice, deleted messages)
+    const char* gamertag;  // the player's name until the server's profile says it
+    void (*log)(const char* line);
+} GhConfig;
+
+// Textures are Encore's: the Guide hands it pixels and keeps the id it gets back (never 0). Pixels are RGBA, 8 bits each, straight
+// alpha, rows of w * 4 bytes. Only called from inside guide_host_frame.
+typedef struct GhTextures {
+    void* user;
+    uint64_t (*create)(void* user, int w, int h, const uint8_t* rgba);
+    void (*update)(void* user, uint64_t id, int x, int y, int w, int h, const uint8_t* rgba);
+    void (*destroy)(void* user, uint64_t id);
+} GhTextures;
+
+// What one frame draws, as Dear ImGui made it: positions in pixels of the w x h area, colour RGBA straight (red in the low byte, as
+// IM_COL32); each command draws indices [first, first + count) with its texture, clipped to its rectangle (pixels).
+typedef struct GhVert {
+    float x, y, u, v;
+    uint32_t col;
+} GhVert;
+typedef struct GhCmd {
+    uint64_t tex;
+    float clip_x0, clip_y0, clip_x1, clip_y1;
+    uint32_t first, count;
+} GhCmd;
+typedef struct GhFrame {
+    const GhVert* verts;
+    uint32_t nverts;
+    const uint32_t* idx;
+    uint32_t nidx;
+    const GhCmd* cmds;
+    uint32_t ncmds;
+} GhFrame;
+
+// What the Guide asks of the dash: Resume, the game's row on the Guide's first blade (the Guide has closed); JoinGame, a place held in
+// a player's game (an accepted invite or Join Session In Progress: the dash starts Play); Sound, a toast's sound (tier: 0 a toast,
+// 1 a rare achievement, 2 the mythic one).
+enum { GH_RESUME = 1, GH_JOIN_GAME = 2, GH_SOUND = 3 };
+typedef struct GhCommand {
+    int kind;
+    int tier;
+    uint64_t xuid;      // JoinGame: the player whose game it is
+    char name[64];      // JoinGame: their gamertag
+    char kind_of[64];   // JoinGame: the lobby's kind (the session's template)
+    char session[256];  // JoinGame: the session's name
+    char scid[128];     // JoinGame: its service configuration
+} GhCommand;
+
+// Once per process: the fonts, the theme and the Guide's settings from dir, the network worker and the chat link's thread (with no
+// session and no link until given). 0 when it had already started.
+int guide_host_start(const GhConfig* cfg);
+void guide_host_set_session(int on, const char* server, uint64_t xuid, const char* token, const char* gamertag);
+// The chat link Encore serves (secret: 32 bytes), or none while a game Encore started holds it.
+void guide_host_set_chat_link(int on, unsigned port, const uint8_t* secret);
+// The player's own picture as a PNG (len 0: none); made a texture at the next frame.
+void guide_host_set_gamerpic(const uint8_t* png, size_t len);
+// PadEvent (guide.h): 0 Toggle .. 14 Start. While closed only Toggle opens it.
+void guide_host_pad(int event);
+void guide_host_char(uint32_t codepoint);
+void guide_host_toggle(void);
+// Opens on Community's tab (CommunityTab: 0 Party, 1 Friends, 2 Messages, 3 Players).
+void guide_host_open_community(int tab);
+// Opens on a player's card alone (B closes the Guide); someone the friend list does not have is asked of the server.
+void guide_host_open_profile(uint64_t xuid);
+int guide_host_is_open(void);
+int guide_host_typing(void);
+// Something is on screen or about to be (the Guide, a toast).
+int guide_host_busy(void);
+// Takes what the server sent and answers what the Guide asked, then draws a frame of w x h pixels when something is on screen. 1:
+// out holds the frame (valid until the next call), 0: nothing to draw.
+int guide_host_frame(float w, float h, const GhTextures* tex, GhFrame* out);
+// The next thing the Guide asks of the dash; 0 when there is none.
+int guide_host_take_command(GhCommand* out);
+
+#ifdef __cplusplus
+}
+#endif

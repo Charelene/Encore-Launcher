@@ -96,6 +96,15 @@ struct PicReady {
 };
 
 void net_start(const std::wstring& azimuth_dir, void (*log)(const char*));
+// Encore's dash runs the Guide in its own process (dash_host.cpp): the session and the chat link are the dash's to give, not files.
+// net_start_given starts the worker and the chat link's thread with neither; dir: the folder whose data\bin keeps the Guide's own files.
+void net_start_given(const std::wstring& dir, void (*log)(const char*));
+// The dash's session (its server URL, the player, the token), or none (on false: signed out; the worker asks nothing until one is
+// given). A new one replaces the old at once (Play signs in afresh and the old token stops working).
+void net_set_session(bool on, const std::string& base, uint64_t xuid, const std::string& token);
+// The dash's chat link (Encore's port and this run's secret), or none (a game Encore started holds the link: the dash's Guide lets go of
+// it and does not try again until it is given back).
+void net_set_chat_link(bool on, unsigned port, const uint8_t secret[32]);
 Social net_social();
 void net_guide_open(bool open);  // refreshes at once on open, and every 5 s while open (every 30 s and invites every 10 s while closed)
 void net_invite(uint64_t xuid, const std::string& name, const std::string& text);

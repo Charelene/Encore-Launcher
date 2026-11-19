@@ -26,6 +26,13 @@ struct ChatLinkView {
 // Starts the link's thread (once). dir: Azimuth's folder (the files are in its data\bin); log: one line each; changed: called from the
 // link's thread, outside its lock, after the link went up or down, so that the HTTP side reads again.
 void chat_link_start(const std::wstring& dir, void (*log)(const char*), void (*changed)());
+// Encore's dash (dash_host.cpp): the link's thread without the discovery file; Encore's port, the secret and the player for HELLO are
+// given instead (chat_link_given, chat_link_given_player). Nothing given: no link, and nothing is tried.
+void chat_link_start_given(void (*log)(const char*), void (*changed)());
+// The dash's link (on), or none (off: a game Encore started holds it; an open link says BYE 1 and is not tried again until given anew).
+// A change of either drops an open link and connects with the new one at once.
+void chat_link_given(bool on, unsigned port, const uint8_t secret[32]);
+void chat_link_given_player(uint64_t xuid);
 void chat_link_retry_ms(unsigned ms);  // the time between tries: 10 s (a test sets less before chat_link_start)
 ChatLinkView chat_link_view();
 bool chat_link_up();
