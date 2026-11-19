@@ -22,7 +22,17 @@ nothing from a console is in it. The findings are written up in the Forza Wiki (
     avdump animorder|animraw|animscan|skinpair|dropcheck ...   checks used while decoding (see src/main.rs)
 
 Build (Git Bash): `PATH=/s/DevCache/cargo/bin:$PATH CARGO_TARGET_DIR=/s/DevCache/target/encore-avatar cargo build --release`
-(builds `avdump` and `avedit`).
+(builds `avdump`, `avedit` and the two checks below).
+
+## Checks
+
+    verify-scenes [<dump-dir>]                  avedit's transition tables (ui.rs) against xurdump's text dumps of
+                                                GridMain, Grid, Grid2x3, HeightAndWidth, Dialog, MessageBox,
+                                                Tutorial and Progress: must print "differences: 0" (exit 1 if not)
+    audit [<media-dir>] [<xurdump>] [<schema>]  the pictures and sounds each of the editor's scenes uses that
+                                                avedit's source never names (dumps every .xur once into xur-all)
+
+Both live in `tools/` and default to the paths on this PC.
 
 ## avedit
 

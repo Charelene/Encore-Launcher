@@ -1,7 +1,7 @@
 # Audit: the dashboard's avatar editor against avedit
 
-Run `tools/audit.py` (pictures and sounds per scene) and `tools/verify-scenes.py` (the transition tables)
-after a change; both are reproducible from the dump on this PC.
+Run `audit` (pictures and sounds per scene) and `verify-scenes` (the transition tables), built from
+`tools/audit.rs` and `tools/verify_scenes.rs`, after a change; both are reproducible from the dump on this PC.
 
 - **art / sounds**: every `.xur` in the editor's MEDIA is dumped with Encore's `xurdump` and mined for the
   pictures it draws and the sounds it plays; `src/` is scanned for the names it uses (literally or through a

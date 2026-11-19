@@ -16,6 +16,15 @@ path = "src/main.rs"
 name = "avedit"
 path = "src/avedit/main.rs"
 
+# Checks of avedit against the console's scene dumps (no dependencies of their own).
+[[bin]]
+name = "verify-scenes"
+path = "tools/verify_scenes.rs"
+
+[[bin]]
+name = "audit"
+path = "tools/audit.rs"
+
 [dependencies]
 lzxd = "0.2.7"
 eframe = "0.37"
