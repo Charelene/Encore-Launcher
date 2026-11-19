@@ -12,6 +12,9 @@
 //! - sounds (b3e32d1, the Xbox 360 theme): btn_focusG when the focus moves, btn_selectG for A, btn_backG for B.
 //!
 //! In the dash the box stands over whatever screen is up, and that screen dims as it does under the Guide (guide.cpp draw: black at 178).
+//! In the Encore theme the box is the same draw_box in the Guide's dark colours, as canvas B4 draws it: one flat square panel in PANE
+//! (no title band, no shadow), the text in MUTED, rules in LINE, the bar in ACCENT with INK on it, the other rows in white without the 360's emboss,
+//! the keys the Guide's ringed circles.
 //! **[reconstruction]** The Guide's box text is not cut; here text longer than the room above the buttons ends in "...".
 
 use eframe::egui::Pos2;
@@ -139,27 +142,60 @@ impl MessageBox {
         })
     }
 
-    /// guide.cpp draw_box (the 360 layout) in the Xbox 360 theme, `now` on the dash's clock.
-    pub fn draw(&self, s: &crate::art::Surface, now: f64) {
+    /// guide.cpp draw_box (the 360 layout) in the Xbox 360 theme, or with `flat` in the Guide's dark colours, `now` on the dash's clock.
+    pub fn draw(&self, s: &crate::art::Surface, now: f64, flat: Option<&crate::theme::Guide>) {
+        // theme.cpp: the dark themes' PANEL_HI/LO are PANEL, SIDE_HI/LO PANE, TEXT and SIDE_TEXT white, no EMBOSS
+        const WHITE: crate::art::Rgba = crate::art::rgb(255, 255, 255);
+        let (side, side_text, panel, muted, rule, accent, ink, text) = match flat {
+            Some(g) => (
+                (g.n.pane, g.n.pane),
+                WHITE,
+                (g.n.pane, g.n.pane),
+                g.n.muted,
+                g.n.line,
+                g.accent,
+                g.ink,
+                WHITE,
+            ),
+            None => (
+                (x360::SIDE_HI, x360::SIDE_LO),
+                x360::SIDE_TEXT,
+                (x360::PANEL_HI, x360::PANEL_LO),
+                x360::MUTED,
+                x360::LINE,
+                x360::ACCENT,
+                x360::INK,
+                x360::TEXT,
+            ),
+        };
         let since = self.at.map_or(0.0, |a| (now - a) as f32);
         let k = ease_guide((since / 0.2).clamp(0.0, 1.0));
         // what is under it dims, as it does under the Guide
         s.fill(s.visible(), [0, 0, 0, (ui::DIM as f32 * k) as u8], 1.0);
         let v = View { zoom: 0.96 + 0.04 * k };
-        ui::vertical(
-            s,
-            v.pt(ux(243.0), uy(30.0)),
-            v.pt(ux(608.0), uy(60.0)),
-            alpha(x360::SIDE_HI, k),
-            alpha(x360::SIDE_LO, k),
-        );
+        if flat.is_some() {
+            // canvas B4: one flat square panel in PANE from the title's top to the blade's foot, its edges flush; no band, no blade
+            // edge a unit further out, no shadow
+            let (p0, p1) = (v.pt(ux(243.0), uy(30.0)), v.pt(ux(608.0), uy(411.0)));
+            ui::vertical(s, p0, p1, alpha(side.0, k), alpha(side.0, k));
+        } else {
+            ui::vertical(
+                s,
+                v.pt(ux(243.0), uy(30.0)),
+                v.pt(ux(608.0), uy(60.0)),
+                alpha(side.0, k),
+                alpha(side.1, k),
+            );
+        }
         // title, text, buttons and legend share one left edge, 261 (the Guide had the title at 270 and the legend at 240; aligned on the
         // user's word, 2026-11-16, here and in guide.cpp draw_box)
         let t = v.pt(ux(261.0), uy(45.5));
-        ui::text_fit(s, v.sz(uu(16.0)), t.x, t.y, v.sz(uu(330.0)), alpha(x360::SIDE_TEXT, k), &self.title);
-        let (b0, b1) = (v.pt(ux(242.0), uy(60.0)), v.pt(ux(608.0), uy(411.0)));
-        ui::blade_shadow(s, b0, b1, v.sz(uu(1.0)), k);
-        ui::vertical(s, b0, b1, alpha(x360::PANEL_HI, k), alpha(x360::PANEL_LO, k));
+        ui::text_fit(s, v.sz(uu(16.0)), t.x, t.y, v.sz(uu(330.0)), alpha(side_text, k), &self.title);
+        if flat.is_none() {
+            let (b0, b1) = (v.pt(ux(242.0), uy(60.0)), v.pt(ux(608.0), uy(411.0)));
+            ui::blade_shadow(s, b0, b1, v.sz(uu(1.0)), k);
+            ui::vertical(s, b0, b1, alpha(panel.0, k), alpha(panel.1, k));
+        }
         let top = uy(self.top());
         // the text, in the room above the buttons
         ui::wrapped(
@@ -171,7 +207,7 @@ impl MessageBox {
             uy(74.0),
             uu(330.0),
             top - uy(74.0) - uu(4.0),
-            alpha(x360::MUTED, k),
+            alpha(muted, k),
             &self.text,
         );
         let line = |y: f32| {
@@ -180,15 +216,15 @@ impl MessageBox {
                 s,
                 Pos2::new(p0.x, p0.y - v.sz(0.5)),
                 Pos2::new(p1.x, p1.y + v.sz(0.5)),
-                alpha(x360::LINE, k),
-                alpha(x360::LINE, k),
+                alpha(rule, k),
+                alpha(rule, k),
             );
         };
         line(top);
         // option_list: rows 28 high from (243, top), 365 wide, the bar on the focused row, a line under every other row
         let (x, w, row_h, text_px, pad) = (ux(243.0), uu(365.0), uu(28.0), uu(16.0), uu(18.0));
         let by = top + self.bar.value(now) * row_h;
-        ui::vertical(s, v.pt(x, by), v.pt(x + w, by + row_h), alpha(x360::ACCENT, k), alpha(x360::ACCENT, k));
+        ui::vertical(s, v.pt(x, by), v.pt(x + w, by + row_h), alpha(accent, k), alpha(accent, k));
         for (i, label) in self.buttons.iter().enumerate() {
             let y = top + i as f32 * row_h;
             let cy = y + row_h * 0.5;
@@ -198,19 +234,29 @@ impl MessageBox {
             let p = v.pt(x + pad, cy);
             let max_w = v.sz(w - 2.0 * pad);
             if i == self.focus {
-                ui::text_fit(s, v.sz(text_px), p.x, p.y, max_w, alpha(x360::INK, k), label);
+                ui::text_fit(s, v.sz(text_px), p.x, p.y, max_w, alpha(ink, k), label);
+            } else if flat.is_some() {
+                ui::text_fit(s, v.sz(text_px), p.x, p.y, max_w, alpha(text, k), label);
             } else {
-                ui::row_text(s, v.sz(text_px), p.x, p.y, max_w, alpha(x360::TEXT, k), label, v.sz(uu(1.0)), k);
+                ui::row_text(s, v.sz(text_px), p.x, p.y, max_w, alpha(text, k), label, v.sz(uu(1.0)), k);
             }
         }
-        ui::hint_bar(
-            s,
-            &v,
-            ux(261.0),
-            uy(424.0),
-            &[("A", &self.legend[0], x360::RING_A), ("B", &self.legend[1], x360::RING_B)],
-            k,
-        );
+        if flat.is_some() {
+            let rings = [
+                ("A", self.legend[0].as_str(), crate::encore::key_ring("A")),
+                ("B", self.legend[1].as_str(), crate::encore::key_ring("B")),
+            ];
+            ui::hint_bar_rings(s, &v, ux(261.0), uy(424.0), &rings, k);
+        } else {
+            ui::hint_bar(
+                s,
+                &v,
+                ux(261.0),
+                uy(424.0),
+                &[("A", &self.legend[0], x360::RING_A), ("B", &self.legend[1], x360::RING_B)],
+                k,
+            );
+        }
     }
 }
 

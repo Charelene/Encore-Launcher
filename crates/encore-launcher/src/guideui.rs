@@ -355,6 +355,22 @@ pub fn hint_bar(s: &Surface, v: &View, x: f32, cy: f32, hints: &[(&str, &str, Rg
     }
 }
 
+/// ui.h hint_bar without KEY_DISCS (the Guide's dark themes): each key the Guide's ringed circle (encore.rs badge) 16.4 across, 0.8 in
+/// from its 18-unit place, its word after it.
+pub fn hint_bar_rings(s: &Surface, v: &View, x: f32, cy: f32, hints: &[(&str, &str, Rgba)], op: f32) {
+    let size = uu(13.333);
+    let mut x = x;
+    for (key, label, ring) in hints {
+        let p = v.pt(x + uu(0.8), cy);
+        crate::encore::badge_k(s, key, *ring, p.x, p.y, v.sz(uu(16.4)) / 20.0, op);
+        let kw = uu(18.0);
+        let lw = measure(s, label, size);
+        let q = v.pt(x + kw + uu(6.4), cy);
+        text_mid(s, v.sz(size), q.x, q.y, alpha(rgb(235, 235, 235), op), label);
+        x += uu(87.6).max(kw + uu(6.4) + lw + uu(12.0));
+    }
+}
+
 /// A closed path through `pts` (canvas units), filled (it is convex) and/or stroked.
 pub fn path(s: &Surface, pts: &[Pos2], fill: Option<Color32>, stroke: Option<(f32, Color32)>) {
     let pts: Vec<Pos2> = pts.iter().map(|p| at(s, *p)).collect();

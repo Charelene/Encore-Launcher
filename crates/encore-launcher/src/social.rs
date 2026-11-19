@@ -983,7 +983,7 @@ impl Social {
                 self.draw_list(s, th, a);
             }
         }
-        hud::legend_packed(&hud::surface(s), self.hud.legend_at(), &self.legend(), a);
+        hud::legend_packed(&hud::surface(s), self.hud.legend_at(), &self.legend(), th.encore, a);
         if self.chat.is_none() && self.card.is_some() {
             switch_keys(s, &self.words.switch, a);
         }

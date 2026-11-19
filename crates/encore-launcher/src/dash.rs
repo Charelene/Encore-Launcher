@@ -1802,9 +1802,9 @@ impl Dash {
             Some(_) => 1.0,
             None => self.hub.intro_now().0,
         };
-        // canvas A1, A3, A4: the Encore theme's hub keys are the Guide's flat rings (encore.rs badge) on the 360 legend's line; the screens
-        // over it keep the 360's key pictures, as their boards (A1-2, A3-2, A5) draw them
-        if self.theme.encore && self.stack.is_empty() {
+        // canvas A1 (the user's choice for every screen, 2026-11-18): the Encore theme's keys are the Guide's outlined ones (encore.rs
+        // badge) on the 360 legend's line
+        if self.theme.encore {
             let words: Vec<(&str, String)> = items.iter().map(|(k, id)| (*k, self.strings.tr(id))).collect();
             crate::encore::legend(s, &self.theme.guide, &words, LEGEND_X, LEGEND_Y + LEGEND_GLYPH / 2.0, alpha);
             return;

@@ -305,7 +305,7 @@ impl Dash {
 
     pub(super) fn flow_draw(&self, s: &Surface) {
         if let Some(b) = self.flow.boxes.front() {
-            b.draw(s, self.flow.clock);
+            b.draw(s, self.flow.clock, self.theme.encore.then_some(&self.theme.guide));
         }
         self.flow.toasts.draw(s, self.flow.clock);
     }

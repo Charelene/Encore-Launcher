@@ -67,12 +67,21 @@ fn ring(s: &Surface, a: R, w: f32, round: f32, c: Rgba, op: f32) {
 /// a key 20 across (A, B, X, Y) or a box 34 x 22 rounded 6 (LB, RB), black with a 2-unit ring in `ring` and its letters in it (12 px, 11
 /// for a shoulder), bold. -> its width.
 pub fn badge(s: &Surface, key: &str, ring_c: Rgba, x: f32, cy: f32, op: f32) -> f32 {
+    badge_k(s, key, ring_c, x, cy, 1.0, op)
+}
+
+/// `badge` at `k` times its size (the HUD's smaller legend).
+pub fn badge_k(s: &Surface, key: &str, ring_c: Rgba, x: f32, cy: f32, k: f32, op: f32) -> f32 {
     let wide = key.chars().count() > 1;
-    let (w, h, round) = if wide { (34.0, 22.0, 6.0) } else { (20.0, 20.0, 10.0) };
+    let (w, h, round) = if wide {
+        (34.0 * k, 22.0 * k, 6.0 * k)
+    } else {
+        (20.0 * k, 20.0 * k, 10.0 * k)
+    };
     let a = r(x, cy - h / 2.0, w, h);
     s.p.rect_filled(s.rect(a), round * s.s, colour(rgb(0, 0, 0), op));
-    ring(s, a, 2.0, round, ring_c, op);
-    let px = if wide { 11.0 } else { 12.0 };
+    ring(s, a, 2.0 * k, round, ring_c, op);
+    let px = if wide { 11.0 * k } else { 12.0 * k };
     s.text(key, a, px * 0.75, Face::Bold, ring_c, [0; 4], Al::Center, Al::Center, op);
     w
 }

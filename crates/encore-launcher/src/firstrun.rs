@@ -821,7 +821,7 @@ impl Flow {
                 Scene::Code => self.draw_code(&s, th, a),
                 Scene::Done => self.draw_done(&s, th, a),
             }
-            hud::legend(&s, self.hud.legend_at(), &self.legend(), a);
+            hud::legend(&s, self.hud.legend_at(), &self.legend(), th.encore, a);
         }
     }
 
