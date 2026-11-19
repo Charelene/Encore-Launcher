@@ -112,6 +112,51 @@ pub fn club_messages(st: &State) -> Option<Vec<Message>> {
     )
 }
 
+/// The end-to-end DM conversations the session keeps on this PC (board item "MTProto chat P3"), as the community's: `id` = the friend's
+/// xuid in decimal, as the community names a DM, most recent first. `overlay` leaves the community's DMs as they are; the screens choose.
+pub fn dm_chats(st: &State) -> Vec<Chat> {
+    st.dms
+        .iter()
+        .filter_map(|d| {
+            let last = d.last.as_ref()?;
+            let last_incoming = d
+                .messages
+                .iter()
+                .rev()
+                .find(|m| !m.outgoing)
+                .map(|m| m.id)
+                .or((!last.outgoing).then_some(last.id))
+                .unwrap_or(0);
+            Some(Chat {
+                id: d.user.to_string(),
+                title: d.gamertag.clone(),
+                last: last.text.clone(),
+                unread: d.unread,
+                last_incoming,
+            })
+        })
+        .collect()
+}
+
+/// A DM conversation's messages as the community's, oldest first, once it was opened (`chat::Cmd::OpenDm`).
+pub fn dm_messages(st: &State, user: i64) -> Option<Vec<Message>> {
+    let d = st.dm(user).filter(|d| d.loaded)?;
+    let me = st.my_xuid();
+    let my_tag = st.me.as_ref().map(|c| chat::user(c).gamertag.clone()).unwrap_or_default();
+    Some(
+        d.messages
+            .iter()
+            .map(|m| Message {
+                id: m.id,
+                sender: if m.outgoing { me as u64 } else { user as u64 },
+                gamertag: if m.outgoing { my_tag.clone() } else { d.gamertag.clone() },
+                body: m.text.clone(),
+                created: f64::from(m.date),
+            })
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +218,7 @@ mod tests {
                 loaded: true,
                 read_max: 9,
             }),
+            ..State::default()
         }
     }
 
@@ -239,5 +285,68 @@ mod tests {
         let mut st = signed_in();
         st.status = Status::Connecting;
         assert_eq!(overlay(&rest, &st), rest);
+    }
+
+    /// The session's DMs as the community's conversations and messages, through `State::apply` as the service feeds it; a fresh one is
+    /// shown once and the conversation goes to the top.
+    #[test]
+    fn the_sessions_dms_in_the_communitys_shapes() {
+        use crate::chat::{ChatEvent, DmEvent, DmMessage, MsgState, Shown};
+        use crate::dm::DmSummary;
+        let mut st = signed_in();
+        let msg = |id, outgoing, text: &str, state| DmMessage {
+            id,
+            random_id: id * 10,
+            outgoing,
+            text: text.into(),
+            date: 1_700_000_000,
+            state,
+        };
+        let mut cmds = vec![];
+        st.apply(
+            ChatEvent::Dm(DmEvent::List(vec![DmSummary {
+                user: 3,
+                gamertag: String::new(),
+                last: msg(1, true, "hi", MsgState::Read),
+                unread: 0,
+            }])),
+            &mut cmds,
+        );
+        assert_eq!(dm_messages(&st, 2), None, "not opened");
+        st.apply(
+            ChatEvent::Dm(DmEvent::History {
+                user: 2,
+                messages: vec![msg(2, true, "ready?", MsgState::Read)],
+            }),
+            &mut cmds,
+        );
+        let shown = st.apply(
+            ChatEvent::Dm(DmEvent::Message {
+                user: 2,
+                message: msg(3, false, "yes", MsgState::Unread),
+                fresh: true,
+            }),
+            &mut cmds,
+        );
+        assert_eq!(shown, Some(Shown::DmPost { user: 2 }));
+        let chats = dm_chats(&st);
+        assert_eq!(chats.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["2", "3"]);
+        assert_eq!(
+            chats[0],
+            Chat {
+                id: "2".into(),
+                title: "Pixelwolf".into(),
+                last: "yes".into(),
+                unread: 1,
+                last_incoming: 3,
+            }
+        );
+        assert_eq!(chats[1].title, "Ridgeline", "the gamertag from the requests");
+        let m = dm_messages(&st, 2).unwrap();
+        assert_eq!(
+            m.iter().map(|m| (m.sender, m.gamertag.as_str(), m.body.as_str())).collect::<Vec<_>>(),
+            vec![(1, "Me", "ready?"), (2, "Pixelwolf", "yes")]
+        );
+        assert_eq!(st.dm_unread(), 1);
     }
 }
