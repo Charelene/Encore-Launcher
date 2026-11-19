@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -35,6 +36,8 @@ CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, owner
     sealed BLOB NOT NULL);
 CREATE INDEX IF NOT EXISTS messages_peer ON messages (owner, peer, id);
 CREATE INDEX IF NOT EXISTS messages_random ON messages (owner, peer, random_id);
+CREATE TABLE IF NOT EXISTS aliases (owner TEXT NOT NULL, peer INTEGER NOT NULL, random_id INTEGER NOT NULL, row INTEGER NOT NULL,
+    PRIMARY KEY (owner, peer, random_id));
 ";
 
 /// Where a message stands: outgoing ones go Sending -> Sent -> Read (or Failed), incoming ones are Unread until the player reads them.
@@ -103,7 +106,7 @@ fn e(e: rusqlite::Error) -> String {
 }
 
 pub struct Store {
-    db: Connection,
+    db: Mutex<Connection>,
     cipher: XChaCha20Poly1305,
     owner: String,
 }
@@ -138,10 +141,26 @@ impl Store {
         db.execute_batch(SCHEMA).map_err(e)?;
         let cipher = XChaCha20Poly1305::new_from_slice(key).map_err(|_| "store key is not 32 bytes".to_string())?;
         Ok(Store {
-            db,
+            db: Mutex::new(db),
             cipher,
             owner: owner.to_string(),
         })
+    }
+
+    fn db(&self) -> MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The peers with outgoing messages not relayed yet.
+    pub fn sending_peers(&self) -> Result<Vec<i64>, String> {
+        let db = self.db();
+        let mut st = db
+            .prepare("SELECT DISTINCT peer FROM messages WHERE owner = ?1 AND outgoing = 1 AND state = 0")
+            .map_err(e)?;
+        st.query_map(params![self.owner], |r| r.get(0))
+            .map_err(e)?
+            .collect::<Result<_, _>>()
+            .map_err(e)
     }
 
     fn aad(&self, table: &str, key: &[i64]) -> Vec<u8> {
@@ -179,14 +198,14 @@ impl Store {
 
     /// Runs `f` as one transaction (a savepoint, so it nests): everything it wrote stays, or nothing.
     pub fn atomically<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-        self.db.execute_batch("SAVEPOINT dm").map_err(e)?;
+        self.db().execute_batch("SAVEPOINT dm").map_err(e)?;
         match f() {
             Ok(v) => {
-                self.db.execute_batch("RELEASE dm").map_err(e)?;
+                self.db().execute_batch("RELEASE dm").map_err(e)?;
                 Ok(v)
             }
             Err(err) => {
-                let _ = self.db.execute_batch("ROLLBACK TO dm; RELEASE dm");
+                let _ = self.db().execute_batch("ROLLBACK TO dm; RELEASE dm");
                 Err(err)
             }
         }
@@ -196,7 +215,7 @@ impl Store {
 
     /// The account's update sequence the history is current to.
     pub fn pts(&self) -> Option<i32> {
-        self.db
+        self.db()
             .query_row("SELECT v FROM meta WHERE owner = ?1 AND k = 'pts'", params![self.owner], |r| {
                 r.get::<_, i64>(0)
             })
@@ -207,7 +226,7 @@ impl Store {
     }
 
     pub fn set_pts(&self, pts: i32) -> Result<(), String> {
-        self.db
+        self.db()
             .execute(
                 "INSERT INTO meta (owner, k, v) VALUES (?1, 'pts', ?2) ON CONFLICT (owner, k) DO UPDATE SET v = excluded.v",
                 params![self.owner, pts as i64],
@@ -220,7 +239,7 @@ impl Store {
 
     pub fn put_pin(&self, user: i64, blob: &[u8]) -> Result<(), String> {
         let sealed = self.seal(&self.aad("pins", &[user]), blob);
-        self.db
+        self.db()
             .execute(
                 "INSERT INTO pins (owner, user_id, sealed) VALUES (?1, ?2, ?3) ON CONFLICT (owner, user_id) DO UPDATE SET sealed = excluded.sealed",
                 params![self.owner, user, sealed],
@@ -230,7 +249,8 @@ impl Store {
     }
 
     pub fn pins(&self) -> Result<Vec<(i64, Sealed)>, String> {
-        let mut st = self.db.prepare("SELECT user_id, sealed FROM pins WHERE owner = ?1").map_err(e)?;
+        let db = self.db();
+        let mut st = db.prepare("SELECT user_id, sealed FROM pins WHERE owner = ?1").map_err(e)?;
         let rows = st
             .query_map(params![self.owner], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))
             .map_err(e)?;
@@ -244,7 +264,7 @@ impl Store {
 
     pub fn put_chat(&self, chat_id: i32, peer: i64, blob: &[u8]) -> Result<(), String> {
         let sealed = self.seal(&self.aad("chats", &[chat_id as i64, peer]), blob);
-        self.db
+        self.db()
             .execute(
                 "INSERT INTO chats (owner, chat_id, peer, sealed) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (owner, chat_id) DO UPDATE SET peer = excluded.peer, sealed = excluded.sealed",
@@ -256,7 +276,8 @@ impl Store {
 
     /// Every secret chat: (chat_id, peer, its state).
     pub fn chats(&self) -> Result<Vec<(i32, i64, Sealed)>, String> {
-        let mut st = self.db.prepare("SELECT chat_id, peer, sealed FROM chats WHERE owner = ?1").map_err(e)?;
+        let db = self.db();
+        let mut st = db.prepare("SELECT chat_id, peer, sealed FROM chats WHERE owner = ?1").map_err(e)?;
         let rows = st
             .query_map(params![self.owner], |r| {
                 Ok((r.get::<_, i32>(0)?, r.get::<_, i64>(1)?, r.get::<_, Vec<u8>>(2)?))
@@ -272,10 +293,10 @@ impl Store {
 
     /// A chat goes, with the messages it kept for Resend.
     pub fn delete_chat(&self, chat_id: i32) -> Result<(), String> {
-        self.db
+        self.db()
             .execute("DELETE FROM chats WHERE owner = ?1 AND chat_id = ?2", params![self.owner, chat_id])
             .map_err(e)?;
-        self.db
+        self.db()
             .execute("DELETE FROM kept WHERE owner = ?1 AND chat_id = ?2", params![self.owner, chat_id])
             .map_err(e)?;
         Ok(())
@@ -284,14 +305,14 @@ impl Store {
     /// A sent message kept to answer a Resend; only the newest `KEPT` of a chat stay.
     pub fn put_kept(&self, chat_id: i32, out_seq: i32, blob: &[u8]) -> Result<(), String> {
         let sealed = self.seal(&self.aad("kept", &[chat_id as i64, out_seq as i64]), blob);
-        self.db
+        self.db()
             .execute(
                 "INSERT INTO kept (owner, chat_id, out_seq, sealed) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (owner, chat_id, out_seq) DO UPDATE SET sealed = excluded.sealed",
                 params![self.owner, chat_id, out_seq, sealed],
             )
             .map_err(e)?;
-        self.db
+        self.db()
             .execute(
                 "DELETE FROM kept WHERE owner = ?1 AND chat_id = ?2 AND out_seq NOT IN
                  (SELECT out_seq FROM kept WHERE owner = ?1 AND chat_id = ?2 ORDER BY out_seq DESC LIMIT ?3)",
@@ -303,8 +324,8 @@ impl Store {
 
     /// The kept messages with out_seq_no in start..=end, in order.
     pub fn kept(&self, chat_id: i32, start: i32, end: i32) -> Result<Vec<(i32, Sealed)>, String> {
-        let mut st = self
-            .db
+        let db = self.db();
+        let mut st = db
             .prepare("SELECT out_seq, sealed FROM kept WHERE owner = ?1 AND chat_id = ?2 AND out_seq BETWEEN ?3 AND ?4 ORDER BY out_seq")
             .map_err(e)?;
         let rows = st
@@ -323,7 +344,7 @@ impl Store {
     // --- gamertags ---
 
     pub fn set_gamertag(&self, user: i64, tag: &str) -> Result<(), String> {
-        self.db
+        self.db()
             .execute(
                 "INSERT INTO peers (owner, user_id, gamertag) VALUES (?1, ?2, ?3)
                  ON CONFLICT (owner, user_id) DO UPDATE SET gamertag = excluded.gamertag",
@@ -334,7 +355,8 @@ impl Store {
     }
 
     pub fn gamertags(&self) -> Result<HashMap<i64, String>, String> {
-        let mut st = self.db.prepare("SELECT user_id, gamertag FROM peers WHERE owner = ?1").map_err(e)?;
+        let db = self.db();
+        let mut st = db.prepare("SELECT user_id, gamertag FROM peers WHERE owner = ?1").map_err(e)?;
         let rows = st
             .query_map(params![self.owner], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
             .map_err(e)?;
@@ -362,14 +384,14 @@ impl Store {
         franking_key: &[u8],
     ) -> Result<i64, String> {
         self.atomically(|| {
-            self.db
+            self.db()
                 .execute(
                     "INSERT INTO messages (owner, peer, chat_id, random_id, outgoing, date, state, sealed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, x'')",
                     params![self.owner, peer, chat_id, random_id, outgoing, date, state.code()],
                 )
                 .map_err(e)?;
-            let id = self.db.last_insert_rowid();
-            self.db
+            let id = self.db().last_insert_rowid();
+            self.db()
                 .execute(
                     "UPDATE messages SET sealed = ?1 WHERE id = ?2",
                     params![self.body(id, text, franking_key), id],
@@ -406,7 +428,8 @@ impl Store {
 
     fn query(&self, sql_where: &str, args: impl rusqlite::Params) -> Result<Vec<Row>, String> {
         let sql = format!("SELECT id, peer, chat_id, random_id, outgoing, date, state, sealed FROM messages WHERE {sql_where}");
-        let mut st = self.db.prepare(&sql).map_err(e)?;
+        let db = self.db();
+        let mut st = db.prepare(&sql).map_err(e)?;
         let rows = st.query_map(args, |r| self.row(r)).map_err(e)?;
         let mut out = Vec::new();
         for r in rows {
@@ -436,19 +459,20 @@ impl Store {
 
     /// Every conversation, the most recent first.
     pub fn conversations(&self) -> Result<Vec<Conversation>, String> {
-        let mut st = self
-            .db
-            .prepare(
-                "SELECT peer, MAX(id), SUM(CASE WHEN state = 10 THEN 1 ELSE 0 END) FROM messages WHERE owner = ?1 GROUP BY peer ORDER BY MAX(id) DESC",
-            )
-            .map_err(e)?;
-        let heads = st
-            .query_map(params![self.owner], |r| {
+        let heads = {
+            let db = self.db();
+            let mut st = db
+                .prepare(
+                    "SELECT peer, MAX(id), SUM(CASE WHEN state = 10 THEN 1 ELSE 0 END) FROM messages WHERE owner = ?1 GROUP BY peer ORDER BY MAX(id) DESC",
+                )
+                .map_err(e)?;
+            st.query_map(params![self.owner], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
             })
             .map_err(e)?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(e)?;
+            .map_err(e)?
+        };
         let mut out = Vec::new();
         for (peer, last, unread) in heads {
             if let Some(last) = self.message(last)? {
@@ -459,7 +483,7 @@ impl Store {
     }
 
     pub fn set_state(&self, id: i64, state: MsgState) -> Result<(), String> {
-        self.db
+        self.db()
             .execute(
                 "UPDATE messages SET state = ?1 WHERE owner = ?2 AND id = ?3",
                 params![state.code(), self.owner, id],
@@ -468,12 +492,23 @@ impl Store {
         Ok(())
     }
 
-    /// An outgoing message the server relayed: its chat, random_id (a Resend answer has a fresh one) and the server's date.
-    pub fn set_sent(&self, id: i64, chat_id: i32, random_id: i64, date: i32) -> Result<(), String> {
-        self.db
+    /// An outgoing message the server relayed: its chat and the server's date (its random_id stays the first one it went out under).
+    pub fn set_sent(&self, id: i64, chat_id: i32, date: i32) -> Result<(), String> {
+        self.db()
             .execute(
-                "UPDATE messages SET chat_id = ?1, random_id = ?2, date = ?3, state = CASE WHEN state = 2 THEN 2 ELSE 1 END WHERE owner = ?4 AND id = ?5",
-                params![chat_id, random_id, date, self.owner, id],
+                "UPDATE messages SET chat_id = ?1, date = ?2, state = CASE WHEN state = 2 THEN 2 ELSE 1 END WHERE owner = ?3 AND id = ?4",
+                params![chat_id, date, self.owner, id],
+            )
+            .map_err(e)?;
+        Ok(())
+    }
+
+    /// Another random_id an outgoing message went out under (a Resend answer has a fresh one), so a read receipt naming it lands.
+    pub fn add_alias(&self, id: i64, peer: i64, random_id: i64) -> Result<(), String> {
+        self.db()
+            .execute(
+                "INSERT OR REPLACE INTO aliases (owner, peer, random_id, row) VALUES (?1, ?2, ?3, ?4)",
+                params![self.owner, peer, random_id, id],
             )
             .map_err(e)?;
         Ok(())
@@ -481,7 +516,7 @@ impl Store {
 
     /// An outgoing message sealed on a chat, before the server relayed it.
     pub fn set_chat(&self, id: i64, chat_id: i32, random_id: i64) -> Result<(), String> {
-        self.db
+        self.db()
             .execute(
                 "UPDATE messages SET chat_id = ?1, random_id = ?2 WHERE owner = ?3 AND id = ?4",
                 params![chat_id, random_id, self.owner, id],
@@ -507,8 +542,11 @@ impl Store {
         let mut changed = Vec::new();
         for rid in random_ids {
             let ids: Vec<i64> = self
-                .db
-                .prepare("SELECT id FROM messages WHERE owner = ?1 AND peer = ?2 AND random_id = ?3 AND outgoing = 1 AND state IN (0, 1)")
+                .db()
+                .prepare(
+                    "SELECT id FROM messages WHERE owner = ?1 AND peer = ?2 AND outgoing = 1 AND state IN (0, 1) AND (random_id = ?3 OR id IN
+                     (SELECT row FROM aliases WHERE owner = ?1 AND peer = ?2 AND random_id = ?3))",
+                )
                 .map_err(e)?
                 .query_map(params![self.owner, peer, rid], |r| r.get(0))
                 .map_err(e)?
@@ -585,11 +623,12 @@ mod tests {
         let s = Store::in_memory(&[1; 32], "aa").unwrap();
         let a = s.add_message(5, 1, 1, true, 1, MsgState::Sent, "first", &[]).unwrap();
         let b = s.add_message(5, 1, 2, true, 2, MsgState::Sent, "second", &[]).unwrap();
-        s.db.execute(
-            "UPDATE messages SET sealed = (SELECT sealed FROM messages WHERE id = ?1) WHERE id = ?2",
-            params![a, b],
-        )
-        .unwrap();
+        s.db()
+            .execute(
+                "UPDATE messages SET sealed = (SELECT sealed FROM messages WHERE id = ?1) WHERE id = ?2",
+                params![a, b],
+            )
+            .unwrap();
         assert!(s.message(b).is_err());
         assert_eq!(s.message(a).unwrap().unwrap().text, "first");
     }
@@ -608,15 +647,18 @@ mod tests {
         assert_eq!(s.mark_seen(5, i1).unwrap().len(), 1);
         assert_eq!(s.conversations().unwrap()[1].unread, 1);
         s.set_chat(o, 1, 101).unwrap();
-        s.set_sent(o, 1, 101, 20).unwrap();
+        s.set_sent(o, 1, 20).unwrap();
         assert_eq!(s.message(o).unwrap().unwrap().state, MsgState::Sent);
         assert_eq!(
             s.mark_read_out(5, &[100]).unwrap(),
             Vec::<i64>::new(),
-            "the old random_id no longer names it"
+            "the random_id before it was sealed no longer names it"
         );
-        assert_eq!(s.mark_read_out(5, &[101]).unwrap(), vec![o]);
+        // a resent copy under a fresh random_id: a receipt naming either lands
+        s.add_alias(o, 5, 102).unwrap();
+        assert_eq!(s.mark_read_out(5, &[102]).unwrap(), vec![o]);
         assert_eq!(s.message(o).unwrap().unwrap().state, MsgState::Read);
+        assert_eq!(s.mark_read_out(5, &[101]).unwrap(), Vec::<i64>::new(), "read once");
         for seq in 0..150 {
             s.put_kept(1, seq * 2, &[seq as u8]).unwrap();
         }
