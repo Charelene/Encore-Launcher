@@ -2326,19 +2326,8 @@ impl eframe::App for Dash {
             // runs from the window's top to its bottom (it is flat across, xur_cook.py BACKDROP_STOPS)
             let arrive = if self.stack.is_empty() { self.hub.intro_now().0 } else { 1.0 };
             s.gradient(view, &self.theme.backdrop, -90.0, arrive);
-            if self.theme.encore && matches!(self.stack.last(), Some(Screen::Social(p)) if p.encore) {
-                // canvas B (the Guide's screens): the game's art under the Guide, blurred 6 and a little larger than the window so its edges stay out of
-                // view, under black at 60 %
-                let art = format!("blur:art:splash-{}", self.home_game().id());
-                let grown = R {
-                    x: view.x - view.w * 0.02,
-                    y: view.y - view.h * 0.02,
-                    w: view.w * 1.04,
-                    h: view.h * 1.04,
-                };
-                s.photo(&art, grown, arrive);
-                s.fill(view, [0, 0, 0, 153], arrive);
-            } else if !self.theme.x360 {
+            // the social pages are the dash's own as every other page: no game art under them (the user, 2026-11-19: "guide doesnt have it")
+            if !self.theme.x360 {
                 // the canvas's vignette over the backdrop: clear to half way, black at 38 % at the far corners, about (640, 396) of the
                 // canvas; the window's own corners here. Not on Xbox: the console's backdrop is flat across (xur_cook.py).
                 s.radial(

@@ -246,24 +246,6 @@ impl Art {
             self.tex.borrow_mut().insert(name.to_string(), t.clone());
             return t;
         }
-        // `blur:art:<name>`: that art blurred, for the Encore theme's backdrop (boards 14-18: CSS `filter: blur(6px)` over 1280 x 720).
-        // Made once at 320 wide (a quarter of the canvas, so the 6 is 1.5 there) and stretched back up, which softens it further.
-        if let Some(art) = name.strip_prefix("blur:art:") {
-            let t = self.art_dir.as_ref().and_then(|d| {
-                let p = ["webp", "png", "jpg"]
-                    .iter()
-                    .map(|e| d.join(format!("{art}.{e}")))
-                    .find(|p| p.is_file())?;
-                let img = image::open(&p).ok()?.to_rgba8();
-                let h = (img.height() as f32 * 320.0 / img.width().max(1) as f32).round().max(1.0) as u32;
-                let small = image::imageops::resize(&img, 320, h, image::imageops::FilterType::Triangle);
-                let soft = image::imageops::blur(&small, 1.5);
-                let size = [soft.width() as usize, soft.height() as usize];
-                Some(ctx.load_texture(name, ColorImage::from_rgba_unmultiplied(size, soft.as_raw()), TextureOptions::LINEAR))
-            });
-            self.tex.borrow_mut().insert(name.to_string(), t.clone());
-            return t;
-        }
         if let Some(art) = name.strip_prefix("art:") {
             let t = self.art_dir.as_ref().and_then(|d| {
                 let p = ["webp", "png", "jpg"]
