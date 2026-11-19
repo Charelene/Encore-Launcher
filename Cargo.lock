@@ -999,6 +999,7 @@ dependencies = [
  "num-traits",
  "rand_core 0.10.1",
  "serdect",
+ "zeroize",
 ]
 
 [[package]]
@@ -1621,17 +1622,22 @@ name = "fh2mp-mtproto"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "crypto-bigint",
  "ed25519-dalek",
  "fh2mp-tl",
  "getrandom 0.4.3",
  "grammers-crypto",
  "grammers-mtproto",
  "grammers-tl-types",
+ "hmac",
  "num-bigint 0.5.1",
  "serde_json",
  "sha1",
+ "sha2 0.11.1",
+ "subtle",
  "tokio",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]

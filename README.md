@@ -111,6 +111,11 @@ key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-
   the Encore theme (`guideui.rs` ICONS).
 - The AppImage project: appimagetool and the type 2 runtime (MIT, github.com/AppImage) build and start the Linux AppImage
   (`packaging/linux/build-appimage.sh` downloads pinned releases of both; the runtime is part of every AppImage).
+- The chat's end-to-end direct messages (`fh2mp-mtproto/src/secret.rs`) follow Telegram's end-to-end encryption (core.telegram.org/api/
+  end-to-end, its seq_no and perfect forward secrecy pages): MTProto 2.0's key derivation, the sequence numbers and re-keying. The DH
+  group is RFC 3526's 2048-bit MODP group 14. AES-256-IGE comes from the grammers project's `grammers-crypto` (Lonami Exo and
+  contributors, MIT OR Apache-2.0); the constant-time modular exponentiation from RustCrypto's `crypto-bigint`, with RustCrypto's `sha2`,
+  `hmac` and `zeroize` (Apache-2.0 OR MIT), and dalek-cryptography's `subtle` (BSD-3-Clause) for constant-time comparisons.
 - The Linux kernel's input subsystem (GPL-2.0): the Linux pad reader (`pad/evdev.rs`) follows its evdev interface (`linux/input.h`,
   `linux/input-event-codes.h`, Documentation/input/gamepad.rst) and the button and axis layouts of its xpad, hid-playstation and
   hid-steam drivers (hid-steam: Rodrigo Rivas Costa and Valve Software).

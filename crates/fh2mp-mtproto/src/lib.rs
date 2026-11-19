@@ -10,6 +10,7 @@ pub mod auth;
 pub mod client;
 mod conn;
 pub mod key;
+pub mod secret;
 
 pub use client::{Account, Client, Config, Event, start};
 pub use fh2mp_tl as tl;
