@@ -316,9 +316,11 @@ impl Dash {
                                 0x0009_0000_0000_1000 + i as u64
                             },
                             gamertag: g.to_string(),
+                            card: None,
                         })
                         .collect(),
                     pending: false,
+                    ..Default::default()
                 };
                 let many: Vec<String> = (0..12).map(|i| format!("Driver{i}")).collect();
                 let many: Vec<&str> = many.iter().map(String::as_str).collect();

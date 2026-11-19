@@ -1971,9 +1971,10 @@ mod tests {
                 .map(|i| encore_core::lobbies::Member {
                     xuid: if i == 0 { 3 } else { 100 + i as u64 },
                     gamertag: if i == 0 { "Amy".into() } else { format!("p{i}") },
+                    card: None,
                 })
                 .collect(),
-            pending: false,
+            ..Default::default()
         }
     }
 

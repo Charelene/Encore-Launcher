@@ -271,6 +271,11 @@ impl Community {
         &self.token
     }
 
+    /// The FH2MP server's lobbies (fh2mp_lobbies.rs), on this server and signed in as this community is.
+    pub fn lobbies(&self) -> crate::fh2mp_lobbies::Fh2mpLobbyApi {
+        crate::fh2mp_lobbies::Fh2mpLobbyApi::new(self.api.clone(), self.token.clone())
+    }
+
     fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, ApiError> {
         self.api.community(&self.token, path, method, body)
     }

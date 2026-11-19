@@ -24,7 +24,7 @@ use encore_core::chat;
 use encore_core::community::{Card, Community, Message, Snapshot};
 use encore_core::identity::Identity;
 use encore_core::link_wire::{self as wire, Discovery};
-use encore_core::lobbies::{Lobbies, LobbyApi};
+use encore_core::lobbies::{Lobbies, LobbyApi, LobbyServer};
 use encore_core::mtbridge::{self, CLUB_CHAT};
 use encore_core::{keystore, paths};
 

@@ -5,10 +5,14 @@
 //!
 //! A hold only steers this player's next search of its kind on its map in the game; it never moves a game that is playing. The server
 //! says it serves these routes with `"lobbies": true` in its status. Calls travel with the account's token in `X-FH2MP-Token`.
+//!
+//! The types here are shared with the FH2MP server's lobbies of Forza Horizon 2 (fh2mp_lobbies.rs), and `LobbyServer` is what both
+//! servers answer.
 
 use serde_json::{Value, json};
 
 use crate::api::{Api, ApiError};
+use crate::community::Card;
 
 /// The header the FH3MP server reads the account's session token from.
 pub const TOKEN_HEADER: &str = "X-FH2MP-Token";
@@ -26,17 +30,26 @@ pub fn offered(status: &Value) -> bool {
 pub struct Member {
     pub xuid: u64,
     pub gamertag: String,
+    /// Their card as the FH2MP server sends it with each player (community.go profile); None from the FH3MP server, which sends the
+    /// xuid and gamertag only.
+    pub card: Option<Card>,
 }
 
 /// One lobby of the list.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Room {
     pub id: String,
-    /// "freeroam" or "roadtrip" (the game's Online Adventure).
+    /// "freeroam" or "roadtrip" (Forza Horizon 3's Online Adventure, Forza Horizon 2's Online Road Trip).
     pub kind: String,
     /// "mainland", "blizzard" (Blizzard Mountain) or "hotwheels" (Hot Wheels); "" for this player's own new lobby, which takes the map of
-    /// its next search.
+    /// its next search, and on the FH2MP server, which has no maps.
     pub map: String,
+    /// What the lobby is doing in the FH2MP server's words ("Free roaming", a Road Trip's stage such as "Voting for a destination"); ""
+    /// from the FH3MP server.
+    pub status: String,
+    /// A Road Trip's event and how many it has (the FH2MP server: event 1 to 4 of 4); 0 when the server does not say.
+    pub event: i64,
+    pub events: i64,
     pub players: i64,
     /// Seats held for launchers.
     pub held: i64,
@@ -120,11 +133,13 @@ impl Lobbies {
                                                 .or_else(|| p["xuid"].as_u64())
                                                 .unwrap_or(0),
                                             gamertag: p["gamertag"].as_str().unwrap_or("").to_string(),
+                                            card: None,
                                         })
                                         .collect()
                                 })
                                 .unwrap_or_default(),
                             pending: r["pending"].as_bool().unwrap_or(false),
+                            ..Default::default()
                         })
                     })
                     .collect()
@@ -142,6 +157,18 @@ impl Lobbies {
     }
 }
 
+/// What a lobby server does for a signed-in player: the FH3MP server's (`LobbyApi`) and the FH2MP server's (fh2mp_lobbies::Fh2mpLobbyApi).
+pub trait LobbyServer {
+    /// The lobbies this player may join, and the seat they hold.
+    fn list(&self) -> Result<Lobbies, ApiError>;
+    /// Holds a seat in the lobby `id`; replaces this player's earlier hold.
+    fn hold_lobby(&self, id: &str) -> Result<Option<Hold>, ApiError>;
+    /// Holds a seat in a new lobby of `kind` ("freeroam" or "roadtrip").
+    fn hold_new(&self, kind: &str) -> Result<Option<Hold>, ApiError>;
+    /// Lets the seat go.
+    fn cancel(&self) -> Result<(), ApiError>;
+}
+
 /// The lobbies API with a sign-in.
 pub struct LobbyApi {
     api: Api,
@@ -157,30 +184,29 @@ impl LobbyApi {
         }
     }
 
+    fn reserve(&self, body: &Value) -> Result<Option<Hold>, ApiError> {
+        let v = self.api.signed(&self.token, "POST", "/fh3mp/v1/reservation", Some(body))?;
+        Ok(Hold::from_json(&v["reservation"]))
+    }
+}
+
+impl LobbyServer for LobbyApi {
     /// GET /fh3mp/v1/lobbies.
-    pub fn list(&self) -> Result<Lobbies, ApiError> {
+    fn list(&self) -> Result<Lobbies, ApiError> {
         self.api
             .signed(&self.token, "GET", "/fh3mp/v1/lobbies", None)
             .map(|v| Lobbies::from_json(&v))
     }
 
-    /// Holds a seat in the lobby `id`; replaces this player's earlier hold.
-    pub fn hold_lobby(&self, id: &str) -> Result<Option<Hold>, ApiError> {
+    fn hold_lobby(&self, id: &str) -> Result<Option<Hold>, ApiError> {
         self.reserve(&json!({"lobby": id}))
     }
 
-    /// Holds a seat in a new lobby of `kind` ("freeroam" or "roadtrip").
-    pub fn hold_new(&self, kind: &str) -> Result<Option<Hold>, ApiError> {
+    fn hold_new(&self, kind: &str) -> Result<Option<Hold>, ApiError> {
         self.reserve(&json!({"kind": kind}))
     }
 
-    fn reserve(&self, body: &Value) -> Result<Option<Hold>, ApiError> {
-        let v = self.api.signed(&self.token, "POST", "/fh3mp/v1/reservation", Some(body))?;
-        Ok(Hold::from_json(&v["reservation"]))
-    }
-
-    /// Lets the seat go.
-    pub fn cancel(&self) -> Result<(), ApiError> {
+    fn cancel(&self) -> Result<(), ApiError> {
         self.api.signed(&self.token, "DELETE", "/fh3mp/v1/reservation", None).map(|_| ())
     }
 }
@@ -219,14 +245,17 @@ mod tests {
             vec![
                 Member {
                     xuid: 9_000_012_345_678,
-                    gamertag: "Maplefox21378".into()
+                    gamertag: "Maplefox21378".into(),
+                    card: None
                 },
                 Member {
                     xuid: 1001,
-                    gamertag: String::new()
+                    gamertag: String::new(),
+                    card: None
                 }
             ]
         );
+        assert_eq!((a.status.as_str(), a.event, a.events), ("", 0, 0), "the FH3MP server says no status");
         assert!(!a.full() && !a.pending);
         assert!(l.room("0f0e0d0c-bbbb").unwrap().full());
         assert!(l.room("11111111-new").unwrap().pending);
