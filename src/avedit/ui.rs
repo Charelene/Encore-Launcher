@@ -2727,6 +2727,19 @@ impl App {
     /// 328 x 72 bar with its two arrows (rotate_bar.png, at (75, -7.46) of the handle scene), and the LT and RT
     /// tabs at its ends, drawn over the avatar's feet as the footage has it. Its left and right halves are the
     /// hold-to-turn targets.
+    /// EditorBG's mirror: the frame the avatar stands in on the item screens, drawn over it. Its scene
+    /// (scnMirror) carries closet_mirror_border.png (512 square) over closet_mirror_border's shadow
+    /// (editor_mirrorShadow.png, 400 x 198 stretched 1.6 x 0.6) and closet_mirror_sheen.png (512 square, half,
+    /// additive) for the glass. The reflection inside it is the stencil scene and is not drawn yet.
+    fn draw_mirror(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas) {
+        if !matches!(self.stack.last(), Some(Screen::Items { .. } | Screen::Variants { .. } | Screen::Colours { .. } | Screen::Outfits { .. })) {
+            return;
+        }
+        let f = [388.0, 44.0, 504.0, 504.0];
+        self.img(ctx, p, cv, "editor_mirrorShadow.png", [345.0, 500.0, 630.0, 117.0], Color32::from_white_alpha(150));
+        self.img(ctx, p, cv, "closet_mirror_border.png", f, Color32::WHITE);
+    }
+
     fn draw_rotate_bar(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas) -> ([f32; 4], [f32; 4]) {
         if matches!(self.stack.last(), Some(Screen::NewAvatar { .. })) {
             return ([0.0; 4], [0.0; 4]);
@@ -3608,6 +3621,7 @@ impl eframe::App for App {
             p.image(bg, Rect::from_center_size(win.center(), Vec2::new(W * kk, H * kk)), FULL_UV, Color32::WHITE);
         }
         self.hits.clear();
+        self.draw_mirror(&ctx, &p, cv);
         self.draw_avatar(&ctx, &p, cv);
         let (bar_lt, bar_rt) = self.draw_rotate_bar(&ctx, &p, cv);
         // The grid transition: the leaving scene plays its Out timeline and the new one its In timeline, each
