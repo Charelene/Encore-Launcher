@@ -11,6 +11,7 @@ use encore_core::azimuth::{self, Ini, title_folder};
 use encore_core::crashreport;
 use encore_core::hotfix::{self, Outcome};
 use encore_core::identity::Identity;
+use encore_core::link_wire::Discovery;
 use encore_core::manifest::{Releases, entry};
 use encore_core::memguard::Guard;
 use encore_core::settings::Settings;
@@ -118,6 +119,8 @@ pub struct Fh2 {
     pub warnings: Vec<String>,
     /// Who hears what Play is doing, and whether the player cancelled it.
     pub steps: Steps,
+    /// The running Encore's chat link for the in-game Guide (MTProto chat P6), written beside the session at Play; None: no link.
+    pub chat_link: Option<Discovery>,
 }
 
 impl Fh2 {
@@ -145,6 +148,7 @@ impl Fh2 {
             gamedb_synced: false,
             warnings: vec![],
             steps: Steps::default(),
+            chat_link: None,
         }
     }
 
@@ -641,6 +645,15 @@ impl Fh2 {
         let gamedb_path = if self.gamedb_synced { gamedb::session_path() } else { String::new() };
         shim::write_session(&folder, xuid, &self.token, &lsp, &gamedb_path, &logs::run(), &self.hotfix.switches)
             .map_err(|e| blocked(e.to_string(), "session"))?;
+        // the Guide's way to Encore's chat link; without it the Guide keeps its own chat, so a file that cannot be written does not stop Play
+        match &self.chat_link {
+            Some(l) => {
+                if let Err(e) = shim::write_chat_link(&folder, l) {
+                    tracing::warn!(target: "play", error = %e, "chat_link.not_written");
+                }
+            }
+            None => shim::clear_chat_link(&folder),
+        }
         let _ = shim::write_identity(&folder, xuid);
         if !self.hotfix_disabled.is_empty() {
             notes.push(format!("turned off for a known crash: {}", self.hotfix_disabled.join(", ")));
@@ -963,8 +976,8 @@ impl Fh2 {
             return false;
         }
         self.aero_unlock_restore();
-        let p = shim::bin_dir(&folder).join(shim::SESSION_FILE);
-        if !p.is_file() {
+        let bin = shim::bin_dir(&folder);
+        if !bin.join(shim::SESSION_FILE).is_file() && !bin.join(shim::CHAT_FILE).is_file() {
             return false;
         }
         shim::clear_session(&folder);

@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use encore_core::download::{sha256_bytes, sha256_file};
+use encore_core::link_wire::Discovery;
 use encore_core::paths::atomic_write;
 use regex::bytes::Regex;
 
@@ -27,6 +28,8 @@ pub const PLATFORM_FILES: [&str; 4] = [PLATFORM_DLL, "DWrite.dll", "LICENSE-FH2M
 pub const DISABLED_LIST: &str = "platform-disabled.txt";
 pub const SESSION_FILE: &str = "fh2mp-session.txt";
 pub const LSP_FILE: &str = "fh2mp-lsp.txt";
+/// Where the Guide finds Encore's chat link (chat link v2, encore_core::link_wire::Discovery).
+pub const CHAT_FILE: &str = "fh2mp-chat.txt";
 pub const IDENTITY_FILE: &str = "fh2mp-identity.txt";
 /// Where rc5 and earlier kept FH2 Extra Options; old winmm.dll builds are kept there now.
 pub const EXTRA_OPTIONS_DIR: &str = "fh2extra";
@@ -450,12 +453,30 @@ pub fn write_identity(folder: &Path, xuid: u64) -> std::io::Result<()> {
     )
 }
 
+/// Where the in-game Guide finds Encore's chat link while this game runs (MTProto chat P6): the link's port and secret, private to the
+/// user, beside the session file and gone with it (`clear_session`).
+pub fn write_chat_link(folder: &Path, link: &Discovery) -> std::io::Result<()> {
+    atomic_write(&bin_dir(folder).join(CHAT_FILE), link.text().as_bytes(), 0o600, false)
+}
+
+/// The session file goes, and the chat link's with it.
 pub fn clear_session(folder: &Path) {
     match std::fs::remove_file(bin_dir(folder).join(SESSION_FILE)) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         // the token stays on disk and a later start may go online without Play, until the shim's 30-minute limit
         Err(e) => tracing::warn!(target: "play", error = %e, "session.not_removed"),
+    }
+    clear_chat_link(folder);
+}
+
+/// The chat link's file goes (a Play without the link, the session's end).
+pub fn clear_chat_link(folder: &Path) {
+    match std::fs::remove_file(bin_dir(folder).join(CHAT_FILE)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        // a file left behind names a port and secret no Encore holds any more: the Guide finds nothing or is refused, and keeps its own chat
+        Err(e) => tracing::warn!(target: "play", error = %e, "chat_link.not_removed"),
     }
 }
 
@@ -678,6 +699,50 @@ mod tests {
         assert!(online_setup_note_present(&az));
         assert_eq!(take_online_setup_note(&az), "no live config");
         assert_eq!(take_online_setup_note(&az), "");
+        std::fs::remove_dir_all(&az).ok();
+    }
+
+    /// The Guide's way to Encore's chat link (the P6 contract): `port=<decimal>` and `secret=<64 lowercase hex>`, each line ending in
+    /// `\n`, private to the user, beside the session file and gone with it.
+    #[test]
+    fn the_chat_link_file_as_the_guide_reads_it() {
+        let az = tmp("chatlink");
+        let mut secret = [0u8; 32];
+        for (i, b) in secret.iter_mut().enumerate() {
+            *b = (i * 7 + 0xa0) as u8;
+        }
+        write_session(&az, 0x9000_0d75_b980, "fh2.tok", "http://api:5080", "", "", &[]).unwrap();
+        write_chat_link(&az, &Discovery { port: 51234, secret }).unwrap();
+        let bin = az.join("data").join("bin");
+        let text = std::fs::read_to_string(bin.join(CHAT_FILE)).unwrap();
+        let hex: String = secret.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(text, format!("port=51234\nsecret={hex}\n"));
+        assert_eq!(hex.len(), 64);
+        let lines: Vec<&str> = text.split_inclusive('\n').collect();
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines[0]
+                .strip_prefix("port=")
+                .and_then(|p| p.strip_suffix('\n'))
+                .is_some_and(|p| p.parse::<u16>().is_ok())
+        );
+        assert!(
+            lines[1]
+                .strip_prefix("secret=")
+                .and_then(|s| s.strip_suffix('\n'))
+                .is_some_and(|s| s.len() == 64 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(bin.join(CHAT_FILE)).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let dir: Vec<_> = std::fs::read_dir(&bin).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(!dir.iter().any(|n| n.to_string_lossy().contains(".tmp")), "written in one piece: {dir:?}");
+        clear_session(&az);
+        assert!(!bin.join(SESSION_FILE).exists());
+        assert!(!bin.join(CHAT_FILE).exists(), "gone with the session file");
+        clear_chat_link(&az);
         std::fs::remove_dir_all(&az).ok();
     }
 
