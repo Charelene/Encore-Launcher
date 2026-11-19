@@ -321,6 +321,11 @@ impl Canvas {
     fn r(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect::from_min_size(self.p(x, y), Vec2::new(w * self.k * self.s, h * self.k * self.s))
     }
+    /// A glyph size authored in scnMain's units: the scene scales 0.88 onto the canvas (EditorMain's
+    /// XuiPerspectiveScene), and a transition's own zoom multiplies it, as the tiles do.
+    fn tp(&self, pt: f32) -> f32 {
+        pt * 0.88 * self.s
+    }
     /// A colour at the layer's opacity.
     fn t(&self, c: Color32) -> Color32 {
         if self.a >= 1.0 {
@@ -2584,8 +2589,9 @@ impl App {
         sel
     }
 
+    /// A screen's category name (EditorSkin's category_header, PointSize 24) centred in its box.
     fn header(&self, p: &egui::Painter, cv: Canvas, r: [f32; 4], s: &str) {
-        self.text(p, cv, [r[0] + r[2] / 2.0, r[1] + r[3] / 2.0], s, 26.0, Align2::CENTER_CENTER, TEXT);
+        self.text(p, cv, [r[0] + r[2] / 2.0, r[1] + r[3] / 2.0], s, cv.tp(24.0), Align2::CENTER_CENTER, TEXT);
     }
 
     fn draw_avatar(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas) {
@@ -2703,7 +2709,8 @@ impl App {
             }
             let k8 = rr[2] / 170.0;
             let lr = [rr[0] + (9.17 + dx) * k8, rr[1] + 165.0 * k8, 151.67 * k8, 80.0 * k8];
-            self.text_box(p, cv, lr, self.data.s(label), 17.0 * k8 / 0.88, TEXT);
+            // GridTopLevel's label is 17 point; k8 already carries scnMain's 0.88 and the tile's pop.
+            self.text_box(p, cv, lr, self.data.s(label), 17.0 * k8 * cv.s, TEXT);
         }
     }
 
@@ -2880,17 +2887,17 @@ impl App {
             let fmt = self.data.s(201).to_string();
             let label = fmt.replacen("%d", &(page + 1).to_string(), 1).replacen("%d", &pages.to_string(), 1);
             let r = main_r(141.84, 569.0, 347.52, 47.0);
-            self.text(p, cv, [r[0], r[1] + r[3] / 2.0], &label, 18.0, Align2::LEFT_CENTER, Color32::WHITE);
+            self.text(p, cv, [r[0], r[1] + r[3] / 2.0], &label, cv.tp(16.0), Align2::LEFT_CENTER, Color32::WHITE);
         }
         // The item name beside it (EditorSkin's ToolTipLeft / ToolTipRight).
         if let Some((name, r, right_column)) = tip {
-            let f = FontId::new(18.0 * cv.k, FontFamily::Proportional);
+            let f = FontId::new(cv.tp(18.0) * cv.k, FontFamily::Proportional);
             let tw = p.layout_no_wrap(name.clone(), f, TEXT).size().x / cv.k;
             let (w, h) = (tw + 20.0, 38.0);
             let x = if right_column { r[0] - w - 6.0 } else { r[0] + r[2] + 6.0 };
             let y = r[1] + 6.0;
             p.rect_filled(cv.r(x, y, w, h), 5.0 * cv.k, cv.t(Color32::from_rgba_unmultiplied(96, 96, 96, 204)));
-            self.text(p, cv, [x + w / 2.0, y + h / 2.0], &name, 18.0, Align2::CENTER_CENTER, TEXT);
+            self.text(p, cv, [x + w / 2.0, y + h / 2.0], &name, cv.tp(18.0), Align2::CENTER_CENTER, TEXT);
         }
     }
 
@@ -2928,7 +2935,8 @@ impl App {
     }
 
     fn draw_new_avatar(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, first: usize) {
-        self.text_box(p, cv, [231.98, 70.0, 816.0, 104.0], CHOOSE_START, 26.0, TEXT);
+        // EditorStart is its own 1280 x 720 canvas (not scnMain), so the title is its 24 points unscaled.
+        self.text_box(p, cv, [231.98, 55.73, 816.0, 104.0], CHOOSE_START, 24.0 * cv.s, TEXT);
         let n = self.data.presets.len();
         if n == 0 {
             return;
@@ -3104,9 +3112,9 @@ impl App {
         self.img(ctx, p, cv, img, r(194.0, 93.0 + dy, 628.0, h), Color32::WHITE);
         let t = self.data.s(title).to_string();
         let tr = r(194.0, 54.0, 552.6, 62.0);
-        self.text(p, cv, [tr[0] + tr[2] / 2.0, tr[1] + tr[3] / 2.0], &t, 24.0, Align2::CENTER_CENTER, TEXT);
+        self.text(p, cv, [tr[0] + tr[2] / 2.0, tr[1] + tr[3] / 2.0], &t, cv.tp(24.0), Align2::CENTER_CENTER, TEXT);
         let br = r(382.1, 344.26, 441.27, 243.94);
-        self.text_box_left(p, cv, br, self.data.s(body), 18.0, TEXT);
+        self.text_box_left(p, cv, br, self.data.s(body), cv.tp(18.0), TEXT);
         let ok = r(215.021, 368.394, 128.0, 128.0);
         let sel = self.hit(ok, Act::No, true);
         self.img(ctx, p, cv, if sel { "option_dialog_yes_selected.png" } else { "option_dialog_yes_unselected.png" }, ok, Color32::WHITE);
@@ -3137,7 +3145,7 @@ impl App {
         if let Kind::Progress(t0) = kind {
             let (ox, oy) = (-17.0, -85.0);
             p.rect_filled(cv.rr(main_r(345.0 + ox, 269.0 + oy, 326.0, 182.0)), 0.0, cv.t(Color32::from_rgba_unmultiplied(15, 15, 15, 77)));
-            self.text_box_at(p, cv, main_r(350.0 + ox, 278.5 + oy, 316.0, 79.0), &msg, 18.0, TEXT, true);
+            self.text_box_at(p, cv, main_r(350.0 + ox, 278.5 + oy, 316.0, 79.0), &msg, cv.tp(18.0), TEXT, true);
             let f = ((self.time - t0) * 30.0) as f32;
             let fade = (f / 39.0).min(1.0);
             let s = 0.9 + 0.1 * fade;
@@ -3150,7 +3158,7 @@ impl App {
         let strip = main_r(179.0, 440.794, 658.0, 138.0);
         p.rect_filled(cv.rr(strip), 0.0, cv.t(Color32::from_rgba_unmultiplied(15, 15, 15, 77)));
         let label = main_r(187.0, 446.794, 640.0, 120.0);
-        self.text_box_at(p, cv, label, &msg, 18.0, TEXT, true);
+        self.text_box_at(p, cv, label, &msg, cv.tp(18.0), TEXT, true);
         let button = |s: &mut App, r: [f32; 4], act: Act, on: &str, off: &str| {
             let sel = s.hit(r, act, true);
             s.img(ctx, p, cv, if sel { on } else { off }, r, Color32::WHITE);
