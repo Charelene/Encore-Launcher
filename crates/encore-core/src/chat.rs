@@ -133,6 +133,7 @@ pub async fn run(cfg: Config, account: Account, mut cmds: mpsc::UnboundedReceive
                         out.send(ChatEvent::Status(Status::Online { xuid: user.id, gamertag: user.gamertag }))
                     }
                     Some(Event::Update(u)) => update(&client, &out, u),
+                    Some(Event::Applied { .. }) => {}
                     Some(Event::Resync { .. }) => spawn_cmd(&client, &out, Cmd::RefreshFriends),
                     Some(Event::Disconnected { why, retry_in }) => {
                         tracing::info!(target: "chat", why = %why, retry_in_s = retry_in.as_secs(), "chat.disconnected");

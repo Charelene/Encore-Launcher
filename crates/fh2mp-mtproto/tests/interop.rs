@@ -99,11 +99,21 @@ fn account(seed: u8) -> SigningKey {
     SigningKey::from_bytes(&[seed; 32])
 }
 
-async fn next(ev: &mut Receiver<Event>) -> Event {
+async fn next_raw(ev: &mut Receiver<Event>) -> Event {
     timeout(Duration::from_secs(20), ev.recv())
         .await
         .expect("no event in 20 s")
         .expect("event stream ended")
+}
+
+/// The next event other than an `Applied` mark.
+async fn next(ev: &mut Receiver<Event>) -> Event {
+    loop {
+        match next_raw(ev).await {
+            Event::Applied { .. } => {}
+            e => return e,
+        }
+    }
 }
 
 fn notice(e: &Event) -> Option<&str> {
@@ -130,14 +140,19 @@ async fn sign_in_push_catch_up_and_end() {
         None,
     );
     match next(&mut ea).await {
-        Event::Connected { user, pts } => {
-            assert_eq!((user.id, user.gamertag.as_str(), pts), (0x9000000000a01, "Alpha", 0));
+        Event::Connected { user, pts, realm } => {
+            assert_eq!(
+                (user.id, user.gamertag.as_str(), pts, realm.as_str()),
+                (0x9000000000a01, "Alpha", 0, "test")
+            );
         }
         e => panic!("first event {e:?}"),
     }
     srv.cmd("notify 9000000000a01 hello").await;
     let e = next(&mut ea).await;
     assert_eq!(notice(&e), Some("hello"), "got {e:?}");
+    // the pushed batch is marked as applied, and the client's pts says so already
+    assert!(matches!(next_raw(&mut ea).await, Event::Applied { pts: 1 }));
     assert_eq!(ca.pts(), 1);
     let enums::updates::State::State(st) = ca.invoke(&functions::updates::GetState {}).await.unwrap();
     assert_eq!(st.pts, 1);
@@ -156,6 +171,10 @@ async fn sign_in_push_catch_up_and_end() {
     let e1 = next(&mut eb).await;
     let e2 = next(&mut eb).await;
     assert_eq!((notice(&e1), notice(&e2)), (Some("one"), Some("two")), "got {e1:?} {e2:?}");
+    assert!(
+        matches!(next_raw(&mut eb).await, Event::Applied { pts: 2 }),
+        "the difference is marked as applied"
+    );
     assert!(matches!(next(&mut eb).await, Event::Connected { pts: 2, .. }));
     assert_eq!(cb.pts(), 2);
 

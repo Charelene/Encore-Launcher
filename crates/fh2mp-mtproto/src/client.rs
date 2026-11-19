@@ -63,10 +63,13 @@ pub struct Account {
 /// What the client reports, in order.
 #[derive(Debug)]
 pub enum Event {
-    /// Signed in and caught up; requests flow from here on.
-    Connected { user: types::User, pts: i32 },
+    /// Signed in and caught up; requests flow from here on. `realm` is the server's (auth.challenge), which device certificates name.
+    Connected { user: types::User, pts: i32, realm: String },
     /// One update, stored ones in pts order.
     Update(enums::Update),
+    /// The stored updates handed on before this event bring the local pts to `pts` (after each pushed batch and each page of
+    /// updates.getDifference): what was built from them is safe to acknowledge up to here (messages.ackEncrypted).
+    Applied { pts: i32 },
     /// Stored updates the client never got were dropped by the server (differenceTooLong): whatever was built from them must be reloaded.
     /// The local pts is now `pts`.
     Resync { pts: i32 },
@@ -203,6 +206,12 @@ impl Supervisor {
         let _ = self.ev.send(e).await;
     }
 
+    /// The stored updates up to `pts` were handed on: `Client::pts` says so first, then `Event::Applied`.
+    async fn applied(&self, pts: i32) {
+        self.pts.store(pts, Ordering::SeqCst);
+        self.emit(Event::Applied { pts }).await;
+    }
+
     async fn session(&mut self) -> Ended {
         if *self.stop.borrow() {
             return Ended::Stopped;
@@ -248,6 +257,7 @@ impl Supervisor {
         };
         let pubkey = self.account.key.verifying_key().to_bytes();
         let dev = self.account.device_id.to_le_bytes();
+        let realm = ch.realm.clone();
         let msg = sign_message(&ch.realm, "mtproto", &ch.challenge, &[&pubkey, &c.key_id, &dev]);
         let sig = self.account.key.sign(&msg).to_bytes();
         let req = functions::auth::SignIn {
@@ -279,7 +289,7 @@ impl Supervisor {
         }
         self.pts.store(pts, Ordering::SeqCst);
         let _ = self.cur.send(Some(h.clone()));
-        self.emit(Event::Connected { user, pts }).await;
+        self.emit(Event::Connected { user, pts, realm }).await;
 
         loop {
             tokio::select! {
@@ -310,6 +320,7 @@ impl Supervisor {
                         self.emit(Event::Update(x)).await;
                     }
                     *pts = u.pts;
+                    self.applied(u.pts).await;
                     return Ok(());
                 }
                 info!(local = *pts, pushed = u.pts, count = u.pts_count, "update gap; catching up");
@@ -343,7 +354,10 @@ impl Supervisor {
                 .map_err(lost)?
             {
                 enums::updates::Difference::Empty(e) => {
-                    *pts = e.pts;
+                    if e.pts != *pts {
+                        *pts = e.pts;
+                        self.applied(e.pts).await;
+                    }
                     return Ok(());
                 }
                 enums::updates::Difference::Difference(d) => {
@@ -352,6 +366,7 @@ impl Supervisor {
                     }
                     let enums::updates::State::State(s) = d.state;
                     *pts = s.pts;
+                    self.applied(s.pts).await;
                     return Ok(());
                 }
                 enums::updates::Difference::Slice(s) => {
@@ -360,6 +375,7 @@ impl Supervisor {
                     }
                     let enums::updates::State::State(st) = s.intermediate_state;
                     *pts = st.pts;
+                    self.applied(st.pts).await;
                 }
                 enums::updates::Difference::TooLong(t) => {
                     warn!(
