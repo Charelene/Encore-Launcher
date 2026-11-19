@@ -1,15 +1,19 @@
-//! The Lobbies tab and a lobby on the Friends, Messages and Lobbies page: the Free Roam and Online Adventure lobbies of Forza Horizon 3 as the
-//! FH3MP server lists them (encore_core::lobbies), and a seat held in one for five minutes, as the FH2MP launcher's lobby browser has it
-//! (launcher/fh2mp_launcher/ui/community.py LobbiesDialog, ReservationDialog). Drawn as canvas board 28 (the list) and board 27 (a lobby:
-//! board 16's two-tab card, with Hold a Spot and Play on its first tab and the players on its second); in the Xbox 360 theme's layout the
-//! list is the HUD's rows and a lobby is the HUD's card (board 13's layout) with the same words.
+//! The Lobbies tab and a lobby on the Friends, Messages and Lobbies page: the lobbies of the game the page is for, and a seat held in one
+//! for five minutes, as the FH2MP launcher's lobby browser has it (launcher/fh2mp_launcher/ui/community.py LobbiesDialog,
+//! ReservationDialog). Forza Horizon 3's are its Online Free Roam and Online Adventure lobbies as the FH3MP server lists them
+//! (encore_core::lobbies), each on its map; Forza Horizon 2's are its Online Free Roam and Online Road Trip lobbies as the FH2MP server
+//! lists them (encore_core::fh2mp_lobbies), each with what it is doing in the server's words (a Road Trip's event of 4) and named by its
+//! id's first eight characters, as the FH2MP launcher names them ("Lobby fbece95a"). Drawn as canvas board 28 (the list) and board 27 (a
+//! lobby: board 16's two-tab card, with Hold a Spot and Play on its first tab and the players on its second); in the Xbox 360 theme's
+//! layout the list is the HUD's rows and a lobby is the HUD's card (board 13's layout) with the same words.
 
 use encore_core::community::Card;
 use encore_core::i18n::FluentValue;
-use encore_core::lobbies::{Hold, Lobbies, Room};
+use encore_core::lobbies::{Hold, Lobbies, Member, Room};
 
 use super::{CARD_OPTS, LOBBIES, OPT_H, PANE_B, Social, TAB_H, TAB_SOUND, TAB_Y, Words, encore as enc, rule_of, switch_keys, tab_ink};
 use crate::art::{Al, Face, Surface, r, rgb};
+use crate::details::Game;
 use crate::encore::{self, FRAME, WHITE};
 use crate::guideui as gui;
 use crate::hud;
@@ -35,13 +39,22 @@ pub enum LobbyRow {
     Player(usize),
 }
 
-/// Words the lobbies read.
-fn mode(w: &Words, kind: &str) -> String {
-    w.strings.tr(if kind == "roadtrip" {
-        "lobby-mode-roadtrip"
-    } else {
-        "lobby-mode-freeroam"
-    })
+/// The word of a game's lobby kind (FH3's Online Adventure is FH2's Online Road Trip: ui/community.py MODES).
+fn mode_id(game: Game, kind: &str) -> &'static str {
+    match (kind, game) {
+        ("roadtrip", Game::Fh2) => "lobby-mode-roadtrip-fh2",
+        ("roadtrip", Game::Fh3) => "lobby-mode-roadtrip",
+        _ => "lobby-mode-freeroam",
+    }
+}
+
+fn mode(w: &Words, game: Game, kind: &str) -> String {
+    w.strings.tr(mode_id(game, kind))
+}
+
+/// A lobby's name as the FH2MP launcher writes it: its id's first eight characters.
+fn short_id(id: &str) -> String {
+    id.chars().take(8).collect()
 }
 
 fn map_word(w: &Words, map: &str) -> String {
@@ -88,13 +101,18 @@ impl Social {
         self.lobby = None;
     }
 
-    /// Asks the community thread to read the lobbies while this tab is the one in view.
+    /// Asks the community thread to read this page's game's lobbies while this tab is the one in view.
     pub(super) fn watch(&mut self) {
         let want = self.tab == LOBBIES && self.hud.target() != crate::hud::Blade::Closed;
         if want != self.watching {
             self.watching = want;
-            self.cmds.push(Cmd::WatchLobbies(want));
+            self.cmds.push(Cmd::WatchLobbies(want.then_some(self.game)));
         }
+    }
+
+    /// The game whose lobbies the page lists.
+    pub fn lobby_game(&self) -> Game {
+        self.game
     }
 
     pub(super) fn rooms(&self) -> Vec<Room> {
@@ -128,13 +146,26 @@ impl Social {
     }
 
     /// A lobby's three lines: its mode, its map (or "Your new lobby"), and on the right how full it is, or the time left of the spot held
-    /// in it.
+    /// in it. FH2's has what it is doing in its map's place, and a Road Trip's event (ui/community.py: "Racing · Event 3 of 4").
     pub(super) fn lobby_lines(&self, room: &Room) -> [String; 3] {
         let w = &self.words;
         let status = if room.pending {
             w.strings.tr("lobby-yours")
-        } else {
+        } else if self.game == Game::Fh3 {
             map_word(w, &room.map)
+        } else if room.event > 0 {
+            w.strings.tr_args(
+                "lobby-status-event",
+                &[
+                    ("status", FluentValue::from(room.status.clone())),
+                    ("event", FluentValue::from(room.event)),
+                    ("events", FluentValue::from(room.events)),
+                ],
+            )
+        } else if room.status.is_empty() {
+            "-".into()
+        } else {
+            room.status.clone()
         };
         let meta = match (self.held_here(room), self.hold_left()) {
             (true, Some(left)) => clock(left),
@@ -147,7 +178,7 @@ impl Social {
                 ],
             ),
         };
-        [mode(w, &room.kind), status, meta]
+        [mode(w, self.game, &room.kind), status, meta]
     }
 
     /// The rows of the open lobby: on its first tab, Hold a Spot (or Let the Spot Go) and Play; on its second, its players. -> (row, it
@@ -183,22 +214,23 @@ impl Social {
         });
     }
 
-    /// Y on the list: which kind of lobby (the dash raises the box; `lobby_answer` is what its buttons mean).
+    /// Y on the list: which kind of lobby, in this page's game's words (the dash raises the box; `lobby_answer` is what its buttons mean).
     pub(super) fn new_lobby_ask(&mut self) {
         self.sounds.push(hud::SELECT.into());
         self.ask = Some(super::Ask {
-            tag: "new-lobby".into(),
+            tag: format!("new-lobby:{}", self.game.id()),
             title: self.words.strings.tr("new-lobby-title"),
             text: self.words.strings.tr("new-lobby-text"),
-            buttons: vec!["lobby-mode-freeroam", "lobby-mode-roadtrip", "button-cancel"],
+            buttons: vec![mode_id(self.game, "freeroam"), mode_id(self.game, "roadtrip"), "button-cancel"],
         });
     }
 
-    /// The new-lobby box's button: the command it stands for.
-    pub fn lobby_answer(button: usize) -> Option<Cmd> {
+    /// The new-lobby box's button (its tag names the game): the command it stands for.
+    pub fn lobby_answer(tag: &str, button: usize) -> Option<Cmd> {
+        let g = Game::from_id(tag.strip_prefix("new-lobby:")?);
         match button {
-            0 => Some(Cmd::HoldNew("freeroam".into())),
-            1 => Some(Cmd::HoldNew("roadtrip".into())),
+            0 => Some(Cmd::HoldNew(g, "freeroam".into())),
+            1 => Some(Cmd::HoldNew(g, "roadtrip".into())),
             _ => None,
         }
     }
@@ -209,7 +241,7 @@ impl Social {
             return false;
         }
         if let Some(kind) = kind {
-            let m = mode(&self.words, &kind);
+            let m = mode(&self.words, self.game, &kind);
             self.note = Some(self.words.strings.tr_args("spot-held-note", &[("mode", FluentValue::from(m))]));
         }
         true
@@ -261,31 +293,38 @@ impl Social {
     fn lobby_act(&mut self, row: LobbyRow) {
         let Some(room) = self.room_now() else { return };
         match row {
-            LobbyRow::Hold => self.cmds.push(Cmd::HoldLobby(room.id)),
-            LobbyRow::Release => self.cmds.push(Cmd::CancelHold),
+            LobbyRow::Hold => self.cmds.push(Cmd::HoldLobby(self.game, room.id)),
+            LobbyRow::Release => self.cmds.push(Cmd::CancelHold(self.game)),
             LobbyRow::Play => self.play = true,
-            // a player's own card, as the Friends list opens it: what the server's lists say they are to this player
+            // a player's own card, as the Friends list opens it: what the server's lists say they are to this player (ui/community.py
+            // show_players: Add friend for anyone else who is not a friend yet)
             LobbyRow::Player(i) => {
                 if let Some(m) = room.members.get(i) {
-                    let c = self.known(m.xuid).unwrap_or(Card {
-                        xuid: m.xuid,
-                        gamertag: m.gamertag.clone(),
-                        ..Default::default()
-                    });
+                    let c = self.member_card(m);
                     self.open_card(c);
                 }
             }
         }
     }
 
-    fn lobby_row_word(&self, row: &LobbyRow, room: &Room) -> String {
+    /// A player of a lobby as the server's lists have them, else the card the lobby came with (the FH2MP server's), else their xuid and
+    /// gamertag (the FH3MP server's).
+    fn member_card(&self, m: &Member) -> Card {
+        self.known(m.xuid).or_else(|| m.card.clone()).unwrap_or(Card {
+            xuid: m.xuid,
+            gamertag: m.gamertag.clone(),
+            ..Default::default()
+        })
+    }
+
+    pub(super) fn lobby_row_word(&self, row: &LobbyRow, room: &Room) -> String {
         let w = &self.words;
         match row {
             LobbyRow::Hold => w.strings.tr("row-hold-spot"),
             LobbyRow::Release => w.strings.tr("row-release-spot"),
             LobbyRow::Play => w
                 .strings
-                .tr_args("row-play-game", &[("game", FluentValue::from(encore_fh3::NAME.to_string()))]),
+                .tr_args("row-play-game", &[("game", FluentValue::from(self.game.name().to_string()))]),
             LobbyRow::Player(i) => room
                 .members
                 .get(*i)
@@ -301,18 +340,25 @@ impl Social {
     }
 
     /// The picture of a player of a lobby: theirs from the server when this PC has it, else a stock one.
-    fn member_picture(&self, xuid: u64) -> String {
-        if xuid != 0 && xuid == self.my_xuid() {
+    fn member_picture(&self, m: &Member) -> String {
+        if m.xuid != 0 && m.xuid == self.my_xuid() {
             return crate::art::player_picture(self.gamerpic);
         }
-        let known = self.known(xuid).unwrap_or(Card { xuid, ..Default::default() });
-        crate::socialnet::picture_name(self.dev, &known).unwrap_or_else(|| crate::art::stock_picture((xuid % 13) as u32))
+        crate::socialnet::picture_name(self.dev, &self.member_card(m)).unwrap_or_else(|| crate::art::stock_picture((m.xuid % 13) as u32))
     }
 
-    fn lobby_facts(&self, room: &Room) -> Vec<(String, String)> {
+    /// The facts beside the lobby's glyph: FH3's map, FH2's name (the FH2MP launcher's "Lobby fbece95a"), then the players and the spots
+    /// held.
+    pub(super) fn lobby_facts(&self, room: &Room) -> Vec<(String, String)> {
         let w = &self.words;
         let held = i64::from(self.held_here(room)).max(room.held.min(1));
-        let map = if room.pending { "-".to_string() } else { map_word(w, &room.map) };
+        let first = match self.game {
+            Game::Fh2 => (w.strings.tr("fact-lobby"), short_id(&room.id)),
+            Game::Fh3 => (
+                w.strings.tr("fact-map"),
+                if room.pending { "-".to_string() } else { map_word(w, &room.map) },
+            ),
+        };
         let count = w.strings.tr_args(
             "lobby-count",
             &[
@@ -321,7 +367,7 @@ impl Social {
             ],
         );
         vec![
-            (w.strings.tr("fact-map"), map),
+            first,
             (w.strings.tr("fact-players"), count),
             (w.strings.tr("fact-spots-held"), held.to_string()),
         ]
@@ -358,7 +404,14 @@ impl Social {
         }
         let g = &th.guide;
         let w = &self.words;
-        encore::header(s, FRAME, &mode(w, &room.kind), 408.0, &crate::art::player_picture(self.gamerpic), op);
+        encore::header(
+            s,
+            FRAME,
+            &mode(w, self.game, &room.kind),
+            408.0,
+            &crate::art::player_picture(self.gamerpic),
+            op,
+        );
         let names = self.lobby_tab_names(&room);
         for (t, name) in names.iter().enumerate() {
             let on = t == v.tab;
@@ -393,10 +446,11 @@ impl Social {
             let label = self.lobby_row_word(row, &room);
             if let LobbyRow::Player(n) = row {
                 let cy = a.y + (a.h - 1.0) / 2.0;
-                let xuid = room.members.get(*n).map_or(0, |m| m.xuid);
+                let m = room.members.get(*n).cloned().unwrap_or_default();
+                let xuid = m.xuid;
                 let pic = r(a.x + 12.0, cy - 18.0, 36.0, 36.0);
                 s.fill(pic, g.n.tab, op);
-                s.photo(&self.member_picture(xuid), pic, op);
+                s.photo(&self.member_picture(&m), pic, op);
                 s.fill(r(a.x, a.y + a.h - 1.0, a.w, 1.0), if lit { g.dark } else { g.n.line }, op);
                 let fg = if lit { g.ink } else { WHITE };
                 let friend = self.known(xuid).is_some() && xuid != self.my_xuid();
@@ -443,7 +497,7 @@ impl Social {
             op,
         );
         s.text(
-            &mode(w, &room.kind),
+            &mode(w, self.game, &room.kind),
             r(cx + 16.0, cy0, (cw - 32.0 - cw_text).max(0.0), 46.0),
             18.75,
             Face::Bold,
@@ -475,7 +529,7 @@ impl Social {
         for m in room.members.iter().take(4) {
             let pic = r(px, y + 4.0, 32.0, 32.0);
             clip.fill(pic, g.n.tab, op);
-            clip.photo(&self.member_picture(m.xuid), pic, op);
+            clip.photo(&self.member_picture(m), pic, op);
             let name = if m.gamertag.is_empty() {
                 crate::account::xuid_hex(m.xuid)
             } else {
@@ -620,7 +674,7 @@ impl Social {
             a,
         );
         s.text(
-            &mode(&self.words, &room.kind),
+            &mode(&self.words, self.game, &room.kind),
             r(card.x + 13.5, card.y, card.w - 40.0 - cwid, 36.0),
             18.0,
             Face::Regular,
@@ -646,7 +700,7 @@ impl Social {
             let y = area.y + 12.0 + 44.0 * i as f32;
             let pic = r(area.x, y, 36.0, 36.0);
             clip.fill(pic, rgb(154, 160, 166), a);
-            clip.photo(&self.member_picture(m.xuid), pic, a);
+            clip.photo(&self.member_picture(m), pic, a);
             let name = if m.gamertag.is_empty() {
                 crate::account::xuid_hex(m.xuid)
             } else {

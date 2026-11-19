@@ -13,6 +13,9 @@
 //! way the dash's is routed (`route`: end to end, the session's club, else the community's). The link is fed the conversation list
 //! whenever the dash is, the Guide's open conversation as it changes, the end of each of its posts (the session's answer for a post over
 //! the session), and a NOTICE for what arrives.
+//!
+//! The lobbies are each game's server's: Forza Horizon 2's the FH2MP server's own (encore_core::fh2mp_lobbies, through the community's
+//! sign-in), Forza Horizon 3's the FH3MP server's (encore_core::lobbies, with the same token). Each lobby command names its game.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -29,6 +32,7 @@ use encore_core::mtbridge::{self, CLUB_CHAT};
 use encore_core::{keystore, paths};
 
 use crate::chatlink::{self, Feed, GuideCmd};
+use crate::details::Game;
 
 /// How often the community is read (net.cpp: every 30 s while the Guide is closed, 5 s while it is open).
 pub const EVERY: Duration = Duration::from_secs(30);
@@ -50,16 +54,17 @@ pub enum Cmd {
     LoadChat(String),
     Send(String, String),
     MarkRead(String, i64),
-    /// The Lobbies tab or a lobby is open (true): the FH3MP server's lobbies are read with every community read, and at once.
-    WatchLobbies(bool),
-    /// Reads the lobbies once (FH3's Game Details counts them, canvas A1-2).
-    ReadLobbies,
-    /// Holds a seat in the lobby with this id.
-    HoldLobby(String),
-    /// Holds a seat in a new lobby of this kind ("freeroam" or "roadtrip").
-    HoldNew(String),
-    /// Lets the held seat go.
-    CancelHold,
+    /// The Lobbies tab or a lobby is open for this game (None: neither is): its server's lobbies are read with every community read, and
+    /// at once.
+    WatchLobbies(Option<Game>),
+    /// Reads a game's lobbies once (FH3's Game Details counts them, canvas A1-2).
+    ReadLobbies(Game),
+    /// Holds a seat in the lobby of the game with this id.
+    HoldLobby(Game, String),
+    /// Holds a seat in a new lobby of the game of this kind ("freeroam" or "roadtrip").
+    HoldNew(Game, String),
+    /// Lets the seat held on the game's server go.
+    CancelHold(Game),
     /// The chat session has news (its own wake, not the dash's).
     Pump,
     /// What the in-game Guide asked over the chat link.
@@ -93,10 +98,10 @@ pub enum Event {
     Unavailable(String),
     /// A player's picture is in the cache now.
     Picture(u64),
-    /// The lobbies of Forza Horizon 3, as the server listed them.
-    Lobbies(Box<Lobbies>),
-    /// The lobbies could not be read: the server's words.
-    LobbiesUnavailable(String),
+    /// A game's lobbies, as its server listed them.
+    Lobbies(Game, Box<Lobbies>),
+    /// A game's lobbies could not be read: the server's words.
+    LobbiesUnavailable(Game, String),
     /// A friend's chat device changed (they are on a new PC): their end-to-end DMs start again (the gamertag).
     NewPc(String),
 }
@@ -159,7 +164,7 @@ pub fn start(dev: bool, wake: impl Fn() + Send + 'static) -> Net {
             com: None,
             open: false,
             pics: HashMap::new(),
-            watch_lobbies: false,
+            watch_lobbies: None,
             lobby: None,
             pump,
             mt: None,
@@ -187,7 +192,7 @@ pub fn start(dev: bool, wake: impl Fn() + Send + 'static) -> Net {
                     read_now = o;
                 } else if let Cmd::WatchLobbies(on) = c {
                     w.watch_lobbies = on;
-                    read_now = on;
+                    read_now = on.is_some();
                 } else if c == Cmd::Pump {
                     w.pump(&send);
                 } else if let Cmd::Guide(g) = c {
@@ -407,7 +412,8 @@ struct Worker {
     open: bool,
     /// The picture version fetched for each player (0: they have none).
     pics: HashMap<u64, f64>,
-    watch_lobbies: bool,
+    /// The game whose lobbies the Lobbies tab or a lobby shows, while one is open.
+    watch_lobbies: Option<Game>,
     /// The FH3MP server's lobbies, signed in with the community's token (rebuilt when that changes).
     lobby: Option<(String, LobbyApi)>,
     /// Its own wake for the chat session: a Pump into the thread's commands.
@@ -461,22 +467,19 @@ impl Worker {
     fn run(&mut self, c: Cmd, send: &impl Fn(Event)) -> bool {
         let (act, r) = match c {
             Cmd::Open(_) | Cmd::WatchLobbies(_) | Cmd::Pump | Cmd::Guide(_) => return false,
-            Cmd::ReadLobbies => {
-                match self.with_lobbies(|l| l.list()) {
-                    Ok(l) => send(Event::Lobbies(Box::new(l))),
-                    Err(e) => send(Event::LobbiesUnavailable(e)),
-                }
+            Cmd::ReadLobbies(g) => {
+                self.list_lobbies(g, send);
                 return false;
             }
-            Cmd::HoldLobby(id) => {
-                let r = self.with_lobbies(|l| l.hold_lobby(&id)).map(|_| ());
+            Cmd::HoldLobby(g, id) => {
+                let r = self.with_lobbies(g, |l| l.hold_lobby(&id)).map(|_| ());
                 (Act::Hold(id), r)
             }
-            Cmd::HoldNew(kind) => {
-                let r = self.with_lobbies(|l| l.hold_new(&kind)).map(|_| ());
+            Cmd::HoldNew(g, kind) => {
+                let r = self.with_lobbies(g, |l| l.hold_new(&kind)).map(|_| ());
                 (Act::Hold(kind), r)
             }
-            Cmd::CancelHold => (Act::CancelHold, self.with_lobbies(|l| l.cancel())),
+            Cmd::CancelHold(g) => (Act::CancelHold, self.with_lobbies(g, |l| l.cancel())),
             // the club's conversation through the session when it has the club; a friend's DM end to end (MTProto chat P3): opened (its
             // secret chat asked for when there is none), posted and marked read through the session, the sealed messages back through
             // `pump`; else the community's
@@ -542,16 +545,26 @@ impl Worker {
         true
     }
 
-    /// Runs `f` on the FH3MP server's lobbies, signed in as the community is (once more after a fresh sign-in when that has expired).
-    fn with_lobbies<T>(&mut self, f: impl Fn(&LobbyApi) -> Result<T, ApiError>) -> Result<T, String> {
+    /// Runs `f` on game `g`'s lobby server, signed in as the community is (once more after a fresh sign-in when that has expired): FH2's
+    /// is the FH2MP server itself, FH3's the FH3MP server, which takes the same token.
+    fn with_lobbies<T>(&mut self, g: Game, f: impl Fn(&dyn LobbyServer) -> Result<T, ApiError>) -> Result<T, String> {
         for _ in 0..2 {
-            let token = self.sign_in()?.token().to_string();
-            if self.lobby.as_ref().is_none_or(|(t, _)| *t != token) {
-                let fh3 = crate::cli::fh3(self.dev, &[])?;
-                let api = Api::new(&fh3.server_base(), fh3.settings.allow_insecure)?;
-                self.lobby = Some((token.clone(), LobbyApi::new(api, token)));
-            }
-            match f(&self.lobby.as_ref().expect("built").1) {
+            let r = match g {
+                Game::Fh2 => {
+                    let l = self.sign_in()?.lobbies();
+                    f(&l)
+                }
+                Game::Fh3 => {
+                    let token = self.sign_in()?.token().to_string();
+                    if self.lobby.as_ref().is_none_or(|(t, _)| *t != token) {
+                        let fh3 = crate::cli::fh3(self.dev, &[])?;
+                        let api = Api::new(&fh3.server_base(), fh3.settings.allow_insecure)?;
+                        self.lobby = Some((token.clone(), LobbyApi::new(api, token)));
+                    }
+                    f(&self.lobby.as_ref().expect("built").1)
+                }
+            };
+            match r {
                 Err(e) if signed_out(&e) => {
                     self.com = None;
                     self.lobby = None;
@@ -562,14 +575,22 @@ impl Worker {
         Err("Signed out.".into())
     }
 
+    /// Game `g`'s lobbies for the dash; the FH2MP server's come with each player's card, whose picture is fetched as a friend's is.
+    fn list_lobbies(&mut self, g: Game, send: &impl Fn(Event)) {
+        match self.with_lobbies(g, |l| l.list()) {
+            Ok(l) => {
+                let cards: Vec<Card> = l.rooms.iter().flat_map(|r| &r.members).filter_map(|m| m.card.clone()).collect();
+                send(Event::Lobbies(g, Box::new(l)));
+                self.pictures(&cards, send);
+            }
+            Err(e) => send(Event::LobbiesUnavailable(g, e)),
+        }
+    }
+
     /// The lobbies, while the Lobbies tab or a lobby is open.
     fn read_lobbies(&mut self, send: &impl Fn(Event)) {
-        if !self.watch_lobbies {
-            return;
-        }
-        match self.with_lobbies(|l| l.list()) {
-            Ok(l) => send(Event::Lobbies(Box::new(l))),
-            Err(e) => send(Event::LobbiesUnavailable(e)),
+        if let Some(g) = self.watch_lobbies {
+            self.list_lobbies(g, send);
         }
     }
 

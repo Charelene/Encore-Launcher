@@ -10,6 +10,7 @@ use encore_core::i18n::{FluentValue, Strings};
 use encore_core::lobbies::Lobbies;
 
 use crate::art::{Al, Face, R, Rgba, Surface, r, rgb};
+use crate::details::Game;
 use crate::guideui::{DIM, ease_guide};
 use crate::hud::{self, Blade, Hud};
 use crate::keyboard::{Keyboard, Names, Purpose};
@@ -141,6 +142,8 @@ pub fn card_opts(c: &Card, kind: Kind, tab: usize, me: &Card) -> Vec<(Opt, bool)
         }
         Kind::Incoming => vec![(Opt::Accept, true), (Opt::Decline, true), (Opt::CopyId, true)],
         Kind::Outgoing => vec![(Opt::Cancel, true), (Opt::CopyId, true)],
+        // this player in a lobby's list: no request to themselves (ui/community.py show_players)
+        Kind::Player if c.xuid != 0 && c.xuid == me.xuid => vec![(Opt::CopyId, true)],
         Kind::Player => vec![(Opt::Request, true), (Opt::Message, false), (Opt::CopyId, true)],
     }
 }
@@ -297,7 +300,9 @@ pub struct Social {
     closing_t: Option<f32>,
     /// Drawn in the Encore theme's layout (social/encore.rs, board 15): a page of its own, not over the hub.
     pub encore: bool,
-    /// Forza Horizon 3's lobbies as the FH3MP server last listed them (social/lobby.rs), why there are none, and the seconds since.
+    /// The game whose lobbies the Lobbies tab lists: Home's when its Lobbies tile opened the page, else the selected game.
+    game: Game,
+    /// That game's lobbies as its server last listed them (social/lobby.rs), why there are none, and the seconds since.
     lobbies: Option<Lobbies>,
     lobbies_why: Option<String>,
     lobbies_age: f32,
@@ -309,7 +314,8 @@ pub struct Social {
 }
 
 impl Social {
-    pub fn new(dev: bool, strings: &Strings, tab: usize, gamerpic: u32, data: Option<Snapshot>, why: Option<String>) -> Social {
+    /// The page on `tab`, its Lobbies tab listing `game`'s lobbies.
+    pub fn new(dev: bool, strings: &Strings, tab: usize, game: Game, gamerpic: u32, data: Option<Snapshot>, why: Option<String>) -> Social {
         let mut hud = Hud::new();
         hud.go(Blade::Full);
         let mut s = Social {
@@ -335,6 +341,7 @@ impl Social {
             opened_t: 0.0,
             closing_t: None,
             encore: false,
+            game,
             lobbies: None,
             lobbies_why: None,
             lobbies_age: 0.0,
@@ -1728,6 +1735,9 @@ mod tests {
             "button-switch",
             "lobby-mode-freeroam",
             "lobby-mode-roadtrip",
+            "lobby-mode-roadtrip-fh2",
+            "lobby-status-event",
+            "fact-lobby",
             "lobby-map-mainland",
             "lobby-map-blizzard",
             "lobby-map-hotwheels",
@@ -1757,7 +1767,7 @@ mod tests {
     /// A friend's three lines: in a lobby, the lobby and the game; offline, how long ago; a club's tag beside the name.
     #[test]
     fn a_friends_row_says_what_they_are_doing() {
-        let s = Social::new(false, &strings(), FRIENDS, 0, Some(snapshot()), None);
+        let s = Social::new(false, &strings(), FRIENDS, Game::Fh3, 0, Some(snapshot()), None);
         let mut c = card(4, "bob", Presence::Playing);
         c.lobby = Some(Lobby {
             kind: "freeroam".into(),
@@ -1784,7 +1794,7 @@ mod tests {
     /// comes back on the keyboard, a request that went through closes it with a note.
     #[test]
     fn tabs_switch_and_add_friend_goes_out_and_comes_back() {
-        let mut s = Social::new(false, &strings(), FRIENDS, 0, Some(snapshot()), None);
+        let mut s = Social::new(false, &strings(), FRIENDS, Game::Fh3, 0, Some(snapshot()), None);
         assert_eq!(s.cmds, [Cmd::Open(true)], "the community is read at once as the page opens");
         s.cmds.clear();
         s.pad(PadEvent::Rb);
@@ -1808,7 +1818,7 @@ mod tests {
     /// the newest message is in view and what was unread is marked read up to it.
     #[test]
     fn a_friend_opens_your_conversation_and_a_reply_goes_to_it() {
-        let mut s = Social::new(false, &strings(), FRIENDS, 0, Some(snapshot()), None);
+        let mut s = Social::new(false, &strings(), FRIENDS, Game::Fh3, 0, Some(snapshot()), None);
         s.cmds.clear();
         s.pad(PadEvent::Down);
         s.pad(PadEvent::Down);
@@ -1879,7 +1889,7 @@ mod tests {
     /// Player ID copies 0x...; Remove Friend asks first; RB goes to the Personal Profile.
     #[test]
     fn a_card_acts_and_follows_the_servers_lists() {
-        let mut s = Social::new(false, &strings(), FRIENDS, 0, Some(snapshot()), None);
+        let mut s = Social::new(false, &strings(), FRIENDS, Game::Fh3, 0, Some(snapshot()), None);
         s.pad(PadEvent::A);
         assert_eq!(s.card_now().map(|c| c.1), Some(Kind::Incoming), "Asker's request");
         s.cmds.clear();
@@ -1905,7 +1915,7 @@ mod tests {
     /// Opening the club's conversation marks it read up to the newest message someone else wrote.
     #[test]
     fn an_unread_conversation_is_marked_read_when_it_is_read() {
-        let mut s = Social::new(false, &strings(), MESSAGES, 0, Some(snapshot()), None);
+        let mut s = Social::new(false, &strings(), MESSAGES, Game::Fh3, 0, Some(snapshot()), None);
         s.cmds.clear();
         s.pad(PadEvent::A);
         assert_eq!(s.cmds, [Cmd::LoadChat("club".into())]);
@@ -1937,7 +1947,7 @@ mod tests {
         for i in 0..14u64 {
             data.friends.push(card(100 + i, &format!("p{i:02}"), Presence::Offline));
         }
-        let mut p = Social::new(false, &s, FRIENDS, 0, Some(data), None);
+        let mut p = Social::new(false, &s, FRIENDS, Game::Fh3, 0, Some(data), None);
         p.encore = true;
         assert_eq!(p.list_rows(), 10);
         assert_eq!(p.hit(300.0, 138.0 + 10.0), Some(0));
@@ -1992,7 +2002,7 @@ mod tests {
     }
 
     fn lobby_page() -> Social {
-        let mut s = Social::new(false, &strings(), LOBBIES, 0, Some(snapshot()), None);
+        let mut s = Social::new(false, &strings(), LOBBIES, Game::Fh3, 0, Some(snapshot()), None);
         s.settle();
         s.set_lobbies(lobbies(
             vec![
@@ -2009,17 +2019,17 @@ mod tests {
     /// The lobbies are read while the Lobbies tab is in view and not otherwise (the FH2MP launcher's lobby browser polled while open).
     #[test]
     fn the_lobbies_are_read_only_while_their_tab_is_in_view() {
-        let mut s = Social::new(false, &strings(), LOBBIES, 0, Some(snapshot()), None);
-        assert_eq!(s.cmds, [Cmd::Open(true), Cmd::WatchLobbies(true)], "opened on Lobbies");
+        let mut s = Social::new(false, &strings(), LOBBIES, Game::Fh3, 0, Some(snapshot()), None);
+        assert_eq!(s.cmds, [Cmd::Open(true), Cmd::WatchLobbies(Some(Game::Fh3))], "opened on Lobbies");
         s.cmds.clear();
         s.pad(PadEvent::Lb);
-        assert_eq!(s.cmds, [Cmd::WatchLobbies(false)]);
+        assert_eq!(s.cmds, [Cmd::WatchLobbies(None)]);
         s.cmds.clear();
         s.pad(PadEvent::Rb);
-        assert_eq!(s.cmds, [Cmd::WatchLobbies(true)]);
+        assert_eq!(s.cmds, [Cmd::WatchLobbies(Some(Game::Fh3))]);
         s.cmds.clear();
         s.back();
-        assert_eq!(s.cmds, [Cmd::Open(false), Cmd::WatchLobbies(false)], "closing the page stops it");
+        assert_eq!(s.cmds, [Cmd::Open(false), Cmd::WatchLobbies(None)], "closing the page stops it");
     }
 
     /// A lobby's three lines: its mode, its map, and how full it is (the held spot's time left in the lobby it is held in; Full when it is).
@@ -2046,12 +2056,12 @@ mod tests {
         assert!(s.lobby.is_some());
         assert_eq!(s.lobby_rows(), [(LobbyRow::Hold, true), (LobbyRow::Play, true)]);
         s.pad(PadEvent::A);
-        assert_eq!(s.cmds, [Cmd::HoldLobby("a".into())]);
+        assert_eq!(s.cmds, [Cmd::HoldLobby(Game::Fh3, "a".into())]);
         s.cmds.clear();
         s.set_lobbies(lobbies(s.rooms(), held("a")));
         assert_eq!(s.lobby_rows()[0], (LobbyRow::Release, true));
         s.pad(PadEvent::A);
-        assert_eq!(s.cmds, [Cmd::CancelHold]);
+        assert_eq!(s.cmds, [Cmd::CancelHold(Game::Fh3)]);
         // the server says yes: a note says what to do next
         assert!(s.done(&Act::Hold("a".into()), &Ok(())));
         assert_eq!(
@@ -2100,10 +2110,17 @@ mod tests {
         assert!(s.legend().contains(&('Y', "New Lobby".to_string())));
         s.pad(PadEvent::Y);
         let ask = s.ask.take().expect("a box");
-        assert_eq!((ask.tag.as_str(), ask.buttons.len()), ("new-lobby", 3));
-        assert_eq!(Social::lobby_answer(0), Some(Cmd::HoldNew("freeroam".into())));
-        assert_eq!(Social::lobby_answer(1), Some(Cmd::HoldNew("roadtrip".into())));
-        assert_eq!(Social::lobby_answer(2), None);
+        assert_eq!(
+            (ask.tag.as_str(), ask.buttons.as_slice()),
+            (
+                "new-lobby:fh3",
+                ["lobby-mode-freeroam", "lobby-mode-roadtrip", "button-cancel"].as_slice()
+            )
+        );
+        assert_eq!(Social::lobby_answer(&ask.tag, 0), Some(Cmd::HoldNew(Game::Fh3, "freeroam".into())));
+        assert_eq!(Social::lobby_answer(&ask.tag, 1), Some(Cmd::HoldNew(Game::Fh3, "roadtrip".into())));
+        assert_eq!(Social::lobby_answer(&ask.tag, 2), None);
+        assert_eq!(Social::lobby_answer("remove-friend:5", 0), None, "only the new-lobby box");
     }
 
     /// A lobby that is gone closes; a server without lobbies says so; the tab counts the open ones.
@@ -2117,5 +2134,168 @@ mod tests {
         s.set_lobbies_off("This server has no lobbies.".into());
         assert!(s.rooms().is_empty());
         assert_eq!(s.lobbies_why.as_deref(), Some("This server has no lobbies."));
+    }
+
+    // ---- Forza Horizon 2's lobbies (social/lobby.rs; FH2MP /v1/community/lobbies, ui/community.py LobbiesDialog)
+
+    /// A lobby as the FH2MP server lists it: what it is doing (game/hub.go lobbyStatus), a Road Trip's event of 4, each player's card.
+    fn fh2_room(id: &str, kind: &str, status: &str, event: i64, who: &[(u64, &str)], held: i64) -> encore_core::lobbies::Room {
+        encore_core::lobbies::Room {
+            id: id.into(),
+            kind: kind.into(),
+            status: status.into(),
+            event,
+            events: if event > 0 { 4 } else { 0 },
+            players: who.len() as i64,
+            held,
+            occupied: who.len() as i64 + held,
+            capacity: 12,
+            members: who
+                .iter()
+                .map(|&(xuid, tag)| encore_core::lobbies::Member {
+                    xuid,
+                    gamertag: tag.into(),
+                    card: Some(Card {
+                        xuid,
+                        gamertag: tag.into(),
+                        level: 30,
+                        state: Presence::Playing,
+                        ..Default::default()
+                    }),
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    const FREE: &str = "fbece95a-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+    const TRIP: &str = "77aa3c10-0000-4000-8000-000000000001";
+
+    fn fh2_page() -> Social {
+        let mut s = Social::new(false, &strings(), LOBBIES, Game::Fh2, 0, Some(snapshot()), None);
+        s.settle();
+        s.set_lobbies(lobbies(
+            vec![
+                fh2_room(FREE, "freeroam", "Free roaming", 0, &[(3, "Amy"), (40, "Stranger"), (1, "Me")], 0),
+                fh2_room(TRIP, "roadtrip", "Voting for a destination", 2, &[(41, "Racer")], 11),
+            ],
+            None,
+        ));
+        s.cmds.clear();
+        s
+    }
+
+    /// The page opened for Forza Horizon 2 reads FH2's lobbies; their rows say Online Free Roam and Online Road Trip (ui/community.py
+    /// MODES), what each is doing with a Road Trip's event ("Voting for a destination · Event 2 of 4"), and how full; this player's own
+    /// new lobby is theirs, its time left counting down.
+    #[test]
+    fn fh2s_lobbies_are_its_servers_in_the_fh2mp_launchers_words() {
+        let s = Social::new(false, &strings(), LOBBIES, Game::Fh2, 0, Some(snapshot()), None);
+        assert_eq!(s.cmds, [Cmd::Open(true), Cmd::WatchLobbies(Some(Game::Fh2))]);
+        let mut s = fh2_page();
+        let rooms = s.rooms();
+        assert_eq!(s.lobby_lines(&rooms[0]), ["Online Free Roam", "Free roaming", "3 of 12"]);
+        assert_eq!(
+            s.lobby_lines(&rooms[1]),
+            ["Online Road Trip", "Voting for a destination · Event 2 of 4", "Full"]
+        );
+        let mut mine = fh2_room(
+            "00000000-0000-4000-8000-000000000009",
+            "roadtrip",
+            "Waiting for your matchmaking request",
+            0,
+            &[],
+            1,
+        );
+        mine.pending = true;
+        let hold = encore_core::lobbies::Hold {
+            id: mine.id.clone(),
+            kind: "roadtrip".into(),
+            new: true,
+            expires_at: 1_300,
+            ..Default::default()
+        };
+        s.set_lobbies(lobbies(vec![mine.clone()], Some(hold)));
+        assert_eq!(s.lobby_lines(&mine), ["Online Road Trip", "Your new lobby", "5:00"]);
+        s.tick(28.0);
+        assert_eq!(s.lobby_lines(&mine)[2], "4:32");
+    }
+
+    /// An FH2 lobby is named by its id's first eight characters (ui/community.py "Lobby fbece95a"); Hold a Spot and Let the Spot Go go to
+    /// FH2's server; the note says to enter the mode in the game; Play is Forza Horizon 2's.
+    #[test]
+    fn an_fh2_lobby_holds_a_spot_on_fh2s_server_and_plays_fh2() {
+        let mut s = fh2_page();
+        s.pad(PadEvent::A);
+        let room = s.room_now().expect("open");
+        assert_eq!(
+            s.lobby_facts(&room),
+            [
+                ("Lobby".to_string(), "fbece95a".to_string()),
+                ("Players".into(), "3 of 12".into()),
+                ("Spots held".into(), "0".into())
+            ]
+        );
+        assert_eq!(s.lobby_row_word(&LobbyRow::Play, &room), "Play Forza Horizon 2");
+        s.pad(PadEvent::A);
+        assert_eq!(s.cmds, [Cmd::HoldLobby(Game::Fh2, FREE.into())]);
+        s.cmds.clear();
+        assert!(s.done(&Act::Hold(FREE.into()), &Ok(())));
+        assert_eq!(
+            s.note.as_deref(),
+            Some("A spot is held for 5 minutes. Press Play, then enter the game's Online Free Roam.")
+        );
+        s.set_lobbies(lobbies(s.rooms(), held(FREE)));
+        assert_eq!(s.lobby_rows()[0], (LobbyRow::Release, true));
+        s.pad(PadEvent::A);
+        assert_eq!(s.cmds, [Cmd::CancelHold(Game::Fh2)]);
+        s.pad(PadEvent::Down);
+        s.pad(PadEvent::A);
+        assert!(s.play && s.lobby_game() == Game::Fh2, "the dash starts Forza Horizon 2");
+        assert!(s.done(&Act::Hold("roadtrip".into()), &Ok(())));
+        assert_eq!(
+            s.note.as_deref(),
+            Some("A spot is held for 5 minutes. Press Play, then enter the game's Online Road Trip.")
+        );
+    }
+
+    /// An FH2 lobby's players open the cards the server sent with them: a friend's as a friend, anyone else's with Send Friend Request
+    /// (ui/community.py show_players: Add friend), this player's own without one.
+    #[test]
+    fn fh2_lobby_players_open_their_cards_from_the_server() {
+        let mut s = fh2_page();
+        s.pad(PadEvent::A);
+        s.pad(PadEvent::Rb);
+        assert_eq!(s.lobby_rows().len(), 3);
+        s.pad(PadEvent::A);
+        assert_eq!(s.card_now().map(|c| (c.0.gamertag, c.1)), Some(("Amy".into(), Kind::Friend)));
+        s.back();
+        s.pad(PadEvent::Down);
+        s.pad(PadEvent::A);
+        let (c, k) = s.card_now().expect("a card");
+        assert_eq!((c.gamertag.as_str(), c.level, k), ("Stranger", 30, Kind::Player), "the server's card");
+        assert_eq!(s.card_rows()[0], (Opt::Request, true));
+        s.back();
+        s.pad(PadEvent::Down);
+        s.pad(PadEvent::A);
+        assert_eq!(s.card_now().map(|c| c.0.xuid), Some(1));
+        assert_eq!(s.card_rows(), [(Opt::CopyId, true)], "no request to oneself");
+    }
+
+    /// Y on FH2's lobbies asks for an Online Free Roam or an Online Road Trip (ui/community.py ReservationDialog), held on FH2's server.
+    #[test]
+    fn y_on_fh2s_lobbies_asks_for_a_free_roam_or_a_road_trip() {
+        let mut s = fh2_page();
+        s.pad(PadEvent::Y);
+        let ask = s.ask.take().expect("a box");
+        assert_eq!(
+            (ask.tag.as_str(), ask.buttons.as_slice()),
+            (
+                "new-lobby:fh2",
+                ["lobby-mode-freeroam", "lobby-mode-roadtrip-fh2", "button-cancel"].as_slice()
+            )
+        );
+        assert_eq!(Social::lobby_answer(&ask.tag, 0), Some(Cmd::HoldNew(Game::Fh2, "freeroam".into())));
+        assert_eq!(Social::lobby_answer(&ask.tag, 1), Some(Cmd::HoldNew(Game::Fh2, "roadtrip".into())));
     }
 }

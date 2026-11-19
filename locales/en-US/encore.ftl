@@ -508,10 +508,16 @@ remove-friend-question = Remove { $gamertag } from your friends?
 club-invite-sent = Club invite sent to { $gamertag }.
 player-id-copied = Player ID copied.
 
-## Lobbies of Forza Horizon 3 (the FH3MP server's lobby list and a seat held for five minutes)
+## Lobbies of Forza Horizon 3 and Forza Horizon 2 (each server's lobby list and a seat held for five minutes)
 
 lobby-mode-freeroam = Online Free Roam
 lobby-mode-roadtrip = Online Adventure
+# Forza Horizon 2's road trip lobbies (the game's own name for the mode)
+lobby-mode-roadtrip-fh2 = Online Road Trip
+# $status: what the lobby is doing, in the server's words; $event, $events (numbers): the Road Trip's event of how many
+lobby-status-event = { $status } · Event { $event } of { $events }
+# A Forza Horizon 2 lobby's name: the first characters of its id
+fact-lobby = Lobby
 lobby-map-mainland = Australia
 lobby-map-blizzard = Blizzard Mountain
 lobby-map-hotwheels = Hot Wheels

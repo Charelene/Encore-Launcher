@@ -9,6 +9,7 @@ use encore_core::community::Snapshot;
 use encore_core::i18n::FluentValue;
 
 use super::Dash;
+use crate::details::Game;
 use crate::guideui as gui;
 use crate::screen::Screen;
 use crate::social::{self, Social};
@@ -39,8 +40,18 @@ impl Dash {
         self.community.net.as_ref().and_then(socialnet::Net::chat_link)
     }
 
-    /// The Friends (`tab` social::FRIENDS) or Messages page over what is open.
+    /// The Friends (`tab` social::FRIENDS), Messages or Lobbies page over what is open, its Lobbies tab with the selected game's lobbies
+    /// (the Social page's tiles).
     pub(super) fn open_social(&mut self, tab: usize) {
+        self.open_social_for(tab, self.selected);
+    }
+
+    /// The Lobbies page of game `g` (Home's Lobbies tile: the game Home shows).
+    pub(super) fn open_lobbies(&mut self, g: Game) {
+        self.open_social_for(social::LOBBIES, g);
+    }
+
+    fn open_social_for(&mut self, tab: usize, g: Game) {
         if self.stack.iter().any(|s| matches!(s, Screen::Social(_))) {
             return;
         }
@@ -48,6 +59,7 @@ impl Dash {
             self.dev,
             &self.strings,
             tab,
+            g,
             self.gamerpic,
             self.community.data.clone(),
             self.community.why.clone(),
@@ -66,7 +78,7 @@ impl Dash {
     /// One read of the FH3MP server's lobbies (FH3's Game Details counts them).
     pub(super) fn read_lobbies_once(&self) {
         if let Some(net) = &self.community.net {
-            net.send(Cmd::ReadLobbies);
+            net.send(Cmd::ReadLobbies(Game::Fh3));
         }
     }
 
@@ -105,16 +117,21 @@ impl Dash {
                         self.flow.raise(b);
                     }
                 }
-                Event::Lobbies(l) => {
-                    self.details_lobbies(Some(l.rooms.len()));
-                    if let Some(p) = self.social_page() {
+                // a game's lobbies: FH3's Game Details counts its own (FH2's come with /v1/community), the page takes its game's
+                Event::Lobbies(g, l) => {
+                    if g == Game::Fh3 {
+                        self.details_lobbies(Some(l.rooms.len()));
+                    }
+                    if let Some(p) = self.social_page().filter(|p| p.lobby_game() == g) {
                         p.set_lobbies(*l);
                     }
                 }
-                Event::LobbiesUnavailable(why) => {
-                    tracing::info!(target: "social", why = %why, "social.lobbies_unavailable");
-                    self.details_lobbies(None);
-                    if let Some(p) = self.social_page() {
+                Event::LobbiesUnavailable(g, why) => {
+                    tracing::info!(target: "social", game = g.id(), why = %why, "social.lobbies_unavailable");
+                    if g == Game::Fh3 {
+                        self.details_lobbies(None);
+                    }
+                    if let Some(p) = self.social_page().filter(|p| p.lobby_game() == g) {
                         p.set_lobbies_off(why);
                     }
                 }
@@ -129,14 +146,14 @@ impl Dash {
             }
         }
         let clock = chrono::Local::now().format("%-I:%M %p").to_string();
-        let (mut cmds, mut ask, mut note, mut closed, mut play) = (vec![], None, None, false, false);
+        let (mut cmds, mut ask, mut note, mut closed, mut play) = (vec![], None, None, false, None);
         if let Some(p) = self.social_page() {
             p.clock = clock;
             cmds = std::mem::take(&mut p.cmds);
             ask = p.ask.take();
             note = p.note.take();
             closed = p.closed();
-            play = std::mem::take(&mut p.play);
+            play = std::mem::take(&mut p.play).then(|| p.lobby_game());
             if let Some(t) = p.copy.take() {
                 ctx.copy_text(t);
             }
@@ -155,8 +172,8 @@ impl Dash {
                 .toasts
                 .push(ToastKind::Info, self.strings.tr("tile-friends"), n, gui::I_PERSON_ADD);
         }
-        if play {
-            self.start_play_from_lobby(ctx);
+        if let Some(g) = play {
+            self.start_play_from_lobby(g, ctx);
         }
         if closed {
             self.stack.retain(|s| !matches!(s, Screen::Social(_)));
@@ -165,19 +182,21 @@ impl Dash {
         false
     }
 
-    /// Play, chosen in a lobby: Forza Horizon 3, whichever game is selected; the spot held waits for the game's next search.
-    fn start_play_from_lobby(&mut self, ctx: &egui::Context) {
+    /// Play, chosen in a lobby: that lobby's game, which becomes the selected one, started as Play Game starts it; the spot held waits on
+    /// the server for the game's next search of its kind (FH2: "Press PLAY, then enter Online Free Roam", ui/community.py).
+    fn start_play_from_lobby(&mut self, g: Game, ctx: &egui::Context) {
         if self.busy() {
             return;
         }
-        self.select(crate::details::Game::Fh3);
-        self.begin_play(crate::details::Game::Fh3, false, false, ctx);
+        self.select(g);
+        self.begin_play(g, false, false, ctx);
     }
 
-    /// A box the card raised was answered (dash/flow.rs answered): Yes to removing a friend (ui/community.py 716-741).
+    /// A box the page raised was answered (dash/flow.rs answered): Yes to removing a friend (ui/community.py 716-741), the kind of a new
+    /// lobby (its tag names the game).
     pub(super) fn community_answer(&mut self, tag: &str, button: usize) {
-        if tag == "new-lobby" {
-            if let (Some(c), Some(net)) = (Social::lobby_answer(button), &self.community.net) {
+        if tag.starts_with("new-lobby:") {
+            if let (Some(c), Some(net)) = (Social::lobby_answer(tag, button), &self.community.net) {
                 net.send(c);
             }
             return;
@@ -225,7 +244,9 @@ pub fn tab_of(tile: &str) -> Option<usize> {
 }
 
 impl Dash {
-    /// `--screen friends`, `messages`, `chat` (screenshots): the page over sample players, the names the canvas uses.
+    /// `--screen friends`, `messages`, `chat`, `card`, `card-personal`, `lobbies`, `lobby`, `lobby-players`, `lobby-held` and
+    /// `fh2-lobbies`, `fh2-lobby`, `fh2-lobby-players`, `fh2-lobby-held` (screenshots): the page over sample players, the names the canvas
+    /// uses.
     pub(super) fn demo_social(&mut self, name: &str) {
         use encore_core::community::{Card, Chat, Lobby, Message, Presence};
         let card = |x: u64, tag: &str, state: Presence| Card {
@@ -275,15 +296,18 @@ impl Dash {
             ..Default::default()
         };
         self.community.data = Some(s);
-        let friends = name == "friends" || name.starts_with("card");
-        let tab = if friends {
-            social::FRIENDS
-        } else if name.starts_with("lobb") {
-            social::LOBBIES
-        } else {
-            social::MESSAGES
+        // `lobbies`, `lobby`, `lobby-players`, `lobby-held`: Forza Horizon 3's lobbies (the FH3MP server's); with `fh2-` in front, Forza
+        // Horizon 2's (the FH2MP server's) in the same states
+        let (fh2, name) = match name.strip_prefix("fh2-") {
+            Some(n) => (true, n),
+            None => (false, name),
         };
-        self.open_social(tab);
+        let friends = name == "friends" || name.starts_with("card");
+        if name.starts_with("lobb") {
+            self.open_lobbies(if fh2 { Game::Fh2 } else { Game::Fh3 });
+        } else {
+            self.open_social(if friends { social::FRIENDS } else { social::MESSAGES });
+        }
         let now = crate::screens::unix_now();
         if let Some(p) = self.social_page() {
             p.settle();
@@ -298,10 +322,14 @@ impl Dash {
             }
             if name.starts_with("lobb") {
                 use encore_core::lobbies::{Hold, Lobbies, Member, Room};
-                let room = |id: &str, kind: &str, map: &str, who: &[&str], held: i64| Room {
+                // a lobby: FH3's on its map; FH2's with what it is doing (game/hub.go lobbyStatus) and each player's card
+                let room = |id: &str, kind: &str, place: &str, event: i64, who: &[&str], held: i64| Room {
                     id: id.into(),
                     kind: kind.into(),
-                    map: map.into(),
+                    map: if fh2 { String::new() } else { place.into() },
+                    status: if fh2 { place.into() } else { String::new() },
+                    event,
+                    events: if event > 0 { 4 } else { 0 },
                     players: who.len() as i64,
                     held,
                     occupied: who.len() as i64 + held,
@@ -309,23 +337,46 @@ impl Dash {
                     members: who
                         .iter()
                         .enumerate()
-                        .map(|(i, g)| Member {
-                            xuid: if *g == "Maplefox21378" {
+                        .map(|(i, g)| {
+                            let xuid = if *g == "Maplefox21378" {
                                 0x0009_0000_0000_0003
                             } else {
                                 0x0009_0000_0000_1000 + i as u64
-                            },
-                            gamertag: g.to_string(),
-                            card: None,
+                            };
+                            Member {
+                                xuid,
+                                gamertag: g.to_string(),
+                                card: fh2.then(|| Card {
+                                    xuid,
+                                    gamertag: g.to_string(),
+                                    level: 8 + 5 * i as i64,
+                                    state: Presence::Playing,
+                                    ..Default::default()
+                                }),
+                            }
                         })
                         .collect(),
                     pending: false,
-                    ..Default::default()
                 };
                 let many: Vec<String> = (0..12).map(|i| format!("Driver{i}")).collect();
                 let many: Vec<&str> = many.iter().map(String::as_str).collect();
+                let ids: [&str; 4] = if fh2 {
+                    [
+                        "fbece95a-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+                        "3c7e2a91-5b4d-4c6e-9f8a-7b6c5d4e3f2a",
+                        "a41f9d02-8e7c-4b6a-9d5c-4e3f2a1b0c9d",
+                        "d8b3e6c4-2f1a-4e9d-8c7b-6a5f4e3d2c1b",
+                    ]
+                } else {
+                    ["a", "b", "c", "d"]
+                };
+                let places: [(&str, i64); 4] = if fh2 {
+                    [("Free roaming", 0), ("Free roaming", 0), ("Voting for a destination", 1), ("Racing", 3)]
+                } else {
+                    [("mainland", 0), ("blizzard", 0), ("mainland", 0), ("hotwheels", 0)]
+                };
                 let hold = (name == "lobby-held").then(|| Hold {
-                    id: "a".into(),
+                    id: ids[0].into(),
                     kind: "freeroam".into(),
                     expires_at: 1_272,
                     ..Default::default()
@@ -333,21 +384,23 @@ impl Dash {
                 p.set_lobbies(Lobbies {
                     rooms: vec![
                         room(
-                            "a",
+                            ids[0],
                             "freeroam",
-                            "mainland",
+                            places[0].0,
+                            places[0].1,
                             &["Maplefox21378", "Pixelwolf21378", "Coastline88", "Ridgeline07", "Harbourlight"],
                             i64::from(hold.is_some()),
                         ),
-                        room("b", "freeroam", "blizzard", &["Pixelwolf21378", "Coastline88"], 0),
+                        room(ids[1], "freeroam", places[1].0, places[1].1, &["Pixelwolf21378", "Coastline88"], 0),
                         room(
-                            "c",
+                            ids[2],
                             "roadtrip",
-                            "mainland",
+                            places[2].0,
+                            places[2].1,
                             &["Ridgeline07", "Harbourlight", "Driver1", "Driver2", "Driver3", "Driver4", "Driver5"],
                             0,
                         ),
-                        room("d", "roadtrip", "hotwheels", &many, 0),
+                        room(ids[3], "roadtrip", places[3].0, places[3].1, &many, 0),
                     ],
                     hold,
                     time: 1_000,
