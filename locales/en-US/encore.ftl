@@ -472,6 +472,8 @@ friends-none = No friends yet.
 chats-none = No conversations.
 lobbies-none = No lobbies open.
 chat-empty = No messages this week.
+# $gamertag: a friend whose PC changed: their end-to-end messages start again on the new one
+chat-new-pc = { $gamertag } is on a new PC.
 social-loading = Signing in…
 
 ## A player's card (the Guide's Profile)

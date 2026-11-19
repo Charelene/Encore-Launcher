@@ -180,6 +180,7 @@ impl Dash {
             "new-server" => self.play_refused(g, "unknown_account", String::new()),
             // the Friends page as the community thread fills it (a chat server through FH2MP_CHAT_ADDR / FH2MP_CHAT_KEY, MTProto P2)
             "friends-live" => self.open_social(crate::social::FRIENDS),
+            "messages-live" => self.open_social(crate::social::MESSAGES),
             "friends" | "messages" | "chat" | "card" | "card-personal" | "lobbies" | "lobby" | "lobby-players" | "lobby-held" => {
                 self.demo_social(name)
             }

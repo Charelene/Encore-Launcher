@@ -89,7 +89,30 @@ pub fn overlay(rest: &Snapshot, st: &State) -> Snapshot {
             None => s.chats.insert(0, entry),
         }
     }
+    // the end-to-end conversations take the community's entry of the same friend (its plaintext DMs expire on the server in 7 days);
+    // a friend without one keeps the community's
+    if dms_on(st) {
+        for e in dm_chats(st) {
+            match s.chats.iter_mut().find(|x| x.id == e.id) {
+                Some(x) => *x = e,
+                None => s.chats.push(e),
+            }
+        }
+    }
     s
+}
+
+/// The session is signed in and this install's chat device is the account's: DMs can be end-to-end.
+pub fn dms_on(st: &State) -> bool {
+    online(st) && st.dm_device == chat::DeviceState::Registered
+}
+
+/// The friend whose DM conversation `chat` names (their xuid in decimal), when it runs end to end: DMs are on and the friend's secret chat
+/// is not known to be impossible (no chat device yet: then the community's plaintext DMs go on).
+pub fn dm_user(st: &State, chat: &str) -> Option<i64> {
+    let user: i64 = chat.parse().ok().filter(|&u| u > 0)?;
+    let possible = st.dm(user).is_none_or(|d| !matches!(d.link, chat::DmLink::Unavailable(_)));
+    (dms_on(st) && possible).then_some(user)
 }
 
 /// The club's messages as the community's, oldest first, once its history has loaded.
@@ -273,6 +296,59 @@ mod tests {
         assert_eq!(s.players.len(), 1);
         let m = club_messages(&signed_in()).unwrap();
         assert_eq!((m[0].sender, m[0].gamertag.as_str(), m[0].body.as_str()), (2, "Pixelwolf", "ready?"));
+    }
+
+    /// With this PC's chat device registered, a friend's end-to-end conversation takes the community's entry of the same id and the
+    /// friend's DMs route end to end; a friend whose secret chat cannot be made keeps the community's plaintext DMs; nothing routes end to
+    /// end before the device is registered.
+    #[test]
+    fn end_to_end_dms_take_the_communitys_place_where_they_can() {
+        use crate::chat::{DeviceState, Dm, DmLink, DmMessage, MsgState};
+        let last = DmMessage {
+            id: 7,
+            random_id: 1,
+            outgoing: false,
+            text: "sealed hi".into(),
+            date: 1,
+            state: MsgState::Unread,
+        };
+        let mut st = signed_in();
+        st.dm_device = DeviceState::Registered;
+        st.dms = vec![
+            Dm {
+                user: 2,
+                gamertag: "Pixelwolf".into(),
+                link: DmLink::Ready,
+                last: Some(last),
+                unread: 1,
+                ..Dm::default()
+            },
+            Dm {
+                user: 3,
+                gamertag: "Ridgeline".into(),
+                link: DmLink::Unavailable("no chat device".into()),
+                ..Dm::default()
+            },
+        ];
+        let rest = Snapshot {
+            chats: vec![Chat {
+                id: "2".into(),
+                last: "plaintext".into(),
+                ..Chat::default()
+            }],
+            ..Snapshot::default()
+        };
+        let s = overlay(&rest, &st);
+        let dm = s.chats.iter().find(|c| c.id == "2").unwrap();
+        assert_eq!((dm.last.as_str(), dm.unread, dm.last_incoming), ("sealed hi", 1, 7));
+        assert_eq!(s.chats.iter().filter(|c| c.id == "2").count(), 1);
+        assert_eq!(dm_user(&st, "2"), Some(2));
+        assert_eq!(dm_user(&st, "9"), Some(9), "a friend not tried yet goes end to end first");
+        assert_eq!(dm_user(&st, "3"), None, "no secret chat possible: the community's DMs");
+        assert_eq!(dm_user(&st, CLUB_CHAT), None);
+        st.dm_device = DeviceState::Unknown;
+        assert_eq!(dm_user(&st, "2"), None);
+        assert_eq!(overlay(&rest, &st).chats.iter().find(|c| c.id == "2").unwrap().last, "plaintext");
     }
 
     /// Before the session signs in, the community's read is shown as it came.

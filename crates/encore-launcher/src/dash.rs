@@ -519,7 +519,7 @@ fn build(
     if dash.screenshot.is_none() {
         dash.start_flow(ctx);
     } else if let Some(name) = o.screen.as_deref() {
-        if name == "friends-live" {
+        if name == "friends-live" || name == "messages-live" {
             dash.start_community(ctx);
         }
         dash.demo(name);
@@ -2228,7 +2228,9 @@ impl eframe::App for Dash {
             self.frames += 1;
             // the hub's arrival (1.16 s) has played out, and the setup reads have come back (10 s at most)
             let waiting = self.loading > 0 && self.started.elapsed() < std::time::Duration::from_secs(10);
-            if self.frames >= 90 && !waiting && !self.hub.arriving() && !self.shot {
+            // ENCORE_SHOT_FRAMES: more frames before the shot, for a screen a server fills over seconds (the chat against a test server)
+            let more: u32 = std::env::var("ENCORE_SHOT_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+            if self.frames >= 90 + more && !waiting && !self.hub.arriving() && !self.shot {
                 self.shot = true;
                 let c = ctx.clone();
                 ctx.request_screenshot(move |image| {

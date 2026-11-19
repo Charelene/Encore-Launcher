@@ -114,6 +114,13 @@ impl Dash {
                     }
                 }
                 Event::Picture(_) => {}
+                // MTProto chat P3: a friend's chat device changed, so their end-to-end DMs start again
+                Event::NewPc(tag) => {
+                    let text = self.strings.tr_args("chat-new-pc", &[("gamertag", FluentValue::from(tag))]);
+                    self.flow
+                        .toasts
+                        .push(ToastKind::Info, self.strings.tr("tile-messages"), text, gui::I_PERSON_ADD);
+                }
             }
         }
         let clock = chrono::Local::now().format("%-I:%M %p").to_string();

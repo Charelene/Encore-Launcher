@@ -86,6 +86,8 @@ pub enum Event {
     Lobbies(Box<Lobbies>),
     /// The lobbies could not be read: the server's words.
     LobbiesUnavailable(String),
+    /// A friend's chat device changed (they are on a new PC): their end-to-end DMs start again (the gamertag).
+    NewPc(String),
 }
 
 pub struct Net {
@@ -263,6 +265,31 @@ impl Worker {
                 });
                 (Act::Send(chat), Ok(()))
             }
+            // a friend's DM, end to end (MTProto chat P3): opened (its secret chat asked for when there is none), posted and marked read
+            // through the session; the sealed messages come back through `pump`
+            Cmd::LoadChat(chat) if self.dm_user(&chat).is_some() => {
+                let user = self.dm_user(&chat).expect("checked");
+                self.chat_open = Some(chat.clone());
+                if let Some(m) = self.mt.as_ref().and_then(|m| mtbridge::dm_messages(&m.state, user)) {
+                    send(Event::Chat(chat, m));
+                }
+                self.mt_send(chat::Cmd::OpenDm(user));
+                return false;
+            }
+            Cmd::MarkRead(chat, id) if self.dm_user(&chat).is_some() => {
+                let user = self.dm_user(&chat).expect("checked");
+                self.mt_send(chat::Cmd::ReadDm { user, max_id: id });
+                return false;
+            }
+            Cmd::Send(chat, text) if self.dm_user(&chat).is_some() => {
+                let user = self.dm_user(&chat).expect("checked");
+                self.mt_send(chat::Cmd::SendDm {
+                    user,
+                    random_id: chat::random_id(),
+                    text,
+                });
+                (Act::Send(chat), Ok(()))
+            }
             Cmd::LoadChat(chat) => {
                 self.chat_open = Some(chat.clone());
                 match self.with(|com| com.messages(&chat, 0)) {
@@ -397,14 +424,21 @@ impl Worker {
         }
     }
 
-    /// The session reported: its lists go to the screens again when they changed, and the club's conversation when it is open; a post
-    /// the server refused is the send's refusal.
+    /// The friend whose DM conversation `chat` names, when it runs end to end over the session (mtbridge::dm_user).
+    fn dm_user(&self, chat: &str) -> Option<i64> {
+        mtbridge::dm_user(&self.mt.as_ref()?.state, chat)
+    }
+
+    /// The session reported: its lists go to the screens again when they changed, and the club's or a DM's conversation when it is open;
+    /// a post the server refused is the send's refusal; a friend on a new PC is said once.
     fn pump(&mut self, send: &impl Fn(Event)) {
         let Some(m) = &mut self.mt else { return };
         let before = m.state.clone();
         for shown in m.pump() {
             match shown {
                 chat::Shown::NotSent { why, .. } => send(Event::Done(Act::Send(CLUB_CHAT.into()), Err(why))),
+                chat::Shown::DmNotSent { user, why, .. } => send(Event::Done(Act::Send(user.to_string()), Err(why))),
+                chat::Shown::NewPc { gamertag, .. } => send(Event::NewPc(gamertag)),
                 chat::Shown::Error(e) | chat::Shown::Notice(e) => tracing::info!(target: "social", said = %e, "social.mt_said"),
                 _ => {}
             }
@@ -419,6 +453,24 @@ impl Worker {
         if mtbridge::online(&st) || mtbridge::online(&before) {
             let rest = self.rest.clone().unwrap_or_default();
             send(Event::Snapshot(Box::new(mtbridge::overlay(&rest, &st))));
+        }
+        // the DM open on the screen: its sealed messages as they change; when its secret chat turns out impossible (the friend has no chat
+        // device yet), the community's plaintext DMs instead
+        if let Some(open) = self.chat_open.clone()
+            && let Ok(user) = open.parse::<i64>()
+        {
+            let gone = |s: &chat::State| s.dm(user).is_some_and(|d| matches!(d.link, chat::DmLink::Unavailable(_)));
+            if gone(&st) && !gone(&before) {
+                match self.with(|com| com.messages(&open, 0)) {
+                    Ok(msgs) => send(Event::Chat(open.clone(), msgs)),
+                    Err(e) => tracing::warn!(target: "social", chat = %open, error = %e, "social.chat_unread"),
+                }
+            } else if mtbridge::dm_user(&st, &open).is_some()
+                && let Some(msgs) = mtbridge::dm_messages(&st, user)
+                && mtbridge::dm_messages(&before, user).as_ref() != Some(&msgs)
+            {
+                send(Event::Chat(open, msgs));
+            }
         }
         if self.chat_open.as_deref() == Some(CLUB_CHAT)
             && let Some(msgs) = mtbridge::club_messages(&st)
