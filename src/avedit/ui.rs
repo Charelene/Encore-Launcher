@@ -350,6 +350,13 @@ const GRID8: [(f32, f32); 8] = [(0.0, 0.0), (631.0, 0.0), (0.0, 120.0), (631.0, 
 /// timeline, frames value0 to value4), in the button's own 310 x 131 units.
 const MARKERS: [f32; 5] = [1.0, 68.0, 133.0, 200.0, 263.0];
 
+/// Tutorial.xur's scnGrid is scaled 1.136 about its own centre (508, 360) of scnMain, which is where the
+/// introductions' panel, picture and labels sit.
+fn tutorial_r(x: f32, y: f32, w: f32, h: f32) -> [f32; 4] {
+    let s = 1.136;
+    main_r(508.0 + (x - 508.0) * s, 360.0 + (y - 360.0) * s, w * s, h * s)
+}
+
 /// EditorStart's avatar positions, left to right (the outer two are the half-hidden neighbours).
 const START: [(f32, f32); 7] = [(25.0, 166.97), (203.48, 220.37), (369.99, 229.97), (536.5, 238.37), (703.01, 229.97), (869.52, 220.37), (1048.0, 166.97)];
 
@@ -653,6 +660,13 @@ static POPUP_MESSAGE: Popup = Popup {
     out_frames: (351.0, 360.0),
 };
 
+/// Tutorial.xur's scnGrid (the first-visit introductions): ForwardIn 341-350, ForwardOut 351-360.
+static POPUP_TUTORIAL: Popup = Popup {
+    keys: &[tk(341.0, 0.0, 100.0, 0.0), tk(350.0, 0.0, 0.0, 1.0), tk(351.0, 0.0, 0.0, 1.0), tk(360.0, 0.0, 100.0, 0.0)],
+    in_frames: (341.0, 350.0),
+    out_frames: (351.0, 360.0),
+};
+
 /// Progress.xur's own scnGrid: ForwardIn 60-69, ForwardOut 70-79.
 static POPUP_PROGRESS: Popup = Popup {
     keys: &[tk(60.0, 0.0, 100.0, 0.0), tk(69.0, 0.0, 0.0, 1.0), tk(70.0, 0.0, 0.0, 1.0), tk(79.0, 0.0, 100.0, 0.0)],
@@ -663,7 +677,8 @@ static POPUP_PROGRESS: Popup = Popup {
 /// The scene a dialog is drawn in.
 fn popup_of(d: &Dialog) -> &'static Popup {
     match d {
-        Dialog::Message(_) | Dialog::Intro(..) => &POPUP_MESSAGE,
+        Dialog::Message(_) => &POPUP_MESSAGE,
+        Dialog::Intro(..) => &POPUP_TUTORIAL,
         Dialog::OutfitChoice(_) => &POPUP_DIALOG,
         Dialog::Saving(_) => &POPUP_PROGRESS,
         _ => &POPUP_DIALOG,
@@ -2472,6 +2487,32 @@ impl App {
         self.text_box_at(p, cv, r, s, px, col, false);
     }
 
+    /// Word-wrapped text, each line at the box's left (DialogTextLeftAlign).
+    fn text_box_left(&self, p: &egui::Painter, cv: Canvas, r: [f32; 4], s: &str, px: f32, col: Color32) {
+        let f = FontId::new(px * cv.k, FontFamily::Proportional);
+        let width = |t: &str| p.layout_no_wrap(t.to_string(), f.clone(), col).size().x / cv.k;
+        let mut y = r[1];
+        for para in s.split('\n') {
+            let mut cur = String::new();
+            let mut lines: Vec<String> = Vec::new();
+            for w in para.split_whitespace() {
+                let next = if cur.is_empty() { w.to_string() } else { format!("{cur} {w}") };
+                if width(&next) > r[2] && !cur.is_empty() {
+                    lines.push(std::mem::take(&mut cur));
+                    cur = w.to_string();
+                } else {
+                    cur = next;
+                }
+            }
+            lines.push(cur);
+            for l in lines {
+                self.text(p, cv, [r[0], y], l.trim_end_matches('\r'), px, Align2::LEFT_TOP, col);
+                y += px * 1.15;
+            }
+            y += px * 0.2;
+        }
+    }
+
     /// Word-wrapped text, each line centred in `r`; with `centre` the lines sit in the middle of its height.
     #[allow(clippy::too_many_arguments)]
     fn text_box_at(&self, p: &egui::Painter, cv: Canvas, r: [f32; 4], s: &str, px: f32, col: Color32, centre: bool) {
@@ -3047,6 +3088,30 @@ impl App {
     /// The editor's dialog scenes, in the grid's place beside the avatar (Dialog.xur, MessageBox.xur,
     /// DialogNatalDeleteApplyOutfit.xur): the text in a strip under the avatar, Yes in the left column and No in
     /// the right, as pictures only (DialogYesButton / DialogNoButton).
+    /// Tutorial.xur, the first-visit introductions (Outfits, Props, Awards): the screen dimmed to 200/255 black
+    /// over a 700 x 559 panel (109,109,109), the topic's picture 628 wide, its title at 24 point centred and its
+    /// text at 18 point against the left, with the OK button at the panel's left. The scene is scaled 1.136
+    /// about its centre and its labels scaled 0.88 back, which leaves the text at its own size.
+    fn draw_intro(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, title: u16, body: u16) {
+        let r = tutorial_r;
+        p.rect_filled(cv.rr(r(-328.0, -147.0, 1719.0, 980.0)), 0.0, cv.t(Color32::from_rgba_unmultiplied(15, 15, 15, 200)));
+        p.rect_filled(cv.rr(r(158.0, 43.2817, 700.0, 559.415)), 0.0, cv.t(Color32::from_rgb(109, 109, 109)));
+        let (img, h, dy) = match title {
+            198 => ("outfits_tutorial.png", 247.366, 4.95775),
+            203 => ("popup_props.png", 228.0, 12.0),
+            _ => ("popup_awards.jpg", 228.0, 0.0),
+        };
+        self.img(ctx, p, cv, img, r(194.0, 93.0 + dy, 628.0, h), Color32::WHITE);
+        let t = self.data.s(title).to_string();
+        let tr = r(194.0, 54.0, 552.6, 62.0);
+        self.text(p, cv, [tr[0] + tr[2] / 2.0, tr[1] + tr[3] / 2.0], &t, 24.0, Align2::CENTER_CENTER, TEXT);
+        let br = r(382.1, 344.26, 441.27, 243.94);
+        self.text_box_left(p, cv, br, self.data.s(body), 18.0, TEXT);
+        let ok = r(215.021, 368.394, 128.0, 128.0);
+        let sel = self.hit(ok, Act::No, true);
+        self.img(ctx, p, cv, if sel { "option_dialog_yes_selected.png" } else { "option_dialog_yes_unselected.png" }, ok, Color32::WHITE);
+    }
+
     fn draw_dialog(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, d: &Dialog) {
         enum Kind {
             YesNo,
@@ -3057,7 +3122,7 @@ impl App {
         let (title, msg, kind) = match d {
             Dialog::NewAvatar(_) => (None, self.data.s(14).to_string(), Kind::YesNo),
             Dialog::Message(m) => (None, m.clone(), Kind::Ok),
-            Dialog::Intro(t, b) => (Some(self.data.s(*t).to_string()), self.data.s(*b).to_string(), Kind::Ok),
+            Dialog::Intro(t, b) => return self.draw_intro(ctx, p, cv, *t, *b),
             Dialog::OutfitChoice(k) => (self.outfits.get(*k).map(|o| o.name.clone()), self.data.s(17).to_string(), Kind::Outfit(*k)),
             Dialog::DeleteOutfit(_) => (None, self.data.s(13).to_string(), Kind::YesNo),
             // Naming goes through the console's keyboard; here the name is typed into the strip.
