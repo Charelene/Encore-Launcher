@@ -114,6 +114,17 @@ pub struct Built {
     pub subs: Vec<Sub>,
 }
 
+/// The x of the first vertex of an asset's first mesh part, as the editor reads it to tell which side a one-sided
+/// accessory sits on (0x920df5d0: the loaded mesh's part count at +0x14 and parts at +0x2c, part 0's vertex count
+/// at +0x1e8 and vertex data at +0x1f8, the position's x first). None without a mesh part or vertices.
+pub fn first_vertex_x(a: &Asset) -> Option<f32> {
+    let s = strb::Strb::open(a.blob).ok()?;
+    let b = s.blocks().ok()?.into_iter().find(|b| b.kind == 3)?;
+    let raw = strb::unpack(a.blob.get(b.data..b.data + b.len as usize)?).ok()?;
+    let m = mesh::parse(&raw).ok()?;
+    m.subs.first()?.pos.first().map(|p| p[0])
+}
+
 /// Mesh block `which` (0 = first) of an asset.
 fn mesh_part(a: &Asset, which: usize) -> Result<Option<Built>, String> {
     let s = strb::Strb::open(a.blob)?;

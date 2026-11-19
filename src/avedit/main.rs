@@ -281,6 +281,7 @@ fn selftest(paths: data::Paths, out: &Path) -> Result<(), String> {
             pose: Some(idle_pose.clone()),
             size: (w, h, edit::female(pm)),
             framing: work::Framing::Stand { yaw: 0.0, metres: 2.0 },
+            mirror: false,
             w: 260,
             h: 400,
         };

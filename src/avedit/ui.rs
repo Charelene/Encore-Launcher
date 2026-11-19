@@ -90,6 +90,20 @@ fn examine_slot(f: u32) -> Option<usize> {
         .and_then(|c| c.clip)
 }
 
+/// A side page's component mask and kind (the category table 0x92006310, +0x18; the pages are screens 0x21 to
+/// 0x23, the only ones 0x920bfd68 builds the side class for).
+fn side_of(cat: &'static Cat) -> Option<(u32, u32)> {
+    if std::ptr::eq(cat, &EARRINGS) {
+        Some((0x400, 2))
+    } else if std::ptr::eq(cat, &WRIST) {
+        Some((0x200, 2))
+    } else if std::ptr::eq(cat, &RINGS) {
+        Some((0x800, 1))
+    } else {
+        None
+    }
+}
+
 fn cat_of(f: u32) -> u32 {
     crate::data::category(f)
 }
@@ -1063,6 +1077,10 @@ pub struct App {
     idle_hold: f32,
     /// The expression the look animation shows (0x920ac670's e).
     expr: u8,
+    /// The side pages' mirrored placement (0x920df6b8 with 1) and the manifest of the avatar now loaded.
+    side_flip: bool,
+    built_m: Option<Vec<u8>>,
+    side_due: bool,
     /// The avatar each editing screen started from, by stack depth: focus tries things on over it, B puts it
     /// back (the editor keeps one per screen, 0x920c7d00 / 0x920c7e30).
     saved: HashMap<usize, (Vec<u8>, avatar::Look)>,
@@ -1223,6 +1241,9 @@ impl App {
             idle_acc: 0.0,
             idle_hold: 0.0,
             expr: 0,
+            side_flip: false,
+            built_m: None,
+            side_due: false,
             saved: HashMap::new(),
             tried: None,
             normal_t: HashMap::new(),
@@ -1692,7 +1713,11 @@ impl App {
         let dialog = self.dialog.is_some() || self.dialog_out.is_some();
         let id = if dialog { u32::MAX } else { self.stage_screen() };
         let (_, h) = edit::size(&self.m);
-        let target = if id == u32::MAX { crate::stage::OVERLAY } else { crate::stage::target(id, h) };
+        let mut target = if id == u32::MAX { crate::stage::OVERLAY } else { crate::stage::target(id, h) };
+        // A side page's placement shows the other side (0x920c34f0 with its flag: yaw -> -yaw - 0.29).
+        if self.side_flip && (0x21..=0x23).contains(&id) {
+            target[1] = -target[1] - 0.29;
+        }
         if !self.place_set {
             self.place = target;
             self.place_set = true;
@@ -1988,6 +2013,7 @@ impl App {
         while let Ok(b) = self.builder.rx.try_recv() {
             if b.seq == self.seq {
                 self.built = Some(b);
+                self.built_m = Some(self.m.clone());
             }
         }
         let mut newest = None;
@@ -2106,7 +2132,49 @@ impl App {
         // Previews show the avatar the page started from, not what focus has tried on, so moving the focus
         // does not redraw every preview.
         let (m, look) = self.saved.get(&self.stack.len()).map(|s| (&s.0, &s.1)).unwrap_or((&self.m, &self.look));
-        shot_for(&self.data, m, look, &self.idle_pose, cat, index)
+        let mut s = shot_for(&self.data, m, look, &self.idle_pose, cat, index);
+        // The side pages mirror their previews by the side of what the page's avatar wears (0x920df708).
+        if side_of(cat).is_some() && self.side(m) {
+            s.mirror = true;
+            s.key ^= 0x5157_4e1d_e000_0000;
+        }
+        s
+    }
+
+    /// The side test of the earrings, wristwear and rings pages (0x920df5d0), on an avatar: the last worn item
+    /// with the page's component mask, the x of its first mesh part's first vertex, and the page's kind (wristwear
+    /// and earrings 2, rings 1: +0x18 of the category table at 0x92006310); true means the other side, when
+    /// kind 1 finds x >= 0 or kind 2 finds x < 0. False on any other screen or without such an item.
+    fn side(&self, m: &[u8]) -> bool {
+        let Some(Screen::Items { cat, .. }) = self.stack.last() else { return false };
+        let Some((mask, kind)) = side_of(cat) else { return false };
+        let t = &self.data.toc;
+        let Some(e) = edit::worn(m).into_iter().rev().find(|e| u16::from_be_bytes([e[16], e[17]]) as u32 == mask) else { return false };
+        let Some(x) = avatar::stock(t, &e[..16]).and_then(|a| avatar::first_vertex_x(&a)) else { return false };
+        (kind == 1) == (x >= 0.0)
+    }
+
+    /// A focus move on a side page (0x920df990 -> 0x920df8d8): when the focused item is worn now or by the page's
+    /// avatar (0x920deff0), the loaded avatar is tested and the screen's placement set again, mirrored for the
+    /// other side (0x920df6b8 -> 0x920c34f0: yaw -> -yaw - 0.29), with the 1.2 s turn back to the front.
+    fn side_focus(&mut self) {
+        let Some(Screen::Items { cat, .. }) = self.stack.last() else { return };
+        if side_of(cat).is_none() {
+            return;
+        }
+        let Some((_, Act::Cell(Cell::Item(i)), _)) = self.hits.get(self.focus).copied() else { return };
+        let t = &self.data.toc;
+        let worn = |m: &[u8]| edit::worn_records(m, t).contains(&i);
+        let saved = self.saved.get(&self.stack.len()).map(|s| worn(&s.0)).unwrap_or(false);
+        if !(worn(&self.m) || saved) {
+            return;
+        }
+        let loaded = self.built_m.clone().unwrap_or_else(|| self.m.clone());
+        self.side_flip = self.side(&loaded);
+        if std::env::var_os("AVEDIT_LOG").is_some() {
+            eprintln!("side test on #{i} at {:.2}s: {}", self.time, self.side_flip);
+        }
+        self.spring_t = 1.2;
     }
 
     fn want_thumb(&mut self, s: Shot) -> Option<TextureId> {
@@ -2265,8 +2333,10 @@ impl App {
         // The editor keeps each screen's focus on its stack entry and restores it on the way back (0x920ed2f0 /
         // 0x920ed5d8).
         self.focus_back.push(self.focus);
-        // A screen going on clears the examine animation left for the way back (0x920c3758).
+        // A screen going on clears the examine animation left for the way back (0x920c3758), and the placement it
+        // sets is never mirrored.
         self.pending = None;
+        self.side_flip = false;
         self.stack.push(s);
         if saves {
             self.saved.insert(self.stack.len(), (self.m.clone(), self.look.clone()));
@@ -2283,6 +2353,8 @@ impl App {
         if let Some(n) = self.pending.take() {
             self.queue_slot(n, false);
         }
+        // Its placement is set unmirrored (0x920c34f0 with 0).
+        self.side_flip = false;
         self.saved.remove(&self.stack.len());
         self.leaving = self.stack.pop();
         self.trans = Some((Trans::Back, self.time));
@@ -2588,7 +2660,7 @@ impl App {
         let (w, h) = edit::size(&m);
         let female = edit::female(&m);
         let key = work::key_of(&m, &look, 0x0f17);
-        self.want_thumb(Shot { key, m, look, pose: Some(self.idle_pose.clone()), size: (w, h, female), framing: Framing::Stand { yaw: 0.0, metres: 2.0 }, w: 141, h: 193 })
+        self.want_thumb(Shot { key, m, look, pose: Some(self.idle_pose.clone()), size: (w, h, female), framing: Framing::Stand { yaw: 0.0, metres: 2.0 }, mirror: false, w: 141, h: 193 })
     }
 
     fn load_outfits(&mut self) {
@@ -2931,7 +3003,7 @@ pub fn shot_for(data: &Data, m: &[u8], look: &avatar::Look, idle: &Arc<Pose>, ca
         l.palettes.insert(index, p);
     }
     let key = work::key_of(&m2, &l, cat as *const Cat as u64);
-    Shot { key, m: m2, look: l, pose, size: (0.0, 0.0, edit::female(m)), framing: cat.framing, w: 120, h: 120 }
+    Shot { key, m: m2, look: l, pose, size: (0.0, 0.0, edit::female(m)), framing: cat.framing, mirror: false, w: 120, h: 120 }
 }
 
 fn colours_path(data: &Data) -> std::path::PathBuf {
@@ -4316,6 +4388,11 @@ impl eframe::App for App {
         }
         self.input(&ctx, cv, dt, bar_lt, bar_rt);
         self.tour(&ctx, now);
+        // The focused control's own focus handler, a frame after the move, once its page has laid out its targets.
+        if self.side_due && self.hits.get(self.focus).is_some() {
+            self.side_due = false;
+            self.side_focus();
+        }
         // Focus moved: the visuals' Focus frame plays selecting_an_item (the starter lineup: beam_select).
         let key = (self.stack.len(), self.stack.last().map(App::page_of).unwrap_or(0), self.focus);
         if key != self.focus_key {
@@ -4336,6 +4413,7 @@ impl eframe::App for App {
             }
             self.focus_key = key;
             self.focus_t = self.time;
+            self.side_due = true;
         }
         // Resting on an item or colour tries it on after 0.01 s (the buttons' focus timer).
         if self.tried != Some(key) && self.dialog.is_none() && self.time - self.focus_t >= 0.01 {
@@ -4481,6 +4559,11 @@ const TOUR: &[Step] = &[
         a.dialog = None;
         a.cell(Cell::SaveOutfit);
     }),
+    // One ear only: Left Feather Earring (male 184, female 1276), then Right (1266, 1280).
+    ("16b_left_earring", |a| a.tour_earring(184, 1276)),
+    ("16c_left_settled", |_| {}),
+    ("16d_right_earring", |a| a.tour_earring(1266, 1280)),
+    ("16e_right_settled", |_| {}),
     ("17_start_over_dialog", |a| {
         a.tour_go(&[]);
         a.open(Go::NewAvatar);
@@ -4494,6 +4577,16 @@ const TOUR: &[Step] = &[
 ];
 
 impl App {
+    /// Tour only: wears a one-sided earring (the record for the body) and opens Earrings.
+    fn tour_earring(&mut self, male: usize, female: usize) {
+        self.tour_go(&[&STYLE, &ACCESSORIES]);
+        let data = self.data.clone();
+        let r = if self.female() { female } else { male };
+        edit::wear(&mut self.m, &data.toc, r);
+        self.changed();
+        self.open(Go::Items(&EARRINGS));
+    }
+
     /// Tour only: straight to a menu path, no transitions or kept avatars.
     fn tour_go(&mut self, menus: &[&'static Menu]) {
         self.dialog = None;

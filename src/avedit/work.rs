@@ -220,6 +220,9 @@ pub struct Shot {
     pub pose: Option<Arc<Pose>>,
     pub size: (f32, f32, bool),
     pub framing: Framing,
+    /// Mirrored in x: the earrings, wristwear and rings pages pre-multiply their previews' transform by
+    /// diag(-1, 1, 1) when the page's avatar wears that kind of item on the other side (0x920df708).
+    pub mirror: bool,
     pub w: usize,
     pub h: usize,
 }
@@ -238,7 +241,15 @@ pub fn key_of(m: &[u8], look: &avatar::Look, salt: u64) -> u64 {
 pub fn shoot(data: &Data, cache: &mut avatar::Cache, s: &Shot) -> Vec<u8> {
     let b = build(data, cache, 0, &s.m, &s.look);
     let size = Size::new(s.size.0, s.size.1, s.size.2);
-    let parts = pose_parts(data, &b.parts, s.pose.as_deref(), &size);
+    let mut parts = pose_parts(data, &b.parts, s.pose.as_deref(), &size);
+    if s.mirror {
+        for p in parts.iter_mut() {
+            for v in p.verts.iter_mut() {
+                v.pos[0] = -v.pos[0];
+                v.nrm[0] = -v.nrm[0];
+            }
+        }
+    }
     let (w, h) = (s.w as f32, s.h as f32);
     let view = match s.framing {
         Framing::Fit { yaw } => {
