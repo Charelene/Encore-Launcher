@@ -65,6 +65,63 @@ pub fn guide_path(folder: &Path) -> PathBuf {
     folder.join(MODS_DIR).join(GUIDE_DLL)
 }
 
+/// `ENCORE_GUIDE_DLL=<path>`: the Guide to install instead of the one Encore carries (a rig, or a cargo build, which carries none).
+pub const GUIDE_DLL_ENV: &str = "ENCORE_GUIDE_DLL";
+
+/// The Guide Encore carries: FH2MPGuide.dll built from guide/ with Encore's release and signed with its exes (release.yml, the Signer),
+/// beside the app on Windows (Setup's `versions\<version>\`, a portable folder) and in the AppImage's `usr/lib/encore/` on Linux
+/// (packaging/linux/build-appimage.sh); `ENCORE_GUIDE_DLL` names another. None: a build without it (cargo run), which installs the
+/// Guide a shim package brings, as before.
+pub fn carried_guide() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os(GUIDE_DLL_ENV).filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p)).filter(|p| p.is_file());
+    }
+    let exe = std::env::current_exe().ok()?;
+    carried_guide_beside(exe.parent()?)
+}
+
+/// The Guide beside an exe in `dir`, or in `dir/../lib/encore` (an AppImage's usr/bin and usr/lib).
+pub fn carried_guide_beside(dir: &Path) -> Option<PathBuf> {
+    [dir.join(GUIDE_DLL), dir.join("..").join("lib").join("encore").join(GUIDE_DLL)]
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
+/// Puts the Guide Encore carries (`dll`, its bytes) into fh2-mods, over whatever Guide is there (an FH2MP shim package's own, up to
+/// FH2MP 1.4), the one before kept as .prev; nothing when it is there already. It follows FH2MP on the MODS tab's list of mods turned
+/// off: with FH2MP off (offline play, [`disable`]) the Guide goes on the list too. -> what was done, or None.
+pub fn install_guide(folder: &Path, dll: &[u8]) -> Result<Option<String>, ShimError> {
+    if !dll.starts_with(b"MZ") {
+        return Err(ShimError("the Guide Encore carries is not a DLL".into()));
+    }
+    let target = guide_path(folder);
+    if sha256_file(&target).is_ok_and(|h| h == sha256_bytes(dll)) {
+        return Ok(None);
+    }
+    let r = (|| -> std::io::Result<()> {
+        std::fs::create_dir_all(target.parent().unwrap())?;
+        if target.is_file() {
+            std::fs::copy(&target, with_suffix(&target, ".prev"))?;
+        }
+        atomic_write(&target, dll, 0o755, true)?;
+        if let Ok(lines) = read_lines(&folder.join(MODS_DIR).join(DISABLED_LIST)) {
+            let off = |n: &str| lines.iter().any(|l| l.trim().eq_ignore_ascii_case(n));
+            if off(SHIM_DLL) && !off(GUIDE_DLL) {
+                disable(folder)?;
+            }
+        }
+        Ok(())
+    })();
+    r.map_err(|e| {
+        if in_use(&e) {
+            ShimError("could not install the Guide: fh2-mods\\FH2MPGuide.dll is in use. Close the game and all Azimuth windows, then retry.".into())
+        } else {
+            ShimError(format!("could not install the Guide: {e}"))
+        }
+    })?;
+    Ok(Some(format!("installed the Guide ({} bytes)", dll.len())))
+}
+
 /// The version the shim carries ("" for a file that is not ours).
 pub fn blob_version(data: &[u8]) -> String {
     marker()
@@ -670,6 +727,61 @@ mod tests {
         assert_eq!(std::fs::read_to_string(az.join(MODS_DIR).join(DISABLED_LIST)).unwrap(), "Mine.dll\n");
         assert!(!enable(&az).unwrap());
         std::fs::remove_dir_all(&az).ok();
+    }
+
+    #[test]
+    fn the_guide_encore_carries_replaces_a_packages_and_follows_fh2mp_on_the_mods_tab() {
+        let az = tmp("guide");
+        let ours: &[u8] = b"MZ the Guide built with Encore";
+        // a shim package's Guide (FH2MP 1.4) is there: Encore's takes its place, the package's kept as .prev
+        std::fs::create_dir_all(az.join(MODS_DIR)).unwrap();
+        std::fs::write(guide_path(&az), b"MZ the shim package's Guide").unwrap();
+        assert_eq!(
+            install_guide(&az, ours).unwrap(),
+            Some(format!("installed the Guide ({} bytes)", ours.len()))
+        );
+        assert_eq!(std::fs::read(guide_path(&az)).unwrap(), ours);
+        assert_eq!(
+            std::fs::read(with_suffix(&guide_path(&az), ".prev")).unwrap(),
+            b"MZ the shim package's Guide"
+        );
+        // the same build again: nothing to do
+        assert_eq!(install_guide(&az, ours).unwrap(), None);
+        // FH2MP turned off for offline play before the Guide came: the Guide is turned off with it, the player's own entries stay
+        let list = az.join(MODS_DIR).join(DISABLED_LIST);
+        std::fs::write(&list, "Mine.dll\nFH2MP.dll\n").unwrap();
+        assert!(install_guide(&az, b"MZ a newer Guide").unwrap().is_some());
+        assert_eq!(std::fs::read_to_string(&list).unwrap(), "Mine.dll\nFH2MP.dll\nFH2MPGuide.dll\n");
+        // FH2MP on: the list is not touched
+        std::fs::write(&list, "Mine.dll\n").unwrap();
+        assert!(install_guide(&az, ours).unwrap().is_some());
+        assert_eq!(std::fs::read_to_string(&list).unwrap(), "Mine.dll\n");
+        // what is not a DLL is never put there
+        assert!(install_guide(&az, b"not a dll").is_err());
+        assert_eq!(std::fs::read(guide_path(&az)).unwrap(), ours);
+        std::fs::remove_dir_all(&az).ok();
+    }
+
+    #[test]
+    fn the_carried_guide_is_beside_the_app_or_in_the_appimages_lib() {
+        let d = tmp("carried");
+        // Windows: versions\<version>\ holds Encore.exe and the Guide
+        let win = d.join("versions").join("2.1.0");
+        std::fs::create_dir_all(&win).unwrap();
+        assert_eq!(carried_guide_beside(&win), None);
+        std::fs::write(win.join(GUIDE_DLL), b"MZ").unwrap();
+        assert_eq!(carried_guide_beside(&win), Some(win.join(GUIDE_DLL)));
+        // the AppImage: usr/bin/encore-launcher, usr/lib/encore/FH2MPGuide.dll
+        let bin = d.join("usr").join("bin");
+        let lib = d.join("usr").join("lib").join("encore");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join(GUIDE_DLL), b"MZ").unwrap();
+        assert_eq!(
+            carried_guide_beside(&bin).and_then(|p| std::fs::canonicalize(p).ok()),
+            std::fs::canonicalize(lib.join(GUIDE_DLL)).ok()
+        );
+        std::fs::remove_dir_all(&d).ok();
     }
 
     #[test]

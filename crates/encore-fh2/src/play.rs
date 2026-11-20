@@ -265,10 +265,13 @@ impl Fh2 {
         if shim::blob_version(&dll) != e["version"].as_str().unwrap_or("") {
             return Err("The FH2MP DLL does not match its signed release.".into());
         }
-        let guide = get("fh2-mods/FH2MPGuide.dll");
-        if e["guideSha256"].is_string() && guide.is_none() {
+        let packaged = get("fh2-mods/FH2MPGuide.dll");
+        if e["guideSha256"].is_string() && packaged.is_none() {
             return Err("The FH2MP package has no Guide although its signed release names one.".into());
         }
+        // the Guide Encore carries goes in after the shim (ensure_guide); a package's own (FH2MP up to 1.4) only when it carries none
+        let carried = shim::carried_guide().is_some();
+        let (guide, guide_sha256) = if carried { (None, None) } else { (packaged, e["guideSha256"].as_str()) };
         let folder = self.folder();
         let platform = if shim::platform_ok(&folder) {
             None
@@ -276,21 +279,27 @@ impl Fh2 {
             Some(upstream::fetch(&pins::PLATFORM, &self.cache_dir, progress, cancelled).map_err(|x| x.to_string())?)
         };
         let before = shim::installed(&folder);
-        let did = shim::install(
-            &folder,
-            &dll,
-            e["dllSha256"].as_str(),
-            platform.as_ref(),
-            guide.as_deref(),
-            e["guideSha256"].as_str(),
-        )
-        .map_err(|x| x.0)?;
+        let mut did = shim::install(&folder, &dll, e["dllSha256"].as_str(), platform.as_ref(), guide.as_deref(), guide_sha256).map_err(|x| x.0)?;
         self.fh2.shim_signed = json!({"launcher": encore_core::VERSION, "version": e["version"], "tag": tag});
         self.save();
         if before != Installed::Ours(e["version"].as_str().unwrap_or("").into()) {
             tracing::info!(target: "shim", previous = ?before, version = e["version"].as_str().unwrap_or(""), tag = %tag, "shim.installed");
         }
+        did.extend(self.ensure_guide()?);
         Ok(did)
+    }
+
+    /// The Guide Encore carries (shim::carried_guide) into fh2-mods, in place of the one there when it is another build. -> what was
+    /// done; nothing for a build that carries none, which keeps the Guide of the shim package.
+    pub fn ensure_guide(&self) -> Result<Vec<String>, String> {
+        let Some(p) = shim::carried_guide() else { return Ok(Vec::new()) };
+        let dll = std::fs::read(&p).map_err(|e| format!("could not read the Guide Encore carries ({}): {e}", p.display()))?;
+        let did = shim::install_guide(&self.folder(), &dll).map_err(|e| e.0)?;
+        if did.is_some() {
+            tracing::info!(target: "shim", from = %p.display(), size = dll.len(), sha256 = %encore_core::download::sha256_bytes(&dll),
+                why = "the Guide in fh2-mods was another build or missing", "guide.installed");
+        }
+        Ok(did.into_iter().collect())
     }
 
     fn fetch(&self, pin: &pins::Upstream) -> Result<upstream::Files, String> {
@@ -479,6 +488,7 @@ impl Fh2 {
         if self.fh2.achievements {
             self.ensure_ach_toast();
         }
+        self.ensure_guide_360();
         self.ensure_controls();
         if let Ok(was) = extra::aero_unlock_off(&folder)
             && !was.is_empty()
@@ -506,15 +516,27 @@ impl Fh2 {
 
     /// The achievement toast's sounds and pictures from the FH2MP mirror, each checked by size and SHA-256.
     fn ensure_ach_toast(&self) {
-        let dest = self.folder().join(pins::ACH_TOAST_DIR);
-        for (name, sha, size) in pins::ACH_TOAST {
+        self.ensure_pinned_files(pins::ACH_TOAST_BASE, pins::ACH_TOAST_DIR, pins::ACH_TOAST, "play.ach_toast_failed");
+    }
+
+    /// The Guide's Xbox 360 theme sounds from the FH2MP mirror (pins::GUIDE_360), each checked by size and SHA-256; without them that
+    /// theme is silent.
+    fn ensure_guide_360(&self) {
+        self.ensure_pinned_files(pins::GUIDE_360_BASE, pins::GUIDE_360_DIR, pins::GUIDE_360, "play.guide_360_failed");
+    }
+
+    /// `files` (name, SHA-256, size) from `base` into the Azimuth folder's `dir`, each fetched only when it is missing or another file;
+    /// the first that cannot be fetched stops it, logged as `failed`.
+    fn ensure_pinned_files(&self, base: &str, dir: &str, files: &[(&str, &str, u64)], failed: &str) {
+        let dest = self.folder().join(dir);
+        for (name, sha, size) in files {
             let e = encore_core::download::Entry {
                 name: name.to_string(),
                 sha256: sha.to_string(),
                 size: *size,
             };
-            if let Err(err) = encore_core::download::fetch(&format!("{}{name}", pins::ACH_TOAST_BASE), &e, &dest, &mut |_, _| {}, &|| false) {
-                tracing::warn!(target: "play", file = name, error = %err, "play.ach_toast_failed");
+            if let Err(err) = encore_core::download::fetch(&format!("{base}{name}"), &e, &dest, &mut |_, _| {}, &|| false) {
+                tracing::warn!(target: "play", file = name, error = %err, "{failed}");
                 return;
             }
         }
@@ -601,6 +623,14 @@ impl Fh2 {
                     .install_shim(&mut progress, &cancel)
                     .map_err(|e| self.cancelled_or(blocked(format!("The FH2MP shim could not be installed: {e}"), "no_shim")))?;
                 notes.push(did.last().cloned().unwrap_or_default());
+            }
+        }
+        // the Guide Encore carries, also when the shim was current already (a new Encore brings a new Guide)
+        match self.ensure_guide() {
+            Ok(did) => notes.extend(did),
+            Err(e) => {
+                tracing::warn!(target: "play", error = %e, why = "the Guide in fh2-mods stays as it was", "guide.not_installed");
+                notes.push(format!("the Guide was not updated: {e}"));
             }
         }
         if shim::enable(&folder).unwrap_or(false) {

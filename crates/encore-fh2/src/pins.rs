@@ -407,6 +407,71 @@ pub const ACH_TOAST: &[(&str, &str, u64)] = &[
     ),
 ];
 
+/// The in-game Guide's Xbox 360 theme sounds (guide/src/sfx.h): the 360 Guide's own, from system update 2.0.17559 (xam's hudbkgnd, UI
+/// skin and notify, hud's GuideMain and QuickLaunch), decoded from XMA to 16-bit PCM WAV at 44.1 kHz. Microsoft's files, never in the
+/// repo: on the FH2MP mirror, by name -> (SHA-256, size), the same pins as FH2MP's launcher (feature/guide-360-sounds,
+/// constants.GUIDE_360). The 360 pack Encore caches has 15 of them in another decode and no btn_focusG.wav, so these are their own.
+pub const GUIDE_360_BASE: &str = "https://forza.scuffed.af/media/forza-mirror/guide-360/";
+pub const GUIDE_360_DIR: &str = "data/bin/guide-360";
+pub const GUIDE_360: &[(&str, &str, u64)] = &[
+    ("BladeOpen.wav", "5815171d3cdfa81f1324219173b03945950da4146e361c76ce85e8d49058d204", 96326),
+    (
+        "BladeSwitch_1.wav",
+        "62bb8aee5a04c7f99d9261d333a5d5c044ac6b6ce7766542f97bafd2072e25be",
+        30710,
+    ),
+    (
+        "BladeSwitch_2.wav",
+        "f1e1f0c2ca92246aee0107ff54a8cd7931b27b7276cf1f25b82177a65dfde7ba",
+        29412,
+    ),
+    (
+        "BladeSwitch_3.wav",
+        "b3b9793717b1e7c71aacce09e698bce1d53001c065ccf8e4d39dbb3e6ccd3a5b",
+        28170,
+    ),
+    (
+        "BladeSwitch_4.wav",
+        "48b1cbe24d9883ae646ea28dddf584faae8e6a5ae637358046584d9325e36897",
+        26802,
+    ),
+    ("HUD_close.wav", "25d609c636197edec8dabb140a804793f11f95eedc2e9a891bca34753bcd03aa", 63942),
+    ("HUD_open.wav", "c0e8bf04a6a2b67961226869cd6df825cc86b6f16efa633b513b4d5833becda7", 122524),
+    (
+        "NotifyPopup.wav",
+        "2a853b05ed3540605683eb70a5c40f99739b8c2c7f80b4ffe60c3f36bf7f165c",
+        45908,
+    ),
+    (
+        "btn_InactiveFocus.wav",
+        "f138eb3ea33c8c32b8a98e932a77e27e1d97203f1f4480e19e9692b762a2e3e5",
+        1980,
+    ),
+    (
+        "btn_InactiveSelect.wav",
+        "373523a865018b3e37e74c975e268282873b4210af5ecca552d69a4931eeef98",
+        14156,
+    ),
+    ("btn_backG.wav", "e268aececc2de6fa3d8cb309a95b9ec12acf3c3d1b21c528b8f9680d2bb2273c", 5574),
+    (
+        "btn_focusG.wav",
+        "aecf7b5c336c4edfae39c24374a1d693061a02599b3a38685470ed18e03036ae",
+        11494,
+    ),
+    (
+        "btn_selectG.wav",
+        "02fa2ee73c252e86255ed18a435b17e5d7d4ccd49a0347662afc2832e2ec7993",
+        4774,
+    ),
+    (
+        "tab_Switch.wav",
+        "37a60c23a73c89ce57ed9daa939492ea4e7b7be25885de0db86f73f206dd3f91",
+        81894,
+    ),
+    ("vk_Focus.wav", "2df982e34235a380b976787a8a0440b0afdde06e2fddebcaa4bdbc9696543fb8", 41388),
+    ("vk_Select.wav", "f7dcad7d6d08ddcc4019c4f5105b91dbb04b8a15b5bc1c1172e1203f245e1707", 45206),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,6 +502,20 @@ mod tests {
             }
         }
         assert_eq!(EXTRA_OPTIONS.files.iter().filter(|(_, d)| d.ends_with(".xaml")).count(), 16);
+    }
+
+    /// The Guide reads the 360 sounds by these names (guide/src/sfx.cpp sfx_file): all 16, each pinned once.
+    #[test]
+    fn the_guides_360_sounds_are_the_ones_it_reads() {
+        let sfx = include_str!("../../../guide/src/sfx.cpp");
+        let names: Vec<&str> = GUIDE_360.iter().map(|(n, _, _)| *n).collect();
+        assert_eq!(names.len(), 16);
+        for (n, h, size) in GUIDE_360 {
+            assert!(sfx.contains(&format!("\"{n}\"")), "{n} is not a file the Guide reads");
+            assert!(h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()) && *size > 44, "{n}");
+            assert_eq!(names.iter().filter(|x| *x == n).count(), 1, "{n}");
+        }
+        assert!(GUIDE_360_BASE.starts_with(MIRROR_BASE) && GUIDE_360_BASE.ends_with('/'));
     }
 
     #[test]
