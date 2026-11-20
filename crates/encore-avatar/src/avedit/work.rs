@@ -1,0 +1,350 @@
+//! Work off the UI thread: building an avatar's parts from its manifest, rendering the posed avatar, and
+//! rendering item previews. Each worker serves the newest request; previews are served newest first.
+
+use crate::data::{Data, Pose};
+use avatar_re::{avatar, shade, skeleton};
+use eframe::egui;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
+
+pub type Bounds = ([f32; 3], [f32; 3]);
+
+/// Keeps only the newest value put in.
+struct Latest<T> {
+    slot: Mutex<Option<T>>,
+    cv: Condvar,
+}
+
+impl<T> Latest<T> {
+    fn new() -> Arc<Self> {
+        Arc::new(Latest { slot: Mutex::new(None), cv: Condvar::new() })
+    }
+    fn put(&self, v: T) {
+        *self.slot.lock().unwrap() = Some(v);
+        self.cv.notify_one();
+    }
+    fn take(&self) -> T {
+        let mut g = self.slot.lock().unwrap();
+        loop {
+            if let Some(v) = g.take() {
+                return v;
+            }
+            g = self.cv.wait(g).unwrap();
+        }
+    }
+}
+
+/// An avatar's parts in the bind pose, with the bounds the camera frames.
+pub struct Built {
+    pub seq: u64,
+    pub parts: Arc<Vec<shade::Part>>,
+    pub full: Bounds,
+    pub head: Option<Bounds>,
+    pub err: Option<String>,
+}
+
+pub fn build(data: &Data, cache: &mut avatar::Cache, seq: u64, m: &[u8], look: &avatar::Look) -> Built {
+    match avatar::build_with(m, &data.toc, cache, look) {
+        Ok((parts, _)) => {
+            let full = shade::bounds(&parts);
+            let head = parts.iter().find(|p| p.mask == 1).map(|p| shade::bounds(std::slice::from_ref(p)));
+            Built { seq, parts: Arc::new(parts), full, head, err: None }
+        }
+        Err(e) => Built { seq, parts: Arc::new(Vec::new()), full: ([0.0; 3], [0.0; 3]), head: None, err: Some(e) },
+    }
+}
+
+pub struct Builder {
+    req: Arc<Latest<(u64, Vec<u8>, avatar::Look)>>,
+    pub rx: mpsc::Receiver<Built>,
+}
+
+impl Builder {
+    pub fn new(data: Arc<Data>, ctx: egui::Context) -> Builder {
+        let req: Arc<Latest<(u64, Vec<u8>, avatar::Look)>> = Latest::new();
+        let (tx, rx) = mpsc::channel();
+        let r = req.clone();
+        std::thread::spawn(move || {
+            let mut cache = avatar::Cache::default();
+            loop {
+                let (seq, m, look) = r.take();
+                if tx.send(build(&data, &mut cache, seq, &m, &look)).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+        });
+        Builder { req, rx }
+    }
+
+    pub fn request(&self, seq: u64, m: Vec<u8>, look: avatar::Look) {
+        self.req.put((seq, m, look));
+    }
+}
+
+/// Builds avatars one after another in the order asked (the start screen's lineup, as its buttons load their
+/// models), each answered with the key it was asked under.
+pub struct Many {
+    tx: mpsc::Sender<(u64, Vec<u8>)>,
+    pub rx: mpsc::Receiver<(u64, Built)>,
+}
+
+impl Many {
+    /// Builders side by side, up to one per lineup button: the console's seven buttons each ask for their model
+    /// in their own state 0 at the same moment, so one builder working through them in turn would start every
+    /// run on later than the one before it.
+    pub fn new(data: Arc<Data>, ctx: egui::Context) -> Many {
+        let (tx, req) = mpsc::channel::<(u64, Vec<u8>)>();
+        let req = Arc::new(Mutex::new(req));
+        let (out, rx) = mpsc::channel();
+        let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 7);
+        for _ in 0..n {
+            let (req, out, data, ctx) = (req.clone(), out.clone(), data.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let mut cache = avatar::Cache::default();
+                loop {
+                    let next = req.lock().map(|r| r.recv());
+                    let Ok(Ok((key, m))) = next else { return };
+                    let b = build(&data, &mut cache, key, &m, &avatar::Look::default());
+                    if out.send((key, b)).is_err() {
+                        return;
+                    }
+                    ctx.request_repaint();
+                }
+            });
+        }
+        Many { tx, rx }
+    }
+
+    pub fn request(&self, key: u64, m: Vec<u8>) {
+        let _ = self.tx.send((key, m));
+    }
+}
+
+/// Body size as the skinning needs it: per-bone scales and the root position factor.
+pub struct Size {
+    pub scale: Vec<[f32; 3]>,
+    pub root: f32,
+}
+
+impl Size {
+    pub fn new(width: f32, height: f32, female: bool) -> Size {
+        let (scale, root) = skeleton::body_size(width, height, female);
+        Size { scale, root }
+    }
+}
+
+/// The parts skinned to a pose (None: the bind pose) and body size.
+pub fn pose_parts(data: &Data, parts: &[shade::Part], pose: Option<&Pose>, size: &Size) -> Vec<shade::Part> {
+    let n = data.bones.len();
+    let mut rot = vec![[0.0, 0.0, 0.0, 1.0]; n];
+    let mut dt = vec![[0.0; 3]; n];
+    if let Some(p) = pose {
+        for (i, &(t, r)) in p.iter().enumerate().take(n) {
+            dt[i] = t;
+            rot[i] = r;
+        }
+    }
+    let posed = skeleton::pose_scaled(&data.bones, &rot, &dt, &size.scale, size.root);
+    parts
+        .iter()
+        .map(|p| {
+            let mut q = p.clone();
+            for v in q.verts.iter_mut() {
+                let (pos, nrm) = skeleton::skin_m(&data.bind, &posed, &v.skin, v.pos, v.nrm);
+                v.pos = pos;
+                v.nrm = nrm;
+            }
+            q
+        })
+        .collect()
+}
+
+/// Where a bone ends up at rest with a body size (the camera follows the head this way).
+pub fn rest_bone(data: &Data, size: &Size, bone: usize) -> [f32; 3] {
+    let n = data.bones.len();
+    let posed = skeleton::pose_scaled(&data.bones, &vec![[0.0, 0.0, 0.0, 1.0]; n], &vec![[0.0; 3]; n], &size.scale, size.root);
+    posed.get(bone).map(|p| p.1).unwrap_or([0.0; 3])
+}
+
+pub struct Frame {
+    pub rgba: Vec<u8>,
+    pub w: usize,
+    pub h: usize,
+    /// The canvas rectangle (x, y, w, h) the image covers.
+    pub rect: [f32; 4],
+}
+
+pub struct RenderJob {
+    pub parts: Arc<Vec<shade::Part>>,
+    pub pose: Pose,
+    pub size: Size,
+    pub view: shade::View,
+    pub rect: [f32; 4],
+}
+
+pub struct Renderer {
+    req: Arc<Latest<RenderJob>>,
+    pub rx: mpsc::Receiver<Frame>,
+}
+
+impl Renderer {
+    pub fn new(data: Arc<Data>, ctx: egui::Context) -> Renderer {
+        let req: Arc<Latest<RenderJob>> = Latest::new();
+        let (tx, rx) = mpsc::channel();
+        let r = req.clone();
+        std::thread::spawn(move || loop {
+            let j = r.take();
+            let posed = pose_parts(&data, &j.parts, Some(&j.pose), &j.size);
+            let rgba = shade::render_view(&posed, &j.view, 2);
+            if tx.send(Frame { rgba, w: j.view.w, h: j.view.h, rect: j.rect }).is_err() {
+                return;
+            }
+            ctx.request_repaint();
+        });
+        Renderer { req, rx }
+    }
+
+    pub fn request(&self, j: RenderJob) {
+        self.req.put(j);
+    }
+}
+
+/// How a preview frames what it shows.
+#[derive(Clone, Copy, Debug)]
+pub enum Framing {
+    /// Everything, fitted, turned by `yaw`.
+    Fit { yaw: f32 },
+    /// The head, between fractions `y0` and `y1` of its height, centred `dx` head-widths sideways and `dz` head-depths forwards.
+    Head { yaw: f32, y0: f32, y1: f32, dx: f32, dz: f32 },
+    /// Standing on the bottom edge, `metres` tall from the feet up.
+    Stand { yaw: f32, metres: f32 },
+}
+
+pub struct Shot {
+    pub key: u64,
+    /// A manifest with only what the preview shows.
+    pub m: Vec<u8>,
+    pub look: avatar::Look,
+    pub pose: Option<Arc<Pose>>,
+    pub size: (f32, f32, bool),
+    pub framing: Framing,
+    /// Mirrored in x: the earrings, wristwear and rings pages pre-multiply their previews' transform by
+    /// diag(-1, 1, 1) when the page's avatar wears that kind of item on the other side (0x920df708).
+    pub mirror: bool,
+    pub w: usize,
+    pub h: usize,
+}
+
+pub fn key_of(m: &[u8], look: &avatar::Look, salt: u64) -> u64 {
+    let mut h = DefaultHasher::new();
+    m.hash(&mut h);
+    let mut p: Vec<(usize, usize)> = look.palettes.iter().map(|(a, b)| (*a, *b)).collect();
+    p.sort();
+    p.hash(&mut h);
+    salt.hash(&mut h);
+    h.finish()
+}
+
+/// Renders a preview (RGBA, transparent background).
+pub fn shoot(data: &Data, cache: &mut avatar::Cache, s: &Shot) -> Vec<u8> {
+    let b = build(data, cache, 0, &s.m, &s.look);
+    let size = Size::new(s.size.0, s.size.1, s.size.2);
+    let mut parts = pose_parts(data, &b.parts, s.pose.as_deref(), &size);
+    if s.mirror {
+        for p in parts.iter_mut() {
+            for v in p.verts.iter_mut() {
+                v.pos[0] = -v.pos[0];
+                v.nrm[0] = -v.nrm[0];
+            }
+        }
+    }
+    let (w, h) = (s.w as f32, s.h as f32);
+    let view = match s.framing {
+        Framing::Fit { yaw } => {
+            let (sn, c) = yaw.to_radians().sin_cos();
+            let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+            let mut zc = (0.0, 0usize);
+            for p in &parts {
+                for v in &p.verts {
+                    let x = v.pos[0] * c + v.pos[2] * sn;
+                    lo = [lo[0].min(x), lo[1].min(v.pos[1])];
+                    hi = [hi[0].max(x), hi[1].max(v.pos[1])];
+                    zc = (zc.0 + v.pos[2], zc.1 + 1);
+                }
+            }
+            if zc.1 == 0 {
+                return vec![0; s.w * s.h * 4];
+            }
+            let ext = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1e-4);
+            // The centre in turned space, mapped back: x' = x c + z s with z at the mean depth.
+            let (xm, ym) = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0);
+            let zm = zc.0 / zc.1 as f32;
+            let look = if c.abs() > 1e-3 { [(xm - zm * sn) / c, ym, zm] } else { [0.0, ym, (xm) / sn] };
+            shade::View { yaw, look, ppm: w.min(h) * 0.86 / ext, at_x: w / 2.0, at_y: h / 2.0, w: s.w, h: s.h }
+        }
+        Framing::Head { yaw, y0, y1, dx, dz } => {
+            let hb = parts.iter().find(|p| p.mask == 1).map(|p| shade::bounds(std::slice::from_ref(p))).unwrap_or(shade::bounds(&parts));
+            let (lo, hi) = hb;
+            let hy = hi[1] - lo[1];
+            let span = ((y1 - y0) * hy).max(1e-4);
+            let look = [(lo[0] + hi[0]) / 2.0 + dx * (hi[0] - lo[0]), lo[1] + hy * (y0 + y1) / 2.0, (lo[2] + hi[2]) / 2.0 + dz * (hi[2] - lo[2])];
+            shade::View { yaw, look, ppm: h / span, at_x: w / 2.0, at_y: h / 2.0, w: s.w, h: s.h }
+        }
+        Framing::Stand { yaw, metres } => {
+            let (lo, hi) = shade::bounds(&parts);
+            let look = [(lo[0] + hi[0]) / 2.0, lo[1], (lo[2] + hi[2]) / 2.0];
+            shade::View { yaw, look, ppm: h * 0.96 / metres, at_x: w / 2.0, at_y: h * 0.98, w: s.w, h: s.h }
+        }
+    };
+    shade::render_view_on(&parts, &view, 2, 1)
+}
+
+/// Preview workers: requests wait in a stack (newest first), results come back by key.
+pub struct Shots {
+    queue: Arc<(Mutex<Vec<Shot>>, Condvar)>,
+    pub rx: mpsc::Receiver<(u64, usize, usize, Vec<u8>)>,
+}
+
+impl Shots {
+    pub fn new(data: Arc<Data>, ctx: egui::Context, workers: usize) -> Shots {
+        let queue: Arc<(Mutex<Vec<Shot>>, Condvar)> = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
+        let (tx, rx) = mpsc::channel();
+        for _ in 0..workers.max(1) {
+            let (q, tx, data, ctx) = (queue.clone(), tx.clone(), data.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let mut cache = avatar::Cache::default();
+                loop {
+                    let s = {
+                        let mut g = q.0.lock().unwrap();
+                        loop {
+                            if let Some(s) = g.pop() {
+                                break s;
+                            }
+                            g = q.1.wait(g).unwrap();
+                        }
+                    };
+                    let rgba = shoot(&data, &mut cache, &s);
+                    if tx.send((s.key, s.w, s.h, rgba)).is_err() {
+                        return;
+                    }
+                    ctx.request_repaint();
+                }
+            });
+        }
+        Shots { queue, rx }
+    }
+
+    pub fn request(&self, s: Shot) {
+        let mut g = self.queue.0.lock().unwrap();
+        g.retain(|x| x.key != s.key);
+        g.push(s);
+        self.queue.1.notify_one();
+    }
+
+    /// Drops requests not yet started.
+    pub fn clear(&self) {
+        self.queue.0.lock().unwrap().clear();
+    }
+}

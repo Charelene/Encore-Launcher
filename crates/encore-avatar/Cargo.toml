@@ -1,0 +1,38 @@
+[package]
+name = "avatar-re"
+version = "0.1.0"
+edition = "2021"
+description = "Tools for reading the Xbox 360 Avatar Editor's files from a dump on this PC"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "avdump"
+path = "src/main.rs"
+
+[[bin]]
+name = "avedit"
+path = "src/avedit/main.rs"
+
+# Checks of avedit against the console's scene dumps (no dependencies of their own).
+[[bin]]
+name = "verify-scenes"
+path = "tools/verify_scenes.rs"
+
+[[bin]]
+name = "audit"
+path = "tools/audit.rs"
+
+[dependencies]
+lzxd = "0.2.7"
+eframe = "0.37"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+cpal = "0.16"
+
+[profile.release]
+debug = false
+
+[profile.dev.package."*"]
+opt-level = 2
