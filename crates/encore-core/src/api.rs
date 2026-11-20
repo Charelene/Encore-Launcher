@@ -16,6 +16,36 @@ use ureq::tls::{RootCerts, TlsConfig};
 
 use crate::identity::{Identity, b64u, solve_pow, unb64u};
 
+/// The body of PUT /v1/me/avatar: the manifest and the body picture in standard base64 (padded), the editor's colour lines as they are.
+pub fn avatar_request(manifest: &[u8], colours: &str, body_png: &[u8]) -> Value {
+    use base64::Engine;
+    let b = base64::engine::general_purpose::STANDARD;
+    json!({"manifest": b.encode(manifest), "colours": colours, "body": b.encode(body_png)})
+}
+
+/// A player's avatar as GET /v1/avatar/<xuid> gives it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AvatarOf {
+    /// The 1000-byte manifest.
+    pub manifest: Vec<u8>,
+    /// The editor's colour lines (`<record> <palette>`).
+    pub colours: String,
+    /// Goes up with every save (the cards' avatarVersion).
+    pub version: f64,
+}
+
+impl AvatarOf {
+    pub fn from_json(v: &Value) -> Option<AvatarOf> {
+        use base64::Engine;
+        let manifest = base64::engine::general_purpose::STANDARD.decode(v["manifest"].as_str()?).ok()?;
+        (manifest.len() == 1000).then(|| AvatarOf {
+            manifest,
+            colours: v["colours"].as_str().unwrap_or("").to_string(),
+            version: v["version"].as_f64().unwrap_or(0.0),
+        })
+    }
+}
+
 /// The public server and the test stack (different database, different accounts).
 pub const API_STABLE: &str = "https://api.forza.scuffed.af";
 pub const API_DEV: &str = "https://dev-api.forza.scuffed.af";
@@ -531,6 +561,38 @@ impl Api {
         self.json("PUT", "/v1/me/standins", Some(&json!({"standins": standins})), Some(token))
     }
 
+    /// The account's avatar (FH2MP's avatar API, testdata/avatar_api.json): its 1000-byte manifest, the editor's colour lines and the body
+    /// picture (PNG, 64 to 1024 pixels each way). -> the avatar's new version (the cards' avatarVersion).
+    pub fn put_avatar(&self, token: &str, manifest: &[u8], colours: &str, body_png: &[u8]) -> Result<f64, ApiError> {
+        let v = self.json("PUT", "/v1/me/avatar", Some(&avatar_request(manifest, colours, body_png)), Some(token))?;
+        v["version"].as_f64().ok_or(ApiError::BadResponse)
+    }
+
+    pub fn clear_avatar(&self, token: &str) -> Result<Value, ApiError> {
+        self.json("DELETE", "/v1/me/avatar", None, Some(token))
+    }
+
+    /// A player's avatar as the others see it; None when they have none.
+    pub fn avatar(&self, xuid: u64) -> Result<Option<AvatarOf>, ApiError> {
+        match self.json("GET", &format!("/v1/avatar/{xuid}"), None, None) {
+            Ok(v) => AvatarOf::from_json(&v).map(Some).ok_or(ApiError::BadResponse),
+            Err(ApiError::Refused { status: 404, code, .. }) if code == "no_avatar" => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// A player's body picture (`/v1/avatar/<xuid>.png`).
+    pub fn avatar_png(&self, xuid: u64) -> Result<Vec<u8>, ApiError> {
+        self.call("GET", &format!("/v1/avatar/{xuid}.png"), None, None, JSON_LIMIT)
+    }
+
+    /// The avatar items the account owns (rewards, granted by the server only), by id.
+    pub fn avatar_items(&self, token: &str) -> Result<Vec<String>, ApiError> {
+        let v = self.json("GET", "/v1/me/avatar/items", None, Some(token))?;
+        let items = v["items"].as_array().ok_or(ApiError::BadResponse)?;
+        Ok(items.iter().filter_map(|i| i["item"].as_str().map(str::to_string)).collect())
+    }
+
     pub fn clear_gamerpic(&self, token: &str) -> Result<Value, ApiError> {
         self.json("DELETE", "/v1/me/gamerpic", None, Some(token))
     }
@@ -757,6 +819,39 @@ pub fn skew_text(now: chrono::DateTime<chrono::Utc>, server: chrono::DateTime<ch
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The avatar calls against FH2MP's contract (testdata/avatar_api.json, copied at proto/FH2MP_COMMIT): every save the contract's run
+    /// makes is the body avatar_request builds from its parts, and every avatar it reads back reads.
+    #[test]
+    fn the_avatar_calls_are_fh2mps_contract() {
+        use base64::Engine;
+        let p = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/avatar_api.json");
+        let doc: Value = serde_json::from_slice(&std::fs::read(p).expect("testdata/avatar_api.json")).unwrap();
+        let b = base64::engine::general_purpose::STANDARD;
+        let (mut saves, mut reads) = (0, 0);
+        for step in doc["run"]["steps"].as_array().unwrap() {
+            let (rq, rs) = (&step["request"], &step["response"]);
+            if rq["method"] == "PUT" && rq["path"] == "/v1/me/avatar" && rs["status"] == 200 {
+                let j = &rq["json"];
+                let manifest = b.decode(j["manifest"].as_str().unwrap()).unwrap();
+                let body = b.decode(j["body"].as_str().unwrap()).unwrap();
+                let sent = avatar_request(&manifest, j["colours"].as_str().unwrap_or(""), &body);
+                for k in ["manifest", "colours", "body"].into_iter().filter(|k| !j[*k].is_null()) {
+                    assert_eq!(sent[k], j[k], "{}: {k}", step["note"]);
+                }
+                assert!(rs["json"]["version"].as_f64().is_some());
+                saves += 1;
+            }
+            let path = rq["path"].as_str().unwrap_or("").split('?').next().unwrap_or("");
+            let read = path.starts_with("/v1/avatar/") && !path.ends_with(".png");
+            if rq["method"] == "GET" && read && rs["status"] == 200 {
+                let a = AvatarOf::from_json(&rs["json"]).expect("the avatar reads");
+                assert_eq!(Some(a.version), rs["json"]["version"].as_f64());
+                reads += 1;
+            }
+        }
+        assert!(saves > 0 && reads > 0, "the run saves and reads avatars");
+    }
 
     /// The refusals the old launcher answered with their own way out (main_window.py on_play's fail) keep their name through Play; the
     /// codes are the FH2MP server's (auth.go unknown_account, lsp/launcher.go launcher_too_old).

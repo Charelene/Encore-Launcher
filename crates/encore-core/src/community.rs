@@ -50,6 +50,8 @@ pub struct Card {
     pub level: i64,
     /// Goes up with every new gamer picture (`/v1/gamerpic/<xuid>.png`); 0 = none set.
     pub gamerpic_version: f64,
+    /// Goes up with every saved avatar (`/v1/avatar/<xuid>`, its body picture `/v1/avatar/<xuid>.png`); 0 = none.
+    pub avatar_version: f64,
     pub state: Presence,
     pub club: Option<Club>,
     pub lobby: Option<Lobby>,
@@ -117,6 +119,7 @@ impl Card {
             gamertag: s(&c["gamertag"]),
             level: c["level"].as_i64().unwrap_or(0),
             gamerpic_version: c["gamerpicVersion"].as_f64().unwrap_or(0.0),
+            avatar_version: c["avatarVersion"].as_f64().unwrap_or(0.0),
             state: match c["state"].as_str() {
                 Some("playing") => Presence::Playing,
                 Some("online") => Presence::Online,
@@ -384,7 +387,7 @@ mod tests {
 
     /// A card as community.go card writes it: a club object, a lobby without its members, the four texts, last seen for one offline.
     fn card_json(xuid: u64, tag: &str, state: &str) -> Value {
-        json!({"xuid": xuid, "gamertag": tag, "level": 12, "gamerpicVersion": 3, "state": state,
+        json!({"xuid": xuid, "gamertag": tag, "level": 12, "gamerpicVersion": 3, "avatarVersion": 7.5, "state": state,
             "club": {"id": 7, "tag": "FOX", "name": "Fox Racing", "role": "coleader", "members": 4},
             "lobby": null, "theme": "fh2mp", "motto": "go", "name": "", "location": "", "bio": "", "lastSeenAgo": 3600})
     }
@@ -408,6 +411,7 @@ mod tests {
             ("freeroam", 5, 12, true, 0x0009_0000_0000_0002)
         );
         assert_eq!((c.gamerscore, c.last_seen_ago, c.gamerpic_version), (Some(450), Some(3600), 3.0));
+        assert_eq!(c.avatar_version, 7.5);
         // a card from an older server: no club, no texts, no presence word
         let old = Card::from_json(&json!({"xuid": 5, "gamertag": "Old"}));
         assert_eq!(
