@@ -532,7 +532,7 @@ mod linux {
                     let r = p.layout.read(&p.state);
                     if r.buttons & bits::GUIDE != 0 && !guide_seen {
                         guide_seen = true;
-                        tracing::info!("guide: the pad's Guide button is seen (hold it for a second)");
+                        tracing::info!("guide: the pad's Guide button is seen (hold it for {})", crate::pad::GUIDE_HOLD_WORDS);
                     }
                     let (ms, showing) = (now.as_millis() as u64, open());
                     crate::pad::set_raw(showing.then_some(crate::pad::Raw {

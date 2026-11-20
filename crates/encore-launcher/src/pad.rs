@@ -47,7 +47,7 @@ fn set_raw(r: Option<Raw>) {
 /// What the Guide gets from the pad and the keyboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PadEvent {
-    /// The Guide button was held for a second, or Home was pressed: open or close.
+    /// The Guide button (or on Linux Start, [`START_HOLD`]) was held for [`GUIDE_HOLD_MS`], or Home was pressed: open or close.
     Toggle,
     Up,
     Down,
@@ -69,7 +69,15 @@ pub enum PadEvent {
     RsRight,
 }
 
-pub const GUIDE_HOLD_MS: u64 = 1000;
+/// How long the Guide button is held to open the Guide: two seconds on Linux, where a held Guide button is also Steam's (its menu opens
+/// on a short press in Gaming Mode), one elsewhere (the user, 2026-11-20).
+pub const GUIDE_HOLD_MS: u64 = if cfg!(target_os = "linux") { 2000 } else { 1000 };
+/// [`GUIDE_HOLD_MS`] in words, for the log.
+pub const GUIDE_HOLD_WORDS: &str = if cfg!(target_os = "linux") { "two seconds" } else { "a second" };
+/// Linux: Start held for [`GUIDE_HOLD_MS`] also opens and closes the Guide. In Steam's Gaming Mode the Guide button is Steam's, and a
+/// Steam Deck has none, but Start reaches every program (the user, 2026-11-20). A short Start is still Start (Play), given when it is let
+/// go rather than when pressed, so that a hold never starts a game first.
+pub const START_HOLD: bool = cfg!(target_os = "linux");
 const REPEAT_DELAY_MS: u64 = 400;
 const REPEAT_EVERY_MS: u64 = 80;
 /// XInput.h XINPUT_GAMEPAD_TRIGGER_THRESHOLD.
@@ -98,6 +106,9 @@ pub struct Reader {
     prev: u16,
     guide_since: Option<u64>,
     guide_fired: bool,
+    /// [`START_HOLD`]: when Start went down, and whether its hold has toggled the Guide.
+    start_since: Option<u64>,
+    start_fired: bool,
     dir: Option<PadEvent>,
     next_at: u64,
     rs: Option<PadEvent>,
@@ -149,8 +160,26 @@ impl Reader {
             self.guide_since = None;
             self.guide_fired = false;
         }
+        // Start held: the Guide; let go before that: Start
+        let mut start_tap = false;
+        if START_HOLD {
+            if buttons & START != 0 {
+                let since = *self.start_since.get_or_insert(now_ms);
+                if !self.start_fired && now_ms - since >= GUIDE_HOLD_MS {
+                    self.start_fired = true;
+                    out.push(PadEvent::Toggle);
+                }
+            } else {
+                start_tap = self.start_since.is_some() && !self.start_fired;
+                self.start_since = None;
+                self.start_fired = false;
+            }
+        }
         if open {
-            let pressed = buttons & !self.prev;
+            if start_tap {
+                out.push(PadEvent::Start);
+            }
+            let pressed = buttons & !self.prev & if START_HOLD { !START } else { !0 };
             for (b, e) in [
                 (A, PadEvent::A),
                 (B, PadEvent::B),
@@ -572,7 +601,7 @@ mod win {
                     }
                     if slot.is_some() && st.buttons & bits::GUIDE != 0 && !guide_seen {
                         guide_seen = true;
-                        tracing::info!("guide: the pad's Guide button is seen (hold it for a second)");
+                        tracing::info!("guide: the pad's Guide button is seen (hold it for {GUIDE_HOLD_WORDS})");
                     }
                     super::set_raw(slot.and(open().then_some(super::Raw {
                         buttons: st.buttons,
@@ -647,14 +676,20 @@ mod tests {
     fn guide_hold_toggles_once() {
         let mut r = Reader::default();
         let mut got = Vec::new();
-        for t in (0..1500).step_by(33) {
+        // nothing before the hold's length (two seconds on Linux, one elsewhere), one Toggle once it is reached
+        for t in (0..GUIDE_HOLD_MS).step_by(33) {
+            got.extend(r.feed(GUIDE, 0, 0, t, false));
+        }
+        assert!(got.is_empty(), "{got:?}");
+        let end = GUIDE_HOLD_MS + 500;
+        for t in (GUIDE_HOLD_MS..end).step_by(33) {
             got.extend(r.feed(GUIDE, 0, 0, t, false));
         }
         assert_eq!(got, vec![PadEvent::Toggle]);
-        assert!(r.feed(0, 0, 0, 1600, true).is_empty()); // releasing after the hold does not close it again
+        assert!(r.feed(0, 0, 0, end + 100, true).is_empty()); // releasing after the hold does not close it again
         let mut close = Vec::new();
-        close.extend(r.feed(GUIDE, 0, 0, 1700, true));
-        close.extend(r.feed(0, 0, 0, 1800, true)); // a short press closes an open Guide
+        close.extend(r.feed(GUIDE, 0, 0, end + 200, true));
+        close.extend(r.feed(0, 0, 0, end + 300, true)); // a short press closes an open Guide
         assert_eq!(close, vec![PadEvent::Toggle]);
     }
 
@@ -672,5 +707,31 @@ mod tests {
         assert_eq!(r.feed(A, 0, 0, 1100, true), vec![PadEvent::A]);
         assert!(r.feed(A, 0, 0, 1120, true).is_empty());
         assert_eq!(r.feed(0, 30000, 0, 1200, true), vec![PadEvent::Right]);
+    }
+
+    /// Linux: Start held for the Guide's hold toggles the Guide and gives no Start; a short Start is Start, when it is let go.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn start_held_toggles_the_guide_and_a_short_start_is_start_on_release() {
+        let mut r = Reader::default();
+        let mut got = Vec::new();
+        for t in (0..GUIDE_HOLD_MS + 300).step_by(33) {
+            got.extend(r.feed(START, 0, 0, t, true));
+        }
+        got.extend(r.feed(0, 0, 0, GUIDE_HOLD_MS + 400, true));
+        assert_eq!(got, vec![PadEvent::Toggle], "the hold, and no Start after it");
+        let mut tap = r.feed(START, 0, 0, 10_000, true);
+        assert!(tap.is_empty(), "nothing while it is down: {tap:?}");
+        tap.extend(r.feed(START, 0, 0, 10_300, true));
+        tap.extend(r.feed(0, 0, 0, 10_400, true));
+        assert_eq!(tap, vec![PadEvent::Start]);
+        // with the dash not in front a short Start is nothing, and a hold still toggles
+        assert!(r.feed(START, 0, 0, 20_000, false).is_empty());
+        assert!(r.feed(0, 0, 0, 20_100, false).is_empty());
+        let mut away = Vec::new();
+        for t in (30_000..30_000 + GUIDE_HOLD_MS + 100).step_by(33) {
+            away.extend(r.feed(START, 0, 0, t, false));
+        }
+        assert_eq!(away, vec![PadEvent::Toggle]);
     }
 }

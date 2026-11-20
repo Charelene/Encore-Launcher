@@ -23,15 +23,21 @@ constexpr uint16_t Up = 0x0001, Down = 0x0002, Left = 0x0004, Right = 0x0008, St
                    Guide = 0x0400, A = 0x1000, B = 0x2000, X = 0x4000, Y = 0x8000;
 }
 
-// Readings (buttons, triggers, left stick, time) into events: the Guide button held for GUIDE_HOLD_MS (half a second) toggles, a short
-// press closes an open Guide, navigation only while open, a held direction repeats after 400 ms then every 80 ms.
+// Readings (buttons, triggers, left stick, time) into events: the Guide button held for hold_ms (half a second; two on Linux) toggles, a
+// short press closes an open Guide, navigation only while open, a held direction repeats after 400 ms then every 80 ms. With start_hold
+// (Linux, where Steam keeps the Guide button in Gaming Mode and a Steam Deck has none; the user, 2026-11-20) Start held as long toggles
+// too, and a short Start is Start when it is let go, so that a hold never reaches the game first.
 struct PadReader {
-    static constexpr uint64_t GUIDE_HOLD_MS = 500, REPEAT_DELAY_MS = 400, REPEAT_EVERY_MS = 80;
+    static constexpr uint64_t GUIDE_HOLD_MS = 500, LINUX_HOLD_MS = 2000, REPEAT_DELAY_MS = 400, REPEAT_EVERY_MS = 80;
+    uint64_t hold_ms = GUIDE_HOLD_MS;
+    bool start_hold = false;
     uint16_t prev = 0;
     bool prev_lt = false, prev_rt = false;
     bool was_open = false, dir_blocked = false;
     bool guide_down = false, guide_fired = false;
     uint64_t guide_since = 0;
+    bool start_down = false, start_fired = false;
+    uint64_t start_since = 0;
     int dir = -1;  // PadEvent of the held direction, or -1
     uint64_t next_at = 0;
     // Appends the events of one reading to out (at most 16); returns how many. lt, rt: the triggers, 0..255.
