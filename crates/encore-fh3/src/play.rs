@@ -279,11 +279,15 @@ impl Fh3 {
     /// expansions' content line kept).
     pub fn ensure_game(&self) {
         let folder = self.folder();
+        // off Windows: a C:\ game folder in a Steam prefix becomes its Z:\ path, which Encore's own prefix sees
+        if let Ok(Some(z)) = azimuth::paths_to_z(&folder, &TITLE) {
+            tracing::info!(target: "play", folder = %z, "game.folder_to_z");
+        }
         if !folder.is_dir() || azimuth::has_game_configured(&folder, &TITLE) {
             return;
         }
         let own = Ini::read(&folder).map(|i| title_folder(&i, &TITLE)).unwrap_or_default();
-        if !own.is_empty() && azimuth::other_game_name(&TITLE, Path::new(&own)).is_empty() {
+        if !own.is_empty() && azimuth::other_game_name(&TITLE, &azimuth::game_dir(&own)).is_empty() {
             let _ = azimuth::configure_game(&folder, &TITLE, &own, true);
             return;
         }
@@ -437,7 +441,6 @@ impl Fh3 {
         match launch::start(
             &self.settings,
             &folder,
-            &TITLE,
             !azimuth_window,
             &self.game_env,
             (&self.config_dir, &self.cache_dir),
@@ -472,16 +475,8 @@ impl Fh3 {
             return encore_core::crossover::ensure_bottle(&self.settings, &self.config_dir, &self.cache_dir, &mut progress, &cancel)
                 .map_err(|e| self.cancelled_or(blocked(e.0, "crossover")));
         }
-        encore_core::linux::ensure_prefix(
-            &self.settings,
-            &self.folder(),
-            &TITLE,
-            &self.config_dir,
-            &self.cache_dir,
-            &mut progress,
-            &cancel,
-        )
-        .map_err(|e| self.cancelled_or(blocked(e.0, "proton")))
+        encore_core::linux::ensure_prefix(&self.settings, &self.config_dir, &self.cache_dir, &mut progress, &cancel)
+            .map_err(|e| self.cancelled_or(blocked(e.0, "proton")))
     }
 
     /// A Play step begins, unless the player cancelled Play.

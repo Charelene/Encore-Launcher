@@ -1160,7 +1160,8 @@ pub fn choose_folder(c: &Ctx, form: &Form) -> Outcome {
         let az = Path::new(&s.azimuth_dir);
         let mut ini = Ini::read(az).unwrap_or_else(|_| Ini::new_file());
         let sec = format!("title-{}", t.id);
-        ini.set(&sec, "folder", path);
+        // as Azimuth sees it: off Windows the folder's Z:\ path, which every prefix has
+        ini.set(&sec, "folder", &encore_core::azimuth::wine_path(Path::new(path)));
         ini.set(&sec, "name", t.name);
         if let Err(e) = ini.write(az) {
             return Outcome::Note(e.to_string());

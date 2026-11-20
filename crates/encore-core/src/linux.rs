@@ -150,14 +150,12 @@ pub fn compiler_bytes(cache: &Path, progress: &mut dyn FnMut(u64, u64), cancelle
 /// ready. -> what was done, for the player's notes.
 pub fn ensure_prefix(
     s: &crate::settings::Settings,
-    folder: &Path,
-    title: &crate::azimuth::Title,
     config_dir: &Path,
     cache: &Path,
     progress: &mut dyn FnMut(u64, u64),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<String>, LinuxError> {
-    let Some((proton, prefix)) = crate::launch::proton_target(s, folder, title, config_dir).map_err(|e| fail(e.0))? else {
+    let Some((proton, prefix)) = crate::launch::proton_target(s, config_dir).map_err(|e| fail(e.0))? else {
         return Ok(None);
     };
     if ready(&prefix) {

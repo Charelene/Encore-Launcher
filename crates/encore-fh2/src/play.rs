@@ -332,6 +332,10 @@ impl Fh2 {
     /// The game folder Azimuth starts for FH2: kept when it holds FH2; else an FH2 install found on this PC is written in.
     pub fn ensure_game(&self) -> String {
         let folder = self.folder();
+        // off Windows: a C:\ game folder in a Steam prefix becomes its Z:\ path, which Encore's own prefix sees
+        if let Ok(Some(z)) = azimuth::paths_to_z(&folder, &TITLE) {
+            tracing::info!(target: "play", folder = %z, "game.folder_to_z");
+        }
         if !folder.is_dir() || azimuth::has_game_configured(&folder, &TITLE) {
             return String::new();
         }
@@ -339,7 +343,7 @@ impl Fh2 {
         let other = if own.is_empty() {
             String::new()
         } else {
-            azimuth::other_game_name(&TITLE, Path::new(&own))
+            azimuth::other_game_name(&TITLE, &azimuth::game_dir(&own))
         };
         if !own.is_empty() && other.is_empty() {
             let _ = azimuth::configure_game(&folder, &TITLE, &own, true);
@@ -363,7 +367,7 @@ impl Fh2 {
         let other = if own.is_empty() {
             String::new()
         } else {
-            azimuth::other_game_name(&TITLE, Path::new(&own))
+            azimuth::other_game_name(&TITLE, &azimuth::game_dir(&own))
         };
         if other.is_empty() {
             blocked("Couldn't find your Forza Horizon 2 files.", "no_game")
@@ -606,6 +610,9 @@ impl Fh2 {
         self.step(steps::ADDONS)?;
         notes.extend(self.ensure_mods()?);
         self.ensure_game();
+        if azimuth::aspect_to_display(&folder, &TITLE).unwrap_or(false) {
+            notes.push("set the aspect ratio to the screen's".into());
+        }
         if require_game && !azimuth::has_game_configured(&folder, &TITLE) {
             return Err(self.no_game_blocked());
         }
@@ -807,7 +814,6 @@ impl Fh2 {
         match launch::start(
             &self.settings,
             &folder,
-            &TITLE,
             !azimuth_window,
             &self.game_env,
             (&self.config_dir, &self.cache_dir),
@@ -835,6 +841,7 @@ impl Fh2 {
         self.check_azimuth()?;
         shim::restore_tls_helper(&folder).map_err(|e| blocked(e.0, "tls_helper"))?;
         self.ensure_game();
+        let _ = azimuth::aspect_to_display(&folder, &TITLE);
         if !azimuth_window && !azimuth::has_game_configured(&folder, &TITLE) {
             return Err(self.no_game_blocked());
         }
@@ -1016,16 +1023,8 @@ impl Fh2 {
             return encore_core::crossover::ensure_bottle(&self.settings, &self.config_dir, &self.cache_dir, &mut progress, &cancel)
                 .map_err(|e| self.cancelled_or(blocked(e.0, "crossover")));
         }
-        encore_core::linux::ensure_prefix(
-            &self.settings,
-            &self.folder(),
-            &TITLE,
-            &self.config_dir,
-            &self.cache_dir,
-            &mut progress,
-            &cancel,
-        )
-        .map_err(|e| self.cancelled_or(blocked(e.0, "proton")))
+        encore_core::linux::ensure_prefix(&self.settings, &self.config_dir, &self.cache_dir, &mut progress, &cancel)
+            .map_err(|e| self.cancelled_or(blocked(e.0, "proton")))
     }
 
     /// A Play step begins, unless the player cancelled Play.

@@ -397,7 +397,8 @@ pub fn is_game_dir(title: &Title, p: &Path) -> bool {
         && other_game_name(title, p).is_empty()
 }
 
-/// -> [(host path, the path as Azimuth sees it)]: Proton prefixes first (C:\Games\ForzaHorizon2), then plain folders.
+/// -> [(host path, the path as Azimuth sees it)]: Proton prefixes first, then plain folders. Off Windows the path is the folder's Z:\
+/// path ([`wine_path`]), also for a game inside a Steam prefix: Encore's own prefix sees it there, not as that prefix's C:\.
 pub fn find_game_installs(title: &Title) -> Vec<(PathBuf, String)> {
     let mut out: Vec<(PathBuf, String)> = Vec::new();
     let add = |host: PathBuf, win: String, out: &mut Vec<(PathBuf, String)>| {
@@ -407,11 +408,10 @@ pub fn find_game_installs(title: &Title) -> Vec<(PathBuf, String)> {
     };
     for root in steam_roots() {
         for pre in subdirs(&root.join("steamapps").join("compatdata")) {
-            let c = pre.join("pfx").join("drive_c");
-            for top in subdirs(&c) {
+            for top in subdirs(&pre.join("pfx").join("drive_c")) {
                 for d in std::iter::once(top.clone()).chain(subdirs(&top)) {
-                    let rel = d.strip_prefix(&c).unwrap_or(&d).to_string_lossy().replace('/', "\\");
-                    add(d.clone(), format!("C:\\{rel}"), &mut out);
+                    let w = wine_path(&d);
+                    add(d, w, &mut out);
                 }
             }
         }
@@ -431,7 +431,7 @@ pub fn find_game_installs(title: &Title) -> Vec<(PathBuf, String)> {
         for top in [h.clone(), h.join("Games"), h.join("Downloads"), h.join("Documents"), h.join("Desktop")] {
             for d in std::iter::once(top.clone()).chain(subdirs(&top)) {
                 for dd in std::iter::once(d.clone()).chain(subdirs(&d)) {
-                    let w = format!("Z:{}", dd.to_string_lossy().replace('/', "\\"));
+                    let w = wine_path(&dd);
                     add(dd, w, &mut out);
                 }
             }
@@ -447,11 +447,11 @@ pub fn title_folder(ini: &Ini, title: &Title) -> String {
     ini.get(&format!("title-{}", title.id), "folder").unwrap_or_default()
 }
 
-/// On Linux the folder is a Windows path inside a Wine prefix (C:\Games\...), which cannot be checked from here.
+/// The game folder azimuth.ini names is there. Off Windows it is a Windows path: a Z:\ one is checked on this PC, another drive's in
+/// Steam's prefixes ([`host_path`]); one no prefix has cannot be checked from here and counts as there.
 pub fn game_folder_exists(path: &str) -> bool {
-    let b = path.as_bytes();
-    if !cfg!(windows) && b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') {
-        return true;
+    if !cfg!(windows) && drive_of(path).is_some() {
+        return host_path(path).is_none_or(|p| p.is_dir());
     }
     Path::new(path).is_dir()
 }
@@ -462,7 +462,12 @@ pub fn has_game_configured(folder: &Path, title: &Title) -> bool {
     let game = title_folder(&ini, title);
     ini.get("launcher", "game").is_some_and(|g| g.eq_ignore_ascii_case(title.id))
         && !game.is_empty()
-        && other_game_name(title, Path::new(&game)).is_empty()
+        && other_game_name(title, &game_dir(&game)).is_empty()
+}
+
+/// The folder on this PC that a game folder from azimuth.ini names ([`host_path`]), else the path as it is.
+pub fn game_dir(win: &str) -> PathBuf {
+    host_path(win).unwrap_or_else(|| PathBuf::from(win))
 }
 
 /// Writes the game folder into azimuth.ini ([launcher] game=<id>, [title-<id>] folder=, name=; content= emptied unless kept).
@@ -476,6 +481,126 @@ pub fn configure_game(folder: &Path, title: &Title, win_path: &str, preserve_con
     }
     ini.set(&sec, "name", title.name);
     ini.write(folder)
+}
+
+// ---------------------------------------------------------------- Windows paths under Wine (Linux, macOS)
+
+/// The Windows path Azimuth is given for a folder on this PC: the path itself on Windows; under Wine Z: and the Unix path. Z: is the
+/// whole file system in every prefix, so any prefix sees the folder there, Encore's own included.
+pub fn wine_path(host: &Path) -> String {
+    if cfg!(windows) {
+        return host.display().to_string();
+    }
+    format!("Z:{}", host.to_string_lossy().replace('/', "\\"))
+}
+
+/// A Windows path's drive letter (lowercase) and the rest: ('c', "Games\FH2") for C:\Games\FH2 or C:/Games/FH2.
+fn drive_of(win: &str) -> Option<(char, &str)> {
+    let b = win.as_bytes();
+    (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
+        .then(|| ((b[0] as char).to_ascii_lowercase(), &win[3..]))
+}
+
+/// `rest` (a Windows path without its drive) under `root`.
+fn join_win(root: &Path, rest: &str) -> PathBuf {
+    rest.split(['\\', '/'])
+        .filter(|s| !s.is_empty())
+        .fold(root.to_path_buf(), |p, s| p.join(s))
+}
+
+/// The folder a drive of a Proton prefix (compatdata/<id>) stands for: C: its drive_c, another drive its dosdevices link.
+fn drive_root(prefix: &Path, drive: char) -> Option<PathBuf> {
+    let pfx = prefix.join("pfx");
+    if drive == 'c' {
+        return Some(pfx.join("drive_c")).filter(|p| p.is_dir());
+    }
+    std::fs::canonicalize(pfx.join("dosdevices").join(format!("{drive}:"))).ok()
+}
+
+/// Steam's Proton prefixes (compatdata/<id>), in every Steam folder.
+fn steam_prefixes() -> Vec<PathBuf> {
+    steam_roots()
+        .iter()
+        .flat_map(|r| subdirs(&r.join("steamapps").join("compatdata")))
+        .collect()
+}
+
+/// The folder on this PC a Windows path from azimuth.ini names (Linux, macOS): Z: is the file system itself; another drive is looked
+/// for in Steam's Proton prefixes, where the FH2MP launcher found games and wrote them as C:\ paths. None when no prefix has it. On
+/// Windows the path itself.
+pub fn host_path(win: &str) -> Option<PathBuf> {
+    host_path_in(win, &steam_prefixes())
+}
+
+fn host_path_in(win: &str, prefixes: &[PathBuf]) -> Option<PathBuf> {
+    if cfg!(windows) {
+        return Some(PathBuf::from(win));
+    }
+    let (drive, rest) = drive_of(win)?;
+    if drive == 'z' {
+        return Some(join_win(Path::new("/"), rest));
+    }
+    prefixes
+        .iter()
+        .find_map(|pre| drive_root(pre, drive).map(|r| join_win(&r, rest)).filter(|d| d.exists()))
+}
+
+/// Off Windows: the game folder in azimuth.ini (`[title-<id>] folder=`) and the content Azimuth added to it (`content=`, Storm Island) as
+/// Z:\ paths. The FH2MP launcher wrote C:\ paths for games inside a Steam prefix (compatdata/<id>/pfx/drive_c), which only that prefix
+/// sees; Encore starts the game in its own prefix (launch.rs proton_target), where they become the same folders' Z:\ paths. Nothing
+/// moves. Only drive letters change in `content=`: its separators and checksums stay as Azimuth wrote them. -> the new folder= when it
+/// was rewritten.
+pub fn paths_to_z(folder: &Path, title: &Title) -> std::io::Result<Option<String>> {
+    paths_to_z_in(folder, title, &steam_prefixes())
+}
+
+fn paths_to_z_in(folder: &Path, title: &Title, prefixes: &[PathBuf]) -> std::io::Result<Option<String>> {
+    if cfg!(windows) {
+        return Ok(None);
+    }
+    let Ok(mut ini) = Ini::read(folder) else { return Ok(None) };
+    let sec = format!("title-{}", title.id);
+    let game = ini.get(&sec, "folder").unwrap_or_default();
+    let Some((drive, rest)) = drive_of(&game).filter(|(d, _)| *d != 'z') else {
+        return Ok(None);
+    };
+    let Some((prefix, host)) = prefixes
+        .iter()
+        .find_map(|pre| Some((pre, join_win(&drive_root(pre, drive)?, rest))).filter(|(_, d)| d.is_dir()))
+    else {
+        return Ok(None);
+    };
+    let new = wine_path(&host);
+    ini.set(&sec, "folder", &new);
+    if let Some(content) = ini.get(&sec, "content").filter(|c| !c.is_empty()) {
+        // a drive path starts the value or follows a character that is not a letter or digit (a separator); it runs to the checksum's
+        // `*` or the next separator
+        let path = regex::Regex::new(r"(?i)(^|[^A-Za-z0-9])([a-y]):[\\/]([^*;|,]*)").unwrap();
+        let z = path.replace_all(&content, |c: &regex::Captures| {
+            let d = c[2].chars().next().unwrap_or('c').to_ascii_lowercase();
+            match drive_root(prefix, d) {
+                Some(root) => format!("{}{}", &c[1], wine_path(&join_win(&root, &c[3]))),
+                None => c[0].to_string(),
+            }
+        });
+        ini.set(&sec, "content", &z);
+    }
+    ini.write(folder)?;
+    Ok(Some(new))
+}
+
+/// Play: Azimuth's aspect ratio is the screen's (`display`) when azimuth.ini has none for `title`, or the `16:10` Encore offered before it
+/// was known not to be one of Azimuth's ([`SETTING_CHOICES`]). Without one Azimuth draws 16:9, which a Steam Deck's 16:10 screen showed
+/// with bars (2026-11-20). An aspect ratio of Azimuth's that is set, the player's, stays. Only a title Azimuth has a section for
+/// ([`can_set`]). -> whether it was written.
+pub fn aspect_to_display(folder: &Path, title: &Title) -> std::io::Result<bool> {
+    let Ok(ini) = Ini::read(folder) else { return Ok(false) };
+    let now = get_setting(&ini, title, "aspect").unwrap_or_default();
+    if !can_set(&ini, title, "aspect") || !(now.is_empty() || now == "16:10") {
+        return Ok(false);
+    }
+    set_settings(folder, title, &[("aspect", "display")])?;
+    Ok(true)
 }
 
 pub const INGAME_NAME_MAX: usize = 15;
@@ -558,7 +683,10 @@ pub fn set_settings(folder: &Path, title: &Title, values: &[(&str, &str)]) -> st
     ini.write(folder)
 }
 
-/// One of Azimuth's settings a player may change: (key, label, [(shown, value)]); the values are what Azimuth 1.0.4 writes itself.
+/// One of Azimuth's settings a player may change: (key, label, [(shown, value)]); the values are what Azimuth 1.0.4 writes itself. Its
+/// aspect ratios are 16:9, 21:9 and `display`, the screen's: a 16:10 screen (a Steam Deck's 1280 x 800) is only had through `display`,
+/// which Azimuth then logs as "aspect 16:10 (width 1280)". A `16:10` in azimuth.ini is not one of them: Azimuth draws 16:9 and takes a
+/// render height 16:9 has not (800) down to 720 (its log of 2026-11-20). The render height is any number, 800 a Deck's with `display`.
 /// frame_pacing is not one: Azimuth 1.0.0 dropped it ("every game runs at real time").
 pub type Choice = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
 
@@ -566,9 +694,16 @@ pub const SETTING_CHOICES: &[Choice] = &[
     (
         "resolution",
         "Resolution",
-        &[("720p", "720"), ("900p", "900"), ("1080p", "1080"), ("1440p", "1440"), ("4K", "2160")],
+        &[
+            ("720p", "720"),
+            ("800p", "800"),
+            ("900p", "900"),
+            ("1080p", "1080"),
+            ("1440p", "1440"),
+            ("4K", "2160"),
+        ],
     ),
-    ("aspect", "Aspect ratio", &[("16:9", "16:9"), ("16:10", "16:10"), ("21:9", "21:9")]),
+    ("aspect", "Aspect ratio", &[("Display", "display"), ("16:9", "16:9"), ("21:9", "21:9")]),
     (
         "frame_rate",
         "Frame rate",
@@ -772,6 +907,13 @@ mod tests {
         // the frame pacing Azimuth 1.0.0 dropped is not offered; the aspect ratios it has are
         assert!(SETTING_CHOICES.iter().all(|c| c.0 != "frame_pacing"));
         assert!(SETTING_CHOICES.iter().any(|c| c.0 == "aspect" && c.2.iter().any(|o| o.1 == "21:9")));
+        // the screen's own aspect ratio first, as Azimuth 1.0.4 writes it; no 16:10, which Azimuth does not take
+        let aspects: Vec<&str> = SETTING_CHOICES
+            .iter()
+            .find(|c| c.0 == "aspect")
+            .map(|c| c.2.iter().map(|o| o.1).collect())
+            .unwrap();
+        assert_eq!(aspects, ["display", "16:9", "21:9"]);
         // a game not added in Azimuth gets no section of a key alone
         let fh3 = Title { id: "4ce1dfab", ..FH2 };
         assert!(!can_set(&ini, &fh3, "aspect") && can_set(&ini, &fh3, "display"));
@@ -819,6 +961,101 @@ mod tests {
         std::fs::write(az.join(EXE), b"not azimuth").unwrap();
         let i = inspect(&az);
         assert!(i.found && !i.supported);
+        std::fs::remove_dir_all(&az).ok();
+    }
+
+    /// A temporary Proton prefix with a drive_c and a D: drive linked to a folder outside it, as Proton makes them.
+    #[cfg(unix)]
+    fn fake_prefix(name: &str) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("encore-z-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let pre = root.join("compatdata").join("2179653057");
+        std::fs::create_dir_all(pre.join("pfx/drive_c/Games/ForzaHorizon2/Mount")).unwrap();
+        std::fs::create_dir_all(pre.join("pfx/drive_c/Games/StormIsland")).unwrap();
+        std::fs::create_dir_all(pre.join("pfx/dosdevices")).unwrap();
+        std::fs::create_dir_all(root.join("other-disk/Games")).unwrap();
+        std::os::unix::fs::symlink(root.join("other-disk"), pre.join("pfx/dosdevices/d:")).unwrap();
+        (root, pre)
+    }
+
+    /// Z:\ is this PC's file system; C:\ and another drive are found in the Steam prefixes that have them; nothing else is.
+    #[cfg(unix)]
+    #[test]
+    fn windows_paths_name_folders_on_this_pc() {
+        let (root, pre) = fake_prefix("host");
+        let pres = [PathBuf::from("/nonexistent"), pre.clone()];
+        assert_eq!(wine_path(Path::new("/home/a/Games/FH2")), r"Z:\home\a\Games\FH2");
+        assert_eq!(host_path_in(r"Z:\home\a\Games\FH2", &[]), Some(PathBuf::from("/home/a/Games/FH2")));
+        assert_eq!(host_path_in("z:/home/a", &[]), Some(PathBuf::from("/home/a")));
+        assert_eq!(
+            host_path_in(r"C:\Games\ForzaHorizon2", &pres),
+            Some(pre.join("pfx/drive_c/Games/ForzaHorizon2"))
+        );
+        let d = host_path_in(r"D:\Games", &pres).unwrap();
+        assert_eq!(d, std::fs::canonicalize(root.join("other-disk/Games")).unwrap());
+        assert_eq!(host_path_in(r"C:\Games\Missing", &pres), None);
+        assert_eq!(host_path_in("relative", &pres), None);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// The FH2MP launcher's C:\ game folder in a Steam prefix becomes that folder's Z:\ path, with the content Azimuth added: only the
+    /// drive letters change. A Z:\ folder, or one no prefix has, is left as it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_game_in_a_steam_prefix_becomes_its_z_path() {
+        let (root, pre) = fake_prefix("ini");
+        let az = root.join("Azimuth");
+        let mut ini = Ini::new_file();
+        ini.set("launcher", "game", FH2.id);
+        ini.set("title-1a96545b", "folder", r"C:\Games\ForzaHorizon2");
+        ini.set("title-1a96545b", "content", r"C:\Games\StormIsland*a80f9a42");
+        ini.write(&az).unwrap();
+        let pres = [pre.clone()];
+        let z = |p: &str| wine_path(&pre.join("pfx/drive_c").join(p));
+        assert_eq!(paths_to_z_in(&az, &FH2, &pres).unwrap(), Some(z("Games/ForzaHorizon2")));
+        let ini = Ini::read(&az).unwrap();
+        assert_eq!(title_folder(&ini, &FH2), z("Games/ForzaHorizon2"));
+        assert_eq!(
+            ini.get("title-1a96545b", "content").unwrap(),
+            format!("{}*a80f9a42", z("Games/StormIsland"))
+        );
+        assert_eq!(paths_to_z_in(&az, &FH2, &pres).unwrap(), None, "already Z:");
+        // a folder no prefix has stays (it cannot be found from here)
+        let mut ini = Ini::read(&az).unwrap();
+        ini.set("title-1a96545b", "folder", r"C:\Games\Elsewhere");
+        ini.write(&az).unwrap();
+        assert_eq!(paths_to_z_in(&az, &FH2, &pres).unwrap(), None);
+        assert_eq!(title_folder(&Ini::read(&az).unwrap(), &FH2), r"C:\Games\Elsewhere");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// No aspect ratio is the screen's at Play; one that is set stays; a title without a section is left alone.
+    #[test]
+    fn an_unset_aspect_ratio_becomes_the_screens() {
+        let az = std::env::temp_dir().join(format!("encore-aspect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&az);
+        let mut ini = Ini::new_file();
+        ini.set("launcher", "game", FH2.id);
+        ini.set("title-1a96545b", "folder", r"Z:\home\a\FH2");
+        ini.set("title-1a96545b", "resolution", "1440");
+        ini.write(&az).unwrap();
+        assert!(aspect_to_display(&az, &FH2).unwrap());
+        assert_eq!(get_setting(&Ini::read(&az).unwrap(), &FH2, "aspect").as_deref(), Some("display"));
+        assert!(!aspect_to_display(&az, &FH2).unwrap(), "set now");
+        // the 16:10 Encore once offered is not Azimuth's (it draws 16:9): the screen's instead
+        set_settings(&az, &FH2, &[("aspect", "16:10")]).unwrap();
+        assert!(aspect_to_display(&az, &FH2).unwrap());
+        assert_eq!(get_setting(&Ini::read(&az).unwrap(), &FH2, "aspect").as_deref(), Some("display"));
+        set_settings(&az, &FH2, &[("aspect", "21:9")]).unwrap();
+        assert!(!aspect_to_display(&az, &FH2).unwrap());
+        assert_eq!(
+            get_setting(&Ini::read(&az).unwrap(), &FH2, "aspect").as_deref(),
+            Some("21:9"),
+            "the player's stays"
+        );
+        let fh3 = Title { id: "4ce1dfab", ..FH2 };
+        assert!(!aspect_to_display(&az, &fh3).unwrap());
+        assert!(!aspect_to_display(&az.join("none"), &FH2).unwrap(), "no azimuth.ini: nothing to do");
         std::fs::remove_dir_all(&az).ok();
     }
 }

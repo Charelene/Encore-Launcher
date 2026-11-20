@@ -281,8 +281,13 @@ fn merge(base: &Settings, v: Option<Value>) -> Option<Settings> {
     serde_json::from_value(Value::Object(out)).ok()
 }
 
+/// The FH2MP launcher's keys Encore does not take: its Proton and its prefix. Encore starts the game with Valve's Proton in a prefix of its
+/// own unless the player picks others in Encore (launch.rs proton_target); the FH2MP launcher's were often a Steam shortcut's prefix and
+/// a distribution's Proton (the user, 2026-11-20: "setups we picked up were sloppy").
+const NOT_IMPORTED: &[&str] = &["proton", "prefix", "dev_api_revision"];
+
 /// The FH2MP launcher's settings.json in `legacy_dir` as Encore settings: the shared keys at the top, every other key under `games.fh2`
-/// (they were all Forza Horizon 2's), and Forza Horizon 2 as the selected game. None when there is no readable file.
+/// (they were all Forza Horizon 2's) but [`NOT_IMPORTED`], and Forza Horizon 2 as the selected game. None when there is no readable file.
 pub fn import_legacy(legacy_dir: &Path, base: &Settings) -> Option<Settings> {
     let raw = std::fs::read(legacy_dir.join("settings.json")).ok()?;
     let Value::Object(old) = serde_json::from_slice::<Value>(&raw).ok()? else {
@@ -291,9 +296,11 @@ pub fn import_legacy(legacy_dir: &Path, base: &Settings) -> Option<Settings> {
     let mut shared = Map::new();
     let mut fh2 = Map::new();
     for (k, v) in old {
-        if SHARED_LEGACY_KEYS.contains(&k.as_str()) {
+        if NOT_IMPORTED.contains(&k.as_str()) {
+            continue;
+        } else if SHARED_LEGACY_KEYS.contains(&k.as_str()) {
             shared.insert(k, v);
-        } else if k != "dev_api_revision" {
+        } else {
             fh2.insert(k, v);
         }
     }
@@ -348,7 +355,9 @@ mod tests {
         std::fs::write(
             legacy.join("settings.json"),
             r#"{"azimuth_dir": "S:/Azimuth", "gamertag": "DebugFox", "xuid": 2533274790395904, "keep_car_packs": true,
-                "shim_signed": {"version": "1.4.1"}, "dev_api_revision": 1, "tcp_auto": false}"#,
+                "shim_signed": {"version": "1.4.1"}, "dev_api_revision": 1, "tcp_auto": false, "launch_mode": "proton",
+                "proton": "/usr/share/steam/compatibilitytools.d/proton-cachyos-native/proton",
+                "prefix": "/home/a/.local/share/Steam/steamapps/compatdata/2179653057"}"#,
         )
         .unwrap();
         let s = Settings::load(&d, Some(&legacy), false);
@@ -360,6 +369,9 @@ mod tests {
         assert_eq!(s.game("fh2")["keep_car_packs"], Value::Bool(true));
         assert_eq!(s.game("fh2")["shim_signed"]["version"], "1.4.1");
         assert!(s.game("fh2").get("dev_api_revision").is_none());
+        // the FH2MP launcher's Proton and prefix stay behind: Encore's own are used (launch.rs proton_target)
+        assert_eq!((s.launch_mode.as_str(), s.proton.as_str(), s.prefix.as_str()), ("proton", "", ""));
+        assert!(s.game("fh2").get("proton").is_none() && s.game("fh2").get("prefix").is_none());
         // the legacy file is never written, and once Encore has its own file it is not read again
         s.save(&d).unwrap();
         std::fs::write(legacy.join("settings.json"), r#"{"gamertag": "Other"}"#).unwrap();

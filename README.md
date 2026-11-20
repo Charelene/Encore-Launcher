@@ -90,9 +90,11 @@ One dash runs per channel (the dev launcher is a channel of its own): starting i
 Encore updates itself from the signed FH3MP release manifest (Settings > System > Update Encore): Windows from its `encore` entry (the
 installer), the Linux AppImage from its `encore-linux` entry (`Encore-<version>-x86_64.AppImage`, which takes the old AppImage's place).
 
-On Linux the games start through Proton: the player's choice in Settings > System > Proton, else the newest Proton in Steam's folders;
-in the prefix chosen there, else the Steam prefix that holds the game, else Encore's own (`~/.config/encore/prefix`). Play puts
-Microsoft's shader compiler into that prefix the first time (Wine's own does not compile Azimuth's shaders). Started from the AppImage,
+On Linux the games start through Proton: the player's choice in Settings > System > Proton, else Valve's newest stable Proton from
+Steam (then Proton Experimental, then any other); in the prefix chosen there, else Encore's own (`~/.local/share/encore/prefix`), never
+the FH2MP launcher's or a Steam shortcut's. Azimuth is given the game's folder as its `Z:\` path, which every prefix sees; a `C:\` path
+the FH2MP launcher wrote for a game inside a Steam prefix becomes that folder's `Z:\` path at Play, and nothing moves. Play puts
+Microsoft's shader compiler into the prefix the first time (Wine's own does not compile Azimuth's shaders). Started from the AppImage,
 Encore adds itself to the application menu (`~/.local/share/applications/encore.desktop`). The dash takes the first gamepad among
 `/dev/input/event*`, which systemd's uaccess rule lets the player read. On a Steam Deck, Steam holds the built-in controls while it runs
 and gives a pad only to what it starts: add Encore to Steam as a non-Steam game and start it from there.
