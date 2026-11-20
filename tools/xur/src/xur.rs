@@ -243,7 +243,11 @@ pub fn parse(d: &[u8], schema: &Schema) -> Result<Xur, String> {
                 format!("ease({},{},{}){d}", e[0] as i8, e[1] as i8, e[2] as i8)
             }
             7 | 10 | 11 | 12 => {
-                let v = pools.vectors.get(s.packed()? as usize).copied().ok_or("keyframe curve vector out of range")?;
+                let v = pools
+                    .vectors
+                    .get(s.packed()? as usize)
+                    .copied()
+                    .ok_or("keyframe curve vector out of range")?;
                 format!("c{curve}({},{}){d}", v[0], v[1])
             }
             3..=9 => format!("c{curve}{d}"),
