@@ -89,10 +89,24 @@ pub fn fetch_ach_sound(dev: bool) {
     });
 }
 
+/// A screen's own mixer added to the dash's output: the avatar editor's music and sounds (avatar.rs). Kept here rather than on Sounds,
+/// which is made again when the pack arrives.
+static ADDED: Mutex<Option<encore_avatar::editor::audio::Feed>> = Mutex::new(None);
+
+/// Adds `feed` to the dash's output from now on (None: no longer).
+pub fn add(feed: Option<encore_avatar::editor::audio::Feed>) {
+    *ADDED.lock().unwrap_or_else(|e| e.into_inner()) = feed;
+}
+
 /// XB360_DASH's kMaxVoices (AudioEngine.cpp:24-28).
 const MAX_VOICES: usize = 16;
 
 impl Sounds {
+    /// The output's rate (48000 without a device), which a screen's own mixer makes its sounds ready for ([`add`]).
+    pub fn rate(&self) -> u32 {
+        self.out_rate as u32
+    }
+
     /// `dev`: the dev launcher's cache holds its [`ach_dir`].
     pub fn new(pack: Option<Pack>, on: bool, dev: bool) -> Sounds {
         let voices: Arc<Mutex<Vec<Voice>>> = Arc::new(Mutex::new(Vec::new()));
@@ -209,6 +223,10 @@ fn open(voices: Arc<Mutex<Vec<Voice>>>) -> Result<(Option<cpal::Stream>, f32), S
             }
         }
         v.retain(|voice| (voice.pos as usize) + 1 < voice.wav.data.len() / voice.wav.channels);
+        drop(v);
+        if let Some(feed) = ADDED.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            feed.add(acc, channels);
+        }
     };
     let stream = match fmt {
         cpal::SampleFormat::F32 => dev.build_output_stream(

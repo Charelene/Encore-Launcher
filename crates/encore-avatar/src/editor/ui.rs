@@ -1402,6 +1402,8 @@ pub struct App {
     wheel: f32,
     pad: PadFrom,
     pad_prev: u16,
+    /// Whether the editor reads the pad, the keys and the mouse (a host turns it off while something is over the editor: the Guide).
+    input_on: bool,
     pad_dir: Option<(u8, f64)>,
     /// Events and controller states the tour feeds in, one batch per frame.
     inject: std::collections::VecDeque<Vec<egui::Event>>,
@@ -1602,6 +1604,7 @@ impl App {
             wheel: 0.0,
             pad,
             pad_prev: 0,
+            input_on: true,
             pad_dir: None,
 
             inject: Default::default(),
@@ -5205,6 +5208,14 @@ impl App {
         self.data.clone()
     }
 
+    /// Whether the editor takes the pad, the keys and the mouse. Turned back on, buttons already held count as held, not pressed.
+    pub fn set_input(&mut self, on: bool) {
+        if on && !self.input_on {
+            self.pad_prev = u16::MAX;
+        }
+        self.input_on = on;
+    }
+
     /// The editor's music and sounds, for a host that mixes them (SoundTo::Host).
     pub fn sound(&self) -> crate::editor::audio::Feed {
         self.audio.feed()
@@ -5340,7 +5351,9 @@ impl App {
         if !self.hits.is_empty() && self.focus >= self.hits.len() {
             self.focus = self.hits.iter().position(|h| h.2).unwrap_or(0);
         }
-        self.input(&ctx, cv, dt, bar_lt, bar_rt);
+        if self.input_on {
+            self.input(&ctx, cv, dt, bar_lt, bar_rt);
+        }
         self.tour(&ctx, now);
         // The focused control's own focus handler, a frame after the move, once its page has laid out its targets.
         if self.side_due && self.hits.get(self.focus).is_some() {

@@ -1518,6 +1518,7 @@ dependencies = [
  "eframe",
  "egui_system_font_provider",
  "embed-resource",
+ "encore-avatar",
  "encore-core",
  "encore-fh2",
  "encore-fh3",

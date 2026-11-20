@@ -525,6 +525,7 @@ mod linux {
                     if let Err(e) = p.drain() {
                         tracing::info!(name = %p.name, error = %e, "guide: pad gone");
                         OPEN.store(false, Ordering::Relaxed);
+                        crate::pad::set_raw(None);
                         (pad, reader, next_scan) = (None, Reader::default(), now);
                         continue;
                     }
@@ -534,6 +535,15 @@ mod linux {
                         tracing::info!("guide: the pad's Guide button is seen (hold it for a second)");
                     }
                     let (ms, showing) = (now.as_millis() as u64, open());
+                    crate::pad::set_raw(showing.then_some(crate::pad::Raw {
+                        buttons: r.buttons,
+                        lx: r.lx,
+                        ly: r.ly,
+                        rx: r.rx,
+                        ry: r.ry,
+                        lt: r.lt,
+                        rt: r.rt,
+                    }));
                     let mut events = reader.feed(r.buttons, r.lx, r.ly, ms, showing);
                     if showing {
                         events.extend(reader.right_stick(r.rx, ms));

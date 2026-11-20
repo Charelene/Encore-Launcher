@@ -224,6 +224,9 @@ row-gamer-picture = Gamer Picture
 # $n (number): which of the stock gamer pictures
 gamer-picture-n = Picture { $n }
 row-gamertag = Gamertag
+row-avatar = Avatar
+# A toast while the avatar editor's files are read (downloaded the first time)
+avatar-loading = Getting the avatar editor ready
 # The gamercard's texts
 row-motto = Motto
 row-real-name = Name

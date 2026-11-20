@@ -10,6 +10,7 @@
 
 mod account;
 mod art;
+mod avatar;
 mod carousel;
 mod chatlink;
 mod chrome;

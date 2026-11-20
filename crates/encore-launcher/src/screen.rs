@@ -1,6 +1,6 @@
 //! A screen open over the hub: a settings list (form.rs) Game Details (details.rs), My Games (games.rs), an account flow on the HUD
-//! (firstrun.rs), Play's progress (progress.rs) or a game's lobbies (lobbies.rs). The dash keeps a stack of them and talks to the top one
-//! through this.
+//! (firstrun.rs), Play's progress (progress.rs), a game's lobbies (lobbies.rs) or the avatar editor (avatar.rs). The dash keeps a stack of
+//! them and talks to the top one through this.
 
 use crate::art::Surface;
 use crate::details::Details;
@@ -21,6 +21,9 @@ pub enum Screen {
     Progress(Box<Progress>),
     /// A game's lobbies (lobbies.rs): the HUD's blade over the hub, or in the Encore look a page.
     Lobbies(Box<Lobbies>),
+    /// The avatar editor (avatar.rs): the whole window, drawn and driven by the dash outside the methods here, which have nothing to do
+    /// for it (it reads the pad, the keys and the mouse itself, draws its own legend and plays its own sounds).
+    Avatar(Box<crate::avatar::Avatar>),
 }
 
 impl Screen {
@@ -32,6 +35,7 @@ impl Screen {
             Screen::Flow(_) => "flow".into(),
             Screen::Progress(_) => "progress".into(),
             Screen::Lobbies(_) => "lobbies".into(),
+            Screen::Avatar(_) => "avatar".into(),
         }
     }
 
@@ -111,6 +115,7 @@ impl Screen {
             Screen::Flow(f) => f.tick(dt),
             Screen::Progress(_) => false,
             Screen::Lobbies(p) => p.tick(dt),
+            Screen::Avatar(_) => true,
         }
     }
 
@@ -122,6 +127,7 @@ impl Screen {
             Screen::Flow(f) => f.draw(s, th, alpha),
             Screen::Progress(p) => p.draw(s, th, alpha),
             Screen::Lobbies(p) => p.draw(s, th, alpha),
+            Screen::Avatar(_) => {}
         }
     }
 
@@ -134,13 +140,14 @@ impl Screen {
             Screen::MyGames(g) => g.legend(),
             Screen::Flow(_) => Vec::new(),
             Screen::Progress(p) => p.legend(),
-            Screen::Lobbies(_) => Vec::new(),
+            Screen::Lobbies(_) | Screen::Avatar(_) => Vec::new(),
         }
     }
 
     /// The sounds to play, by pack name.
     pub fn take_sounds(&mut self) -> Vec<String> {
         std::mem::take(match self {
+            Screen::Avatar(_) => return Vec::new(),
             Screen::Form(f) => &mut f.sounds,
             Screen::Details(d) => &mut d.sounds,
             Screen::MyGames(g) => &mut g.sounds,
@@ -157,7 +164,7 @@ impl Screen {
             Screen::Details(d) => d.hit(x, y),
             Screen::MyGames(g) => g.hit(x, y),
             Screen::Flow(f) => f.hit(x, y),
-            Screen::Progress(_) => None,
+            Screen::Progress(_) | Screen::Avatar(_) => None,
             Screen::Lobbies(p) => p.hit(x, y),
         }
     }
@@ -170,7 +177,7 @@ impl Screen {
             Screen::MyGames(g) => g.set_focus(i),
             Screen::Flow(f) => f.hover(i),
             Screen::Lobbies(p) => p.hover(i),
-            Screen::Progress(_) => {}
+            Screen::Progress(_) | Screen::Avatar(_) => {}
         }
     }
 
@@ -186,7 +193,7 @@ impl Screen {
             Screen::MyGames(g) => g.click(i),
             Screen::Flow(f) => f.click(i),
             Screen::Lobbies(p) => p.click(i),
-            Screen::Progress(_) => {}
+            Screen::Progress(_) | Screen::Avatar(_) => {}
         }
     }
 
@@ -205,7 +212,7 @@ impl Screen {
             Screen::MyGames(g) => g.pad(e),
             Screen::Flow(f) => f.pad(e),
             Screen::Lobbies(p) => p.pad(e),
-            Screen::Progress(_) => {}
+            Screen::Progress(_) | Screen::Avatar(_) => {}
         }
     }
 }

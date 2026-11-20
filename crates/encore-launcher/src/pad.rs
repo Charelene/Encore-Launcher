@@ -20,6 +20,30 @@ pub fn window_focused(focused: bool) {
     FOCUSED.store(focused, Ordering::Relaxed);
 }
 
+/// The pad as it was last read: buttons as [`bits`], sticks -32768..32767, triggers 0..255.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Raw {
+    pub buttons: u16,
+    pub lx: i16,
+    pub ly: i16,
+    pub rx: i16,
+    pub ry: i16,
+    pub lt: u8,
+    pub rt: u8,
+}
+
+/// The reader's last reading while the window is in front (None without a pad, or with the window behind another), for a screen that
+/// reads the sticks and triggers itself (the avatar editor, avatar.rs) rather than the events.
+static RAW: std::sync::Mutex<Option<Raw>> = std::sync::Mutex::new(None);
+
+pub fn raw() -> Option<Raw> {
+    *RAW.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn set_raw(r: Option<Raw>) {
+    *RAW.lock().unwrap_or_else(|e| e.into_inner()) = r;
+}
+
 /// What the Guide gets from the pad and the keyboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PadEvent {
@@ -550,6 +574,15 @@ mod win {
                         guide_seen = true;
                         tracing::info!("guide: the pad's Guide button is seen (hold it for a second)");
                     }
+                    super::set_raw(slot.and(open().then_some(super::Raw {
+                        buttons: st.buttons,
+                        lx: st.lx,
+                        ly: st.ly,
+                        rx: st.rx,
+                        ry: st.ry,
+                        lt: st.lt,
+                        rt: st.rt,
+                    })));
                     if slot.is_some() {
                         events.extend(reader.feed(st.buttons, st.lx, st.ly, now.as_millis() as u64, open()));
                         if open() {

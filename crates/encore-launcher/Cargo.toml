@@ -14,6 +14,8 @@ path = "src/main.rs"
 encore-core = { workspace = true }
 # the in-game Guide over the dash (dash/guide.rs): guide/src compiled into Encore, on every platform
 encore-guide = { path = "../encore-guide" }
+# the avatar editor as a screen (avatar.rs)
+encore-avatar = { path = "../encore-avatar" }
 encore-fh2 = { workspace = true }
 encore-fh3 = { workspace = true }
 fh2mp-mtproto = { workspace = true }

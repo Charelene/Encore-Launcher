@@ -69,6 +69,8 @@ pub enum Outcome {
     InstallAzimuth(Option<PathBuf>),
     /// Copy a Save's second list chose: the box asks about this copy.
     SaveCopy(crate::savecopy::Ask),
+    /// The avatar editor (avatar.rs), opened once its pack and data are read.
+    Avatar,
 }
 
 /// Azimuth's author's Ko-fi, as the FH2MP launcher's setup credits it (wizard.py _acquire_page).
@@ -408,6 +410,8 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
                 Row::new("gamerpic", c.tr("row-gamer-picture"))
                     .picture(&crate::art::player_picture(s.gamerpic))
                     .value(c.strings.tr_args("gamer-picture-n", &[("n", FluentValue::from(s.gamerpic as i64 + 1))])),
+                // the avatar editor, as the Guide's Edit Profile has its Avatar row
+                Row::new("avatar", c.tr("row-avatar")).icon("ico_32x_CustomizeAvatar.png"),
             ];
             if account::has_key(c.dev) {
                 rows.push(
@@ -1075,6 +1079,7 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
             &s.channel,
         )),
         "gamerpic" => build(c, &s, "gamerpic").map_or(Outcome::Nothing, open),
+        "avatar" => Outcome::Avatar,
         "stock" => open(gamerpic_grid(c, &s)),
         "upload" => {
             let pictures = std::env::var_os("USERPROFILE")

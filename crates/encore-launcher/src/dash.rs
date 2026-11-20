@@ -110,6 +110,8 @@ struct Dash {
     /// The gamer picture being uploaded or removed, and the picture's version last drawn (art::PICTURE_VERSION).
     pic_rx: Option<Receiver<crate::account::Done>>,
     pic_seen: u32,
+    /// The avatar editor's pack and data being read for it (avatar.rs): the editor opens when they are there.
+    avatar_rx: Option<Receiver<Result<crate::avatar::Loaded, String>>>,
     update_row: Option<String>,
     update_tx: Sender<UpdateMsg>,
     update_rx: Receiver<UpdateMsg>,
@@ -283,6 +285,8 @@ pub fn run(mut o: Options) -> eframe::Result {
         title,
         options,
         Box::new(move |cc| {
+            // the avatar editor draws its avatar with the window's own wgpu renderer (avatar.rs)
+            crate::avatar::set_render_state(cc.wgpu_render_state.as_ref());
             system_fonts(&cc.egui_ctx, &settings.language);
             let play = Arc::new(Mutex::new(PlayState::Idle));
             if let Some(server) = instance {
@@ -442,6 +446,15 @@ fn build(
             None
         } else if id == "gamerpic" {
             Some(Screen::Form(Box::new(screens::gamerpic_grid(&c, &settings))))
+        } else if id == "avatar-editor" {
+            // the pack from ENCORE_AVATAR_DIR or the cache, read here: a screenshot waits for nothing else
+            match crate::avatar::load(dev, settings.xuid) {
+                Ok(l) => Some(Screen::Avatar(Box::new(crate::avatar::Avatar::new(ctx, l, 48000)))),
+                Err(e) => {
+                    tracing::warn!(target: "avatar", error = %e, "avatar.not_loaded");
+                    None
+                }
+            }
         } else if id == "news" || id.starts_with("reader:") {
             sample_news(&c, id)
         } else if let Some(key) = id.strip_prefix("toggle:") {
@@ -514,6 +527,7 @@ fn build(
         updating: false,
         copier: Default::default(),
         pic_rx: None,
+        avatar_rx: None,
         pic_seen: 0,
         update_row: None,
         update_tx: utx,
@@ -1469,6 +1483,58 @@ impl Dash {
     }
 
     /// The picture's upload came back, and the picture changed (here or from the server at start): its texture is read again.
+    /// Settings > Profile > Avatar: the editor's pack and data read on a thread (the pack fetched from the mirror the first time), the
+    /// editor opened when they are there (avatar_results).
+    fn avatar_open(&mut self, ctx: &egui::Context) {
+        if self.avatar_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let (dev, wake) = (self.dev, ctx.clone());
+        std::thread::spawn(move || {
+            let xuid = screens::settings_of(dev).xuid;
+            let _ = tx.send(crate::avatar::load(dev, xuid));
+            wake.request_repaint();
+        });
+        self.avatar_rx = Some(rx);
+        let title = self.strings.tr("avatar-loading");
+        self.flow
+            .toasts
+            .push(crate::toast::ToastKind::Info, title, "", crate::guideui::I_SETTINGS);
+    }
+
+    fn avatar_results(&mut self, ctx: &egui::Context) {
+        let Some(r) = self.avatar_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+            return;
+        };
+        self.avatar_rx = None;
+        match r {
+            Ok(l) => {
+                let a = crate::avatar::Avatar::new(ctx, l, self.sounds.rate());
+                // the editor has its own way in (its music and the start screen's intro): no screen change of the dash's
+                self.stack.push(Screen::Avatar(Box::new(a)));
+                self.fade = None;
+            }
+            Err(why) => {
+                tracing::warn!(target: "avatar", error = %why, "avatar.not_loaded");
+                let b = self.message("avatar-failed", self.strings.tr("row-avatar"), why, &["button-ok"]);
+                self.flow.raise(b);
+            }
+        }
+    }
+
+    /// The editor closed (Save and Exit): its screen goes, and a saved avatar's pictures are made.
+    fn avatar_closed(&mut self, done: encore_avatar::editor::ui::Done) {
+        if let Some(Screen::Avatar(a)) = self.stack.last() {
+            if done.saved {
+                a.saved();
+            }
+            self.stack.pop();
+            self.fade = None;
+            tracing::info!(target: "avatar", saved = done.saved, "avatar.closed");
+        }
+    }
+
     fn picture_results(&mut self) {
         let v = crate::art::PICTURE_VERSION.load(std::sync::atomic::Ordering::Relaxed);
         if v != self.pic_seen {
@@ -1807,6 +1873,10 @@ impl Dash {
         }
         // a message box over everything takes the pad, the keys and the mouse (dash/flow.rs)
         let boxed = self.flow.box_up();
+        // the avatar editor reads the pad (pad::raw), the keys and the mouse itself, and B is its own (Save and Exit at its top menu)
+        if !boxed && matches!(self.stack.last(), Some(Screen::Avatar(_))) {
+            return;
+        }
         // the on-screen keyboard takes the physical one: what is typed or pasted goes into its line, Backspace deletes, Enter is Done,
         // Escape is B
         let typing = !boxed && self.stack.last().is_some_and(Screen::typing);
@@ -2204,6 +2274,7 @@ impl eframe::App for Dash {
                 self.sounds.play(&name);
             }
             match sc {
+                Screen::Avatar(_) => {}
                 Screen::Form(f) => row = f.activated.take(),
                 Screen::Details(d) => {
                     tile = d.activated.take().map(|a| (d.game, a));
@@ -2271,6 +2342,7 @@ impl eframe::App for Dash {
             };
             match outcome {
                 screens::Outcome::Open(next) => self.open(Screen::Form(next)),
+                screens::Outcome::Avatar => self.avatar_open(ctx),
                 screens::Outcome::Account(which) => self.account_flow(which),
                 screens::Outcome::Copy(text) => {
                     ctx.copy_text(text);
@@ -2329,6 +2401,7 @@ impl eframe::App for Dash {
         self.details_messages();
         self.update_messages(ctx);
         moving |= self.flow_logic(ctx);
+        self.avatar_results(ctx);
         moving |= self.community_logic(ctx);
         self.guide_logic(ctx);
         if let Ok(news) = self.news_rx.try_recv() {
@@ -2374,6 +2447,14 @@ impl eframe::App for Dash {
         let origin = full.center() - egui::Vec2::new(W, H) * sc / 2.0;
         let ctx = ui.ctx().clone();
         let (pointer, clicked) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.primary_clicked()));
+        // the avatar editor on top: the whole window is its own (no backdrop, screens or legend of the dash's), with the HUD's boxes, the
+        // Guide and the window's buttons over it; it takes no input while the Guide or a box is up (avatar.rs)
+        let input = !self.guide_is_open() && !self.flow.box_up();
+        let avatar_done = match self.stack.last_mut() {
+            Some(Screen::Avatar(a)) => a.frame(ui, full, input),
+            _ => None,
+        };
+        let avatar = matches!(self.stack.last(), Some(Screen::Avatar(_)));
         let (hit, on_window) = {
             let s = Surface {
                 p: ui.painter().with_clip_rect(full),
@@ -2386,9 +2467,11 @@ impl eframe::App for Dash {
             // the backdrop is the fixed layer's: black while the hub's arrival holds, then up with it (XB360_DASH BuildLayers); its ramp
             // runs from the window's top to its bottom (it is flat across, xur_cook.py BACKDROP_STOPS)
             let arrive = if self.stack.is_empty() { self.hub.intro_now().0 } else { 1.0 };
-            s.gradient(view, &self.theme.backdrop, -90.0, arrive);
+            if !avatar {
+                s.gradient(view, &self.theme.backdrop, -90.0, arrive);
+            }
             // the Guide's screens bring no backdrop of their own: they are an overlay over what is here (Screen::overlay)
-            if !self.theme.x360 {
+            if !self.theme.x360 && !avatar {
                 // the canvas's vignette over the backdrop: clear to half way, black at 38 % at the far corners, about (640, 396) of the
                 // canvas; the window's own corners here. Not on Xbox: the console's backdrop is flat across (xur_cook.py).
                 s.radial(
@@ -2418,6 +2501,7 @@ impl eframe::App for Dash {
                 _ => Layer::Hub,
             };
             match &self.fade {
+                _ if avatar => {}
                 _ if overlay.is_some() => {
                     draw(under, 1.0, 1.0);
                     draw(current, 1.0, 1.0);
@@ -2460,6 +2544,9 @@ impl eframe::App for Dash {
         };
         if self.screenshot.is_none() {
             window::act(&ctx, on_window, &mut self.window);
+        }
+        if let Some(done) = avatar_done {
+            self.avatar_closed(done);
         }
         self.input(&ctx, pointer, hit, clicked && on_window == window::Spot::Dash);
     }

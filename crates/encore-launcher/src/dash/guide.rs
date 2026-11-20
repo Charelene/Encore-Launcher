@@ -155,6 +155,11 @@ impl Dash {
 
     /// The pad's and the keys' events for the Guide: the Guide button opens or closes it over anything; while it is open everything goes
     /// to it and nothing to the dash under it. -> whether the Guide took the input.
+    /// Whether the Guide is open over the dash (the avatar editor takes no input then).
+    pub(super) fn guide_is_open(&self) -> bool {
+        self.guide.as_ref().is_some_and(|h| h.guide.is_open())
+    }
+
     pub(super) fn guide_input(&mut self, ctx: &egui::Context, events: &mut Vec<PadEvent>) -> bool {
         if let Some(h) = &mut self.guide {
             let toggles = events.iter().filter(|e| **e == PadEvent::Toggle).count();
