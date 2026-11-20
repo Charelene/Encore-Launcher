@@ -3,6 +3,8 @@
 ;   /DAppVersion=<x.y.z>       the workspace version (Cargo.toml [workspace.package] version, = encore_core::VERSION)
 ;   /DAppExe=<path>            encore-launcher.exe, the app
 ;   /DStubExe=<path>           encore-stub.exe, the stub
+;   /DGuideDll=<path>          FH2MPGuide.dll, the in-game Guide built from guide/ (installed beside the app; Encore puts it into the
+;                              Azimuth folder's fh2-mods at Play: encore-fh2 shim.rs carried_guide)
 ;   /DNotice=<path>            (optional) THIRD-PARTY-NOTICES.txt
 ; Output: EncoreSetup-<AppVersion>.exe
 ;
@@ -17,17 +19,23 @@
 ; outside this layout, or 2.0.x reading FH3MP's releases). /CLOSEAPPLICATIONS lets the Restart Manager close a running Encore that holds
 ; the old files; RestartApplications is off, so it is not started again by the Restart Manager.
 ; Relaunch: /RELAUNCH (this script's own switch, read in [Code] RelaunchRequested). On a silent run with /RELAUNCH, Encore.exe is started
-; when Setup finishes (the second [Run] entry, as the original user). A silent run without it starts nothing. An interactive run offers
-; the usual "Launch Encore" checkbox on the last page instead.
+; when Setup finishes (the second [Run] entry, as the original user). /RESTARTAPPLICATIONS does the same: the FH2MP Launcher's updater
+; (FH2MP launcher/fh2mp_launcher/updater.py apply_launcher_update) starts Setup with /SILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS
+; /RESTARTAPPLICATIONS and exits, and the player expects a launcher back; Encore itself never passes it. A silent run with neither starts
+; nothing. An interactive run offers the usual "Launch Encore" checkbox on the last page instead.
 ;
 ; Uninstall removes what Setup installed (the stub, LICENSE.txt, licenses\, the notices, the shortcuts, the uninstall entry) and
 ; {app}\versions, which holds Setup's version and every update after it. %APPDATA%\Encore (settings, logs, chat), %LOCALAPPDATA%\Encore
 ; (the cache and the Azimuth folder with the player's saves), %APPDATA%\FH2MP and the account key in the Windows Credential Manager
 ; (fh2mp-launcher / identity-v1) all stay.
 ;
-; The FH2MP Launcher (the Python launcher, FH2MP launcher/packaging/fh2mp.iss) is replaced only by a build with /DReplaceOldLauncher
-; (build.ps1 -ReplaceOldLauncher): see RemoveOldLauncher in [Code]. Off for now: Encore ships with FH3MP and runs Forza Horizon 3 only,
-; FH2MP players keep their launcher (the user, 2026-11-17).
+; The FH2MP Launcher (the Python launcher, FH2MP launcher/packaging/fh2mp.iss) is replaced: Encore 2.1.0 is the launcher FH2MP 1.5.0
+; ships, and FH2MP's signed manifest names this Setup as the 1.4.x launcher's update (the user, 2026-11-20, in place of 2026-11-17's
+; "FH2MP players keep their launcher"). See RemoveOldLauncher in [Code]. Only a build with /DKeepOldLauncher (build.ps1
+; -KeepOldLauncher) leaves it installed.
+#ifndef KeepOldLauncher
+  #define ReplaceOldLauncher
+#endif
 
 #ifndef AppVersion
   #error Pass /DAppVersion=<version> (build.ps1 reads it from Cargo.toml)
@@ -37,6 +45,9 @@
 #endif
 #ifndef StubExe
   #error Pass /DStubExe=<path to encore-stub.exe>
+#endif
+#ifndef GuideDll
+  #error Pass /DGuideDll=<path to FH2MPGuide.dll> (build.ps1 builds it with guide/build.sh)
 #endif
 ; The FH2MP Launcher's AppId, display name, exe and start menu folder, from FH2MP launcher/packaging/fh2mp.iss. Overridable only so a
 ; test build can remove a fake install instead of a real one (build.ps1 -OldAppId).
@@ -52,13 +63,26 @@
 #ifndef NumericVersion
   #define NumericVersion "0.0.0.0"
 #endif
+#ifdef TestInstall
+  ; a test build (build.ps1 -TestInstall), never shipped: an identity of its own (AppId, names, shortcuts, mutex), so a test install
+  ; never touches a real Encore's, and the relaunch runs `--cli release-key` (no window) where the release starts the dash
+  #define AppIdValue "{{0E6C2D7A-2B1F-4C55-9E0B-7A1D5C3B2E10}"
+  #define AppTitle "Encore Test"
+  #define Mutex "EncoreSetup-0E6C2D7A"
+  #define RelaunchParams "--cli release-key"
+#else
+  #define AppIdValue "{{8406DA2B-79F2-4863-927B-4BB52E1CD840}"
+  #define AppTitle "Encore"
+  #define Mutex "EncoreSetup-8406DA2B"
+  #define RelaunchParams ""
+#endif
 
 [Setup]
 ; Encore's AppId: fixed forever, upgrades and the uninstall entry are keyed on it.
-AppId={{8406DA2B-79F2-4863-927B-4BB52E1CD840}
-AppName=Encore
+AppId={#AppIdValue}
+AppName={#AppTitle}
 AppVersion={#AppVersion}
-AppVerName=Encore {#AppVersion}
+AppVerName={#AppTitle} {#AppVersion}
 AppPublisher=FH2MP
 AppPublisherURL=https://forza.scuffed.af
 AppSupportURL=https://github.com/Charelene/Encore
@@ -67,7 +91,7 @@ VersionInfoVersion={#NumericVersion}
 VersionInfoProductName=Encore
 VersionInfoDescription=Encore Setup
 PrivilegesRequired=lowest
-DefaultDirName={localappdata}\Programs\Encore
+DefaultDirName={localappdata}\Programs\{#AppTitle}
 DisableDirPage=auto
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
@@ -79,13 +103,13 @@ OutputDir=..\..\dist
 OutputBaseFilename=EncoreSetup-{#AppVersion}
 SetupIconFile=..\..\assets\encore.ico
 UninstallDisplayIcon={app}\Encore.exe
-UninstallDisplayName=Encore
+UninstallDisplayName={#AppTitle}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
-SetupMutex=EncoreSetup-8406DA2B
+SetupMutex={#Mutex}
 ; the log goes to %TEMP%\Setup Log <date> #<n>.txt: a silent self-update that went wrong leaves its trace there
 SetupLogging=yes
 
@@ -103,11 +127,15 @@ Type: files; Name: "{app}\versions\{#AppVersion}\.bad"
 [Files]
 Source: "{#StubExe}"; DestDir: "{app}"; DestName: "Encore.exe"; Flags: ignoreversion
 Source: "{#AppExe}"; DestDir: "{app}\versions\{#AppVersion}"; DestName: "Encore.exe"; Flags: ignoreversion
+; the in-game Guide, beside the app it belongs to: each version brings its own (an update's zip carries it too)
+Source: "{#GuideDll}"; DestDir: "{app}\versions\{#AppVersion}"; DestName: "FH2MPGuide.dll"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 ; the licences of what Encore.exe carries from others: Dear ImGui (Omar Cornut, MIT), compiled in with the Guide over the dash
 ; (crates/encore-guide), and Material Icons (Google, Apache-2.0), the Guide's and the dash's icon font
 Source: "..\..\guide\third_party\imgui\LICENSE.txt"; DestDir: "{app}\licenses"; DestName: "Dear ImGui.txt"; Flags: ignoreversion
 Source: "..\..\guide\third_party\material-icons\LICENSE"; DestDir: "{app}\licenses"; DestName: "Material Icons.txt"; Flags: ignoreversion
+; libopus (Xiph.Org and contributors, BSD-3-Clause), linked into FH2MPGuide.dll for the Guide's voice
+Source: "..\..\guide\third_party\opus\COPYING"; DestDir: "{app}\licenses"; DestName: "libopus.txt"; Flags: ignoreversion
 #ifdef Notice
 Source: "{#Notice}"; DestDir: "{app}"; DestName: "THIRD-PARTY-NOTICES.txt"; Flags: ignoreversion
 #endif
@@ -117,29 +145,41 @@ Source: "{#Notice}"; DestDir: "{app}"; DestName: "THIRD-PARTY-NOTICES.txt"; Flag
 Type: filesandordirs; Name: "{app}\versions"
 
 [Icons]
-Name: "{autoprograms}\Encore"; Filename: "{app}\Encore.exe"
-Name: "{autodesktop}\Encore"; Filename: "{app}\Encore.exe"; Tasks: desktopicon
+Name: "{autoprograms}\{#AppTitle}"; Filename: "{app}\Encore.exe"
+Name: "{autodesktop}\{#AppTitle}"; Filename: "{app}\Encore.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Encore.exe"; Description: "{cm:LaunchProgram,Encore}"; Flags: nowait postinstall skipifsilent
-; the self-update's relaunch: silent runs with /RELAUNCH only (RelaunchRequested is false on interactive runs, so no second checkbox)
-Filename: "{app}\Encore.exe"; Flags: nowait postinstall runasoriginaluser; Check: RelaunchRequested
+; the relaunch: silent runs with /RELAUNCH (the self-update) or /RESTARTAPPLICATIONS (the FH2MP Launcher's updater) only
+; (RelaunchRequested is false on interactive runs, so no second checkbox)
+Filename: "{app}\Encore.exe"; Parameters: "{#RelaunchParams}"; Flags: nowait postinstall runasoriginaluser; Check: RelaunchRequested
 
 [Code]
 const
   OldUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#OldAppId}_is1';
   ErrorElevationRequired = 740;
+  { how long a silent run the FH2MP Launcher started waits for it to exit before it replaces it, in quarter seconds }
+  OldLauncherExitWait = 240;
 
-function RelaunchRequested: Boolean;
+function HasSwitch(const Name: String): Boolean;
 var
   I: Integer;
 begin
   Result := False;
-  if not WizardSilent then
-    Exit;
   for I := 1 to ParamCount do
-    if CompareText(ParamStr(I), '/RELAUNCH') = 0 then
+    if CompareText(ParamStr(I), Name) = 0 then
       Result := True;
+end;
+
+{ The FH2MP Launcher's updater started this Setup: it passes /RESTARTAPPLICATIONS, which Encore never does, and exits right after. }
+function StartedByOldLauncher: Boolean;
+begin
+  Result := WizardSilent and HasSwitch('/RESTARTAPPLICATIONS');
+end;
+
+function RelaunchRequested: Boolean;
+begin
+  Result := WizardSilent and (HasSwitch('/RELAUNCH') or HasSwitch('/RESTARTAPPLICATIONS'));
 end;
 
 { Whether the FH2MP Launcher's exe is running (WMI Win32_Process by name). False when WMI cannot be asked. }
@@ -202,7 +242,20 @@ end;
   silently. Its uninstaller removes only the files its Setup installed, the shortcuts and the entry (fh2mp.iss has no [UninstallDelete]
   and no [Code]), so %APPDATA%\FH2MP, %LOCALAPPDATA%\FH2MP and the account key in the Credential Manager stay, and Encore imports them.
   When the uninstaller is missing, the program folder goes only if it still holds the old exe, then the per-user entry.
-  A running FH2MP Launcher is never ended: an interactive run asks to close it, a silent run leaves the old install for the next run. }
+  A running FH2MP Launcher is never ended: an interactive run asks to close it; a silent run its updater started waits up to a minute
+  for it to exit (it exits right after starting Setup); any other silent run leaves the old install for the next run. }
+procedure WaitForOldLauncherExit;
+var
+  N: Integer;
+begin
+  N := 0;
+  while OldLauncherRunning and (N < OldLauncherExitWait) do begin
+    Sleep(250);
+    N := N + 1;
+  end;
+  Log(Format('old launcher: waited %d ms for it to exit (its updater started this Setup)', [N * 250]));
+end;
+
 procedure RemoveOldLauncher;
 var
   Roots: array[0..2] of Integer;
@@ -221,6 +274,8 @@ begin
     if not RegQueryStringValue(Roots[I], OldUninstallKey, 'Inno Setup: Icon Group', Group) then
       Group := '';
     Log(Format('old launcher: found root=%d uninstaller=%s location=%s group=%s', [I, Uninstaller, Location, Group]));
+    if StartedByOldLauncher then
+      WaitForOldLauncherExit;
     while OldLauncherRunning do begin
       if WizardSilent or
          (SuppressibleMsgBox('{#OldName} is open. Close it so Encore can replace it.', mbInformation, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY) then begin
