@@ -53,14 +53,63 @@ fn write_entry(data: &Path, dev: bool, image: &Path, icon_png: &[u8]) -> std::io
             let _ = std::fs::remove_file(old.path());
         }
     }
+    // the FH2MP launcher's entry for this very file (its updater put Encore there): it becomes Encore's, and Encore's own stays out of
+    // the menu, so the menu has one Encore and a dash favourite that names the old entry keeps working
+    let renamed = rename_old_entry(data, dev, image, &icon)?;
     let entry = data.join("applications").join(format!("{id}.desktop"));
-    let text = entry_text(dev, image, &icon);
+    let mut text = entry_text(dev, image, &icon);
+    if renamed.is_some() {
+        text.push_str("NoDisplay=true\n");
+    }
     if std::fs::read_to_string(&entry).is_ok_and(|t| t == text) {
-        return Ok(false);
+        return Ok(renamed == Some(true));
     }
     std::fs::create_dir_all(entry.parent().unwrap_or(data))?;
     encore_core::paths::atomic_write(&entry, text.as_bytes(), 0o755, false)?;
     Ok(true)
+}
+
+/// The FH2MP launcher's menu entry (launcher/fh2mp_launcher/desktop.py: `fh2mp-launcher.desktop`, `fh2mp-launcher-dev.desktop` for its
+/// dev launcher), when its Exec starts `image`. Once its updater has copied Encore over that AppImage the entry starts Encore, under
+/// FH2MP's name and picture: its Name, Comment, Icon and StartupWMClass become Encore's, its Exec and everything else stay. None: no such
+/// entry for this file; Some(whether it changed).
+fn rename_old_entry(data: &Path, dev: bool, image: &Path, icon: &Path) -> std::io::Result<Option<bool>> {
+    let path = data
+        .join("applications")
+        .join(if dev { "fh2mp-launcher-dev.desktop" } else { "fh2mp-launcher.desktop" });
+    let Ok(old) = std::fs::read_to_string(&path) else { return Ok(None) };
+    let starts_image = old.lines().any(|l| {
+        l.strip_prefix("Exec=")
+            .map(|v| {
+                let v = v.trim();
+                v.strip_prefix('"')
+                    .and_then(|q| q.split('"').next())
+                    .unwrap_or_else(|| v.split(' ').next().unwrap_or(""))
+            })
+            .is_some_and(|exe| Path::new(exe) == image)
+    });
+    if !starts_image {
+        return Ok(None);
+    }
+    let name = if dev { "Encore (dev)" } else { "Encore" };
+    let new: String = old
+        .lines()
+        .map(|l| match l.split_once('=').map(|(k, _)| k) {
+            Some("Name") => format!("Name={name}"),
+            Some("Comment") => "Comment=Forza online".to_string(),
+            Some("Icon") => format!("Icon={}", icon.display()),
+            Some("StartupWMClass") => format!("StartupWMClass={}", app_id(dev)),
+            _ => l.to_string(),
+        })
+        .map(|l| l + "\n")
+        .collect();
+    if new == old {
+        return Ok(Some(false));
+    }
+    encore_core::paths::atomic_write(&path, new.as_bytes(), 0o755, false)?;
+    tracing::info!(target: "desktop", entry = %path.display(), exec = %image.display(), why = "the FH2MP launcher's entry starts this AppImage, which is Encore now",
+        "desktop.old_entry_renamed");
+    Ok(Some(true))
 }
 
 /// `<id>-<8 hex>.png`, and not the other channel's (`encore-dev-…` is not `encore`'s).
@@ -158,6 +207,51 @@ mod tests {
         assert_eq!(names, [own.as_str(), "encore-dev-ffffffff.png"]);
         let entry = std::fs::read_to_string(d.join("applications/encore.desktop")).unwrap();
         assert!(entry.contains(&format!("Icon={}", icons.join(&own).display())));
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// The FH2MP launcher's entry, as its desktop.py writes it, for the AppImage its updater copied Encore over.
+    fn fh2mp_entry(exe: &str) -> String {
+        format!(
+            "[Desktop Entry]\nType=Application\nName=FH2MP\nComment=Forza Horizon 2 online\nExec=\"{exe}\"\nIcon=/d/icons/hicolor/256x256/apps/\
+             fh2mp-launcher-0a1b2c3d.png\nCategories=Game;\nTerminal=false\nStartupWMClass=fh2mp-launcher\n"
+        )
+    }
+
+    #[test]
+    fn the_fh2mp_launchers_entry_for_this_appimage_becomes_encores_and_keeps_its_exec() {
+        let d = std::env::temp_dir().join(format!("encore-desktop-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let apps = d.join("applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        let old = apps.join("fh2mp-launcher.desktop");
+        let image = Path::new("/home/a/Applications/FH2MP-Launcher-1.4.8-x86_64.AppImage");
+        std::fs::write(&old, fh2mp_entry(&image.to_string_lossy())).unwrap();
+        assert!(write_entry(&d, false, image, b"png").unwrap());
+        let icon = d
+            .join("icons/hicolor/512x512/apps")
+            .join(format!("encore-{}.png", &encore_core::download::sha256_bytes(b"png")[..8]));
+        let renamed = std::fs::read_to_string(&old).unwrap();
+        assert_eq!(
+            renamed,
+            format!(
+                "[Desktop Entry]\nType=Application\nName=Encore\nComment=Forza online\nExec=\"{}\"\nIcon={}\nCategories=Game;\n\
+                 Terminal=false\nStartupWMClass=encore\n",
+                image.display(),
+                icon.display()
+            )
+        );
+        // Encore's own entry is there for the window's app id, out of the menu: one Encore in it
+        let own = std::fs::read_to_string(apps.join("encore.desktop")).unwrap();
+        assert!(own.ends_with("NoDisplay=true\n"), "{own}");
+        assert!(!write_entry(&d, false, image, b"png").unwrap(), "unchanged the second time");
+
+        // an entry for another file (a FH2MP launcher kept beside Encore) is the player's: untouched, and Encore's entry is in the menu
+        let other = "/home/a/Apps/FH2MP-Launcher-1.4.8-x86_64.AppImage";
+        std::fs::write(&old, fh2mp_entry(other)).unwrap();
+        assert!(write_entry(&d, false, Path::new("/home/a/Encore.AppImage"), b"png").unwrap());
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), fh2mp_entry(other));
+        assert!(!std::fs::read_to_string(apps.join("encore.desktop")).unwrap().contains("NoDisplay"));
         std::fs::remove_dir_all(&d).ok();
     }
 }
