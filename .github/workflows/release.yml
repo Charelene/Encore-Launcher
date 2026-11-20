@@ -1,19 +1,22 @@
 name: release
 
 # A tag vX.Y.Z (or vX.Y.Z-rcN) builds Encore unsigned and leaves one kit for the Signer (Charelene/encore-signer, scrutineering.yml), the
-# only place that signs, checks and publishes: Authenticode on the exes and Setup, the manifest signed with Encore's own key, the
-# credits gate, then a pre-release on Charelene/Encore (PTR) and, on one tap, the latest release (Live). This workflow reads no secret
+# only place that signs, checks and publishes: Authenticode on the exes, the Guide and Setup, the manifest signed with Encore's own key,
+# the credits gate, then a pre-release on Charelene/Encore (PTR) and, on one tap, the latest release (Live). This workflow reads no secret
 # and cannot sign or publish anything. release/ship.sh tags, waits for it, and hands its run to the Signer.
 #
-# The kit (artifact "kit"):
+# The kit (artifacts "kit-windows" and "kit-linux", which the Signer downloads into one folder):
 #   product.json                 {product, version, tag, commit, repository, run}
 #   bin/encore-launcher.exe      the app (unsigned)
 #   bin/encore-stub.exe          the stub (unsigned)
-#   linux/Encore-<v>-x86_64.AppImage
+#   bin/FH2MPGuide.dll           the in-game Guide, built from guide/ with MSYS2's mingw64 g++ and libopus (unsigned)
+#   linux/Encore-<v>-x86_64.AppImage   built on Ubuntu 22.04 (glibc 2.35, so SteamOS runs it), with the Guide of this run inside
 #   THIRD-PARTY-NOTICES.txt      tools/notice, for the shipped crates of both targets
 #   cargo-metadata-<target>.json what the Signer's credits gate checks the notices against
-#   repo/                        what Setup and the update zip are packaged from: Cargo.toml, Cargo.lock, LICENSE, README.md,
-#                                assets/encore.ico, packaging/windows/ (build.ps1 -Signed builds them from signed exes)
+#   notes.md                     release/notes/<version>.md, when written: the release's notes
+#   repo/                        what Setup and the zips are packaged from: Cargo.toml, Cargo.lock, LICENSE, README.md, assets/encore.ico,
+#                                packaging/windows/ (build.ps1 -Signed builds them from signed exes) and the licences Setup installs
+#                                (guide/third_party: Dear ImGui, Material Icons, libopus)
 on:
   push:
     tags: ["v*"]
@@ -52,7 +55,7 @@ jobs:
       - name: toolchains
         shell: pwsh
         run: |
-          C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-x86_64-binutils"
+          C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils mingw-w64-x86_64-opus"
           if ($LASTEXITCODE) { throw "pacman failed" }
           rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
           rustup default stable-x86_64-pc-windows-gnu
@@ -69,11 +72,19 @@ jobs:
           $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
           cargo build --release --locked -p encore-launcher -p encore-stub
           if ($LASTEXITCODE) { throw "cargo build failed" }
+      # the in-game Guide (FH2MPGuide.dll): C++ with Dear ImGui and libopus, built with the runner's MSYS2 mingw64 toolchain, the one the
+      # maintainer's PC builds it with (a login shell in the checkout: CHERE_INVOKING)
+      - name: build the Guide
+        shell: pwsh
+        env: { MSYSTEM: MINGW64, CHERE_INVOKING: "1" }
+        run: |
+          C:\msys64\usr\bin\bash.exe -lc "bash guide/build.sh dll"
+          if ($LASTEXITCODE) { throw "guide/build.sh failed" }
       - name: the kit
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force kit\bin, kit\repo\assets, kit\repo\packaging | Out-Null
-          Copy-Item target\release\encore-launcher.exe, target\release\encore-stub.exe kit\bin\
+          Copy-Item target\release\encore-launcher.exe, target\release\encore-stub.exe, guide\build\FH2MPGuide.dll kit\bin\
           cargo run --release --locked -p encore-notice -- kit\THIRD-PARTY-NOTICES.txt
           if ($LASTEXITCODE) { throw "encore-notice failed" }
           foreach ($t in "x86_64-pc-windows-gnu", "x86_64-unknown-linux-gnu") {
@@ -86,20 +97,34 @@ jobs:
           # the release notes, when written: release/notes/<version>.md
           if (Test-Path "release\notes\$env:VERSION.md") { Copy-Item "release\notes\$env:VERSION.md" kit\notes.md }
           Copy-Item -Recurse packaging\windows kit\repo\packaging\
+          # the licences Setup and the portable zip install (encore.iss, build.ps1)
+          foreach ($l in "imgui\LICENSE.txt", "material-icons\LICENSE", "opus\COPYING") {
+            $to = Join-Path kit\repo\guide\third_party $l
+            New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
+            Copy-Item (Join-Path guide\third_party $l) $to
+          }
           @{ product = "encore"; version = $env:VERSION; tag = "${{ github.ref_name }}"; commit = "${{ github.sha }}";
              repository = "${{ github.repository }}"; run = "${{ github.run_id }}" } | ConvertTo-Json | Out-File -Encoding utf8 kit\product.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: kit-windows, path: kit, if-no-files-found: error }
+      # the same Guide for the AppImage (the Linux job has no mingw libopus to build it with)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: guide, path: guide/build/FH2MPGuide.dll, if-no-files-found: error }
 
   linux:
-    needs: checks
+    needs: windows
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: guide, path: guide-dll }
+      # Ubuntu 22.04's glibc (2.35) is the oldest the AppImage starts on: SteamOS, Debian 12 and older distributions run it
       - name: the AppImage
+        env: { GLIBC_MAX: "2.35" }
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y libasound2-dev pkg-config
-          bash packaging/linux/build-appimage.sh
+          rustup toolchain install stable --profile minimal
+          GUIDE_DLL="$PWD/guide-dll/FH2MPGuide.dll" bash packaging/linux/build-appimage.sh
           mkdir -p kit/linux && mv dist/Encore-*-x86_64.AppImage kit/linux/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: kit-linux, path: kit, if-no-files-found: error }

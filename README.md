@@ -39,7 +39,11 @@ Forza Motorsport 4, 5 and 6 are listed as not available.
   `testdata/fh3mp-encore-update/` is a manifest made by FH3MP's release tool (`fh3mp-release manifest -encore`, a test key).
 - `guide/`: the in-game Guide (C++, Dear ImGui), carried from FH2MP's `guide/` with its history; `guide/build.sh` builds it. It holds
   Trinculo54's line (the 360 Guide's skin, geometry and pages, Settings > Notifications, the Xbox One layout; FH2MP #471 #473 #484),
-  merged from branch `guide-xbox-one`.
+  merged from branch `guide-xbox-one`. The Guide lives only here from Encore 2.1.0 and FH2MP 1.5.0 on: Encore's release builds
+  `FH2MPGuide.dll`, the Signer signs it with Encore's exes, Setup and the zips put it beside the app (the AppImage in
+  `usr/lib/encore/`), and Play installs it into the Azimuth folder's `fh2-mods` in place of any Guide a shim package brought
+  (`encore-fh2/src/shim.rs` `carried_guide`, `install_guide`; `ENCORE_GUIDE_DLL` names another). Its Xbox 360 theme plays the 360
+  Guide's own sounds, which Play puts into `data\bin\guide-360` from the FH2MP mirror (`pins.rs` `GUIDE_360`).
 - `release/ci.sh`: the checks, by lane (`rust`, `guide`, `interop`).
 - `packaging/windows/`: the Windows installer (Inno Setup 6, `encore.iss`) and its build script (`build.ps1`).
 - `packaging/linux/`: the Linux AppImage's build script (`build-appimage.sh`).
@@ -60,7 +64,9 @@ bash release/ci.sh rust guide interop
 
 `interop` needs Go and an FH2MP checkout (`FH2MP_SRC`, default `../FH2MP`).
 
-The Windows installer `dist/EncoreSetup-<version>.exe` needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`):
+The Windows installer `dist/EncoreSetup-<version>.exe`, the update zip `Encore-<version>-windows-x64.zip` and the portable zip
+`Encore-<version>-windows-x64-portable.zip` need Inno Setup 6 (`winget install JRSoftware.InnoSetup`); the script builds the Guide
+with MSYS2's bash:
 
 ```
 powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
@@ -70,10 +76,11 @@ On Linux (x86_64): Rust, a C and C++ compiler (g++ builds the Guide; with libstd
 (`apt install build-essential pkg-config libasound2-dev`, or `dnf install gcc gcc-c++ libstdc++-static pkgconf alsa-lib-devel`).
 The AppImage `dist/Encore-<version>-x86_64.AppImage` also needs curl: the script downloads
 the pinned appimagetool and AppImage runtime and checks their SHA-256 first. Build it on Ubuntu 22.04 (glibc 2.35), whose glibc is the
-oldest the AppImage then starts on; the script prints the one it needs.
+oldest the AppImage then starts on; the script prints the one it needs (`GLIBC_MAX=2.35` makes a newer one fail it, as release.yml
+does). It carries the Guide: `GUIDE_DLL=<FH2MPGuide.dll>`, else `guide/build/FH2MPGuide.dll` (release.yml hands it the Windows job's).
 
 ```
-bash packaging/linux/build-appimage.sh
+GUIDE_DLL=<path to FH2MPGuide.dll> bash packaging/linux/build-appimage.sh
 ```
 
 ## Running
@@ -86,14 +93,24 @@ encore-launcher --cli key            where this PC's account key is, and its pub
 encore-launcher --cli chat           signs in to the chat server and lists the friends and the club
 encore-launcher --cli setup          the Forza Horizon 2 setup, as a support request starts with it
 encore-launcher --cli session        every Play step up to starting the game (`--folder`, `--key-file` for a rig)
-encore-launcher --cli self-update    a newer Encore from the FH3MP releases: its installer downloaded, checked and started (`--check`)
+encore-launcher --cli self-update    a newer Encore from its releases: made ready and restarted into (`--check`, `--prepare`)
+encore-launcher --cli release-key    the public key this build trusts for its updates
 encore-launcher --screenshot a.png   draws the dash once and saves it
 encore-launcher --xb1               the Xbox One-style dash (or "dash": "xb1" in settings.json)
 ```
 
 One dash runs per channel (the dev launcher is a channel of its own): starting it again brings the running one to the front.
-Encore updates itself from the signed FH3MP release manifest (Settings > System > Update Encore): Windows from its `encore` entry (the
-installer), the Linux AppImage from its `encore-linux` entry (`Encore-<version>-x86_64.AppImage`, which takes the old AppImage's place).
+Encore updates itself from its own releases (Charelene/Encore, the manifest signed by the Signer with Encore's key; Settings > System >
+Update Encore, then Restart to Update): Windows as Setup installs it from the `encore-app` entry (`Encore-<version>-windows-x64.zip`,
+unpacked into `versions\<version>\` beside the stub), other Windows copies from the `encore` entry (the installer), the Linux AppImage
+from its `encore-linux` entry (`Encore-<version>-x86_64.AppImage`, which takes the old AppImage's place under its path and name).
+Encore 2.0.x read the FH3MP releases' `encore` and `encore-linux` entries.
+
+Encore 2.1.0 replaces the FH2MP launcher (FH2MP 1.5.0's signed manifest names Encore's files as that launcher's update): Setup
+uninstalls an installed FH2MP launcher and starts Encore when that launcher's updater ran it; the portable zip, copied over a portable
+FH2MP launcher's folder, makes its `fh2mp-launcher.exe` Encore's stub; an FH2MP launcher AppImage becomes Encore's under its own
+name. On its first start Encore takes the FH2MP launcher's settings (the Azimuth folder, the account, Forza Horizon 2's settings; not
+its Proton or prefix), and the account key is the same one.
 
 On Linux the games start through Proton: the player's choice in Settings > System > Proton, else Valve's newest stable Proton from
 Steam (then Proton Experimental, then any other); in the prefix chosen there, else Encore's own (`~/.local/share/encore/prefix`), never
@@ -143,6 +160,13 @@ key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-
 - Dear ImGui 1.92.9b by Omar Cornut (MIT, `guide/third_party/imgui`): what the Guide draws with, in the game and, compiled into
   Encore by `encore-guide/build.rs`, in the dash; and Sean Barrett's stb_image (public domain or MIT, `guide/third_party/stb`),
   which reads the players' pictures for it.
+- libopus by the Xiph.Org Foundation and contributors (BSD-3-Clause, `guide/third_party/opus/COPYING`): the Guide's voice codec,
+  linked into `FH2MPGuide.dll` from MSYS2's `mingw-w64-x86_64-opus` by `guide/build.sh`; Setup, the portable zip and the AppImage carry
+  its licence.
+- Microsoft's Xbox 360 dashboard (system update 2.0.17559): the 360 Guide's own sounds that the Guide's Xbox 360 theme plays
+  (`guide/src/sfx.cpp`, carried from FH2MP's branch `feature/guide-360-sounds`), decoded from XMA to WAV. They are Microsoft's: never in
+  this repository or a release, Play downloads them from the FH2MP mirror by their pinned SHA-256 (`encore-fh2/src/pins.rs`
+  `GUIDE_360`). Encore is not affiliated with Microsoft.
 - The AppImage project: appimagetool and the type 2 runtime (MIT, github.com/AppImage) build and start the Linux AppImage
   (`packaging/linux/build-appimage.sh` downloads pinned releases of both; the runtime is part of every AppImage).
 - CodeWeavers' CrossOver (and the Wine project it builds on, LGPL-2.1): what the games run in on macOS. Encore makes its bottle with

@@ -3,6 +3,9 @@
 # at the repository root, the name Encore updates itself to (encore-core selfupdate.rs appimage_name; the signed manifest's
 # "encore-linux" entry names this file).
 #   bash packaging/linux/build-appimage.sh [--skip-build]
+# The in-game Guide goes in as usr/lib/encore/FH2MPGuide.dll, which Encore puts into the Azimuth folder at Play (encore-fh2 shim.rs
+# carried_guide): GUIDE_DLL=<file>, else guide/build/FH2MPGuide.dll (guide/build.sh, a mingw-w64 g++ with a static libopus; release.yml
+# builds it on Windows with MSYS2 and hands it to this job). Without one the script stops.
 # Runs on x86_64 Linux. Needs: cargo (stable), a C compiler and pkg-config, ALSA's headers (Debian/Ubuntu: libasound2-dev; Fedora:
 # alsa-lib-devel), curl and sha256sum. CARGO_TARGET_DIR is used when set, else <repo>/target. The glibc of the build system is the
 # oldest one the AppImage starts on: build on Ubuntu 22.04 (glibc 2.35) so SteamOS, Debian 12, Fedora and Arch all run it.
@@ -38,6 +41,11 @@ if [ -n "$missing" ]; then
     echo "$missing" >&2
     exit 1
 fi
+guide=${GUIDE_DLL:-$root/guide/build/FH2MPGuide.dll}
+[ -f "$guide" ] && [ "$(head -c 2 "$guide")" = MZ ] || {
+    echo "no Guide at $guide: build it (CXX=x86_64-w64-mingw32-g++ bash guide/build.sh, with a static mingw libopus) or set GUIDE_DLL" >&2
+    exit 1
+}
 
 # the pinned tools
 APPIMAGETOOL_URL=https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
@@ -76,12 +84,19 @@ chmod +x "$tool"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 app=$work/Encore.AppDir
-mkdir -p "$app/usr/bin" "$app/usr/share/applications" "$app/usr/share/icons/hicolor/512x512/apps" "$app/usr/share/licenses/encore"
+mkdir -p "$app/usr/bin" "$app/usr/lib/encore" "$app/usr/share/applications" "$app/usr/share/icons/hicolor/512x512/apps" \
+    "$app/usr/share/licenses/encore"
 install -m 0755 "$bin" "$app/usr/bin/encore"
+# the in-game Guide (a Windows DLL the game loads under Proton), which Encore installs from here
+install -m 0644 "$guide" "$app/usr/lib/encore/FH2MPGuide.dll"
 install -m 0644 assets/fh2mp-color-E.png "$app/usr/share/icons/hicolor/512x512/apps/encore.png"
 install -m 0644 LICENSE "$app/usr/share/licenses/encore/LICENSE"
-# Material Icons (Google, Apache-2.0): the dash's icon font, embedded in the binary
+# Material Icons (Google, Apache-2.0): the dash's icon font, embedded in the binary and the Guide
 install -m 0644 guide/third_party/material-icons/LICENSE "$app/usr/share/licenses/encore/Material Icons"
+# Dear ImGui (Omar Cornut, MIT): the Guide's drawing, in the binary (the Guide over the dash) and in FH2MPGuide.dll
+install -m 0644 guide/third_party/imgui/LICENSE.txt "$app/usr/share/licenses/encore/Dear ImGui"
+# libopus (Xiph.Org and contributors, BSD-3-Clause): the Guide's voice, linked into FH2MPGuide.dll
+install -m 0644 guide/third_party/opus/COPYING "$app/usr/share/licenses/encore/libopus"
 # Selawik (Microsoft, SIL OFL 1.1): the dash's and the Guide's words where the player has no Segoe UI, embedded in the binary
 install -m 0644 assets/selawik/LICENSE "$app/usr/share/licenses/encore/Selawik"
 cat > "$app/usr/share/applications/encore.desktop" <<'DESK'
@@ -120,4 +135,10 @@ echo "  size   $(stat -c %s "$out") bytes"
 echo "  sha256 $(sha256sum "$out" | cut -d' ' -f1)"
 if [ -n "$floor" ]; then
     echo "  needs  glibc ${floor#GLIBC_} or newer"
+fi
+# GLIBC_MAX=<x.y> (release.yml: 2.35, Ubuntu 22.04's): a binary that needs a newer glibc fails the build, so the AppImage a release ships
+# starts on SteamOS and the older distributions
+if [ -n "${GLIBC_MAX:-}" ] && [ -n "$floor" ] && [ "$(printf '%s\n%s\n' "${floor#GLIBC_}" "$GLIBC_MAX" | sort -V | tail -n 1)" != "$GLIBC_MAX" ]; then
+    echo "the binary needs glibc ${floor#GLIBC_}, newer than GLIBC_MAX=$GLIBC_MAX" >&2
+    exit 1
 fi
