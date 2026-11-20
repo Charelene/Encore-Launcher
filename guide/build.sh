@@ -6,6 +6,7 @@
 #   build.sh           the mod
 #   build.sh preview   guide/build/guide-preview.exe: the same drawing off screen into a PNG (tests/preview.cpp)
 #   build.sh voicetest guide/build/voice-test.exe: the voice engine in a loopback without a game (tests/voice_test.cpp)
+#   build.sh sfxtest   guide/build/sfx-test.exe: the Xbox 360 theme's Guide sounds for a walk through the Guide (tests/sfx_test.cpp)
 #   build.sh memtest   guide/build/memnotice-test.exe: the memory notice's rule (tests/memnotice_test.cpp)
 #   build.sh chaintest guide/build/swapchain-test.exe: finding the game's swap chain parts against this PC's DXGI (tests/swapchain_test.cpp)
 #   build.sh linktest  guide/build/link-test.exe: the chat link client against a fake Encore and a fake FH2MP server on loopback
@@ -86,6 +87,11 @@ case "$target" in
     memtest) single tests/memnotice_test.cpp build/memnotice-test.exe ;;
     chaintest) single tests/swapchain_test.cpp build/swapchain-test.exe -ld3d12 -ldxgi -ldxguid -luuid -luser32 ;;
     voicetest) single tests/voice_test.cpp build/voice-test.exe -l:libopus.a -luuid ;;
+    sfxtest)
+        icons
+        compile "${common[@]}" tests/sfx_test.cpp src/sfx.cpp
+        "$CXX" "${link[@]}" -o build/sfx-test.exe "$(obj_of tests/sfx_test.cpp)" "$(obj_of src/sfx.cpp)" $(common_objs) "${libs[@]}"
+        echo "built: guide/build/sfx-test.exe" ;;
     preview)
         icons
         compile "${common[@]}" tests/preview.cpp
@@ -100,10 +106,10 @@ case "$target" in
         icons
         # the platform version is a define of overlay.cpp's, not a file it includes
         [ "$(obj_of src/overlay.cpp -mod)" -nt "$root/third_party/fh2-mod-platform/VERSION" ] || rm -f "$(obj_of src/overlay.cpp -mod)"
-        compile "${common[@]}" "src/overlay.cpp:-mod:-DFH2MOD_PLATFORM_VERSION=\"$PLATFORM\"" src/voice.cpp
-        "$CXX" "${link[@]}" -s -shared -o build/FH2MPGuide.dll "$(obj_of src/overlay.cpp -mod)" "$(obj_of src/voice.cpp)" $(common_objs) \
+        compile "${common[@]}" "src/overlay.cpp:-mod:-DFH2MOD_PLATFORM_VERSION=\"$PLATFORM\"" src/voice.cpp src/sfx.cpp
+        "$CXX" "${link[@]}" -s -shared -o build/FH2MPGuide.dll "$(obj_of src/overlay.cpp -mod)" "$(obj_of src/voice.cpp)" "$(obj_of src/sfx.cpp)" $(common_objs) \
             "${libs[@]}" -l:libopus.a
         echo "built: guide/build/FH2MPGuide.dll" ;;
-    all) for t in dll preview voicetest memtest chaintest linktest; do bash ./build.sh "$t"; done ;;
-    *) echo "usage: build.sh [dll|preview|voicetest|memtest|chaintest|linktest|all]" >&2; exit 2 ;;
+    all) for t in dll preview voicetest sfxtest memtest chaintest linktest; do bash ./build.sh "$t"; done ;;
+    *) echo "usage: build.sh [dll|preview|voicetest|sfxtest|memtest|chaintest|linktest|all]" >&2; exit 2 ;;
 esac

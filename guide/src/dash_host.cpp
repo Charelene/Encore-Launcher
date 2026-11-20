@@ -352,6 +352,7 @@ extern "C" int guide_host_frame(float w, float h, const GhTextures* tex, GhFrame
     sync_open();
     AchTier tier;
     if (g_guide.take_ach_sound(&tier)) command(GH_SOUND, nullptr, int(tier));
+    g_guide.take_sounds();  // the Xbox 360 theme's Guide sounds are the in-game Guide's (sfx.cpp); over the dash they are not played
     if (!g_guide.busy(now)) return 0;
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(w, h);

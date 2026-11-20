@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Encore Launcher's checks, by lane. With no lane: rust and guide.
 #   rust     cargo fmt, clippy (warnings are errors) and the tests of the workspace
-#   guide    builds the Guide (guide/build.sh) and runs its memory, voice and swap chain tests; the headers copied from FH2MP must equal
-#            FH2MP's at proto/FH2MP_COMMIT (needs FH2MP_SRC)
+#   guide    builds the Guide (guide/build.sh) and runs its memory, voice, sound, swap chain and chat link tests; the headers copied
+#            from FH2MP must equal FH2MP's at proto/FH2MP_COMMIT (needs FH2MP_SRC)
 #   interop  the files copied from FH2MP (proto/fh2mp.tl, testdata/) must equal FH2MP's at proto/FH2MP_COMMIT; the Go chat test server is
 #            built from that commit and the Rust chat client is tested against it (needs FH2MP_SRC and Go)
 # FH2MP_SRC: an FH2MP checkout (default: ../FH2MP next to this repository). Exit 1 when a lane fails, with every failure listed.
@@ -51,7 +51,7 @@ lane_guide() {
     run "guide header fh2mp_online.h" same_as_fh2mp guide/include/fh2mp_online.h shim/src/fh2mp_online.h 1
     run "guide header chat_link_wire.h" same_as_fh2mp guide/include/chat_link_wire.h shim/src/chat_link_wire.h 1
     run "guide build" bash guide/build.sh
-    for t in memtest:memnotice-test voicetest:voice-test chaintest:swapchain-test linktest:link-test; do
+    for t in memtest:memnotice-test voicetest:voice-test sfxtest:sfx-test chaintest:swapchain-test linktest:link-test; do
         run "guide $t" sh -c "bash guide/build.sh ${t%%:*} && guide/build/${t#*:}.exe"
     done
 }
