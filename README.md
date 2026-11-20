@@ -104,7 +104,9 @@ Encore updates itself from its own releases (Charelene/Encore, the manifest sign
 Update Encore, then Restart to Update): Windows as Setup installs it from the `encore-app` entry (`Encore-<version>-windows-x64.zip`,
 unpacked into `versions\<version>\` beside the stub), other Windows copies from the `encore` entry (the installer), the Linux AppImage
 from its `encore-linux` entry (`Encore-<version>-x86_64.AppImage`, which takes the old AppImage's place under its path and name).
-Encore 2.0.x read the FH3MP releases' `encore` and `encore-linux` entries.
+That needs Encore's release key in the build (`selfupdate.rs` `RELEASE_PUBKEY_B64`). A build without it (2.1.0) reads the FH3MP
+releases, as 2.0.x did: their `encore` entry (Setup, also for an Encore in Setup's layout or a portable folder, which Setup installs
+into with `/DIR`) and `encore-linux` entry, checked with FH3MP's release key, the newest tag kept under 2.0.x's `encore:<channel>`.
 
 Encore 2.1.0 replaces the FH2MP launcher (FH2MP 1.5.0's signed manifest names Encore's files as that launcher's update): Setup
 uninstalls an installed FH2MP launcher and starts Encore when that launcher's updater ran it; the portable zip, copied over a portable

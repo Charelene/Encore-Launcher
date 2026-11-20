@@ -52,3 +52,14 @@ pub fn releases() -> encore_core::manifest::Releases {
     }
     r
 }
+
+#[cfg(test)]
+mod tests {
+    /// Encore's updates come from these releases while it has no key of its own (encore-core selfupdate.rs CARRIER_*): the same
+    /// repository and key as FH3's pack.
+    #[test]
+    fn encore_updates_from_the_releases_and_key_of_fh3mp() {
+        assert_eq!(encore_core::selfupdate::CARRIER_REPO, super::RELEASES_REPO);
+        assert_eq!(encore_core::selfupdate::CARRIER_PUBKEY_B64, super::RELEASE_PUBKEY_B64);
+    }
+}

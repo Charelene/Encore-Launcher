@@ -486,6 +486,15 @@ fn self_update(dev: bool, args: &[String]) -> Result<(), String> {
     use encore_core::selfupdate;
     let feed = selfupdate::feed();
     let have = encore_core::VERSION;
+    println!(
+        "releases of {}{}",
+        feed.repo,
+        if selfupdate::own_releases() {
+            ""
+        } else {
+            " (FH3MP's key: this build has no key of its own)"
+        }
+    );
     let Some(u) = selfupdate::check_saved(&feed, dev, have)? else {
         println!("Encore {have} is the newest on this channel");
         return Ok(());

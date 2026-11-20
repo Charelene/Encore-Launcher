@@ -1,5 +1,7 @@
 //! Encore updating itself, from its own signed releases ([`feed`]: the public releases of Charelene/Encore, signed by the Signer with
-//! Encore's own key). A release's manifest carries an entry `{version, name, sha256, size}` for each way Encore updates:
+//! Encore's own key) once the build trusts that key, and until then from the FH3MP releases that carried 2.0.x (their `encore` and
+//! `encore-linux` entries, FH3MP's key: [`own_releases`]). A release's manifest carries an entry `{version, name, sha256, size}` for
+//! each way Encore updates:
 //!
 //! - `encore-app` (Windows, installed by Setup with the stub, encore-stub): the zip `Encore-<version>-windows-x64.zip`, whose entry also
 //!   lists its `files` `[{name, sha256, size}]`. It is unpacked beside the running Encore into `versions\<version>\` and every file
@@ -35,11 +37,33 @@ pub fn release_pubkey() -> String {
     std::env::var("ENCORE_RELEASE_PUBKEY").unwrap_or_else(|_| RELEASE_PUBKEY_B64.to_string())
 }
 
-/// Encore's own releases. `ENCORE_RELEASES_URL` (a local release server, `scrutineer serve`) replaces GitHub for tests: releases at
+/// The releases that carried Encore before it had its own (2.0.x read them, and so does every build without Encore's release key): the
+/// FH3MP releases, whose signed manifest (FH3MP's server/cmd/fh3mp-release `manifest -encore -encore-appimage`) names Encore's installer
+/// as `encore` and its AppImage as `encore-linux`. The key is FH3MP's release key (encore-fh3 RELEASE_PUBKEY_B64, the same);
+/// `FH3MP_RELEASE_PUBKEY` replaces it for tests, as for FH3's pack.
+pub const CARRIER_REPO: &str = "Charelene/FH3MP";
+pub const CARRIER_PUBKEY_B64: &str = "aqlOiXlQwthqMQdpvEIgA+UYgf/QpoOo2a7z6AfTDHo=";
+
+/// Encore updates from its own releases (Charelene/Encore, signed by the Signer) once this build trusts a key for them; until then
+/// (2.1.0, shipped before the Signer was set up: the user, 2026-11-20) from the FH3MP releases, as 2.0.x did, and the Signer's path
+/// stays dormant.
+pub fn own_releases() -> bool {
+    !release_pubkey().trim().is_empty()
+}
+
+/// Where Encore's updates come from ([`own_releases`]): Encore's own releases with its key, else the FH3MP releases with FH3MP's.
+/// `ENCORE_RELEASES_URL` (a local release server: `scrutineer serve`, release/update-feed.sh) replaces GitHub for tests: releases at
 /// `<url>/<repo>/releases/...`, the API at `<url>/api`.
 pub fn feed() -> Releases {
-    let mut r = Releases::github(RELEASES_REPO);
-    r.pubkey = release_pubkey();
+    let mut r = if own_releases() {
+        let mut r = Releases::github(RELEASES_REPO);
+        r.pubkey = release_pubkey();
+        r
+    } else {
+        let mut r = Releases::github(CARRIER_REPO);
+        r.pubkey = std::env::var("FH3MP_RELEASE_PUBKEY").unwrap_or_else(|_| CARRIER_PUBKEY_B64.to_string());
+        r
+    };
     if let Ok(url) = std::env::var("ENCORE_RELEASES_URL") {
         let url = url.trim_end_matches('/');
         r.base = url.to_string();
@@ -63,11 +87,12 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// The kind of this Encore (whether or not it can use it: [`supported`]).
+    /// The kind of this Encore (whether or not it can use it: [`supported`]). The FH3MP releases carry no app zip: from them a
+    /// Windows Encore takes the installer also in Setup's layout, which installs the new version into this one's folder ([`restart`]).
     pub fn here() -> Kind {
         if !cfg!(windows) {
             Kind::AppImage
-        } else if app_layout().is_some() {
+        } else if app_layout().is_some() && own_releases() {
             Kind::App
         } else {
             Kind::Installer
@@ -214,10 +239,20 @@ fn is_appimage(path: &Path) -> bool {
     std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head[..4] == *b"\x7fELF" && head[8..] == *b"AI\x02"
 }
 
-/// Where the settings remember the newest tag a channel served Encore's update from (`encore-releases:`: Encore's own releases;
-/// `encore:` held the tags of the FH3MP releases that carried Encore before).
+/// Where the settings remember the newest tag a channel served Encore's update from: `encore-releases:` for Encore's own releases,
+/// `encore:` for the FH3MP releases ([`own_releases`]), the key 2.0.x kept their tags under, so a 2.0.x install that becomes 2.1.0 goes
+/// on comparing FH3MP tags with FH3MP tags.
 pub fn seen_key(channel: &str) -> String {
-    format!("encore-releases:{channel}")
+    seen_key_for(own_releases(), channel)
+}
+
+/// [`seen_key`] for Encore's own releases (`own`) or the FH3MP releases.
+pub fn seen_key_for(own: bool, channel: &str) -> String {
+    if own {
+        format!("encore-releases:{channel}")
+    } else {
+        format!("encore:{channel}")
+    }
 }
 
 /// A newer Encore in a signed release.
@@ -515,8 +550,19 @@ fn unpack(zip: &Path, root: &Path, u: &Update) -> Result<PathBuf, InstallError> 
 /// How a restart starts its program: (kind, program, arguments). The real one is [`start_prepared`].
 pub type Starter<'a> = dyn FnMut(Kind, &Path, &[String]) -> std::io::Result<()> + 'a;
 
+/// Setup's command line: [`INSTALLER_FLAGS`], and for an Encore in Setup's layout (`root`, the folder of its stub) `/DIR=<root>`, so
+/// the new version goes into that folder: a portable folder (the FH2MP launcher's, which build.ps1's portable zip made Encore) as well
+/// as Setup's own install, whose folder Setup would take anyway.
+pub fn installer_args(root: Option<&Path>) -> Vec<String> {
+    let mut a: Vec<String> = INSTALLER_FLAGS.iter().map(|f| f.to_string()).collect();
+    if let Some(r) = root {
+        a.push(format!("/DIR={}", r.display()));
+    }
+    a
+}
+
 /// Starts the prepared update through `run`; the caller exits next. App: the stub with `--after <this process>` and `extra` (the new
-/// version waits for this Encore to end before it takes the one-dash lock). Installer: Setup with [`INSTALLER_FLAGS`]. AppImage: the
+/// version waits for this Encore to end before it takes the one-dash lock). Installer: Setup with [`installer_args`]. AppImage: the
 /// new AppImage, once this Encore has exited. Never while a game Encore started is running.
 pub fn restart(p: &Prepared, extra: &[String], game_running: &dyn Fn() -> bool, run: &mut Starter<'_>) -> Result<(), InstallError> {
     let u = &p.update;
@@ -535,7 +581,7 @@ pub fn restart(p: &Prepared, extra: &[String], game_running: &dyn Fn() -> bool, 
             a.extend(extra.iter().cloned());
             (root.join(encore_stub::APP), a)
         }
-        Kind::Installer => (p.path.clone(), INSTALLER_FLAGS.iter().map(|f| f.to_string()).collect()),
+        Kind::Installer => (p.path.clone(), installer_args(app_layout().as_ref().map(|(root, _)| root.as_path()))),
         Kind::AppImage => (p.path.clone(), Vec::new()),
     };
     run(u.kind, &program, &args).map_err(|e| {
@@ -838,6 +884,47 @@ mod tests {
             )]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// From the FH3MP releases an Encore in Setup's layout (Setup's own install, or a portable folder) updates through Setup, which
+    /// must install into that folder.
+    #[test]
+    fn setup_installs_into_the_folder_of_an_encore_in_its_layout() {
+        let root = Path::new(r"S:\Games\FH2MP Launcher");
+        assert_eq!(
+            installer_args(Some(root)).join(" "),
+            r"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH /DIR=S:\Games\FH2MP Launcher"
+        );
+        assert_eq!(installer_args(None), INSTALLER_FLAGS);
+    }
+
+    /// Without Encore's own release key (2.1.0 before the Signer) the feed is the FH3MP releases with FH3MP's key, and the newest tag
+    /// is kept under 2.0.x's `encore:` key; with it, Charelene/Encore and `encore-releases:`.
+    #[test]
+    fn without_its_own_key_encore_reads_the_fh3mp_releases_as_2_0_did() {
+        assert!(RELEASE_PUBKEY_B64.is_empty(), "this test describes a build without the Signer's key");
+        if std::env::var_os("ENCORE_RELEASE_PUBKEY").is_none() && std::env::var_os("FH3MP_RELEASE_PUBKEY").is_none() {
+            assert!(!own_releases());
+            let f = feed();
+            assert_eq!((f.repo.as_str(), f.pubkey.as_str()), (CARRIER_REPO, CARRIER_PUBKEY_B64));
+            assert_eq!(seen_key("stable"), "encore:stable");
+        }
+        // 2.0.x's key (cutover's selfupdate.rs seen_key) and the release's own
+        assert_eq!(seen_key_for(false, "dev"), "encore:dev");
+        assert_eq!(seen_key_for(true, "stable"), "encore-releases:stable");
+        // the FH3MP release tool's manifest offers its installer and AppImage, as to 2.0.x
+        let m = serde_json::json!({
+            "schema": 1, "tag": "v0.1.2", "version": "0.1.2",
+            "encore": {"version": "2.1.1", "name": "EncoreSetup-2.1.1.exe", "sha256": "00".repeat(32), "size": 10},
+            "encore-linux": {"version": "2.1.1", "name": "Encore-2.1.1-x86_64.AppImage", "sha256": "11".repeat(32), "size": 20},
+        });
+        assert_eq!(offered(&m, "2.1.0", Kind::Installer).unwrap().unwrap().tag, "v0.1.2");
+        assert_eq!(
+            offered(&m, "2.1.0", Kind::AppImage).unwrap().unwrap().entry.name,
+            "Encore-2.1.1-x86_64.AppImage"
+        );
+        assert_eq!(offered(&m, "2.1.0", Kind::App).unwrap(), None, "no app zip in the FH3MP releases");
+        assert_eq!(offered(&m, "2.1.1", Kind::Installer).unwrap(), None);
     }
 
     #[test]
