@@ -1,8 +1,8 @@
 //! The community on a thread of its own (the Guide's net.cpp worker, in the launcher): signed in with this PC's account key through the
 //! launcher's shared session (encore_core::session: Play's sign-in once Play has signed in, never a sign-in of its own while a game runs),
-//! it reads `/v1/community` every 30 s (every 5 s while a social screen is open, at once on a change), runs the player's actions, reads a
-//! conversation when asked, and keeps the players' pictures in the cache (`<cache>/gamerpics/<xuid>-<version>.png`). The dash only takes
-//! copies of what it reports.
+//! it reads `/v1/community` every 30 s (every 5 s while the Lobbies screen or the Guide's conversation is open, at once on a change), reads
+//! the lobbies while the Lobbies screen is open, holds and lets go its seats, and keeps the players' pictures in the cache
+//! (`<cache>/gamerpics/<xuid>-<version>.png`). The dash only takes copies of what it reports.
 //!
 //! When this PC can reach a chat server (encore_core::realm: a pinned key, or FH2MP_CHAT_ADDR / FH2MP_CHAT_KEY), the thread also keeps the
 //! account's chat session (encore_core::chat, MTProto; board item "MTProto chat P2"): while it is signed in, friends, their presence and
@@ -10,9 +10,9 @@
 //! and marks read through it. Direct messages, the players in the game and lobby counts stay the community's until P3.
 //!
 //! The in-game Guide's chat (board item "MTProto chat P6", chatlink.rs) comes through this thread too: the link's commands arrive as
-//! `Cmd::Guide`, and the Guide's open conversation is its own, apart from the dash's (`chat_open`): opened, posted to and marked read the
-//! way the dash's is routed (`route`: end to end, the session's club, else the community's). The link is fed the conversation list
-//! whenever the dash is, the Guide's open conversation as it changes, the end of each of its posts (the session's answer for a post over
+//! `Cmd::Guide`, and the Guide's open conversation is opened, posted to and marked read as `route` says: end to end, the session's club,
+//! else the community's. The link is fed the conversation list with every read and every change of the session's lists, the Guide's open
+//! conversation as it changes, the end of each of its posts (the session's answer for a post over
 //! the session), and a NOTICE for what arrives.
 //!
 //! The lobbies are each game's server's: Forza Horizon 2's the FH2MP server's own (encore_core::fh2mp_lobbies, through the community's
@@ -43,21 +43,9 @@ pub const EVERY_OPEN: Duration = Duration::from_secs(5);
 /// What the dash asks.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
-    /// A social screen opened (true) or closed: the community is read more often while one is open, and at once on opening.
+    /// The Lobbies screen opened (true) or closed: the community is read more often while it is open, and at once on opening.
     Open(bool),
-    AddFriend(String),
-    Accept(u64),
-    /// Declines their request, or cancels this player's own.
-    Decline(u64),
-    Remove(u64),
-    /// Invites a player (an xuid in decimal) into this player's club.
-    ClubInvite(String),
-    /// Reads conversation `chat` (a friend's xuid, or "club").
-    LoadChat(String),
-    Send(String, String),
-    MarkRead(String, i64),
-    /// The Lobbies tab or a lobby is open for this game (None: neither is): its server's lobbies are read with every community read, and
-    /// at once.
+    /// The Lobbies screen is open for this game (None: it is not): its server's lobbies are read with every community read, and at once.
     WatchLobbies(Option<Game>),
     /// Reads a game's lobbies once (FH3's Game Details counts them, canvas A1-2).
     ReadLobbies(Game),
@@ -76,13 +64,6 @@ pub enum Cmd {
 /// What an action was, for the dash's answer to it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
-    AddFriend(String),
-    Accept(u64),
-    Decline(u64),
-    Remove(u64),
-    /// Invites a player (an xuid in decimal) into this player's club.
-    ClubInvite(String),
-    Send(String),
     /// A seat held (in the lobby or the kind it names) or let go.
     Hold(String),
     CancelHold,
@@ -92,8 +73,6 @@ pub enum Act {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Snapshot(Box<Snapshot>),
-    /// A conversation's messages, oldest first.
-    Chat(String, Vec<Message>),
     /// An action's end: Ok, or the server's words.
     Done(Act, Result<(), String>),
     /// The community could not be read: no account on this PC, or the server's words.
@@ -104,8 +83,6 @@ pub enum Event {
     Lobbies(Game, Box<Lobbies>),
     /// A game's lobbies could not be read: the server's words.
     LobbiesUnavailable(Game, String),
-    /// A friend's chat device changed (they are on a new PC): their end-to-end DMs start again (the gamertag).
-    NewPc(String),
 }
 
 pub struct Net {
@@ -172,7 +149,6 @@ pub fn start(dev: bool, wake: impl Fn() + Send + 'static) -> Net {
             mt: None,
             mt_tried: None,
             rest: None,
-            chat_open: None,
             link: feeder,
             guide: GuideSide::default(),
             sessions: session::global(),
@@ -224,7 +200,7 @@ const POST_WAIT: Duration = Duration::from_secs(25);
 /// How long a post of the Guide's is remembered, so that a late refusal of it does not reach the dash.
 const POST_KEEP: Duration = Duration::from_secs(300);
 
-/// The in-game Guide's side (chatlink.rs): its own open conversation, apart from the dash's, and its posts through the session.
+/// The in-game Guide's side (chatlink.rs): its open conversation, and its posts through the session.
 #[derive(Debug, Default)]
 struct GuideSide {
     /// A Guide is welcomed; `generation` counts the Guides, so an earlier one's post is never answered to a later one.
@@ -267,7 +243,7 @@ enum Via {
     },
 }
 
-/// How a conversation goes, the dash's and the Guide's alike.
+/// How a conversation goes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Route {
     /// Through the chat session's club (this club's id).
@@ -284,7 +260,7 @@ struct Pumped {
     /// Its posts the session answered: the post and the answer.
     answered: Vec<(Posted, Result<(), String>)>,
     notices: Vec<Feed>,
-    /// What is left for the dash (the Guide's own refusals taken out).
+    /// What is left over for the dash to log (the Guide's own refusals taken out).
     dash: Vec<chat::Shown>,
 }
 
@@ -428,8 +404,6 @@ struct Worker {
     mt_tried: Option<Instant>,
     /// The community's last read, which the session's lists lie over.
     rest: Option<Snapshot>,
-    /// The conversation open on the screen, which the session's club posts go to.
-    chat_open: Option<String>,
     /// The in-game Guide's chat link, fed what changes; the Guide's own conversation and posts.
     link: Option<chatlink::Feeder>,
     guide: GuideSide,
@@ -532,62 +506,6 @@ impl Worker {
                 (Act::Hold(kind), r)
             }
             Cmd::CancelHold(g) => (Act::CancelHold, self.with_lobbies(g, |l| l.cancel())),
-            // the club's conversation through the session when it has the club; a friend's DM end to end (MTProto chat P3): opened (its
-            // secret chat asked for when there is none), posted and marked read through the session, the sealed messages back through
-            // `pump`; else the community's
-            Cmd::LoadChat(chat) => {
-                self.chat_open = Some(chat.clone());
-                match self.route(&chat) {
-                    Route::Club(club) => match self.mt_club().and_then(|(_, m)| m) {
-                        Some(m) => send(Event::Chat(CLUB_CHAT.into(), m)),
-                        None => self.mt_send(chat::Cmd::LoadClub { club, after: 0 }),
-                    },
-                    Route::Dm(user) => {
-                        if let Some(m) = self.mt.as_ref().and_then(|m| mtbridge::dm_messages(&m.state, user)) {
-                            send(Event::Chat(chat, m));
-                        }
-                        self.mt_send(chat::Cmd::OpenDm(user));
-                    }
-                    Route::Rest => match self.with(|com| com.messages(&chat, 0)) {
-                        Ok(m) => send(Event::Chat(chat, m)),
-                        Err(e) => tracing::warn!(target: "social", chat = %chat, error = %e, "social.chat_unread"),
-                    },
-                }
-                return false;
-            }
-            Cmd::MarkRead(chat, id) => return self.mark_read(&chat, id),
-            Cmd::Send(chat, text) => match self.route(&chat) {
-                Route::Club(club) => {
-                    self.mt_send(chat::Cmd::SendClub {
-                        club,
-                        random_id: chat::random_id(),
-                        text,
-                    });
-                    (Act::Send(chat), Ok(()))
-                }
-                Route::Dm(user) => {
-                    self.mt_send(chat::Cmd::SendDm {
-                        user,
-                        random_id: chat::random_id(),
-                        text,
-                    });
-                    (Act::Send(chat), Ok(()))
-                }
-                Route::Rest => {
-                    let r = self.with(|com| com.send(&chat, &text));
-                    if r.is_ok()
-                        && let Ok(m) = self.with(|com| com.messages(&chat, 0))
-                    {
-                        send(Event::Chat(chat.clone(), m));
-                    }
-                    (Act::Send(chat), r)
-                }
-            },
-            Cmd::AddFriend(p) => (Act::AddFriend(p.clone()), self.with(|com| com.add_friend(&p))),
-            Cmd::Accept(x) => (Act::Accept(x), self.with(|com| com.accept_friend(x))),
-            Cmd::Decline(x) => (Act::Decline(x), self.with(|com| com.decline_friend(x))),
-            Cmd::Remove(x) => (Act::Remove(x), self.with(|com| com.remove_friend(x))),
-            Cmd::ClubInvite(p) => (Act::ClubInvite(p.clone()), self.with(|com| com.club_invite(&p))),
         };
         match &r {
             Ok(()) => tracing::info!(target: "social", act = ?act, "social.done"),
@@ -673,11 +591,11 @@ impl Worker {
         }
     }
 
-    /// How conversation `chat` goes, the dash's and the Guide's alike: the club through the session when it has the club, a friend's DM
+    /// How conversation `chat` goes: the club through the session when it has the club, a friend's DM
     /// end to end when it can be (mtbridge::dm_user), else the community's.
     fn route(&self, chat: &str) -> Route {
         if chat == CLUB_CHAT
-            && let Some((club, _)) = self.mt_club()
+            && let Some(club) = self.mt_club()
         {
             return Route::Club(club);
         }
@@ -713,8 +631,8 @@ impl Worker {
         }
     }
 
-    /// The account, the DMs' state and the conversation list as the dash's Messages page gets them (`s`), each conversation with how it
-    /// goes, for the link.
+    /// The account, the DMs' state and the conversation list of `s` (the community's read with the session's lists over it), each
+    /// conversation with how it goes, for the link.
     fn feed_state(&self, s: &Snapshot) {
         if self.link.is_none() {
             return;
@@ -772,7 +690,7 @@ impl Worker {
         }
     }
 
-    /// The Guide's open conversation as far as it is known now, routed as the dash's: the session's club (its history asked for when not
+    /// The Guide's open conversation as far as it is known now, as `route` says: the session's club (its history asked for when not
     /// loaded) or DM (opened, its secret chat asked for when there is none), else the community's read now.
     fn guide_load(&mut self, chat: &str) {
         let msgs = match self.route(chat) {
@@ -814,7 +732,7 @@ impl Worker {
         }
     }
 
-    /// A post of the Guide's, routed as the dash's. The community answers at once; a post through the session waits for the session's
+    /// A post of the Guide's, as `route` says. The community answers at once; a post through the session waits for the session's
     /// answer (`for_guide`, `overdue`). -> whether the community should be read again now.
     fn guide_send(&mut self, request: u32, chat: String, text: String) -> bool {
         let via = match self.route(&chat) {
@@ -932,7 +850,7 @@ impl Worker {
         }
     }
 
-    /// After a pump, the Guide's open conversation as the dash's is followed: a DM's sealed messages as they change, the community's
+    /// After a pump, the Guide's open conversation is followed: a DM's sealed messages as they change, the community's
     /// plaintext DMs when its secret chat turns out impossible; the club's through the session as they change.
     fn guide_pump(&mut self, before: &chat::State, st: &chat::State) {
         let Some(open) = self.guide.open.clone() else { return };
@@ -981,14 +899,13 @@ impl Worker {
         }
     }
 
-    /// The club the signed-in session has, with its messages once loaded.
-    fn mt_club(&self) -> Option<(i64, Option<Vec<Message>>)> {
+    /// The club the signed-in session has.
+    fn mt_club(&self) -> Option<i64> {
         let st = &self.mt.as_ref()?.state;
-        let c = st.club.as_ref().filter(|_| mtbridge::online(st))?;
-        Some((c.id, mtbridge::club_messages(st)))
+        st.club.as_ref().filter(|_| mtbridge::online(st)).map(|c| c.id)
     }
 
-    /// What the screens get: the community's read with the signed-in session's lists over it.
+    /// What the dash and the link get: the community's read with the signed-in session's lists over it.
     fn shown(&self, rest: Snapshot) -> Snapshot {
         match &self.mt {
             Some(m) => mtbridge::overlay(&rest, &m.state),
@@ -1001,9 +918,8 @@ impl Worker {
         mtbridge::dm_user(&self.mt.as_ref()?.state, chat)
     }
 
-    /// The session reported: its lists go to the screens again when they changed, and the club's or a DM's conversation when it is open;
-    /// a post the server refused is the send's refusal; a friend on a new PC is said once. The Guide gets the same through the link, its
-    /// own posts' ends, and what arrived (`for_guide`).
+    /// The session reported: its lists go to the dash and the link again when they changed; the Guide gets its open conversation as it
+    /// changes, its own posts' ends and what arrived through the link (`for_guide`).
     fn pump(&mut self, send: &impl Fn(Event)) {
         let Some(m) = &mut self.mt else { return };
         let before = m.state.clone();
@@ -1013,9 +929,10 @@ impl Worker {
         self.guide_answers(p.answered, p.notices);
         for shown in p.dash {
             match shown {
-                chat::Shown::NotSent { why, .. } => send(Event::Done(Act::Send(CLUB_CHAT.into()), Err(why))),
-                chat::Shown::DmNotSent { user, why, .. } => send(Event::Done(Act::Send(user.to_string()), Err(why))),
-                chat::Shown::NewPc { gamertag, .. } => send(Event::NewPc(gamertag)),
+                // no Guide's post (one from before POST_KEEP): nothing waits for its end
+                chat::Shown::NotSent { why, .. } | chat::Shown::DmNotSent { why, .. } => {
+                    tracing::info!(target: "social", why = %why, "social.mt_not_sent")
+                }
                 chat::Shown::Error(e) | chat::Shown::Notice(e) => tracing::info!(target: "social", said = %e, "social.mt_said"),
                 _ => {}
             }
@@ -1033,30 +950,6 @@ impl Worker {
             send(Event::Snapshot(Box::new(s)));
         }
         self.guide_pump(&before, &st);
-        // the DM open on the screen: its sealed messages as they change; when its secret chat turns out impossible (the friend has no chat
-        // device yet), the community's plaintext DMs instead
-        if let Some(open) = self.chat_open.clone()
-            && let Ok(user) = open.parse::<i64>()
-        {
-            let gone = |s: &chat::State| s.dm(user).is_some_and(|d| matches!(d.link, chat::DmLink::Unavailable(_)));
-            if gone(&st) && !gone(&before) {
-                match self.with(|com| com.messages(&open, 0)) {
-                    Ok(msgs) => send(Event::Chat(open.clone(), msgs)),
-                    Err(e) => tracing::warn!(target: "social", chat = %open, error = %e, "social.chat_unread"),
-                }
-            } else if mtbridge::dm_user(&st, &open).is_some()
-                && let Some(msgs) = mtbridge::dm_messages(&st, user)
-                && mtbridge::dm_messages(&before, user).as_ref() != Some(&msgs)
-            {
-                send(Event::Chat(open, msgs));
-            }
-        }
-        if self.chat_open.as_deref() == Some(CLUB_CHAT)
-            && let Some(msgs) = mtbridge::club_messages(&st)
-            && mtbridge::club_messages(&before).as_ref() != Some(&msgs)
-        {
-            send(Event::Chat(CLUB_CHAT.into(), msgs));
-        }
     }
 
     /// The pictures of `cards` that changed since they were fetched (net.cpp: by gamerpicVersion).
@@ -1160,7 +1053,7 @@ mod tests {
 
     /// The Guide's posts through the session get the session's own answer: a club post refused by its text (stripped, as the server keeps
     /// it), one back from the server by its text, a DM the server took by its random_id; a DM still on its way waits. Its refusals are not
-    /// the dash's; the dash's own still are, and a friend on a new PC is told to both.
+    /// left over; any other is, and a friend on a new PC is told to the Guide and left over too.
     #[test]
     fn the_guides_posts_get_the_sessions_answer() {
         let mut p = vec![
@@ -1376,7 +1269,6 @@ mod tests {
             mt: None,
             mt_tried: None,
             rest: None,
-            chat_open: None,
             link: None,
             guide: GuideSide::default(),
             sessions: Box::leak(Box::new(Sessions::new())),
@@ -1472,9 +1364,9 @@ mod tests {
         let run = w.sessions.game_started();
         assert_eq!(w.with(|c| c.snapshot()).unwrap_err(), session::GAME_RUNNING_TEXT);
         let done = std::cell::RefCell::new(vec![]);
-        w.run(Cmd::AddFriend("Pixelwolf".into()), &|e| done.borrow_mut().push(e));
+        w.run(Cmd::HoldLobby(Game::Fh2, "fbece95a".into()), &|e| done.borrow_mut().push(e));
         let refused = Err(session::GAME_RUNNING_TEXT.to_string());
-        assert_eq!(done.into_inner(), vec![Event::Done(Act::AddFriend("Pixelwolf".into()), refused)]);
+        assert_eq!(done.into_inner(), vec![Event::Done(Act::Hold("fbece95a".into()), refused)]);
         assert!(seen.lock().unwrap().is_empty(), "the server was not asked");
         drop(run);
         assert!(w.with(|c| c.snapshot()).is_ok());

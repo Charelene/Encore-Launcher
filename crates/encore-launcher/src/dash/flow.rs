@@ -196,9 +196,6 @@ impl Dash {
                 self.closing(true);
             }
             "new-server" => self.play_refused(g, "unknown_account", String::new()),
-            // the Friends page as the community thread fills it (a chat server through FH2MP_CHAT_ADDR / FH2MP_CHAT_KEY, MTProto P2)
-            "friends-live" => self.open_social(crate::social::FRIENDS),
-            "messages-live" => self.open_social(crate::social::MESSAGES),
             // the in-game Guide over the dash (dash/guide.rs), as Y or the tiles open it
             "guide-friends" => {
                 self.guide_open(super::guide::Open::Friends);
@@ -206,8 +203,9 @@ impl Dash {
             "guide-messages" => {
                 self.guide_open(super::guide::Open::Messages);
             }
-            "friends" | "messages" | "chat" | "card" | "card-personal" | "lobbies" | "lobby" | "lobby-players" | "lobby-held" | "fh2-lobbies"
-            | "fh2-lobby" | "fh2-lobby-players" | "fh2-lobby-held" => self.demo_social(name),
+            "lobbies" | "lobby" | "lobby-players" | "lobby-held" | "fh2-lobbies" | "fh2-lobby" | "fh2-lobby-players" | "fh2-lobby-held" => {
+                self.demo_lobbies(name)
+            }
             "toast" => self
                 .flow
                 .toasts
@@ -469,10 +467,8 @@ impl Dash {
                 let settings = crate::details::load_settings(self.dev);
                 super::reveal(&encore_core::crashreport::logs_dir(&crate::details::folder(g, &settings, self.dev)));
             }
-            // a player's card: Yes to removing a friend; the Lobbies tab's Y: the kind of a new lobby (dash/community.rs)
-            (t, Answer::Button(b)) if t.starts_with("remove-friend:") || t.starts_with("new-lobby:") => {
-                self.community_answer(t, b);
-            }
+            // the Lobbies' Y: the kind of a new lobby (dash/community.rs)
+            (t, Answer::Button(b)) if t.starts_with("new-lobby:") => self.new_lobby_answer(t, b),
             ("update", Answer::Button(0)) => self.update_from_box(ctx),
             // Settings > Account > Recovery Code: Yes shows the code
             ("recovery-code", Answer::Button(0)) => self.account_flow(crate::screens::AccountFlow::ShowCode),

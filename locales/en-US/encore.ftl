@@ -493,73 +493,6 @@ kb-backspace = Backspace
 kb-space = Space
 kb-done = Done
 
-## Friends, Messages and Lobbies (the Guide's three-tab page) and a conversation
-
-# Legend: Y opens the keyboard to ask a player, by gamertag or player ID, to be a friend
-button-add-friend = Add Friend
-# Legend in a conversation: Y opens the keyboard to write in it
-button-reply = Reply
-button-accept = Accept
-button-decline = Decline
-button-cancel-request = Cancel Request
-# A row of the Friends tab: this player asked you to be friends
-friend-request = Friend Request
-# A row of the Friends tab: you asked this player to be friends
-friend-request-sent = Friend Request Sent
-# $gamertag: the player who asked
-friend-request-from = { $gamertag } wants to be your friend.
-# $gamertag: the player asked; also the note once a request went out
-friend-request-sent-to = Friend request sent to { $gamertag }.
-presence-online = Online
-presence-offline = Offline
-presence-playing = Playing
-# What a friend in a game is doing: the game's lobby kind
-lobby-in-freeroam = In Free Roam
-lobby-on-roadtrip = On a Road Trip
-# In a conversation, your own messages are from
-chat-you = You
-# A conversation's row: how many messages you have not read
-chat-unread = { $count } new
-friends-none = No friends yet.
-chats-none = No conversations.
-lobbies-none = No lobbies open.
-chat-empty = No messages this week.
-# $gamertag: a friend whose PC changed: their end-to-end messages start again on the new one
-chat-new-pc = { $gamertag } is on a new PC.
-social-loading = Signing in…
-
-## A player's card (the Guide's Profile)
-
-card-gamer-profile = Gamer Profile
-card-personal-profile = Personal Profile
-row-send-message = Send Message
-row-invite-to-club = Invite to Club
-# Copies the player's ID (like 0x9000000000001) for adding them as a friend
-row-copy-player-id = Copy Player ID
-row-remove-friend = Remove Friend
-row-accept-request = Accept Friend Request
-row-decline-request = Decline Friend Request
-row-cancel-request = Cancel Friend Request
-row-send-request = Send Friend Request
-row-view-bio = View Bio
-# The gamer card's facts
-fact-club = Club
-fact-gamerscore = Gamerscore
-# Presence under the card: this player asked you to be friends
-wants-to-be-friend = Wants to be your friend
-# $ago: how long ago, like "3 h ago"
-presence-last-online = Last online { $ago }
-# The 360's words for a profile text the player has not set
-profile-no-motto = (No motto)
-profile-no-name = (No name)
-profile-no-location = (No location)
-profile-no-bio = (No bio)
-# $gamertag: the friend to remove
-remove-friend-question = Remove { $gamertag } from your friends?
-# $gamertag: the player invited
-club-invite-sent = Club invite sent to { $gamertag }.
-player-id-copied = Player ID copied.
-
 ## Lobbies of Forza Horizon 3 and Forza Horizon 2 (each server's lobby list and a seat held for five minutes)
 
 lobby-mode-freeroam = Online Free Roam
@@ -593,4 +526,5 @@ spot-held-note = A spot is held for 5 minutes. Press Play, then enter the game's
 button-new-lobby = New Lobby
 new-lobby-title = New Lobby
 new-lobby-text = A spot in a new lobby is held for you for 5 minutes.
+lobbies-none = No lobbies open.
 lobbies-off = This server has no lobbies.

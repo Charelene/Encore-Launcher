@@ -146,11 +146,6 @@ fn keys(i: &egui::InputState, typing: bool) -> (Vec<PadEvent>, Vec<char>) {
 }
 
 impl Dash {
-    /// Whether the Guide hosts Friends, Messages and players' cards here (Windows), instead of the dash's own pages.
-    pub(super) fn guide_hosts(&self) -> bool {
-        self.guide.is_some()
-    }
-
     /// The dash's colour changed (or its theme): the Guide wears it too.
     pub(super) fn guide_colour(&mut self, colour: &str) {
         #[cfg(windows)]

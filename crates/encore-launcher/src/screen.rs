@@ -1,14 +1,15 @@
-//! A screen open over the hub: a settings list (form.rs) Game Details (details.rs), My Games (games.rs) or an account flow on the HUD
-//! (firstrun.rs). The dash keeps a stack of them and talks to the top one through this.
+//! A screen open over the hub: a settings list (form.rs) Game Details (details.rs), My Games (games.rs), an account flow on the HUD
+//! (firstrun.rs), Play's progress (progress.rs) or a game's lobbies (lobbies.rs). The dash keeps a stack of them and talks to the top one
+//! through this.
 
 use crate::art::Surface;
 use crate::details::Details;
 use crate::firstrun::Flow;
 use crate::form::Form;
 use crate::games::Games;
+use crate::lobbies::Lobbies;
 use crate::pad::PadEvent;
 use crate::progress::Progress;
-use crate::social::Social;
 use crate::theme::Theme;
 
 pub enum Screen {
@@ -18,8 +19,8 @@ pub enum Screen {
     Flow(Box<Flow>),
     /// Play preparing (progress.rs).
     Progress(Box<Progress>),
-    /// Friends, Messages and Lobbies on the HUD (social.rs).
-    Social(Box<Social>),
+    /// A game's lobbies (lobbies.rs): the HUD's blade over the hub, or in the Encore look a page.
+    Lobbies(Box<Lobbies>),
 }
 
 impl Screen {
@@ -30,7 +31,7 @@ impl Screen {
             Screen::MyGames(_) => "mygames".into(),
             Screen::Flow(_) => "flow".into(),
             Screen::Progress(_) => "progress".into(),
-            Screen::Social(_) => "social".into(),
+            Screen::Lobbies(_) => "lobbies".into(),
         }
     }
 
@@ -38,9 +39,9 @@ impl Screen {
     /// change.
     pub fn overlay(&self) -> bool {
         match self {
-            // the Guide in every theme: an overlay over what the dash shows, as the 360's Guide was over the dashboard or a game (the user,
-            // 2026-11-19: "Guide is guide, it's an overlay")
-            Screen::Flow(_) | Screen::Social(_) => true,
+            Screen::Flow(_) => true,
+            // the launcher's own Lobbies: the HUD's blade over the hub in the Xbox 360 look, a page of its own in the Encore look (board 28)
+            Screen::Lobbies(p) => !p.encore,
             _ => false,
         }
     }
@@ -56,40 +57,33 @@ impl Screen {
     pub fn typing(&self) -> bool {
         match self {
             Screen::Flow(f) => f.typing(),
-            Screen::Social(p) => p.typing(),
             _ => false,
         }
     }
 
     pub fn type_text(&mut self, t: &str) {
-        match self {
-            Screen::Flow(f) => f.type_text(t),
-            Screen::Social(p) => p.type_text(t),
-            _ => {}
+        if let Screen::Flow(f) = self {
+            f.type_text(t);
         }
     }
 
     pub fn backspace(&mut self) {
-        match self {
-            Screen::Flow(f) => f.backspace(),
-            Screen::Social(p) => p.backspace(),
-            _ => {}
+        if let Screen::Flow(f) = self {
+            f.backspace();
         }
     }
 
     pub fn enter(&mut self) {
-        match self {
-            Screen::Flow(f) => f.enter(),
-            Screen::Social(p) => p.enter(),
-            _ => {}
+        if let Screen::Flow(f) = self {
+            f.enter();
         }
     }
 
-    /// B on a HUD scene: it goes back itself (a scene, or its blade closes). -> whether this screen took it.
+    /// B on a HUD scene or the Lobbies: it goes back itself (a scene or a lobby, or it closes). -> whether this screen took it.
     pub fn hud_back(&mut self) -> bool {
         match self {
             Screen::Flow(f) => f.back(),
-            Screen::Social(p) => p.back(),
+            Screen::Lobbies(p) => p.back(),
             _ => return false,
         }
         true
@@ -116,7 +110,7 @@ impl Screen {
             Screen::MyGames(g) => g.tick(dt),
             Screen::Flow(f) => f.tick(dt),
             Screen::Progress(_) => false,
-            Screen::Social(p) => p.tick(dt),
+            Screen::Lobbies(p) => p.tick(dt),
         }
     }
 
@@ -127,7 +121,7 @@ impl Screen {
             Screen::MyGames(g) => g.draw(s, th, alpha),
             Screen::Flow(f) => f.draw(s, th, alpha),
             Screen::Progress(p) => p.draw(s, th, alpha),
-            Screen::Social(p) => p.draw(s, th, alpha),
+            Screen::Lobbies(p) => p.draw(s, th, alpha),
         }
     }
 
@@ -140,7 +134,7 @@ impl Screen {
             Screen::MyGames(g) => g.legend(),
             Screen::Flow(_) => Vec::new(),
             Screen::Progress(p) => p.legend(),
-            Screen::Social(_) => Vec::new(),
+            Screen::Lobbies(_) => Vec::new(),
         }
     }
 
@@ -152,7 +146,7 @@ impl Screen {
             Screen::MyGames(g) => &mut g.sounds,
             Screen::Flow(f) => &mut f.sounds,
             Screen::Progress(p) => &mut p.sounds,
-            Screen::Social(p) => &mut p.sounds,
+            Screen::Lobbies(p) => &mut p.sounds,
         })
     }
 
@@ -164,7 +158,7 @@ impl Screen {
             Screen::MyGames(g) => g.hit(x, y),
             Screen::Flow(f) => f.hit(x, y),
             Screen::Progress(_) => None,
-            Screen::Social(p) => p.hit(x, y),
+            Screen::Lobbies(p) => p.hit(x, y),
         }
     }
 
@@ -175,7 +169,7 @@ impl Screen {
             Screen::Details(d) => d.hover(i),
             Screen::MyGames(g) => g.set_focus(i),
             Screen::Flow(f) => f.hover(i),
-            Screen::Social(p) => p.hover(i),
+            Screen::Lobbies(p) => p.hover(i),
             Screen::Progress(_) => {}
         }
     }
@@ -191,7 +185,7 @@ impl Screen {
             Screen::Details(d) => d.click(i),
             Screen::MyGames(g) => g.click(i),
             Screen::Flow(f) => f.click(i),
-            Screen::Social(p) => p.click(i),
+            Screen::Lobbies(p) => p.click(i),
             Screen::Progress(_) => {}
         }
     }
@@ -210,7 +204,7 @@ impl Screen {
             Screen::Details(d) => d.pad(e),
             Screen::MyGames(g) => g.pad(e),
             Screen::Flow(f) => f.pad(e),
-            Screen::Social(p) => p.pad(e),
+            Screen::Lobbies(p) => p.pad(e),
             Screen::Progress(_) => {}
         }
     }

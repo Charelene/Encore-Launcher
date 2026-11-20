@@ -1,5 +1,4 @@
-//! The Lobbies tab and a lobby on the Friends, Messages and Lobbies page: the lobbies of the game the page is for, and a seat held in one
-//! for five minutes, as the FH2MP launcher's lobby browser has it (launcher/fh2mp_launcher/ui/community.py LobbiesDialog,
+//! The lobbies of the game the Lobbies screen is for (lobbies.rs), a lobby open on it, and a seat held in one for five minutes, as the FH2MP launcher's lobby browser has it (launcher/fh2mp_launcher/ui/community.py LobbiesDialog,
 //! ReservationDialog). Forza Horizon 3's are its Online Free Roam and Online Adventure lobbies as the FH3MP server lists them
 //! (encore_core::lobbies), each on its map; Forza Horizon 2's are its Online Free Roam and Online Road Trip lobbies as the FH2MP server
 //! lists them (encore_core::fh2mp_lobbies), each with what it is doing in the server's words (a Road Trip's event of 4) and named by its
@@ -9,9 +8,9 @@
 
 use encore_core::community::Card;
 use encore_core::i18n::FluentValue;
-use encore_core::lobbies::{Hold, Lobbies, Member, Room};
+use encore_core::lobbies::{self as data, Hold, Member, Room};
 
-use super::{CARD_OPTS, LOBBIES, OPT_H, PANE_B, Social, TAB_H, TAB_SOUND, TAB_Y, Words, encore as enc, rule_of, switch_keys, tab_ink};
+use super::{CARD_OPTS, LOBBY_GLYPH, Lobbies, OPT_H, PANE_B, TAB_H, TAB_SOUND, TAB_Y, Words, encore as enc, rule_of, switch_keys, tab_ink};
 use crate::art::{Al, Face, Surface, r, rgb};
 use crate::details::Game;
 use crate::encore::{self, FRAME, WHITE};
@@ -20,7 +19,7 @@ use crate::hud;
 use crate::socialnet::Cmd;
 use crate::theme::Theme;
 
-/// A lobby open on the page: which, its tab (Lobby, Players) and the focus on each.
+/// A lobby open on the screen: which, its tab (Lobby, Players) and the focus on each.
 pub(super) struct LobbyView {
     pub id: String,
     pub tab: usize,
@@ -71,15 +70,15 @@ pub fn clock(secs: i64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
-impl Social {
+impl Lobbies {
     /// The server's lobbies.
-    pub fn set_lobbies(&mut self, l: Lobbies) {
+    pub fn set_lobbies(&mut self, l: data::Lobbies) {
         self.lobbies = Some(l);
         self.lobbies_why = None;
         self.lobbies_age = 0.0;
         let n = self.rooms().len();
-        self.focus[LOBBIES] = self.focus[LOBBIES].min(n.saturating_sub(1));
-        self.top[LOBBIES] = self.top[LOBBIES].min(self.focus[LOBBIES]);
+        self.focus = self.focus.min(n.saturating_sub(1));
+        self.top = self.top.min(self.focus);
         // a lobby that is gone (or a new one this player let go) closes
         if self.lobby.as_ref().is_some_and(|v| self.room(&v.id).is_none()) {
             self.lobby = None;
@@ -101,16 +100,16 @@ impl Social {
         self.lobby = None;
     }
 
-    /// Asks the community thread to read this page's game's lobbies while this tab is the one in view.
+    /// Asks the community thread to read this screen's game's lobbies while the screen is open.
     pub(super) fn watch(&mut self) {
-        let want = self.tab == LOBBIES && self.hud.target() != crate::hud::Blade::Closed;
+        let want = self.hud.target() != crate::hud::Blade::Closed;
         if want != self.watching {
             self.watching = want;
             self.cmds.push(Cmd::WatchLobbies(want.then_some(self.game)));
         }
     }
 
-    /// The game whose lobbies the page lists.
+    /// The game whose lobbies the screen lists.
     pub fn lobby_game(&self) -> Game {
         self.game
     }
@@ -204,7 +203,7 @@ impl Social {
 
     /// A on a lobby of the list.
     pub(super) fn open_lobby(&mut self) {
-        let Some(room) = self.rooms().get(self.focus[LOBBIES]).cloned() else {
+        let Some(room) = self.rooms().get(self.focus).cloned() else {
             return;
         };
         self.sounds.push(hud::SELECT.into());
@@ -215,7 +214,7 @@ impl Social {
         });
     }
 
-    /// Y on the list: which kind of lobby, in this page's game's words (the dash raises the box; `lobby_answer` is what its buttons mean).
+    /// Y on the list: which kind of lobby, in this screen's game's words (the dash raises the box; `lobby_answer` is what its buttons mean).
     pub(super) fn new_lobby_ask(&mut self) {
         self.sounds.push(hud::SELECT.into());
         self.ask = Some(super::Ask {
@@ -236,7 +235,7 @@ impl Social {
         }
     }
 
-    /// An action on the seat came back. -> whether the page answered it (a refusal is the dash's box).
+    /// An action on the seat came back. -> whether the screen answered it (a refusal is the dash's box).
     pub(super) fn hold_done(&mut self, kind: Option<String>, r: &Result<(), String>) -> bool {
         if r.is_err() {
             return false;
@@ -297,23 +296,17 @@ impl Social {
             LobbyRow::Hold => self.cmds.push(Cmd::HoldLobby(self.game, room.id)),
             LobbyRow::Release => self.cmds.push(Cmd::CancelHold(self.game)),
             LobbyRow::Play => self.play = true,
-            // a player's own card, as the Friends list opens it: what the server's lists say they are to this player (ui/community.py
-            // show_players: Add friend for anyone else who is not a friend yet)
+            // a player's card is the Guide's, for either game's lobby: the dash opens it there (dash/guide.rs), over this screen
             LobbyRow::Player(i) => {
                 if let Some(m) = room.members.get(i) {
-                    let c = self.member_card(m);
-                    if self.guide_cards && self.game == Game::Fh2 {
-                        self.profile = Some(c.xuid);
-                    } else {
-                        self.open_card(c);
-                    }
+                    self.profile = Some(m.xuid);
                 }
             }
         }
     }
 
     /// A player of a lobby as the server's lists have them, else the card the lobby came with (the FH2MP server's), else their xuid and
-    /// gamertag (the FH3MP server's).
+    /// gamertag (the FH3MP server's): for their picture.
     fn member_card(&self, m: &Member) -> Card {
         self.known(m.xuid).or_else(|| m.card.clone()).unwrap_or(Card {
             xuid: m.xuid,
@@ -691,7 +684,7 @@ impl Social {
         );
         let tile = r(card.x, card.y + 36.0, 91.5, 91.5);
         s.fill(tile, if th.x360 { rgb(154, 160, 166) } else { th.form_panel[0].1 }, a);
-        s.image("xam/ico_32x_lobby.png", r(tile.x + 15.75, tile.y + 15.75, 60.0, 60.0), white, a);
+        s.image(LOBBY_GLYPH, r(tile.x + 15.75, tile.y + 15.75, 60.0, 60.0), white, a);
         let fact_ink = tab_ink(th);
         for (i, (k, val)) in self.lobby_facts(&room).iter().enumerate() {
             let fr = r(card.x + 105.0, card.y + 40.0 + 27.0 * i as f32, 286.5, 27.0);

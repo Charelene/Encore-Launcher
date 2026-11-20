@@ -119,7 +119,7 @@ struct Dash {
     /// system's fonts for the other.
     dash_style: String,
     language: String,
-    /// Friends, Messages and Lobbies: the community thread and what it last read (dash/community.rs).
+    /// The community thread (the Guide's chat link, the Lobbies' lobbies) and what it last read (dash/community.rs).
     community: community::State,
     /// The in-game Guide over the dash (dash/guide.rs; Windows), which has Friends, Messages and players' cards there.
     guide: Option<guide::Host>,
@@ -529,9 +529,6 @@ fn build(
     if dash.screenshot.is_none() {
         dash.start_flow(ctx);
     } else if let Some(name) = o.screen.as_deref() {
-        if name == "friends-live" || name == "messages-live" {
-            dash.start_community(ctx);
-        }
         dash.demo(name);
     }
     dash
@@ -1097,15 +1094,13 @@ impl Dash {
                 let f = screens::news_form(&c, &self.news_items(), screens::unix_now());
                 self.open(Screen::Form(Box::new(f)));
             }
+            // Friends and Messages are the Guide's (dash/guide.rs); where there is no Guide yet, nothing opens
             Some(id @ ("friends" | "messages")) => {
-                let open = if id == "friends" { guide::Open::Friends } else { guide::Open::Messages };
-                if !self.guide_open(open) {
-                    self.open_social(community::tab_of(id).unwrap_or(crate::social::FRIENDS));
-                }
+                self.guide_open(if id == "friends" { guide::Open::Friends } else { guide::Open::Messages });
             }
             // Home's Lobbies are the lobbies of the game Home shows, the Social page's the selected game's
             Some("lobbies") if it.page() == 0 => self.open_lobbies(self.home_game()),
-            Some("lobbies") => self.open_social(crate::social::LOBBIES),
+            Some("lobbies") => self.open_lobbies(self.selected),
             Some("mygames") => {
                 let g = self.my_games(None);
                 self.open(Screen::MyGames(Box::new(g)));
@@ -1587,8 +1582,8 @@ impl Dash {
         let colour = self.theme_override.clone().unwrap_or_else(|| s.theme.clone());
         self.guide_colour(&colour);
         for sc in self.stack.iter_mut() {
-            if let Screen::Social(p) = sc {
-                p.encore = self.theme.guide_social();
+            if let Screen::Lobbies(p) = sc {
+                p.encore = self.theme.encore_lobbies();
             }
         }
         self.sounds.on = s.sounds && self.screenshot.is_none();
@@ -1930,12 +1925,10 @@ impl Dash {
                     self.open_details(g, ctx);
                 }
                 // Start plays Home's game from any page of the hub (gamepad.py: Start = Play)
-                // Y opens Friends (gamepad.py: Y = friends panel): the Guide's where it is here
+                // Y opens Friends (gamepad.py: Y = friends panel): the Guide's (where there is no Guide yet, nothing opens)
                 PadEvent::Y if !self.hub.arriving() => {
                     self.sounds.play("cue/snd_buttonselect"); // legend_Y
-                    if !self.guide_open(guide::Open::Friends) {
-                        self.open_social(crate::social::FRIENDS);
-                    }
+                    self.guide_open(guide::Open::Friends);
                 }
                 PadEvent::Start if !self.hub.arriving() && !self.busy() => {
                     self.sounds.play("cue/snd_buttonselect");
@@ -2182,7 +2175,7 @@ impl eframe::App for Dash {
                     launch = g.activated.take().and_then(|i| g.titles[i].game);
                     details_of = g.details.take().and_then(|i| g.titles[i].game);
                 }
-                Screen::Flow(_) | Screen::Social(_) => {}
+                Screen::Flow(_) | Screen::Lobbies(_) => {}
                 Screen::Progress(_) => {}
             }
         }
