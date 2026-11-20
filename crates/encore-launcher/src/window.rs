@@ -70,6 +70,21 @@ pub struct State {
     moving: bool,
 }
 
+/// Steam's Gaming Mode: Encore started from Steam's gamepad interface, as a Steam Deck runs everything (gamescope gives its programs
+/// GAMESCOPE_WAYLAND_DISPLAY; Steam's gamepad interface gives SteamGamepadUI=1, also in Big Picture on a desktop). The dash is then the
+/// whole screen and the pad drives it: it opens full screen and the pointer hides while the mouse is still (dash.rs Both).
+pub fn gaming_mode() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| gaming_mode_of(|k| std::env::var(k).ok()))
+}
+
+fn gaming_mode_of(var: impl Fn(&str) -> Option<String>) -> bool {
+    var("GAMESCOPE_WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) || var("SteamGamepadUI").is_some_and(|v| v == "1")
+}
+
+/// How long the pointer stays after the mouse last moved, in Gaming Mode.
+pub const POINTER_IDLE: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// The caption glyph font: Segoe Fluent Icons (Windows 11), else Segoe MDL2 Assets (Windows 10). -> its bytes.
 pub fn icon_font() -> Option<Vec<u8>> {
     let dir = std::path::PathBuf::from(std::env::var_os("WINDIR")?).join("Fonts");
@@ -228,5 +243,22 @@ pub fn act(ctx: &egui::Context, at: Spot, st: &mut State) {
             Button::Close => ViewportCommand::Close,
         }),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// gamescope (a Deck's Gaming Mode, or gamescope on a desktop) or Steam's gamepad interface is Gaming Mode; a desktop Steam, or
+    /// none, is not.
+    #[test]
+    fn gaming_mode_is_gamescope_or_steams_gamepad_interface() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
+        assert!(gaming_mode_of(env(&[("GAMESCOPE_WAYLAND_DISPLAY", "gamescope-0")])));
+        assert!(gaming_mode_of(env(&[("SteamGamepadUI", "1"), ("SteamAppId", "3290035370")])));
+        assert!(!gaming_mode_of(env(&[("SteamAppId", "3290035370"), ("SteamGamepadUI", "0")])));
+        assert!(!gaming_mode_of(env(&[("GAMESCOPE_WAYLAND_DISPLAY", "")])));
+        assert!(!gaming_mode_of(env(&[])));
     }
 }
