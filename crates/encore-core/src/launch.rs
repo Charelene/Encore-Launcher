@@ -237,7 +237,7 @@ pub fn cache_sizes(folder: &Path) -> Option<(u64, usize, u64)> {
 pub type Launch = (Vec<String>, BTreeMap<String, String>, PathBuf);
 
 /// The player's own launch command is used: chosen, or typed in while the mode is automatic.
-fn custom(s: &Settings) -> bool {
+pub(crate) fn custom(s: &Settings) -> bool {
     s.launch_mode == "custom" || (s.launch_mode == "auto" && !s.custom_command.trim().is_empty())
 }
 
@@ -295,6 +295,13 @@ pub fn build_command(
             .map(|a| a.replace("{exe}", &exe).replace("{dir}", &dir))
             .collect();
         env.insert("WINEDLLOVERRIDES".into(), WINE_DLL_OVERRIDES.into());
+        return Ok((argv, env, folder.to_path_buf()));
+    }
+    // macOS: CrossOver, in Encore's bottle (crossover.rs), whatever else the mode names
+    if cfg!(target_os = "macos") {
+        let bin = crate::crossover::find().ok_or_else(|| LaunchError(crate::crossover::MISSING.into()))?;
+        env.insert("WINEDLLOVERRIDES".into(), WINE_DLL_OVERRIDES.into());
+        let argv = crate::crossover::command(&bin, &crate::crossover::bottle_name(config_dir), folder, &exe, args);
         return Ok((argv, env, folder.to_path_buf()));
     }
     if matches!(mode, "auto" | "proton") {
@@ -442,17 +449,35 @@ pub fn game_processes(folder: &Path) -> Vec<u32> {
     }
     #[cfg(unix)]
     {
-        let want = format!(
-            "z:{}\\{EXE}",
-            std::path::absolute(folder).unwrap_or_default().to_string_lossy().replace('/', "\\")
-        )
-        .to_lowercase();
-        proc_pids(&want)
+        proc_pids(&wine_names(&std::path::absolute(folder).unwrap_or_default(), &home()))
     }
 }
 
+/// The Windows paths Wine gives `folder`'s azimuth.exe, lowercased: under Z: (the whole file system), and on macOS under Y: too, where
+/// CrossOver's bottles have the home folder (crossover.rs) and so name a path inside it.
 #[cfg(unix)]
-fn proc_pids(want: &str) -> Vec<u32> {
+fn wine_names(folder: &Path, home: &Path) -> Vec<String> {
+    let win = |drive: &str, rest: &Path| {
+        Path::new(drive)
+            .join(rest.strip_prefix("/").unwrap_or(rest))
+            .join(EXE)
+            .to_string_lossy()
+            .replace('/', "\\")
+            .to_lowercase()
+    };
+    let mut names = vec![win("z:", folder)];
+    if cfg!(target_os = "macos")
+        && !home.as_os_str().is_empty()
+        && let Ok(rest) = folder.strip_prefix(home)
+    {
+        names.push(win("y:", rest));
+    }
+    names
+}
+
+/// The processes whose first argument is one of `want` (Wine gives a Windows program its Windows path there).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn proc_pids(want: &[String]) -> Vec<u32> {
     let me = std::process::id();
     let Ok(rd) = std::fs::read_dir("/proc") else { return vec![] };
     rd.flatten()
@@ -462,7 +487,27 @@ fn proc_pids(want: &str) -> Vec<u32> {
             std::fs::read(format!("/proc/{pid}/cmdline"))
                 .ok()
                 .and_then(|c| c.split(|b| *b == 0).next().map(|a| String::from_utf8_lossy(a).to_lowercase()))
-                .is_some_and(|a| a == want)
+                .is_some_and(|a| want.contains(&a))
+        })
+        .collect()
+}
+
+/// macOS has no /proc: ps's command lines, the first argument followed by the rest after a space.
+#[cfg(target_os = "macos")]
+fn proc_pids(want: &[String]) -> Vec<u32> {
+    let me = std::process::id();
+    let Ok(out) = Command::new("/bin/ps").args(["-axww", "-o", "pid=,args="]).output() else {
+        return vec![];
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let (pid, args) = l.trim_start().split_once(' ')?;
+            let pid = pid.parse::<u32>().ok().filter(|p| *p != me)?;
+            let args = args.trim_start().to_lowercase();
+            want.iter()
+                .any(|w| args.strip_prefix(w.as_str()).is_some_and(|r| r.is_empty() || r.starts_with(' ')))
+                .then_some(pid)
         })
         .collect()
 }
@@ -662,6 +707,18 @@ mod tests {
         std::fs::remove_dir_all(&d).ok();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn wine_names_azimuth_by_its_windows_path() {
+        let names = wine_names(Path::new("/Users/a/Library/Caches/Azimuth"), Path::new("/Users/a"));
+        assert_eq!(names[0], r"z:\users\a\library\caches\azimuth\azimuth.exe");
+        if cfg!(target_os = "macos") {
+            assert_eq!(names[1..], [r"y:\library\caches\azimuth\azimuth.exe"]);
+        } else {
+            assert_eq!(names.len(), 1);
+        }
+    }
+
     #[test]
     fn the_graphics_check_in_azimuths_log() {
         let d = std::env::temp_dir().join(format!("encore-gpu-{}", std::process::id()));
@@ -718,7 +775,8 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+// (macOS starts the games through CrossOver)
+#[cfg(all(test, unix, not(target_os = "macos")))]
 mod proton_tests {
     use super::*;
 

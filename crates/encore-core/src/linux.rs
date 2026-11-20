@@ -44,7 +44,17 @@ pub fn ready(prefix: &Path) -> bool {
         && sha256_file(&compiler_path(prefix)).is_ok_and(|h| NATIVE_HASHES.contains(&h.as_str()))
 }
 
-fn run(argv: &[&std::ffi::OsStr], env: &[(String, String)], cancelled: &dyn Fn() -> bool, timeout: Duration) -> Result<(), LinuxError> {
+const PROTON_FAILED: &str = "Could not prepare Linux support. Check that Proton and Steam are installed, then retry.";
+const UNPACK_FAILED: &str = "Could not unpack Microsoft's shader compiler. Retry Play.";
+
+/// Runs a setup program in the player's environment and waits for it: `failed` is the error when it does not start or does not succeed.
+pub(crate) fn run(
+    argv: &[&std::ffi::OsStr],
+    env: &[(String, String)],
+    cancelled: &dyn Fn() -> bool,
+    timeout: Duration,
+    failed: &str,
+) -> Result<(), LinuxError> {
     let mut cmd = Command::new(argv[0]);
     cmd.args(&argv[1..])
         .stdin(Stdio::null())
@@ -53,25 +63,19 @@ fn run(argv: &[&std::ffi::OsStr], env: &[(String, String)], cancelled: &dyn Fn()
         .env_clear()
         .envs(crate::launch::host_env());
     cmd.envs(env.iter().map(|(k, v)| (k, v)));
-    let mut child = cmd
-        .spawn()
-        .map_err(|_| fail("Could not prepare Linux support. Check that Proton and Steam are installed, then retry."))?;
+    let mut child = cmd.spawn().map_err(|_| fail(failed))?;
     let deadline = Instant::now() + timeout;
     let result = loop {
         match child.try_wait() {
             Ok(Some(st)) if st.success() => break Ok(()),
-            Ok(Some(_)) | Err(_) => {
-                break Err(fail(
-                    "Could not prepare Linux support. Check that Proton and Steam are installed, then retry.",
-                ));
-            }
+            Ok(Some(_)) | Err(_) => break Err(fail(failed)),
             Ok(None) => {}
         }
         if cancelled() {
             break Err(fail("Setup cancelled."));
         }
         if Instant::now() >= deadline {
-            break Err(fail("Linux support setup timed out. Close any running Azimuth process and try again."));
+            break Err(fail("Setup timed out. Close any running Azimuth process and try again."));
         }
         std::thread::sleep(Duration::from_millis(100));
     };
@@ -86,7 +90,12 @@ fn which(name: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(name)).find(|p| p.is_file()))
 }
 
-/// The pinned compiler from Microsoft's cab (cabextract when installed, else butler's extractor); either way it must hash to the pin.
+/// cabextract: the system's, else the one CrossOver carries (macOS, crossover.rs).
+fn cabextract() -> Option<PathBuf> {
+    which("cabextract").or_else(|| crate::crossover::find().map(|b| b.join("cabextract")).filter(|c| c.is_file()))
+}
+
+/// The pinned compiler from Microsoft's cab (cabextract when there is one, else butler's extractor); either way it must hash to the pin.
 pub fn compiler_bytes(cache: &Path, progress: &mut dyn FnMut(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>, LinuxError> {
     let e = Entry {
         name: CAB_NAME.into(),
@@ -99,7 +108,7 @@ pub fn compiler_bytes(cache: &Path, progress: &mut dyn FnMut(u64, u64), cancelle
     let out = std::env::temp_dir().join(format!("encore-compiler-{}", download::hex(&nonce)));
     std::fs::create_dir_all(&out).map_err(|e| fail(e.to_string()))?;
     let result = (|| {
-        match which("cabextract") {
+        match cabextract() {
             Some(c) => run(
                 &[
                     c.as_os_str(),
@@ -113,6 +122,7 @@ pub fn compiler_bytes(cache: &Path, progress: &mut dyn FnMut(u64, u64), cancelle
                 &[],
                 cancelled,
                 Duration::from_secs(180),
+                UNPACK_FAILED,
             )?,
             None => {
                 let butler = crate::itch::binary(cache, progress, cancelled).map_err(|e| fail(e.0))?;
@@ -121,6 +131,7 @@ pub fn compiler_bytes(cache: &Path, progress: &mut dyn FnMut(u64, u64), cancelle
                     &[],
                     cancelled,
                     Duration::from_secs(180),
+                    UNPACK_FAILED,
                 )?
             }
         }
@@ -199,6 +210,7 @@ pub fn prepare(
             &env,
             cancelled,
             Duration::from_secs(180),
+            PROTON_FAILED,
         )?;
     }
     if !registry.is_file() {
@@ -207,7 +219,12 @@ pub fn prepare(
     if cancelled() {
         return Err(fail("Setup cancelled."));
     }
-    let target = compiler_path(prefix);
+    install_compiler(&compiler_path(prefix), &data, &|| ready(prefix))
+}
+
+/// Puts the compiler at `target` (a prefix's system32), keeping the one it replaces as `.before-fh2mp[-N]`; `ready` confirms it, else the
+/// old file is put back.
+pub(crate) fn install_compiler(target: &Path, data: &[u8], ready: &dyn Fn() -> bool) -> Result<(), LinuxError> {
     std::fs::create_dir_all(target.parent().unwrap()).map_err(|e| fail(e.to_string()))?;
     let backup = target.exists().then(|| {
         let mut b = PathBuf::from(format!("{}.before-fh2mp", target.display()));
@@ -219,10 +236,10 @@ pub fn prepare(
         b
     });
     if let Some(b) = &backup {
-        std::fs::copy(&target, b).map_err(|e| fail(e.to_string()))?;
+        std::fs::copy(target, b).map_err(|e| fail(e.to_string()))?;
     }
-    let r = atomic_write(&target, &data, 0o644, false).map_err(|e| fail(e.to_string())).and_then(|_| {
-        if ready(prefix) {
+    let r = atomic_write(target, data, 0o644, false).map_err(|e| fail(e.to_string())).and_then(|_| {
+        if ready() {
             Ok(())
         } else {
             Err(fail("The native shader compiler could not be verified after installation."))
@@ -231,10 +248,10 @@ pub fn prepare(
     if r.is_err() {
         match &backup {
             Some(b) => {
-                let _ = std::fs::copy(b, &target);
+                let _ = std::fs::copy(b, target);
             }
             None => {
-                let _ = std::fs::remove_file(&target);
+                let _ = std::fs::remove_file(target);
             }
         }
     }

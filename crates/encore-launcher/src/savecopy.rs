@@ -235,7 +235,13 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("encore-savecopy-{name}-{}", std::process::id()));
+        // the real folder: macOS's is under /var, a link to /private/var, and save paths refuse links
+        let base = if cfg!(unix) {
+            std::env::temp_dir().canonicalize().unwrap()
+        } else {
+            std::env::temp_dir()
+        };
+        let d = base.join(format!("encore-savecopy-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

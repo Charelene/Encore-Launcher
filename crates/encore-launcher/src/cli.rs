@@ -12,6 +12,7 @@
 //!   fh3-setup     the Forza Horizon 3 setup (`--folder <FH3 Azimuth folder>`; `ENCORE_FH3_API` names another FH3MP server)
 //!   fh3-session   every Play step for Forza Horizon 3 up to starting the game: server status, pack, game folder, sign-in, profile, ini, session
 //!   fh3-play      the same, then starts the game and stays (the UDP relay runs in this process) until it ends
+//!   crossover     macOS: Encore's CrossOver bottle, made and set up as Play's CrossOver step does it, without starting Azimuth
 //!   account-new <gamertag> [invite]   makes an account as Settings > Account does (the key goes where the dash keeps it)
 //!   account-restore <code>          brings an account back from its recovery code
 //!   account-rename <gamertag>       gives the account on this PC a new gamertag, as Settings > Account > Gamertag does
@@ -45,7 +46,8 @@ pub fn run(dev: bool, args: &[String]) -> ExitCode {
         "account-new" | "account-restore" | "account-rename" | "account-profile" => account_cli(dev, cmd, args),
         "self-update" => self_update(dev, args),
         "save-copy" => crate::savecopy::cli(args),
-        _ => Err("commands: status, key, chat, manifest, pins, mods, home, setup, session, fh3-manifest, fh3-setup, fh3-session, fh3-play, account-new, account-restore, account-rename, self-update".to_string()),
+        "crossover" => crossover(dev),
+        _ => Err("commands: status, key, chat, manifest, pins, mods, home, setup, session, fh3-manifest, fh3-setup, fh3-session, fh3-play, crossover, account-new, account-restore, account-rename, self-update".to_string()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -203,6 +205,19 @@ fn mods() -> Result<(), String> {
         "{} mods: {one_click} one click, {page} by their page, {pinned} kept at the launcher's pins",
         list.len()
     );
+    Ok(())
+}
+
+/// macOS: Encore's CrossOver bottle as Play's CrossOver step leaves it (encore-core crossover.rs), without starting Azimuth or the game.
+fn crossover(dev: bool) -> Result<(), String> {
+    let config = paths::config_dir(dev);
+    let settings = encore_core::settings::Settings::load(&config, Some(&keystore::config_dir(dev)), dev);
+    let bin = encore_core::crossover::find().ok_or(encore_core::crossover::MISSING)?;
+    let name = encore_core::crossover::bottle_name(&config);
+    println!("crossover {}", bin.display());
+    let done = encore_core::crossover::ensure_bottle(&settings, &config, &paths::cache_dir(dev), &mut |_, _| {}, &|| false).map_err(|e| e.0)?;
+    let bottle = encore_core::crossover::bottle_dir(&name);
+    println!("bottle {name} ({}): {}", bottle.display(), done.unwrap_or_else(|| "ready".into()));
     Ok(())
 }
 

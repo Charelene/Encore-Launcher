@@ -7,6 +7,7 @@ pub mod azimuth_install;
 pub mod chat;
 pub mod community;
 pub mod crashreport;
+pub mod crossover;
 pub mod dm;
 pub mod dmstore;
 pub mod download;

@@ -1004,13 +1004,18 @@ impl Fh2 {
         self.process.as_mut().and_then(|p| p.try_wait().ok().flatten()).and_then(|s| s.code())
     }
 
-    /// Linux: the Proton prefix the game starts in gets Microsoft's shader compiler (encore-core linux.rs). -> what was done.
+    /// Linux: the Proton prefix the game starts in gets Microsoft's shader compiler (encore-core linux.rs); macOS: Encore's CrossOver
+    /// bottle is made and gets it (encore-core crossover.rs). -> what was done.
     fn ensure_proton(&self) -> Result<Option<String>, Blocked> {
         if cfg!(windows) {
             return Ok(None);
         }
         self.step(steps::PROTON)?;
         let (mut progress, cancel) = (self.steps.progress(), self.steps.cancel_check());
+        if cfg!(target_os = "macos") {
+            return encore_core::crossover::ensure_bottle(&self.settings, &self.config_dir, &self.cache_dir, &mut progress, &cancel)
+                .map_err(|e| self.cancelled_or(blocked(e.0, "crossover")));
+        }
         encore_core::linux::ensure_prefix(
             &self.settings,
             &self.folder(),

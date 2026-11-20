@@ -167,14 +167,16 @@ mod tests {
 
     #[test]
     fn the_bar_counts_the_steps_and_a_download_inside_its_step() {
+        // 7 steps on Windows, 8 elsewhere (Proton's or CrossOver's)
+        let n = steps_of(Game::Fh2).len() as f32;
         let mut p = Progress::new(Game::Fh2, "Forza Horizon 2".into(), String::new());
         assert_eq!(p.value(), 0.0);
         p.begin(steps::SHIM, "x".into());
-        assert!((p.value() - 2.0 / 7.0 * 100.0).abs() < 1e-3);
+        assert!((p.value() - 2.0 / n * 100.0).abs() < 1e-3);
         p.bytes(50, 100);
-        assert!((p.value() - 2.5 / 7.0 * 100.0).abs() < 1e-3);
+        assert!((p.value() - 2.5 / n * 100.0).abs() < 1e-3);
         p.begin(steps::STARTING, "x".into());
-        assert!((p.value() - 6.0 / 7.0 * 100.0).abs() < 1e-3);
+        assert!((p.value() - (n - 1.0) / n * 100.0).abs() < 1e-3);
     }
 
     #[test]

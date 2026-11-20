@@ -93,6 +93,11 @@ Microsoft's shader compiler into that prefix the first time (Wine's own does not
 Encore adds itself to the application menu (`~/.local/share/applications/encore.desktop`). The dash takes the first gamepad among
 `/dev/input/event*`, which systemd's uaccess rule lets the player read. On a Steam Deck, Steam holds the built-in controls while it runs
 and gives a pad only to what it starts: add Encore to Steam as a non-Steam game and start it from there.
+
+On macOS (Apple silicon) the games start through CrossOver, which the player installs: in a bottle of Encore's own (`Encore`, made
+with CrossOver's `cxbottle` the first time Play needs it) that uses Apple's D3DMetal, tells x86-64 programs that the Mac has AVX
+(Rosetta 2), and has Azimuth's DLL overrides and Microsoft's shader compiler (`encore-core/src/crossover.rs`). `--cli crossover`
+makes it without starting the game. `bash release/mac.sh` builds Encore on a build Mac over SSH.
 On the 360-style dash, A on a tile of the settings page opens its settings, as the 360's System Settings looks; Exit closes the
 launcher. Both dashes change the same settings, and picking the other Dashboard in either one switches to it at once. The Xbox One-style dash has Home and Settings (A on Home's Settings tile): Settings' pages change the launcher's own settings and save them
 to settings.json as they change. It plays the console's UI sounds (Focus, Invoke, GoBack, DashLoad) when they are in `xb1-sounds/` in the
@@ -128,6 +133,11 @@ key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-
   which reads the players' pictures for it.
 - The AppImage project: appimagetool and the type 2 runtime (MIT, github.com/AppImage) build and start the Linux AppImage
   (`packaging/linux/build-appimage.sh` downloads pinned releases of both; the runtime is part of every AppImage).
+- CodeWeavers' CrossOver (and the Wine project it builds on, LGPL-2.1): what the games run in on macOS. Encore makes its bottle with
+  CrossOver's tools and starts the game through its `wine` (`encore-core/src/crossover.rs`); the player installs and licenses CrossOver.
+  Encore is not affiliated with CodeWeavers.
+- Stuart Caie's cabextract (GPL): unpacks Microsoft's shader compiler from its cab on Linux and macOS, the system's or the one
+  CrossOver carries (`encore-core/src/linux.rs`); butler's extractor does it where there is none.
 - The chat's end-to-end direct messages (`fh2mp-mtproto/src/secret.rs`) follow Telegram's end-to-end encryption (core.telegram.org/api/
   end-to-end, its seq_no and perfect forward secrecy pages): MTProto 2.0's key derivation, the sequence numbers and re-keying. The DH
   group is RFC 3526's 2048-bit MODP group 14. AES-256-IGE comes from the grammers project's `grammers-crypto` (Lonami Exo and

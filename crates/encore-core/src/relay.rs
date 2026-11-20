@@ -203,6 +203,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "macOS's loopback has 127.0.0.1 only")]
     fn datagrams_go_to_the_server_and_answers_come_back_from_the_dialled_address() {
         // the "server": echoes with a prefix
         let server = UdpSocket::bind("127.0.0.1:0").unwrap();

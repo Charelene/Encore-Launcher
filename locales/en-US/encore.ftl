@@ -151,6 +151,7 @@ play-step-shim = Checking the { $part }
 play-step-addons = Checking add-ons
 # Linux only: Proton (Steam's compatibility tool) and the folder it runs the game in get ready
 play-step-proton = Preparing Proton
+play-step-crossover = Preparing CrossOver
 play-step-signin = Signing in
 play-step-cars = Getting the car database
 play-step-starting = Starting { $game }
