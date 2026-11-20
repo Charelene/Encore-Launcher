@@ -91,11 +91,33 @@ int sock_error() { return errno; }
 // (a signal that cut a call short: tried again as the socket allows)
 bool would_block(int e) { return e == EWOULDBLOCK || e == EAGAIN || e == EINTR; }
 
+#ifdef __APPLE__
+// macOS has no SOCK_NONBLOCK, SOCK_CLOEXEC, MSG_NOSIGNAL or pipe2: fcntl sets close-on-exec and non-blocking on a descriptor, and
+// SO_NOSIGPIPE keeps a link Encore closed from raising SIGPIPE
+bool fd_flags(int fd) {
+    int fl = fcntl(fd, F_GETFL);
+    return fl >= 0 && fcntl(fd, F_SETFL, fl | O_NONBLOCK) == 0 && fcntl(fd, F_SETFD, FD_CLOEXEC) == 0;
+}
+
+// a TCP socket that does not block, and that the games Encore starts do not inherit
+Sock sock_open() {
+    Sock s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    int on = 1;
+    if (s != NO_SOCK && (!fd_flags(s) || setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on) != 0)) {
+        close(s);
+        return NO_SOCK;
+    }
+    return s;
+}
+
+int sock_send(Sock s, const char* p, int n) { return int(send(s, p, size_t(n), 0)); }
+#else
 // a TCP socket that does not block, and that the games Encore starts do not inherit
 Sock sock_open() { return socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP); }
 
 // MSG_NOSIGNAL: a link Encore closed is an error here, not a SIGPIPE for the whole process
 int sock_send(Sock s, const char* p, int n) { return int(send(s, p, size_t(n), MSG_NOSIGNAL)); }
+#endif
 void sock_shutdown(Sock s) { shutdown(s, SHUT_WR); }
 void sock_close(Sock s) { close(s); }
 
@@ -121,7 +143,17 @@ bool g_wake_made;
 bool wake_made() { return g_wake_made; }
 void wake_make() {
     g_wake_made = true;
+#ifdef __APPLE__
+    if (pipe(g_wake) != 0) {
+        g_wake[0] = g_wake[1] = -1;
+    } else if (!fd_flags(g_wake[0]) || !fd_flags(g_wake[1])) {
+        close(g_wake[0]);
+        close(g_wake[1]);
+        g_wake[0] = g_wake[1] = -1;
+    }
+#else
     if (pipe2(g_wake, O_CLOEXEC | O_NONBLOCK) != 0) g_wake[0] = g_wake[1] = -1;
+#endif
 }
 void wake() {
     char c = 1;

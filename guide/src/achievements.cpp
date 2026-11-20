@@ -134,7 +134,12 @@ static GuidePath newest_unlocks(const GuidePath& dir, uint64_t* cur) {
         if (name.size() < 9 || strncasecmp(name.c_str(), "user_", 5) != 0 || strcasecmp(name.c_str() + name.size() - 4, ".ini") != 0) continue;
         struct stat st;
         if (stat((dir + name).c_str(), &st) != 0 || !S_ISREG(st.st_mode)) continue;
-        uint64_t t = uint64_t(st.st_mtim.tv_sec) * 10000000ull + uint64_t(st.st_mtim.tv_nsec) / 100;  // in Windows' units
+#ifdef __APPLE__
+        const timespec& m = st.st_mtimespec;  // (macOS's name for st_mtim)
+#else
+        const timespec& m = st.st_mtim;
+#endif
+        uint64_t t = uint64_t(m.tv_sec) * 10000000ull + uint64_t(m.tv_nsec) / 100;  // in Windows' units
         if (newest.empty() || t > newest_time) newest = name, newest_time = t, *cur = t * 31 + uint64_t(st.st_size) + 2;
     }
     closedir(d);
