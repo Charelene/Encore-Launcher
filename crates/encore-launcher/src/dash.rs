@@ -852,21 +852,24 @@ fn art_fetch(dev: bool, ctx: egui::Context) -> Option<Receiver<bool>> {
 /// The Guide's icon font, as the Guide embeds it (guide/src/assets.cpp).
 const MATERIAL_ICONS: &[u8] = include_bytes!("../../../guide/third_party/material-icons/MaterialIcons-Regular.ttf");
 
-/// Segoe UI and Segoe UI Light from Windows, the stand-ins for the 360's Xbox TC and Segoe Xbox Light. -> whether they were found.
+/// Segoe UI and Segoe UI Light, the stand-ins for the 360's Xbox TC and Segoe Xbox Light: Windows' own, elsewhere the player's or
+/// Selawik's (faces.rs). -> whether they were found.
 fn add_fonts(ctx: &egui::Context) -> bool {
-    let dir = std::env::var("WINDIR").map(|w| PathBuf::from(w).join("Fonts")).unwrap_or_default();
     let mut found = true;
     for (file, family) in [("segoeuil.ttf", "light"), ("segoeui.ttf", "regular"), ("seguisb.ttf", "semibold")] {
-        match std::fs::read(dir.join(file)) {
-            Ok(bytes) => ctx.add_font(FontInsert::new(
-                file,
-                egui::FontData::from_owned(bytes),
-                vec![InsertFontFamily {
-                    family: FontFamily::Name(family.into()),
-                    priority: egui::epaint::text::FontPriority::Highest,
-                }],
-            )),
-            Err(_) => found = false,
+        match crate::faces::face(file) {
+            Some((bytes, source)) => {
+                tracing::debug!(target: "dash", file, ?source, "dash.face");
+                ctx.add_font(FontInsert::new(
+                    file,
+                    egui::FontData::from_owned(bytes),
+                    vec![InsertFontFamily {
+                        family: FontFamily::Name(family.into()),
+                        priority: egui::epaint::text::FontPriority::Highest,
+                    }],
+                ))
+            }
+            None => found = false,
         }
     }
     // the Guide's icons (Material Icons, filled; guide/third_party/material-icons, Apache-2.0): the notification's pictures (toast.rs)
@@ -891,7 +894,7 @@ fn add_fonts(ctx: &egui::Context) -> bool {
         window::ICONS.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     // the FH2MP Guide's bold face (assets.cpp segoeuib.ttf; art.rs Face::Bold), for the keyboard's key badges
-    if let Ok(bytes) = std::fs::read(dir.join("segoeuib.ttf")) {
+    if let Some((bytes, _)) = crate::faces::face("segoeuib.ttf") {
         ctx.add_font(FontInsert::new(
             "segoeuib.ttf",
             egui::FontData::from_owned(bytes),

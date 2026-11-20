@@ -44,11 +44,26 @@ pub(super) fn start(dev: bool, s: &encore_core::settings::Settings, colour: &str
     } else {
         encore_core::paths::config_dir(dev)
     };
-    let mut guide = encore_guide::Guide::start(encore_guide::Config {
-        dir,
-        gamertag: s.gamertag.clone(),
-        log: |line| tracing::info!(target: "guide", "{line}"),
-    })?;
+    // Windows: the game's Guide's own faces, from Windows; elsewhere the dash's (faces.rs: the player's Segoe UI, else Selawik)
+    let fonts = if cfg!(windows) {
+        encore_guide::Fonts::default()
+    } else {
+        let face = |f: &str| crate::faces::face(f).map(|(b, _)| b);
+        encore_guide::Fonts {
+            text: face("segoeui.ttf"),
+            bold: face("segoeuib.ttf"),
+            one: face("seguisb.ttf"),
+            ..Default::default()
+        }
+    };
+    let mut guide = encore_guide::Guide::start_with_fonts(
+        encore_guide::Config {
+            dir,
+            gamertag: s.gamertag.clone(),
+            log: |line| tracing::info!(target: "guide", "{line}"),
+        },
+        fonts,
+    )?;
     guide.set_theme(&guide_key(colour));
     tracing::info!(target: "guide", "guide.started");
     Some(Host {

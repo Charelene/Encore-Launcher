@@ -82,6 +82,8 @@ install -m 0644 assets/fh2mp-color-E.png "$app/usr/share/icons/hicolor/512x512/a
 install -m 0644 LICENSE "$app/usr/share/licenses/encore/LICENSE"
 # Material Icons (Google, Apache-2.0): the dash's icon font, embedded in the binary
 install -m 0644 guide/third_party/material-icons/LICENSE "$app/usr/share/licenses/encore/Material Icons"
+# Selawik (Microsoft, SIL OFL 1.1): the dash's and the Guide's words where the player has no Segoe UI, embedded in the binary
+install -m 0644 assets/selawik/LICENSE "$app/usr/share/licenses/encore/Selawik"
 cat > "$app/usr/share/applications/encore.desktop" <<'DESK'
 [Desktop Entry]
 Type=Application

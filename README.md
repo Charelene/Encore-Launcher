@@ -131,6 +131,8 @@ key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-
   theme's pad keys are his Guide's badges (`encore.rs`, as `keyboard.rs` ports them).
 - Google's Material Icons (Apache-2.0, `guide/third_party/material-icons`): the Guide's icons, and the dash's on its Guide pages and in
   the Encore theme (`guideui.rs` ICONS); embedded with the Guide that `encore-guide/build.rs` compiles into Encore.
+- Microsoft's Selawik 1.01 (SIL OFL 1.1, `assets/selawik`): Segoe UI's open stand-in, with its metrics. Off Windows the dash and the
+  Guide over it draw their words in it where the player has not installed Segoe UI, which Encore never ships (`faces.rs`).
 - Dear ImGui 1.92.9b by Omar Cornut (MIT, `guide/third_party/imgui`): what the Guide draws with, in the game and, compiled into
   Encore by `encore-guide/build.rs`, in the dash; and Sean Barrett's stb_image (public domain or MIT, `guide/third_party/stb`),
   which reads the players' pictures for it.

@@ -19,6 +19,7 @@ mod dash;
 mod desktop;
 mod details;
 mod encore;
+mod faces;
 mod firstrun;
 mod form;
 mod games;
