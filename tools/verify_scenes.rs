@@ -13,8 +13,8 @@
 //!
 //! from a xurdump that writes each key's curve as the dashboard reads its KEYD record (0x9218dbf0): `/none`,
 //! `/ease(in,out,scale)`, `/c<curve>` with `(p1,p2)` for curves 7, 10, 11 and 12, and `.out` / `.inout` for the
-//! direction; a linear key has none. An older xurdump writes curves 3 to 12 as linear and keeps no ease bytes,
-//! which hides them from this check.
+//! direction; a linear key has none (Encore's does from 65a5f3f). An older xurdump writes curves 3 to 12 as linear
+//! and keeps no ease bytes, which hides them from this check.
 //!
 //! Exits 1 when anything differs.
 
