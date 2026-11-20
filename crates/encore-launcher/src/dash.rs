@@ -240,15 +240,25 @@ pub fn run(mut o: Options) -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(ICON_PNG)
         .inspect_err(|e| tracing::warn!(target: "dash", error = %e, "window.icon_unusable"))
         .unwrap_or_default();
+    let dev = o.dev;
+    let config = encore_core::paths::config_dir(dev);
+    let settings = encore_core::settings::Settings::load(&config, Some(&encore_core::keystore::config_dir(dev)), dev);
     // full screen as last chosen (a screenshot run keeps its window)
-    let fullscreen = o.screenshot.is_none() && encore_core::settings::Settings::load(&encore_core::paths::config_dir(o.dev), None, o.dev).fullscreen;
+    let fullscreen = o.screenshot.is_none() && settings.fullscreen;
     if o.screenshot.is_none() {
         crate::desktop::install_entry(o.dev, ICON_PNG);
     }
+    let size = o.size.unwrap_or([W, H]);
     let mut viewport = egui::ViewportBuilder::default();
     // a screenshot run draws far outside every screen and has no taskbar button: it never shows on the player's desktop
     if o.screenshot.is_some() {
         viewport = viewport.with_position([-32000.0, -32000.0]).with_taskbar(false);
+    }
+    // A window born full screen is given no size: egui-winit applies a builder's size once more after winit has made the window
+    // (apply_viewport_builder_to_window), and on Windows that shrinks the full-screen window back to 1280 x 720 at the screen's
+    // corner, still full screen. Both::logic gives it the dash's size the first time it leaves full screen.
+    if !fullscreen {
+        viewport = viewport.with_inner_size(size);
     }
     let options = eframe::NativeOptions {
         viewport: viewport
@@ -258,19 +268,15 @@ pub fn run(mut o: Options) -> eframe::Result {
             .with_app_id(crate::desktop::app_id(o.dev))
             // no frame: the dash draws its own minimize, maximize and close, and is moved and resized from its own area
             .with_decorations(false)
-            .with_inner_size(o.size.unwrap_or([W, H]))
             .with_maximized(o.maximized)
             .with_fullscreen(fullscreen)
             .with_min_inner_size([640.0, 360.0]),
         ..Default::default()
     };
-    let dev = o.dev;
-    let config = encore_core::paths::config_dir(dev);
     // the player's own picture, as last downloaded or uploaded (account.rs keeps it)
     let own = config.join("gamerpic.png");
     crate::art::OWN_PICTURE.store(own.is_file(), std::sync::atomic::Ordering::Relaxed);
     let _ = crate::art::OWN_PICTURE_PATH.set(own);
-    let settings = encore_core::settings::Settings::load(&config, Some(&encore_core::keystore::config_dir(dev)), dev);
     let strings = encore_core::i18n::Strings::new(&settings.language);
     tracing::info!(target: "i18n", locale = strings.locale, setting = %settings.language, "i18n.locale");
     eframe::run_native(
@@ -304,6 +310,8 @@ pub fn run(mut o: Options) -> eframe::Result {
                 play,
                 last,
                 language,
+                windowed: fullscreen.then_some(Windowed { size, seen_full: false }),
+                window_logged: None,
             }))
         }),
     )
@@ -550,9 +558,44 @@ struct Both {
     last: String,
     /// The Language setting the system's fonts were last looked up for (system_fonts).
     language: String,
+    /// A window born full screen has no windowed size of its own (run): it gets this one once it has been full screen and leaves it.
+    windowed: Option<Windowed>,
+    /// (full screen, the window's size while full screen) as last logged.
+    window_logged: Option<(bool, Option<egui::Vec2>)>,
+}
+
+/// The size a window born full screen gets when it first leaves full screen, in points.
+struct Windowed {
+    size: [f32; 2],
+    /// The window has been seen full screen (on Wayland it may not be on the first frames yet).
+    seen_full: bool,
 }
 
 impl Both {
+    /// The window's own size the first time a window born full screen leaves it, and a log line each time full screen comes or goes
+    /// and of the size it settles on.
+    fn follow_window(&mut self, ctx: &egui::Context) {
+        let (full, inner, monitor) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.fullscreen.unwrap_or(false), v.inner_rect.map(|r| r.size()), v.monitor_size)
+        });
+        if let Some(w) = &mut self.windowed {
+            if full {
+                w.seen_full = true;
+            } else if w.seen_full {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(w.size.into()));
+                self.windowed = None;
+            }
+        }
+        let now = (full, inner.filter(|_| full));
+        if self.window_logged != Some(now) {
+            self.window_logged = Some(now);
+            let [iw, ih] = inner.map_or([0.0; 2], |s| [s.x, s.y]);
+            let [mw, mh] = monitor.map_or([0.0; 2], |s| [s.x, s.y]);
+            tracing::info!(target: "dash", full, width = iw, height = ih, screen_width = mw, screen_height = mh, "window.state");
+        }
+    }
+
     /// (the `dash` setting, the language) as the dash showing has them.
     fn wanted(&self) -> (String, String) {
         match &self.shell {
@@ -617,6 +660,7 @@ impl eframe::App for Both {
             Shell::Xb1(d) => d.logic(ctx, frame),
         }
         self.follow_settings(ctx);
+        self.follow_window(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
