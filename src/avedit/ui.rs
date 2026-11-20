@@ -660,23 +660,80 @@ enum Tm {
     BackwardOut,
 }
 
+/// An XUI keyframe's curve, as the dashboard keeps it after loading (the 0x18-byte key FUN_9216ebf8 builds):
+/// the curve (+4, the KEYD record's flags & 0x3f), the direction (+8, flags >> 6: 0 in, 1 out, 2 in-out) and its
+/// two parameters (+0xc, +0x10). The interval from a key to the next runs on the first key's curve (0x921750c0).
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Curve {
+    kind: u8,
+    dir: u8,
+    p1: f32,
+    p2: f32,
+}
+
+impl Curve {
+    /// Curve 2, "ease" in the scene tools: the KEYD record's three signed bytes, ease in, ease out and scale
+    /// (percent), turned into the Bezier's two control values by FUN_9216b8c8. The first handle is `scale` long at
+    /// (1 - in/100) x 45 degrees up from (0, 0), the second the same from (1, 1) back down at (1 - out/100) x 45
+    /// degrees (D3DXMatrixRotationZ and D3DXVec2TransformCoord at 0x921b20d8 and 0x921b1998, run in vmxemu);
+    /// the loader keeps the y of each (0x9216ef8c). The direction is the record's (0 in every eased key here).
+    fn ease(ease_in: i8, ease_out: i8, scale: i8) -> Curve {
+        let s = scale as f32 * 0.01;
+        let a1 = (-(ease_in as f32)).mul_add(0.01, 1.0) * 0.785_398_2;
+        let a2 = (ease_out as f32).mul_add(0.01, -1.0) * -0.785_398_2;
+        Curve { kind: 2, dir: 0, p1: s * a1.sin(), p2: -s * a2.sin() + 1.0 }
+    }
+
+    /// FUN_92174808, the curves this editor's scenes use: 0 linear, 2 the Bezier
+    /// 3(1-t)^2 t p1 + 3(1-t) t^2 p2 + t^3, 10 (e^(p1 t) - 1) / (e^p1 - 1) (0x92107168 is powf, e as a float).
+    fn base(self, t: f32) -> f32 {
+        match self.kind {
+            2 => {
+                let u = 1.0 - t;
+                (u * self.p1 + self.p2 * t) * u * t * 3.0 + t * t * t
+            }
+            10 => {
+                let e = std::f32::consts::E;
+                (e.powf(self.p1 * t) - 1.0) / (e.powf(self.p1) - 1.0)
+            }
+            _ => t,
+        }
+    }
+
+    /// FUN_92174b28: the curve at `t` (clamped to 0..1) in its direction; curve 1 holds until the end.
+    fn at(self, t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        if self.kind == 1 {
+            return if t >= 0.9999 { 1.0 } else { 0.0 };
+        }
+        match self.dir {
+            0 => self.base(t),
+            1 => 1.0 - self.base(1.0 - t),
+            2 if t < 0.5 => self.base(t * 2.0) * 0.5,
+            2 => 1.0 - self.base(2.0 - t * 2.0) * 0.5,
+            _ => 0.0,
+        }
+    }
+}
+
 /// A key of a scene's `items` timeline, at 30 a second: the offset across (scnMain units), the depth into the
-/// perspective scene, the opacity, and whether the interval that starts here is eased (`471/ease` in the dumps).
+/// perspective scene, the opacity, and the curve of the interval that starts here (`551/ease(0,100,50)` in the
+/// dumps: ease in, ease out, scale).
 #[derive(Clone, Copy)]
 struct TKey {
     f: f32,
     x: f32,
     z: f32,
     a: f32,
-    ease: bool,
+    ease: Option<(i8, i8, i8)>,
 }
 
 const fn tk(f: f32, x: f32, z: f32, a: f32) -> TKey {
-    TKey { f, x, z, a, ease: false }
+    TKey { f, x, z, a, ease: None }
 }
 
-const fn tke(f: f32, x: f32, z: f32, a: f32) -> TKey {
-    TKey { f, x, z, a, ease: true }
+const fn tke(f: f32, x: f32, z: f32, a: f32, ease_in: i8, ease_out: i8, scale: i8) -> TKey {
+    TKey { f, x, z, a, ease: Some((ease_in, ease_out, scale)) }
 }
 
 /// A grid scene: its `items` timeline (the scene's whole area, moved as the screens change) and the frames each
@@ -740,11 +797,11 @@ static GRID_SCENE: Scene = Scene {
         tk(530.0, 0.0, 0.0, 1.0),
         tk(531.0, 0.0, 0.0, 1.0),
         tk(550.0, 100.0, 0.0, 0.0),
-        tke(551.0, -100.0, 0.0, 0.0),
+        tke(551.0, -100.0, 0.0, 0.0, 0, 100, 50),
         tk(560.0, 0.0, 0.0, 1.0),
         tk(561.0, 0.0, 0.0, 1.0),
         tk(570.0, -100.0, 0.0, 0.0),
-        tke(571.0, 100.0, 0.0, 0.0),
+        tke(571.0, 100.0, 0.0, 0.0, 0, 100, 50),
         tk(580.0, 0.0, 0.0, 1.0),
         tk(581.0, 0.0, 0.0, 1.0),
         tk(590.0, 100.0, 0.0, 0.0),
@@ -752,14 +809,14 @@ static GRID_SCENE: Scene = Scene {
         tk(600.0, 0.0, 0.0, 1.0),
         tk(601.0, 0.0, 0.0, 1.0),
         tk(607.0, 0.0, 100.0, 0.0),
-        tke(608.0, 0.0, -100.0, 0.0),
+        tke(608.0, 0.0, -100.0, 0.0, 0, 100, 50),
         tk(620.0, 0.0, 0.0, 1.0),
         tk(621.0, 0.0, 0.0, 1.0),
         tk(630.0, 0.0, -100.0, 0.0),
         tk(631.0, 0.0, 0.0, 1.0),
         tk(640.0, 0.0, -100.0, 0.0),
         tk(641.0, 0.0, -100.0, 0.0),
-        tke(650.0, 0.0, 0.0, 1.0),
+        tke(650.0, 0.0, 0.0, 1.0, -41, 98, 50),
     ],
     ranges: [(551.0, 560.0), (561.0, 570.0), (571.0, 580.0), (581.0, 590.0), (591.0, 600.0), (601.0, 607.0), (608.0, 620.0), (621.0, 630.0)],
 };
@@ -776,11 +833,11 @@ static GRID_2X3_SCENE: Scene = Scene {
         tk(530.0, 0.0, 0.0, 1.0),
         tk(531.0, 0.0, 0.0, 1.0),
         tk(550.0, 100.0, 0.0, 0.0),
-        tke(551.0, -100.0, 0.0, 0.0),
+        tke(551.0, -100.0, 0.0, 0.0, 0, 100, 50),
         tk(560.0, 0.0, 0.0, 1.0),
         tk(561.0, 0.0, 0.0, 1.0),
         tk(570.0, -100.0, 0.0, 0.0),
-        tke(571.0, 100.0, 0.0, 0.0),
+        tke(571.0, 100.0, 0.0, 0.0, 0, 100, 50),
         tk(580.0, 0.0, 0.0, 1.0),
         tk(581.0, 0.0, 0.0, 1.0),
         tk(590.0, 100.0, 0.0, 0.0),
@@ -788,14 +845,14 @@ static GRID_2X3_SCENE: Scene = Scene {
         tk(600.0, 0.0, 0.0, 1.0),
         tk(601.0, 0.0, 0.0, 1.0),
         tk(607.0, 0.0, 100.0, 0.0),
-        tke(608.0, 0.0, -100.0, 0.0),
+        tke(608.0, 0.0, -100.0, 0.0, 0, 100, 50),
         tk(620.0, 0.0, 0.0, 1.0),
         tk(621.0, 0.0, 0.0, 1.0),
         tk(630.0, 0.0, -100.0, 0.0),
         tk(631.0, 0.0, 0.0, 1.0),
         tk(640.0, 0.0, -100.0, 0.0),
         tk(641.0, 0.0, -100.0, 0.0),
-        tke(650.0, 0.0, 0.0, 1.0),
+        tke(650.0, 0.0, 0.0, 1.0, -41, 98, 50),
     ],
     ranges: [(551.0, 560.0), (561.0, 570.0), (571.0, 580.0), (581.0, 590.0), (591.0, 600.0), (601.0, 610.0), (611.0, 620.0), (621.0, 630.0)],
 };
@@ -805,11 +862,11 @@ static GRID_2X3_SCENE: Scene = Scene {
 static HEIGHT_WIDTH_SCENE: Scene = Scene {
     keys: &[
         tk(470.0, 0.0, 0.0, 1.0),
-        tke(471.0, -100.0, 0.0, 0.0),
+        tke(471.0, -100.0, 0.0, 0.0, 0, 100, 50),
         tk(480.0, 0.0, 0.0, 1.0),
         tk(481.0, 0.0, 0.0, 1.0),
         tk(490.0, -100.0, 0.0, 0.0),
-        tke(491.0, 100.0, 0.0, 0.0),
+        tke(491.0, 100.0, 0.0, 0.0, 0, 100, 50),
         tk(500.0, 0.0, 0.0, 1.0),
         tk(501.0, 0.0, 0.0, 1.0),
         tk(510.0, 100.0, 0.0, 0.0),
@@ -827,7 +884,7 @@ static HEIGHT_WIDTH_SCENE: Scene = Scene {
         tk(740.0, 0.0, 0.0, 1.0),
         tk(760.0, 0.0, -100.0, 0.0),
         tk(790.0, 0.0, -100.0, 0.0),
-        tke(810.0, 0.0, 0.0, 1.0),
+        tke(810.0, 0.0, 0.0, 1.0, -41, 98, 50),
     ],
     ranges: [(471.0, 480.0), (481.0, 490.0), (491.0, 500.0), (501.0, 510.0), (511.0, 560.0), (561.0, 610.0), (611.0, 660.0), (661.0, 710.0)],
 };
@@ -844,8 +901,8 @@ fn keys_at(keys: &[TKey], f: f32) -> (f32, f32, f32) {
         let (a, b) = (w[0], w[1]);
         if f <= b.f {
             let mut t = ((f - a.f) / (b.f - a.f).max(1e-6)).clamp(0.0, 1.0);
-            if a.ease {
-                t = t * t * (3.0 - 2.0 * t);
+            if let Some((i, o, s)) = a.ease {
+                t = Curve::ease(i, o, s).at(t);
             }
             return (a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t, a.a + (b.a - a.a) * t);
         }
@@ -3868,13 +3925,14 @@ impl App {
             self.header(p, cv, main_r(142.84, -26.0, 695.31, 61.93), &t);
         }
         // Progress.xur (its scene sits at -17, -85): a small box, the text, and the Spinner (outerRing.png turning a
-        // quarter every 13 frames clockwise, over a 10 % black copy one unit lower, fading in over 39 frames).
+        // quarter every 13 frames clockwise, over a 10 % black copy one unit lower). EditorSkin's Spinner fades and
+        // grows its ringGroup from 0, 0.9 to 1, 1 by frame 39 on key 0's curve, 10 outward with p = 3 (`c10(3,0).out`).
         if let Kind::Progress(t0) = kind {
             let (ox, oy) = (-17.0, -85.0);
             p.rect_filled(cv.rr(main_r(345.0 + ox, 269.0 + oy, 326.0, 182.0)), 0.0, cv.t(Color32::from_rgba_unmultiplied(15, 15, 15, 77)));
             self.text_box_at(p, cv, main_r(350.0 + ox, 278.5 + oy, 316.0, 79.0), &msg, cv.tp(18.0), TEXT, true);
             let f = ((self.time - t0) * 30.0) as f32;
-            let fade = (f / 39.0).min(1.0);
+            let fade = Curve { kind: 10, dir: 1, p1: 3.0, p2: 0.0 }.at(f / 39.0);
             let s = 0.9 + 0.1 * fade;
             let angle = (f / 13.0) * std::f32::consts::FRAC_PI_2;
             let r = grow(main_r(472.0 + ox, 360.0 + oy, 72.0, 72.0), s);
@@ -4755,3 +4813,30 @@ const NAV_TOUR: &[Step] = &[
     ("n13_click_right_stick", |a| a.inject_pad(&[pad::RS])),
     ("n14_esc_root", |a| a.inject_keys(&[Key::Escape])),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::Curve;
+
+    /// The two eased keys of Grid, Grid2x3 and HeightAndWidth, worked by hand from FUN_9216b8c8: s = 0.5, the
+    /// first handle at (1 - in/100) x 45 degrees, the second at (1 - out/100) x 45 degrees from (1, 1).
+    #[test]
+    fn ease_controls() {
+        let a = Curve::ease(0, 100, 50);
+        assert!((a.p1 - 0.353_553_4).abs() < 1e-6 && (a.p2 - 1.0).abs() < 1e-6);
+        let b = Curve::ease(-41, 98, 50);
+        assert!((b.p1 - 0.5 * (1.41_f32 * 0.785_398_2).sin()).abs() < 1e-6);
+        assert!((b.p2 - (1.0 - 0.5 * (0.02_f32 * 0.785_398_2).sin())).abs() < 1e-6);
+        // 3 (1/4)(1/2) p1 + 3 (1/2)(1/4) p2 + 1/8
+        assert!((a.at(0.5) - 0.632_582_5).abs() < 1e-6);
+        assert_eq!((a.at(0.0), a.at(1.0)), (0.0, 1.0));
+    }
+
+    /// The Spinner's fade: curve 10 outward with p = 3, 1 - (e^(3 (1 - t)) - 1) / (e^3 - 1).
+    #[test]
+    fn expo_out() {
+        let c = Curve { kind: 10, dir: 1, p1: 3.0, p2: 0.0 };
+        assert!((c.at(0.5) - 0.817_574).abs() < 1e-5);
+        assert!(c.at(0.0).abs() < 1e-6 && (c.at(1.0) - 1.0).abs() < 1e-6);
+    }
+}

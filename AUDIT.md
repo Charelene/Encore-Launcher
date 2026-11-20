@@ -51,8 +51,6 @@ Run `audit` (pictures and sounds per scene) and `verify-scenes` (the transition 
 
 ### Behaviour read out of the decompilation but not implemented
 
-- **Easing is approximate**: XUI has a 13-curve library (`FUN_92174808`) wrapped by an in/out/in-out driver
-  (`FUN_92174b28`); avedit uses smoothstep for keys the scenes mark `ease`.
 - **The XUI class overrides** (`AvatarAButtonOverride`, `AvatarHeightWidthButtonOverride`,
   `AvatarRotateSceneContainerOverride`, `AvatarSelection*Override`) still lay out in code; the legend row and the
   rotate bar are now read from their scenes, the rest are not.
@@ -74,4 +72,4 @@ Run `audit` (pictures and sounds per scene) and `verify-scenes` (the transition 
 3. The page-turn handles: done for a pad - the 60 x 60 buttons at 0.8 about their centre with the radon arrow filling them and the Normal state's nudge (frames 105-145). The PageScrollHandle scenes, their grab/hover states and `handle_grab/release` belong to the Kinect grab handle.
 4. Done: neither `up_a_menu_in_the_hierarchy` nor the older `left_or_right_arrows_move_between_screens` is ever played - every key that names them sets State 4 (stop); the keys that play (State 2) name `down_a_menu` (ForwardIn) and the New_ arrow sound (the page transitions), which avedit plays.
 5. `border_nofill_fadeout` over the neighbouring pages; the tile shadows; the preview panels.
-6. The easing curve, one byte of the `KEYD` key record.
+6. Done: the easing. A KEYD record keeps its curve in flags & 0x3f and its direction in flags >> 6 (0x9218dbf0); curve 2 carries three signed bytes, ease in, ease out and scale, which FUN_9216b8c8 turns into a Bezier's two control values (`Curve::ease`), and FUN_92174808 / FUN_92174b28 run it. The grid pages' eased keys are (0, 100, 50) and, on the timeline's last key (which starts no interval), (-41, 98, 50); the saving Spinner fades in on curve 10 outward, p = 3. The other non-linear keys in the editor's scenes belong to art avedit does not draw (CursorRingL/R, HoverBackBtn, the "new" badge, the store, AssetRefresh), or to AvatarPositions' ScrollPrev/ScrollNext, which the code never plays (0x920b3280 holds the scene at Idle).

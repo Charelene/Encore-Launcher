@@ -4,12 +4,17 @@
 //! avedit moves each screen on the frames, offsets, depths and opacities its .xur gives it, transcribed by hand
 //! into `Scene` and `Popup` tables. This compares every one of those numbers with the scene dump it came from:
 //! the eight In/Out frame pairs (LeftIn..BackwardOut) and each `items` timeline key's offset, depth, opacity and
-//! easing.
+//! curve.
 //!
 //! The dumps are xurdump's (Encore's tools/xur) text output for AvatarEditor.xex.MEDIA:
 //!
 //!     xurdump xur GridMain.xur --schema <schema> > GridMain.xml     (likewise Grid, Grid2x3, HeightAndWidth,
 //!     Dialog, MessageBox, Tutorial, Progress)
+//!
+//! from a xurdump that writes each key's curve as the dashboard reads its KEYD record (0x9218dbf0): `/none`,
+//! `/ease(in,out,scale)`, `/c<curve>` with `(p1,p2)` for curves 7, 10, 11 and 12, and `.out` / `.inout` for the
+//! direction; a linear key has none. An older xurdump writes curves 3 to 12 as linear and keeps no ease bytes,
+//! which hides them from this check.
 //!
 //! Exits 1 when anything differs.
 
@@ -20,10 +25,11 @@ use std::process::ExitCode;
 const DEFAULT_DUMPS: &str = r"S:\DevCache\avedit-pack\avedit\xur-out";
 const RANGES: [&str; 8] = ["LeftIn", "LeftOut", "RightIn", "RightOut", "ForwardIn", "ForwardOut", "BackwardIn", "BackwardOut"];
 
-/// A table key: frame, offset across, depth, opacity, eased.
-type Key = (f32, f32, f32, f32, bool);
-/// A timeline key from a dump: frame, x, y, z, opacity, eased.
-type XKey = (f32, f32, f32, f32, f32, bool);
+/// A table key: frame, offset across, depth, opacity, curve (`tk` "", `tke` "ease(in,out,scale)").
+type Key = (f32, f32, f32, f32, String);
+/// A timeline key from a dump: frame, x, y, z, opacity, curve as the dump writes it ("" linear, "none", "ease(0,100,50)",
+/// "c10(3,0).out" ...).
+type XKey = (f32, f32, f32, f32, f32, String);
 
 fn num(s: &str) -> Option<f32> {
     let s = s.trim();
@@ -37,7 +43,7 @@ fn is_ident(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_'
 }
 
-/// Every `tk(f, x, z, a)` and `tke(...)` (eased) in a block of ui.rs.
+/// Every `tk(f, x, z, a)` and `tke(f, x, z, a, in, out, scale)` (eased) in a block of ui.rs.
 fn rust_keys(block: &str) -> Vec<Key> {
     let b = block.as_bytes();
     let mut out = Vec::new();
@@ -48,8 +54,11 @@ fn rust_keys(block: &str) -> Vec<Key> {
             let open = i + if eased { 4 } else { 3 };
             if let Some(close) = block[open..].find(')') {
                 let v: Vec<Option<f32>> = block[open..open + close].split(',').map(num).collect();
-                if v.len() == 4 && v.iter().all(Option::is_some) {
-                    out.push((v[0].unwrap(), v[1].unwrap(), v[2].unwrap(), v[3].unwrap(), eased));
+                let n = if eased { 7 } else { 4 };
+                if v.len() == n && v.iter().all(Option::is_some) {
+                    let v: Vec<f32> = v.into_iter().flatten().collect();
+                    let curve = if eased { format!("ease({},{},{})", v[4], v[5], v[6]) } else { String::new() };
+                    out.push((v[0], v[1], v[2], v[3], curve));
                 }
                 i = open + close + 1;
                 continue;
@@ -126,7 +135,7 @@ fn parse_xur(path: &Path, timeline: &str) -> Result<(HashMap<String, f32>, Vec<X
         let mut rest = &part[digits..];
         let mut interp = "";
         if let Some(r) = rest.strip_prefix('/') {
-            let w = r.bytes().take_while(|&c| is_ident(c)).count();
+            let w = r.find(':').unwrap_or(r.len());
             interp = &r[..w];
             rest = &r[w..];
         }
@@ -142,21 +151,33 @@ fn parse_xur(path: &Path, timeline: &str) -> Result<(HashMap<String, f32>, Vec<X
             num(&s[..n])
         });
         if let Some((x, y, z)) = pos {
-            keys.push((frame, x, y, z, op.unwrap_or(1.0), interp == "ease"));
+            keys.push((frame, x, y, z, op.unwrap_or(1.0), interp.to_string()));
         }
     }
     Ok((fr, keys))
 }
 
+/// A table's linear key stands for a scene's step key (`none`) only where the next key holds the same values.
+fn same_curve(mine: &str, xkeys: &[XKey], at: usize) -> bool {
+    let x = &xkeys[at];
+    if mine == x.5 {
+        return true;
+    }
+    mine.is_empty()
+        && x.5 == "none"
+        && xkeys.get(at + 1).is_none_or(|n| (n.1, n.2, n.3, n.4) == (x.1, x.2, x.3, x.4))
+}
+
 fn check_keys(tag: &str, mine: &[Key], xkeys: &[XKey], bad: &mut u32) {
     for k in mine {
-        let Some(x) = xkeys.iter().rev().find(|x| x.0 == k.0) else {
+        let Some(at) = xkeys.iter().rposition(|x| x.0 == k.0) else {
             println!("  {tag}: key {} is not in the scene's timeline", k.0);
             *bad += 1;
             continue;
         };
-        if (k.1 - x.1).abs() > 0.02 || (k.2 - x.3).abs() > 0.001 || (k.3 - x.4).abs() > 0.001 || k.4 != x.5 {
-            println!("  {tag}: key {} ui.rs x={} z={} a={} ease={} | scene x={} z={} a={} ease={}", k.0, k.1, k.2, k.3, k.4, x.1, x.3, x.4, x.5);
+        let x = &xkeys[at];
+        if (k.1 - x.1).abs() > 0.02 || (k.2 - x.3).abs() > 0.001 || (k.3 - x.4).abs() > 0.001 || !same_curve(&k.4, xkeys, at) {
+            println!("  {tag}: key {} ui.rs x={} z={} a={} curve={:?} | scene x={} z={} a={} curve={:?}", k.0, k.1, k.2, k.3, k.4, x.1, x.3, x.4, x.5);
             *bad += 1;
         }
     }
