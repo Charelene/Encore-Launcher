@@ -347,7 +347,7 @@ impl Data {
         let mut v: Vec<usize> = (0..self.toc.count)
             .filter(|&i| {
                 let r = self.toc.rec(i);
-                pred(r.flags()) && r.raw[4] & body != 0 && listed(&r.raw) && !self.companions.contains(&i)
+                pred(r.flags()) && r.raw[4] & body != 0 && listed(r.raw) && !self.companions.contains(&i)
             })
             .collect();
         v.sort_by_key(|&i| (self.toc.rec(i).u32(0x98), i));

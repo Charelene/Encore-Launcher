@@ -22,7 +22,7 @@ fn normal(p: u32) -> [f32; 3] {
     let sx = |v: u32, bits: u32| {
         let m = 1u32 << (bits - 1);
         let v = v & ((1 << bits) - 1);
-        let s = if v & m != 0 { v as i32 - (1 << bits) as i32 } else { v as i32 };
+        let s = if v & m != 0 { v as i32 - (1 << bits) } else { v as i32 };
         (s as f32 / (m - 1) as f32).clamp(-1.0, 1.0)
     };
     let n = [sx(p, 11), sx(p >> 11, 11), sx(p >> 22, 10)];

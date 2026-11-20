@@ -281,7 +281,7 @@ impl Shader {
         if pred {
             out.push_str(if pcond { "(p) " } else { "(!p) " });
         }
-        if vmask != 0 || (vop >= 20 && vop <= 27) {
+        if vmask != 0 || (20..=27).contains(&vop) {
             let (nm, n) = VEC_OPS.get(vop as usize).copied().unwrap_or(("?vec", 2));
             let srcs: Vec<String> = (1..=n).map(|i| self.src(w, i)).collect();
             out.push_str(&format!(

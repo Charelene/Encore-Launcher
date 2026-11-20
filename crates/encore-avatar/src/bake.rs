@@ -23,7 +23,7 @@ pub fn bake(p: &Part, w: usize, h: usize) -> Baked {
     let outside = p
         .verts
         .iter()
-        .filter(|v| v.uv.first().map_or(true, |u| u[0] < 0.0 || u[0] > 1.0 || u[1] < 0.0 || u[1] > 1.0))
+        .filter(|v| v.uv.first().is_none_or(|u| u[0] < 0.0 || u[0] > 1.0 || u[1] < 0.0 || u[1] > 1.0))
         .count();
     for t in &p.tris {
         let v = [&p.verts[t[0] as usize], &p.verts[t[1] as usize], &p.verts[t[2] as usize]];

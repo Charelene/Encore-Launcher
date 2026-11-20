@@ -283,7 +283,7 @@ impl Generator {
             rem -= x;
             per[b] += x;
         }
-        let body: Vec<usize> = (0..2).flat_map(|b| std::iter::repeat(b).take(per[b] as usize)).collect();
+        let body: Vec<usize> = (0..2).flat_map(|b| std::iter::repeat_n(b, per[b] as usize)).collect();
         // 0x8197ea70: the components each avatar gets, one XeCryptRandom draw per table entry.
         let mut required = [0u32; 2];
         for (bt, r) in required.iter_mut().enumerate() {

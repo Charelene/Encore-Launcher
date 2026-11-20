@@ -467,9 +467,9 @@ pub fn render_view_on(parts: &[Part], v: &View, ss: usize, threads: usize) -> Ve
             }
             let o = (y * v.w + x) * 4;
             out[o + 3] = (acc[3] / n) as u8;
-            if acc[3] > 0 {
-                for k in 0..3 {
-                    out[o + k] = ((acc[k] * 255) / acc[3]).min(255) as u8;
+            for k in 0..3 {
+                if let Some(c) = (acc[k] * 255).checked_div(acc[3]) {
+                    out[o + k] = c.min(255) as u8;
                 }
             }
         }

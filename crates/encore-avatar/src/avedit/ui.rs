@@ -931,8 +931,8 @@ impl Curve {
     /// the loader keeps the y of each (0x9216ef8c). The direction is the record's (0 in every eased key here).
     fn ease(ease_in: i8, ease_out: i8, scale: i8) -> Curve {
         let s = scale as f32 * 0.01;
-        let a1 = (-(ease_in as f32)).mul_add(0.01, 1.0) * 0.785_398_2;
-        let a2 = (ease_out as f32).mul_add(0.01, -1.0) * -0.785_398_2;
+        let a1 = (-(ease_in as f32)).mul_add(0.01, 1.0) * std::f32::consts::FRAC_PI_4;
+        let a2 = (ease_out as f32).mul_add(0.01, -1.0) * -std::f32::consts::FRAC_PI_4;
         Curve {
             kind: 2,
             dir: 0,
@@ -3131,7 +3131,7 @@ impl App {
     fn refresh_colour_on(&mut self) {
         let data = self.data.clone();
         let t = &data.toc;
-        let listed = |i: Option<usize>| i.filter(|&i| crate::data::listed(&t.rec(i).raw));
+        let listed = |i: Option<usize>| i.filter(|&i| crate::data::listed(t.rec(i).raw));
         let hair = listed(edit::worn_records(&self.m, t).into_iter().find(|&i| is_hair(t.rec(i).flags())));
         let slots = [
             (1usize, hair),
@@ -3142,7 +3142,7 @@ impl App {
         ];
         for (k, item) in slots {
             if let Some(i) = item {
-                self.colour_on[k] = crate::data::colourable(&t.rec(i).raw);
+                self.colour_on[k] = crate::data::colourable(t.rec(i).raw);
             }
         }
         self.colour_on[6] = edit::face(&self.m, t, 3).is_some();
@@ -3688,6 +3688,7 @@ fn inside(r: [f32; 4], p: Pos2) -> bool {
 impl App {
     /// Text with the skin's drop shadow: 15,15,15 at 128/255, one unit down and right - the styles give
     /// category_header, DialogText, GridTopLevel and the legend 128, and only category_page_number 196.
+    #[allow(clippy::too_many_arguments)]
     fn text(&self, p: &egui::Painter, cv: Canvas, at: [f32; 2], s: &str, px: f32, anchor: Align2, col: Color32) {
         let f = FontId::new(px * cv.k, FontFamily::Proportional);
         let pos = cv.p(at[0], at[1]);
@@ -4119,6 +4120,7 @@ impl App {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_cell(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, s: &Screen, c: Cell, r: [f32; 4], sel: bool, alpha: f32) {
         let tint = Color32::from_white_alpha((alpha * 255.0) as u8);
         let chosen = self.chosen(s, c);
@@ -4134,7 +4136,7 @@ impl App {
                     tint,
                 );
                 let shot = match s {
-                    Screen::Items { cat, .. } => Some(self.shot_for(*cat, i)),
+                    Screen::Items { cat, .. } => Some(self.shot_for(cat, i)),
                     _ => None,
                 };
                 if let Some(id) = shot.and_then(|sh| self.want_thumb(sh)) {
@@ -5695,8 +5697,8 @@ mod tests {
         let a = Curve::ease(0, 100, 50);
         assert!((a.p1 - 0.353_553_4).abs() < 1e-6 && (a.p2 - 1.0).abs() < 1e-6);
         let b = Curve::ease(-41, 98, 50);
-        assert!((b.p1 - 0.5 * (1.41_f32 * 0.785_398_2).sin()).abs() < 1e-6);
-        assert!((b.p2 - (1.0 - 0.5 * (0.02_f32 * 0.785_398_2).sin())).abs() < 1e-6);
+        assert!((b.p1 - 0.5 * (1.41_f32 * std::f32::consts::FRAC_PI_4).sin()).abs() < 1e-6);
+        assert!((b.p2 - (1.0 - 0.5 * (0.02_f32 * std::f32::consts::FRAC_PI_4).sin())).abs() < 1e-6);
         // 3 (1/4)(1/2) p1 + 3 (1/2)(1/4) p2 + 1/8
         assert!((a.at(0.5) - 0.632_582_5).abs() < 1e-6);
         assert_eq!((a.at(0.0), a.at(1.0)), (0.0, 1.0));

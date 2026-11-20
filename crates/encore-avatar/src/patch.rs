@@ -98,7 +98,7 @@ pub fn parse(d: &[u8]) -> Result<Patch, String> {
         vertices.push((idx, [x, y, z], fv));
         p += per;
     }
-    if (p + 7) / 8 > d.len() - at {
+    if p.div_ceil(8) > d.len() - at {
         return Err(format!("vertex part: {n} records of {per} bits run past the block"));
     }
     Ok(Patch {

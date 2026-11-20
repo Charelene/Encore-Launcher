@@ -75,7 +75,9 @@ pub struct Pad {
     #[cfg(windows)]
     get: Option<sys::GetState>,
     /// Which user index to read; rescanned while none answers.
+    #[cfg(windows)]
     user: u32,
+    #[cfg(windows)]
     idle: u32,
 }
 
@@ -84,7 +86,9 @@ impl Pad {
         Pad {
             #[cfg(windows)]
             get: sys::load(),
+            #[cfg(windows)]
             user: 0,
+            #[cfg(windows)]
             idle: 0,
         }
     }

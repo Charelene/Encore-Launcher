@@ -143,8 +143,7 @@ impl Player {
         let first = self.tracks.front();
         self.tracks
             .iter()
-            .filter(|t| t.weight() > 0.0 || first.map(|f| std::ptr::eq(*t, f)).unwrap_or(false))
-            .last()
+            .rfind(|t| t.weight() > 0.0 || first.map(|f| std::ptr::eq(*t, f)).unwrap_or(false))
             .map(|t| special(&t.clip, t.time()).unwrap_or_else(|| t.face()))
             .unwrap_or([0; 5])
     }
@@ -269,8 +268,7 @@ impl Player {
         // The scheduler (0x921401f0): the next entry starts 0.3 s before the one on top ends (or, on top of a
         // looping one, before its next loop boundary), already as far in as the top one overshot that point. A
         // list that runs out on a clip that does not loop is followed by the default animation, looping.
-        loop {
-            let Some(top) = self.tracks.back() else { break };
+        while let Some(top) = self.tracks.back() {
             if self.list.is_empty() && top.looping {
                 break;
             }
@@ -809,13 +807,11 @@ impl Lineup {
                         a.moving = 0;
                     }
                 }
-                6 if a.handed => {
-                    if r2 < 0.0625 {
-                        a.moving = 0;
-                        a.face(false);
-                        a.spin = 0.0;
-                        a.handed = false;
-                    }
+                6 if a.handed && r2 < 0.0625 => {
+                    a.moving = 0;
+                    a.face(false);
+                    a.spin = 0.0;
+                    a.handed = false;
                 }
                 _ => {}
             }

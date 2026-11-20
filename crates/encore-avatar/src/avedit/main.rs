@@ -277,7 +277,7 @@ fn selftest(paths: data::Paths, out: &Path) -> Result<(), String> {
         for k in 0..6 {
             match items.get(k) {
                 Some(&i) => {
-                    let shot = ui::shot_for(&data, m, &look, &idle_pose, *cat, i);
+                    let shot = ui::shot_for(&data, m, &look, &idle_pose, cat, i);
                     let img = work::shoot(&data, &mut cache, &shot);
                     print!(" \"{}\"", data.name(i));
                     tiles.push((shot.w, shot.h, img));

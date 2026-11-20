@@ -58,7 +58,7 @@ fn patterns(src: &str) -> Vec<(String, String)> {
         if b[i] == b'"' {
             let a = i + 1 + b[i + 1..].iter().take_while(|&&c| name_char(c)).count();
             if a < b.len() && b[a] == b'{' {
-                if let Some(close) = src[a + 1..].find(|c| c == '{' || c == '}').map(|k| a + 1 + k) {
+                if let Some(close) = src[a + 1..].find(['{', '}']).map(|k| a + 1 + k) {
                     if b[close] == b'}' {
                         let e = close + 1 + b[close + 1..].iter().take_while(|&&c| name_char(c)).count();
                         let tail = &src[close + 1..e];

@@ -102,7 +102,13 @@ fn read_wav(p: &Path) -> Option<Vec<f32>> {
         let len = u32::from_le_bytes([b[o + 4], b[o + 5], b[o + 6], b[o + 7]]) as usize;
         if id == b"data" {
             let d = b.get(o + 8..(o + 8 + len).min(b.len()))?;
-            return Some(d.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0).collect());
+            return Some(
+                d.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0)
+                    .collect(),
+            );
         }
         o += 8 + len + (len & 1);
     }

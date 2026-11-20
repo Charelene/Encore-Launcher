@@ -32,3 +32,9 @@ lzxd = "0.2.7"
 eframe = { workspace = true }
 image = { workspace = true }
 cpal = { workspace = true }
+
+# The loops index parallel arrays (matrix columns, per-bone sums, the per-body tables) the way the console's code does,
+# and the dump commands return tuples that their callers destructure at once.
+[lints.clippy]
+needless_range_loop = "allow"
+type_complexity = "allow"

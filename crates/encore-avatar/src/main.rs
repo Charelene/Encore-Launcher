@@ -431,9 +431,6 @@ fn shaders_cmd(img: &Path, out: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Renders what a manifest wears from the stock pack, textured with the avatar shaders' colour math, bind pose,
-/// three views side by side, as PNG.
-
 /// The block-4 patches of STRB files: target, dropped triangles, replaced vertices.
 fn patch_cmd(files: &[String]) -> Result<(), String> {
     for f in files {
