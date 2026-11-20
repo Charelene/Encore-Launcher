@@ -74,6 +74,11 @@ const ME_AVATAR_CENTRE: (f32, f32) = (40.0 + 48.0 - 54.0 + 334.0, 142.0 - 138.0 
 const ME_AVATAR_SIDE: f32 = 668.0 * 0.84;
 const ME_AVATAR_ASPECT: f32 = 436.0 / 730.0;
 const ME_SHADOW: (f32, f32, f32, f32) = (368.0, 360.0, 72.0, 16.0);
+/// The player's own avatar in the silhouette's place (avatar.rs body.png, work::BODY_PICTURE: 256 x 512, two metres from the feet up),
+/// drawn at the silhouette's size: AvatarSilhouette.png's figure (rows 267-607 of its 730, alpha > 40) stands 261.3 units tall with its
+/// feet at 381.0 below the block's top; a saved default-height avatar's figure fills rows 118-501 of body.png (measured 2026-11-20), so a
+/// body.png pixel is 261.3 / 383 units and row 501 goes on the silhouette's feet. Avatars taller or shorter than that one draw so.
+const ME_BODY: R = r(368.0 - 87.34, 39.15, 174.68, 349.36);
 const ME_SHADOW_STOPS: &[(f32, Rgba)] = &[
     (0.0, [0, 0, 0, 29]),
     (0.5, [0, 0, 0, 28]),
@@ -227,12 +232,14 @@ pub enum Item {
     Panel(usize),
     /// A button beside the social page's tiles (News).
     Side(usize, usize),
+    /// The player's avatar on the social page: it opens the avatar editor.
+    Me(usize),
 }
 
 impl Item {
     pub fn page(self) -> usize {
         match self {
-            Item::Twist(p) | Item::Tile(p, _) | Item::Panel(p) | Item::Side(p, _) => p,
+            Item::Twist(p) | Item::Tile(p, _) | Item::Panel(p) | Item::Side(p, _) | Item::Me(p) => p,
         }
     }
 }
@@ -267,6 +274,10 @@ pub struct Hub {
     pub carousels: HashMap<usize, Carousel>,
     /// The news on the social page: (what the row says, the item's index in Home > News).
     pub news: Vec<(String, usize)>,
+    /// The player's saved avatar picture (an `Art::tex` name), drawn in the silhouette's place; None: the silhouette.
+    pub me_picture: Option<String>,
+    /// The social page's tile row focus left for the avatar: Left from the avatar goes back to it.
+    me_row: usize,
 }
 
 impl Hub {
@@ -291,6 +302,8 @@ impl Hub {
             activated: None,
             news: Vec::new(),
             carousels: HashMap::new(),
+            me_picture: None,
+            me_row: 0,
         }
     }
 
@@ -425,6 +438,9 @@ impl Hub {
         if !from_left && let Some(side) = self.social_side(p, row) {
             return Some(side);
         }
+        if !from_left && pg.kind == Kind::Social {
+            return Some(Item::Me(p));
+        }
         Some(Item::Tile(p, pg.entry(row, from_left)))
     }
 
@@ -453,8 +469,15 @@ impl Hub {
             Item::Side(p, i) => match dir {
                 Dir::Up => Some(if i > 0 { Item::Side(p, i - 1) } else { Item::Twist(p) }),
                 Dir::Down => (i + 1 < self.news.len()).then_some(Item::Side(p, i + 1)),
-                Dir::Left => Some(Item::Tile(p, i.min(self.pages[p].tiles.len() - 1))),
+                // the avatar stands between the tiles and the news
+                Dir::Left => Some(Item::Me(p)),
                 Dir::Right => self.link(next(p), i, true),
+            },
+            Item::Me(p) => match dir {
+                Dir::Up => Some(Item::Twist(p)),
+                Dir::Down => None,
+                Dir::Left => Some(Item::Tile(p, self.me_row.min(self.pages[p].tiles.len() - 1))),
+                Dir::Right => self.social_side(p, 0).or_else(|| self.link(next(p), self.me_row, true)),
             },
             Item::Tile(p, i) => {
                 let pg = &self.pages[p];
@@ -488,8 +511,8 @@ impl Hub {
                     Dir::Right => {
                         if pg.panel {
                             Some(Item::Panel(p))
-                        } else if let Some(side) = self.social_side(p, row) {
-                            Some(side)
+                        } else if pg.kind == Kind::Social {
+                            Some(Item::Me(p))
                         } else {
                             self.link(next(p), row, true)
                         }
@@ -527,6 +550,15 @@ impl Hub {
             && i < self.news.len()
         {
             self.sounds.push("cue/slot_roll_on".into());
+        }
+        // the avatar's slot (MeAvatarSlotScene) rolls on as a slot does; Left from it goes back to the row it came from
+        if let Item::Me(_) = to {
+            self.sounds.push("cue/slot_roll_on".into());
+            if let Item::Tile(p, i) = from
+                && p == to.page()
+            {
+                self.me_row = i;
+            }
         }
         // off a page's edge the surface slides: the page sound on top of the focus sound (XB360_DASH Navigator.cpp:831-851)
         if !matches!(to, Item::Twist(_)) && self.origins[to.page()] != self.origins[from.page()] {
@@ -582,9 +614,7 @@ impl Hub {
             self.sounds.truncate(queued);
             return;
         }
-        if let Item::Side(_, i) = it
-            && i < self.news.len()
-        {
+        if matches!(it, Item::Me(_)) || matches!(it, Item::Side(_, i) if i < self.news.len()) {
             self.sounds.push("cue/snd_buttonselect".into());
             self.weights.press(it);
             return;
@@ -674,6 +704,10 @@ impl Hub {
                     if NEWS_ROW.moved(dx, i as f32 * NEWS_PITCH).contains(x, y) {
                         return Some(Item::Side(p, i));
                     }
+                }
+                let (ox, oy) = (dx + pg.column_x + ME_NUDGE.0, TILE_TOP + ME_NUDGE.1);
+                if ME_BODY.moved(ox, oy).contains(x, y) {
+                    return Some(Item::Me(p));
                 }
             }
         }
@@ -794,7 +828,7 @@ impl Hub {
             }
             let pa = alpha * self.page_alpha(p);
             if pg.kind == Kind::Social {
-                self.me(s, th, gamertag, dx, pg.column_x, pa);
+                self.me(s, th, gamertag, dx, pg.column_x, self.look(Item::Me(p)), pa);
                 self.news_block(s, th, tr, dx, pa);
             }
             let mut order: Vec<Item> = Vec::new();
@@ -825,7 +859,7 @@ impl Hub {
                         let lines = panel(p);
                         self.panel(s, th, PANEL.moved(dx, 0.0), &lines, v, &beside, self.carousels.get(&p), pa);
                     }
-                    Item::Twist(_) | Item::Side(..) => {}
+                    Item::Twist(_) | Item::Side(..) | Item::Me(_) => {}
                 }
             }
         }
@@ -985,23 +1019,36 @@ impl Hub {
         }
     }
 
-    /// The social page's profile: the player's gamertag and the avatar's stand-in on its shadow.
-    fn me(&self, s: &Surface, th: &Theme, gamertag: &str, dx: f32, column_x: f32, alpha: f32) {
+    /// The social page's profile: the player's gamertag and their avatar (its saved picture, else the silhouette) on its shadow. With the
+    /// focus the avatar grows about its feet as a tile grows (`v`: its btn_LiveTile look).
+    #[allow(clippy::too_many_arguments)]
+    fn me(&self, s: &Surface, th: &Theme, gamertag: &str, dx: f32, column_x: f32, v: [f32; 7], alpha: f32) {
         let (ox, oy) = (dx + column_x + ME_NUDGE.0, TILE_TOP + ME_NUDGE.1);
         let (sx, sy, rx, ry) = ME_SHADOW;
         s.radial(r(ox + sx - rx, oy + sy - ry, 2.0 * rx, 2.0 * ry), ME_SHADOW_STOPS, alpha);
         let side = ME_AVATAR_SIDE;
-        s.image(
-            "AvatarSilhouette.png",
-            r(
+        let at_rest = match &self.me_picture {
+            Some(_) => ME_BODY.moved(ox, oy),
+            None => r(
                 ox + ME_AVATAR_CENTRE.0 - side * ME_AVATAR_ASPECT / 2.0,
                 oy + ME_AVATAR_CENTRE.1 - side / 2.0,
                 side * ME_AVATAR_ASPECT,
                 side,
             ),
-            rgb(255, 255, 255),
-            alpha,
+        };
+        // grown about the feet (the bottom of the saved picture's figure, the silhouette's feet line)
+        let k = v[lt::I_SCALE];
+        let feet = oy + ME_BODY.y + ME_BODY.h * (501.0 / 512.0);
+        let a = r(
+            ox + ME_AVATAR_CENTRE.0 - (ox + ME_AVATAR_CENTRE.0 - at_rest.x) * k,
+            feet - (feet - at_rest.y) * k,
+            at_rest.w * k,
+            at_rest.h * k,
         );
+        match &self.me_picture {
+            Some(pic) => s.image(pic, a, rgb(255, 255, 255), alpha),
+            None => s.image("AvatarSilhouette.png", a, rgb(255, 255, 255), alpha),
+        }
         s.text(
             gamertag,
             ME_GAMERTAG.moved(ox, oy),
@@ -1155,13 +1202,65 @@ mod tests {
         let h = hub();
         assert_eq!(h.neighbour(Item::Tile(0, 1), Dir::Right), Some(Item::Panel(0)));
         assert_eq!(h.neighbour(Item::Panel(0), Dir::Right), Some(Item::Tile(1, 0)));
-        // social has no panel: right off its column is the games page, keeping the row
-        assert_eq!(h.neighbour(Item::Tile(1, 2), Dir::Right), Some(Item::Tile(2, 2)));
+        // social has no panel: right off its column is the player's avatar, then (no news) the games page
+        assert_eq!(h.neighbour(Item::Tile(1, 2), Dir::Right), Some(Item::Me(1)));
+        assert_eq!(h.neighbour(Item::Me(1), Dir::Right), Some(Item::Tile(2, 0)));
         // left into a page with a panel lands on the panel
         assert_eq!(h.neighbour(Item::Tile(1, 0), Dir::Left), Some(Item::Panel(0)));
         // into the grid from the left: its first column at the same row (clamped)
         assert_eq!(h.neighbour(Item::Panel(2), Dir::Right), Some(Item::Tile(3, 0)));
         assert_eq!(h.neighbour(Item::Tile(3, 4), Dir::Left), Some(Item::Panel(2)));
+    }
+
+    #[test]
+    fn the_avatar_stands_between_the_social_tiles_and_the_news_and_left_returns_to_the_row() {
+        let mut h = hub();
+        h.set_focus(Item::Tile(1, 2));
+        h.go(Dir::Right);
+        assert_eq!(h.focus, Item::Me(1));
+        assert_eq!(h.sounds.last().map(String::as_str), Some("cue/slot_roll_on"));
+        h.go(Dir::Left);
+        assert_eq!(h.focus, Item::Tile(1, 2), "back to the row it came from");
+        h.go(Dir::Right);
+        h.go(Dir::Up);
+        assert_eq!(h.focus, Item::Twist(1));
+        // with news the avatar leads on to it, and the news leads back to the avatar
+        h.set_news(vec![("FH2MP v1.5.0".into(), 0), ("Beyond the Horizon".into(), 1)]);
+        assert_eq!(h.neighbour(Item::Me(1), Dir::Right), Some(Item::Side(1, 0)));
+        assert_eq!(h.neighbour(Item::Side(1, 1), Dir::Left), Some(Item::Me(1)));
+        // from the games page leftwards: the news when there is some, else the avatar
+        assert_eq!(h.neighbour(Item::Tile(2, 1), Dir::Left), Some(Item::Side(1, 1)));
+        h.set_news(vec![]);
+        assert_eq!(h.neighbour(Item::Tile(2, 1), Dir::Left), Some(Item::Me(1)));
+        assert_eq!(h.neighbour(Item::Me(1), Dir::Down), None);
+    }
+
+    #[test]
+    fn a_press_on_the_avatar_activates_it() {
+        let mut h = hub();
+        h.set_focus(Item::Me(1));
+        settle(&mut h);
+        assert!(h.look(Item::Me(1))[lt::I_SCALE] > 1.0, "the focused avatar grows as a tile does");
+        h.press();
+        assert_eq!(h.sounds.last().map(String::as_str), Some("cue/snd_buttonselect"));
+        for _ in 0..30 {
+            h.tick(1.0 / 60.0);
+        }
+        assert_eq!(h.activated, Some(Item::Me(1)));
+        assert_eq!(h.tile_id(Item::Me(1)), None);
+    }
+
+    #[test]
+    fn the_saved_avatar_stands_where_the_silhouette_stands() {
+        // the silhouette's figure: rows 267-607 of 730 in its box; the saved picture's: rows 118-501 of 512 in ME_BODY
+        let side = ME_AVATAR_SIDE;
+        let top = ME_AVATAR_CENTRE.1 - side / 2.0;
+        let (sil_head, sil_feet) = (top + 267.0 * side / 730.0, top + 607.0 * side / 730.0);
+        let (body_head, body_feet) = (ME_BODY.y + 118.0 * ME_BODY.h / 512.0, ME_BODY.y + 501.0 * ME_BODY.h / 512.0);
+        assert!((sil_feet - body_feet).abs() < 0.05, "{sil_feet} {body_feet}");
+        assert!((sil_head - body_head).abs() < 0.05, "{sil_head} {body_head}");
+        assert!((ME_BODY.x + ME_BODY.w / 2.0 - ME_AVATAR_CENTRE.0).abs() < 0.01);
+        assert!((ME_BODY.w * 2.0 - ME_BODY.h).abs() < 0.01, "body.png is 256 x 512");
     }
 
     #[test]

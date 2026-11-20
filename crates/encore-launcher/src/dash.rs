@@ -116,6 +116,10 @@ struct Dash {
     avatar_rx: Option<Receiver<Result<crate::avatar::Loaded, String>>>,
     /// A saved avatar's upload to the account (avatar.rs).
     avatar_up: Option<Receiver<crate::account::Done>>,
+    /// The account the dash is for (settings), whose saved avatar the social page draws.
+    xuid: u64,
+    /// (account, avatar::PICTURE_VERSION) the social page's avatar was last looked up for.
+    avatar_seen: Option<(u64, u32)>,
     /// The 360's system boxes and notifications over everything, Play's progress, what the servers say (dash/flow.rs).
     flow: flow::Flow,
     /// The `dash` and language settings as last read: the window switches to the Xbox One dash on the one (Both), looks up the
@@ -533,6 +537,8 @@ fn build(
         pic_rx: None,
         avatar_rx: None,
         avatar_up: None,
+        xuid: settings.xuid,
+        avatar_seen: None,
         pic_seen: 0,
         flow: flow::Flow::new(),
         community: community::State::default(),
@@ -1181,6 +1187,16 @@ impl Dash {
                 }
             }
             None if self.hub.news_item(it).is_some() => self.read(self.hub.news_item(it).unwrap_or_default()),
+            // the avatar on the social page: the editor after a Yes (the user's wording, 2026-11-20)
+            None if matches!(it, Item::Me(_)) => {
+                let b = self.message(
+                    "avatar-open",
+                    self.strings.tr("row-avatar"),
+                    self.strings.tr("avatar-open-question"),
+                    &["button-yes", "button-no"],
+                );
+                self.flow.raise(b);
+            }
             other => tracing::info!(target: "dash", item = ?it, tile = other.unwrap_or("panel"), "dash.no_screen_yet"),
         }
     }
@@ -1511,6 +1527,18 @@ impl Dash {
     }
 
     fn avatar_results(&mut self, ctx: &egui::Context) {
+        // the social page draws the saved avatar: looked up at start, when the account changes and after each save's pictures
+        let seen = (self.xuid, crate::avatar::PICTURE_VERSION.load(std::sync::atomic::Ordering::Relaxed));
+        if self.avatar_seen != Some(seen) {
+            self.avatar_seen = Some(seen);
+            if let Some(old) = self.hub.me_picture.take() {
+                self.art.forget(&old);
+            }
+            self.hub.me_picture = crate::avatar::body_picture(self.dev, self.xuid);
+            if let Some(p) = &self.hub.me_picture {
+                self.art.forget(p);
+            }
+        }
         match self.avatar_up.as_ref().and_then(|rx| rx.try_recv().ok()) {
             Some(crate::account::Done::AvatarSet) => {
                 self.avatar_up = None;
@@ -1747,6 +1775,7 @@ impl Dash {
         self.fullscreen = Some(s.fullscreen || crate::window::gaming_mode());
         self.gamerpic = s.gamerpic;
         self.gamertag = s.gamertag.clone();
+        self.xuid = s.xuid;
         self.dash_style = s.dash.clone();
         self.language = s.language.clone();
         if encore_core::i18n::pick(&s.language) != self.strings.locale {

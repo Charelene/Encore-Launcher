@@ -22,6 +22,15 @@ use encore_core::x360::{AVATAR, AVATAR_DIR_ENV, Pack};
 /// itself is made again when the settings change.
 static RENDER: OnceLock<eframe::egui_wgpu::RenderState> = OnceLock::new();
 
+/// Counts the saves whose pictures are written: the dash draws the social page's avatar again when it changes.
+pub static PICTURE_VERSION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The player's saved avatar picture (body.png in their avatar folder), as an `Art::tex` name, when there is one.
+pub fn body_picture(dev: bool, xuid: u64) -> Option<String> {
+    let p = folder(dev, xuid).join("body.png");
+    p.is_file().then(|| format!("file:{}", p.display()))
+}
+
 pub fn set_render_state(rs: Option<&eframe::egui_wgpu::RenderState>) {
     if let Some(rs) = rs {
         let _ = RENDER.set(rs.clone());
@@ -139,6 +148,8 @@ impl Avatar {
                     Err(e) => tracing::warn!(target: "avatar", file = %p.display(), error = %e, "avatar.picture_failed"),
                 }
             }
+            PICTURE_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            wake();
             if crate::account::has_key(dev) {
                 let mut colours = avatar.into_os_string();
                 colours.push(".colours");

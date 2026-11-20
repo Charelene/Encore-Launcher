@@ -225,6 +225,8 @@ row-gamer-picture = Gamer Picture
 gamer-picture-n = Picture { $n }
 row-gamertag = Gamertag
 row-avatar = Avatar
+# The box after selecting your avatar on the social page; Yes opens the avatar editor
+avatar-open-question = This will open Avatar Editor. Continue?
 # A toast while the avatar editor's files are read (downloaded the first time)
 avatar-loading = Getting the avatar editor ready
 avatar-saved = Your avatar is saved

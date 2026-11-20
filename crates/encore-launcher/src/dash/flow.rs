@@ -478,6 +478,8 @@ impl Dash {
             ("update", Answer::Button(0)) => self.update_from_box(ctx),
             // Settings > Account > Recovery Code: Yes shows the code
             ("recovery-code", Answer::Button(0)) => self.account_flow(crate::screens::AccountFlow::ShowCode),
+            // the social page's avatar: Yes opens the avatar editor
+            ("avatar-open", Answer::Button(0)) => self.avatar_open(ctx),
             _ => {}
         }
     }
