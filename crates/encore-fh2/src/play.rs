@@ -840,10 +840,12 @@ impl Fh2 {
         Ok(notes)
     }
 
-    /// The avatar made into a driver while the game ran (avatar_driver::put), into the folder before the game starts. -> its note.
+    /// The player's kept avatar driver (avatar_driver::put) into this Azimuth folder before the game starts, when the folder does not
+    /// have that build (made while the game ran, or another folder chosen since), with the DLL this Encore carries. -> its note.
     fn avatar_driver_kept(&self) -> Option<String> {
         let folder = self.folder();
-        match avatar_driver::install_pending(&folder, &self.cache_dir, pins::EXTRA_OPTIONS.dll_sha256) {
+        let carried = avatar_driver::carried_dll().and_then(|p| std::fs::read(p).ok());
+        match avatar_driver::install_kept(&folder, &self.cache_dir, pins::EXTRA_OPTIONS.dll_sha256, carried.as_deref()) {
             Ok(Some(avatar_driver::Outcome::Selected(_))) => Some("your avatar is your driver now".into()),
             Ok(Some(avatar_driver::Outcome::Listed(_))) => Some("your avatar is in Extra Options' Player Character list".into()),
             Ok(_) => None,
