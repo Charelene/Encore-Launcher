@@ -37,9 +37,9 @@ pub fn release_pubkey() -> String {
     std::env::var("FH3MP_RELEASE_PUBKEY").unwrap_or_else(|_| RELEASE_PUBKEY_B64.to_string())
 }
 
-/// The release feed Encore reads FH3's pack and its own updates from. `ENCORE_RELEASES=<url>` reads a test feed instead: a server in
-/// GitHub's layout (`<url>/repos/<repo>/releases`, `<url>/<repo>/releases/download/<tag>/<file>`) whose manifests are signed with
-/// `FH3MP_RELEASE_PUBKEY`'s key, for trying an update without publishing one (release/update-feed.sh).
+/// The release feed Encore reads FH3's pack from (and Encore 2.0.x its own updates; 2.1.0 reads Charelene/Encore's, encore-core
+/// selfupdate.rs feed). `ENCORE_RELEASES=<url>` reads a test feed instead: a server in GitHub's layout (`<url>/repos/<repo>/releases`,
+/// `<url>/<repo>/releases/download/<tag>/<file>`) whose manifests are signed with `FH3MP_RELEASE_PUBKEY`'s key.
 pub fn releases() -> encore_core::manifest::Releases {
     let mut r = encore_core::manifest::Releases::github(RELEASES_REPO);
     r.pubkey = release_pubkey();
