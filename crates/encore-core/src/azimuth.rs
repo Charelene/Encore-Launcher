@@ -370,14 +370,53 @@ pub fn find_candidates(extra: &[PathBuf]) -> Vec<PathBuf> {
 
 /// -> (Name, Version) of the package in `game_dir` (Mount/AppxManifest.xml), empty when there is no readable manifest.
 pub fn package_identity(game_dir: &Path) -> (String, String) {
-    let Ok(data) = std::fs::read(game_dir.join("Mount").join("AppxManifest.xml")) else {
+    let Some(text) = manifest_text(game_dir) else {
         return Default::default();
     };
-    let head = &data[..data.len().min(64 * 1024)];
-    let re = Regex::new(r#"(?s-u)<Identity[^>]*?\sName="([^"]+)"[^>]*?\sVersion="([^"]+)""#).expect("pattern");
-    re.captures(head)
-        .map(|c| (String::from_utf8_lossy(&c[1]).into_owned(), String::from_utf8_lossy(&c[2]).into_owned()))
-        .unwrap_or_default()
+    let Some(tag) = regex::Regex::new(r"(?s)<Identity\b[^>]*>").expect("pattern").find(&text) else {
+        return Default::default();
+    };
+    let attr = |name: &str| {
+        regex::Regex::new(&format!(r#"\s{name}\s*=\s*"([^"]*)""#))
+            .expect("pattern")
+            .captures(tag.as_str())
+            .map(|c| c[1].to_string())
+            .unwrap_or_default()
+    };
+    let (name, version) = (attr("Name"), attr("Version"));
+    if name.is_empty() || version.is_empty() {
+        Default::default()
+    } else {
+        (name, version)
+    }
+}
+
+/// The package's AppxManifest.xml as text: in Mount, where an extracted Xbox package keeps it, or beside Mount; under any case of its
+/// name (Linux file systems tell AppxManifest.xml and appxmanifest.xml apart); UTF-8 or UTF-16, as extraction tools write either.
+fn manifest_text(game_dir: &Path) -> Option<String> {
+    for dir in [game_dir.join("Mount"), game_dir.to_path_buf()] {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy().eq_ignore_ascii_case("AppxManifest.xml")
+                && let Ok(data) = std::fs::read(e.path())
+            {
+                return Some(decode_text(&data[..data.len().min(128 * 1024)]));
+            }
+        }
+    }
+    None
+}
+
+/// UTF-16 (with a byte-order mark, or little-endian without one) or UTF-8 bytes as a string.
+fn decode_text(b: &[u8]) -> String {
+    let utf16 =
+        |rest: &[u8], word: fn([u8; 2]) -> u16| String::from_utf16_lossy(&rest.as_chunks::<2>().0.iter().map(|c| word(*c)).collect::<Vec<_>>());
+    match b {
+        [0xff, 0xfe, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        [c, 0, ..] if *c != 0 => utf16(b, u16::from_le_bytes),
+        _ => String::from_utf8_lossy(b).into_owned(),
+    }
 }
 
 /// The game `game_dir` holds when its manifest names another package than `title`'s, e.g. "Forza Horizon 3 (Opus 1.0.125.0)"; "" for the
@@ -1057,5 +1096,52 @@ mod tests {
         assert!(!aspect_to_display(&az, &fh3).unwrap());
         assert!(!aspect_to_display(&az.join("none"), &FH2).unwrap(), "no azimuth.ini: nothing to do");
         std::fs::remove_dir_all(&az).ok();
+    }
+
+    /// The identity of FH3 1.0.125.0, as our own dump's Mount\AppxManifest.xml has it.
+    const OPUS_IDENTITY: &str = r#"<Identity Name="Opus" Publisher="CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" Version="1.0.125.0" ProcessorArchitecture="x64" />"#;
+
+    fn manifest(identity: &str) -> String {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<Package xmlns=\"http://schemas.microsoft.com/appx/2010/manifest\">\r\n  {identity}\r\n</Package>\r\n"
+        )
+    }
+
+    fn game_with(name: &str, rel: &str, bytes: &[u8]) -> PathBuf {
+        let g = tmp(name);
+        let p = g.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, bytes).unwrap();
+        g
+    }
+
+    /// A player's FH3 showed an empty game row and "Needs repair" that Repair never cleared (Discord, 2026-11-20): the identity must be
+    /// read from every form an extracted package's manifest comes in, not only ours.
+    #[test]
+    fn the_package_identity_is_read_however_the_manifest_was_extracted() {
+        let want = ("Opus".to_string(), "1.0.125.0".to_string());
+        let utf8 = manifest(OPUS_IDENTITY);
+        let bom: Vec<u8> = [0xef, 0xbb, 0xbf].into_iter().chain(utf8.bytes()).collect();
+        let version_first =
+            manifest(r#"<Identity Version="1.0.125.0" ProcessorArchitecture="x64" Publisher="CN=Microsoft Corporation" Name="Opus" />"#);
+        for (case, rel, bytes) in [
+            ("utf8-bom", "Mount/AppxManifest.xml", bom),
+            ("utf16", "Mount/AppxManifest.xml", utf16(&utf8)),
+            ("lowercase-name", "Mount/appxmanifest.xml", utf8.clone().into_bytes()),
+            ("beside-mount", "AppxManifest.xml", utf8.clone().into_bytes()),
+            ("version-first", "Mount/AppxManifest.xml", version_first.into_bytes()),
+        ] {
+            let g = game_with(&format!("id-{case}"), rel, &bytes);
+            assert_eq!(package_identity(&g), want, "{case}");
+            std::fs::remove_dir_all(&g).ok();
+        }
+    }
+
+    #[test]
+    fn a_folder_without_a_manifest_has_no_identity() {
+        let g = tmp("id-none");
+        std::fs::create_dir_all(g.join("Mount")).unwrap();
+        assert_eq!(package_identity(&g), (String::new(), String::new()));
+        std::fs::remove_dir_all(&g).ok();
     }
 }

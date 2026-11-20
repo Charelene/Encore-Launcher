@@ -2,7 +2,7 @@
 //! the game, watched until it has ended (its session file kept fresh, its end written down), then the pack's clean-up, and what to tell
 //! the player about how it ended (main_window.py _tick). Also the crash report offer for whichever game crashed.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -310,7 +310,7 @@ pub fn crash_offer(dev: bool, now: f64) -> Option<(Game, Crash, Report)> {
         let Some(mut crash) = crashreport::check_in(&mut f3.settings, folder, &config, dev_run, now, mod_crashes) else {
             continue;
         };
-        let package = encore_core::azimuth::package_identity(Path::new(&crash.game)).0;
+        let package = encore_core::azimuth::package_identity(&encore_core::azimuth::game_dir(&crash.game)).0;
         let last = |g| crate::details::last_played(&f3.settings, g).unwrap_or(0.0);
         let owner = crash_owner(&package, fh2_on, last(Game::Fh2), last(Game::Fh3));
         let line: String = crash.line.chars().take(160).collect();

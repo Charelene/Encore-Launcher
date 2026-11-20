@@ -275,23 +275,38 @@ impl Fh3 {
         Ok(())
     }
 
-    /// The game folder Azimuth starts for FH3: kept when it holds FH3; else an FH3 install found on this PC is written in (with the
-    /// expansions' content line kept).
+    /// The game folder Azimuth starts for FH3: kept when its manifest says FH3; else an FH3 install found on this PC whose manifest says
+    /// so is written in (with the expansions' content line kept). A configured folder whose manifest cannot be read is kept when no
+    /// such install is found, since it may still run the game.
     pub fn ensure_game(&self) {
         let folder = self.folder();
         // off Windows: a C:\ game folder in a Steam prefix becomes its Z:\ path, which Encore's own prefix sees
         if let Ok(Some(z)) = azimuth::paths_to_z(&folder, &TITLE) {
             tracing::info!(target: "play", folder = %z, "game.folder_to_z");
         }
-        if !folder.is_dir() || azimuth::has_game_configured(&folder, &TITLE) {
+        if !folder.is_dir() {
             return;
         }
         let own = Ini::read(&folder).map(|i| title_folder(&i, &TITLE)).unwrap_or_default();
+        let holds_fh3 = |win: &str| azimuth::package_identity(&azimuth::game_dir(win)).0 == PACKAGE;
+        let configured = azimuth::has_game_configured(&folder, &TITLE);
+        if configured && holds_fh3(&own) {
+            return;
+        }
+        let found = azimuth::find_game_installs(&TITLE);
+        if let Some((_, win)) = found.iter().find(|(_, w)| holds_fh3(w)) {
+            tracing::info!(target: "play", from = %own, to = %win, why = "the configured folder's manifest does not say FH3", "game.folder_repaired");
+            let _ = azimuth::configure_game(&folder, &TITLE, win, true);
+            return;
+        }
+        if configured {
+            return;
+        }
         if !own.is_empty() && azimuth::other_game_name(&TITLE, &azimuth::game_dir(&own)).is_empty() {
             let _ = azimuth::configure_game(&folder, &TITLE, &own, true);
             return;
         }
-        if let Some((_, win)) = azimuth::find_game_installs(&TITLE).into_iter().next() {
+        if let Some((_, win)) = found.into_iter().next() {
             let _ = azimuth::configure_game(&folder, &TITLE, &win, true);
         }
     }
@@ -303,7 +318,7 @@ impl Fh3 {
             return Err(blocked(format!("Couldn't find your {NAME} files."), "no_game"));
         }
         let game = Ini::read(&folder).map(|i| title_folder(&i, &TITLE)).unwrap_or_default();
-        let (name, ver) = azimuth::package_identity(Path::new(&game));
+        let (name, ver) = azimuth::package_identity(&azimuth::game_dir(&game));
         if name == PACKAGE && ver != PACKAGE_VERSION {
             return Err(blocked(
                 format!("FH3MP is made for {NAME} {PACKAGE_VERSION}; the game folder holds {ver}."),
@@ -662,10 +677,16 @@ impl Fh3 {
         };
         out.push(l("FH3MP shim", have, want, Some(ok)));
         let game = Ini::read(&folder).map(|i| title_folder(&i, &TITLE)).unwrap_or_default();
-        let (name, ver) = azimuth::package_identity(Path::new(&game));
+        let (name, ver) = azimuth::package_identity(&azimuth::game_dir(&game));
         out.push(l(
             NAME,
-            if game.is_empty() { "not set".into() } else { format!("{name} {ver}") },
+            if game.is_empty() {
+                "not set".into()
+            } else if name.is_empty() {
+                "manifest not found".into()
+            } else {
+                format!("{name} {ver}")
+            },
             format!("{PACKAGE} {PACKAGE_VERSION}"),
             Some(name == PACKAGE && ver == PACKAGE_VERSION),
         ));
