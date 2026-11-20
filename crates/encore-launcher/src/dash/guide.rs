@@ -5,8 +5,7 @@
 //! (encore_core::session, so it never signs in itself) and talks over the chat link the dash serves, except while a game Encore started
 //! runs, whose own Guide has the link then.
 //!
-//! Windows only for now (the Guide's network part is WinHTTP): elsewhere `Host` is never made and the dash keeps its own Friends and
-//! Messages pages (social.rs).
+//! On every platform: the launcher has no Friends, Messages or players' cards of its own; Lobbies is its only social screen.
 
 use super::Dash;
 use crate::pad::PadEvent;
@@ -21,7 +20,6 @@ pub(super) enum Open {
     Profile(u64),
 }
 
-#[cfg(windows)]
 pub(super) struct Host {
     guide: encore_guide::Guide,
     session: Option<encore_guide::Session>,
@@ -30,20 +28,15 @@ pub(super) struct Host {
     picture: Option<(u32, u32)>,
 }
 
-#[cfg(not(windows))]
-pub(super) struct Host;
-
-/// The Guide's own files (theme, layout, notifications, voice) are where the game's Guide keeps them, in Azimuth's data\bin, so a choice
-/// made in either Guide is the other's too; with no Azimuth yet, in Encore's settings folder.
 /// The Guide's theme key for the dash's colour (Preferences > Type and Color, theme.rs): the same keys, Encore being the Guide's `fh2mp`.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn guide_key(colour: &str) -> String {
     let k = crate::theme::canonical(colour);
     if k == "encore" { "fh2mp".into() } else { k }
 }
 
-/// `colour`: the dash's (its setting, or `--theme`), which the Guide over the dash wears.
-#[cfg(windows)]
+/// `colour`: the dash's (its setting, or `--theme`), which the Guide over the dash wears. The Guide's own files (layout, notifications,
+/// voice) are where the game's Guide keeps them, in Azimuth's data\bin, so a choice made in either Guide is the other's too; with no
+/// Azimuth yet, in Encore's settings folder.
 pub(super) fn start(dev: bool, s: &encore_core::settings::Settings, colour: &str) -> Option<Host> {
     let azimuth = std::path::Path::new(&s.azimuth_dir);
     let dir = if azimuth.join("azimuth.exe").is_file() {
@@ -66,13 +59,7 @@ pub(super) fn start(dev: bool, s: &encore_core::settings::Settings, colour: &str
     })
 }
 
-#[cfg(not(windows))]
-pub(super) fn start(_dev: bool, _s: &encore_core::settings::Settings, _colour: &str) -> Option<Host> {
-    None
-}
-
 /// The Guide's pad event for the dash's: the right stick has none (the Guide turns no carousel).
-#[cfg(windows)]
 fn pad_of(e: PadEvent) -> Option<encore_guide::Pad> {
     use encore_guide::Pad;
     Some(match e {
@@ -98,7 +85,6 @@ fn pad_of(e: PadEvent) -> Option<encore_guide::Pad> {
 /// A PC's keys while the Guide is open, as the game's Guide takes them (overlay.cpp's window procedure): typing, the keys go into the
 /// keyboard's line (Backspace, Enter as Done, Escape as B, Left and Right as LB and RB, the caret); else the arrows, Enter and Space as
 /// A, Escape and Backspace as B. The dash's own X, Y and shoulder keys too, as the rest of the dash has them.
-#[cfg(windows)]
 fn keys(i: &egui::InputState, typing: bool) -> (Vec<PadEvent>, Vec<char>) {
     use egui::Key;
     let (mut pads, mut chars) = (Vec::new(), Vec::new());
@@ -148,16 +134,13 @@ fn keys(i: &egui::InputState, typing: bool) -> (Vec<PadEvent>, Vec<char>) {
 impl Dash {
     /// The dash's colour changed (or its theme): the Guide wears it too.
     pub(super) fn guide_colour(&mut self, colour: &str) {
-        #[cfg(windows)]
         if let Some(h) = &mut self.guide {
             h.guide.set_theme(&guide_key(colour));
         }
-        let _ = colour;
     }
 
-    /// Opens the Guide on Friends, Messages or a player's card. -> false where there is no Guide (the dash's own pages then).
+    /// Opens the Guide on Friends, Messages or a player's card. -> false when the Guide did not start.
     pub(super) fn guide_open(&mut self, what: Open) -> bool {
-        #[cfg(windows)]
         if let Some(h) = &mut self.guide {
             match what {
                 Open::Friends => h.guide.open_friends(),
@@ -167,14 +150,12 @@ impl Dash {
             tracing::info!(target: "guide", what = ?what, "guide.opened_by_dash");
             return true;
         }
-        let _ = what;
         false
     }
 
     /// The pad's and the keys' events for the Guide: the Guide button opens or closes it over anything; while it is open everything goes
     /// to it and nothing to the dash under it. -> whether the Guide took the input.
     pub(super) fn guide_input(&mut self, ctx: &egui::Context, events: &mut Vec<PadEvent>) -> bool {
-        #[cfg(windows)]
         if let Some(h) = &mut self.guide {
             let toggles = events.iter().filter(|e| **e == PadEvent::Toggle).count();
             events.retain(|e| *e != PadEvent::Toggle);
@@ -195,14 +176,12 @@ impl Dash {
             }
             return true;
         }
-        let _ = (ctx, events);
         false
     }
 
     /// Each frame: the session and the chat link the Guide uses follow the dash's, the player's picture follows a change, and what the
     /// Guide asked of the dash is done (Play for a place held in someone's game, a toast's sound).
     pub(super) fn guide_logic(&mut self, ctx: &egui::Context) {
-        #[cfg(windows)]
         {
             let Some(h) = &mut self.guide else { return };
             let base = encore_core::api::Api::for_channel(self.dev).base().to_string();
@@ -268,8 +247,6 @@ impl Dash {
                 }
             }
         }
-        #[cfg(not(windows))]
-        let _ = ctx;
     }
 }
 
@@ -277,9 +254,7 @@ impl Dash {
 /// or not, since its notifications come while it is closed. A function of the Guide alone, so the dash can call it while its surface
 /// still borrows the rest of it.
 pub(super) fn paint(host: &mut Option<Host>, ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect) {
-    #[cfg(windows)]
     if let Some(h) = host {
         h.guide.paint(ctx, painter, rect);
     }
-    let _ = (host, ctx, painter, rect);
 }

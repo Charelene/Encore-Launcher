@@ -118,9 +118,9 @@ key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-
   1.0.4 from its official ZIP, the FH2MP mirror's copy or one the player downloaded, and links its author's Ko-fi under System > Game
   Folders > Azimuth (`encore-core/src/azimuth_install.rs`, `screens.rs`). Encore is not affiliated with Almost There Games.
 - Trinculo54: the Guide's Xbox 360 and Xbox One layouts, its notifications, message box and on-screen keyboard. The dash's message box,
-  notification and keyboard are ports of his Guide code (`msgbox.rs`, `toast.rs`, `keyboard.rs`, `guideui.rs`), and the Friends and
-  Messages page takes its order, words and page frame from his Guide's Community page (`social.rs`, from `guide/src/community.cpp`); the
-  Encore theme's pad keys are his Guide's badges (`encore.rs`, as `keyboard.rs` ports them).
+  notification and keyboard are ports of his Guide code (`msgbox.rs`, `toast.rs`, `keyboard.rs`, `guideui.rs`), and the Lobbies screen
+  takes its page frame and its one-tab strip from his Guide's Community page (`lobbies.rs`, from `guide/src/community.cpp`); the Encore
+  theme's pad keys are his Guide's badges (`encore.rs`, as `keyboard.rs` ports them).
 - Google's Material Icons (Apache-2.0, `guide/third_party/material-icons`): the Guide's icons, and the dash's on its Guide pages and in
   the Encore theme (`guideui.rs` ICONS); embedded with the Guide that `encore-guide/build.rs` compiles into Encore.
 - Dear ImGui 1.92.9b by Omar Cornut (MIT, `guide/third_party/imgui`): what the Guide draws with, in the game and, compiled into
