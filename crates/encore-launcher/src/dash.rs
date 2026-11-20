@@ -451,7 +451,8 @@ fn build(
         } else if id == "avatar-editor" {
             // the pack from ENCORE_AVATAR_DIR or the cache, read here: a screenshot waits for nothing else
             match crate::avatar::load(dev, settings.xuid) {
-                Ok(l) => Some(Screen::Avatar(Box::new(crate::avatar::Avatar::new(ctx, l, 48000)))),
+                // made before the dash's own sound: for the rate its output will run at (sound::output_rate)
+                Ok(l) => Some(Screen::Avatar(Box::new(crate::avatar::Avatar::new(ctx, l, crate::sound::output_rate())))),
                 Err(e) => {
                     tracing::warn!(target: "avatar", error = %e, "avatar.not_loaded");
                     None
@@ -2469,8 +2470,9 @@ impl eframe::App for Dash {
         let ctx = ui.ctx().clone();
         let (pointer, clicked) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.primary_clicked()));
         // the avatar editor on top: the whole window is its own (no backdrop, screens or legend of the dash's), with the HUD's boxes, the
-        // Guide and the window's buttons over it; it takes no input while the Guide or a box is up (avatar.rs)
-        let input = !self.guide_is_open() && !self.flow.box_up();
+        // Guide and the window's buttons over it; it takes no input while the Guide or a box is up (avatar.rs), nor in a screenshot run,
+        // so the pointer or a pad on the desk cannot move it and runs repeat (as avedit's tours ignore real controllers)
+        let input = !self.guide_is_open() && !self.flow.box_up() && self.screenshot.is_none();
         let avatar_done = match self.stack.last_mut() {
             Some(Screen::Avatar(a)) => a.frame(ui, full, input),
             _ => None,

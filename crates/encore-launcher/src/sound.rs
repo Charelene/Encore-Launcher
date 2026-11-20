@@ -98,6 +98,17 @@ pub fn add(feed: Option<encore_avatar::editor::audio::Feed>) {
     *ADDED.lock().unwrap_or_else(|e| e.into_inner()) = feed;
 }
 
+/// The default output's rate, the one [`Sounds`] runs the dash's output at (48000 without a device): for a screen's own mixer made
+/// before the dash's sound is (the avatar editor opened from the start, `--screen avatar-editor`). A mixer made for another rate plays
+/// out of tune: sounds made for 48000 played at 44100 come out 8 % slow, a semitone and a half flat.
+pub fn output_rate() -> u32 {
+    cpal::default_host()
+        .default_output_device()
+        .and_then(|d| d.default_output_config().ok())
+        .map(|c| c.sample_rate().0)
+        .unwrap_or(48000)
+}
+
 /// XB360_DASH's kMaxVoices (AudioEngine.cpp:24-28).
 const MAX_VOICES: usize = 16;
 
@@ -200,6 +211,7 @@ fn open(voices: Arc<Mutex<Vec<Voice>>>) -> Result<(Option<cpal::Stream>, f32), S
     let config: cpal::StreamConfig = cfg.into();
     let channels = config.channels as usize;
     let rate = config.sample_rate.0 as f32;
+    tracing::info!(target: "sound", rate = config.sample_rate.0, channels, "sound.output");
     let err = |e: cpal::StreamError| tracing::warn!(target: "sound", error = %e, "sound.stream_error");
     // every voice summed into `acc` (interleaved, `channels` wide); a voice with fewer channels repeats its last one
     let mix = move |acc: &mut [f32]| {
