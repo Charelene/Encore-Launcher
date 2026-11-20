@@ -51,6 +51,10 @@
 #endif
 ; The FH2MP Launcher's AppId, display name, exe and start menu folder, from FH2MP launcher/packaging/fh2mp.iss. Overridable only so a
 ; test build can remove a fake install instead of a real one (build.ps1 -OldAppId).
+#if defined(TestInstall) && !defined(OldAppId)
+  ; a test Setup that looked for the real FH2MP Launcher ran its uninstaller on this PC once (2026-11-20; it did not get elevation)
+  #error A test build (/DTestInstall) names a fake FH2MP Launcher with /DOldAppId (build.ps1 -OldAppId), so it never reaches a real one
+#endif
 #ifndef OldAppId
   #define OldAppId "{6F0A2C1E-5B61-4E0B-9A55-0F42D0001000}"
 #endif
@@ -261,6 +265,7 @@ var
   Roots: array[0..2] of Integer;
   I: Integer;
   Uninstaller, Location, Group: String;
+  Removed: Boolean;
 begin
   Roots[0] := HKCU;
   Roots[1] := HKLM64;
@@ -283,21 +288,38 @@ begin
         Exit;
       end;
     end;
+    Removed := False;
     if FileExists(Uninstaller) then
-      RunOldUninstaller(Uninstaller)
+      Removed := RunOldUninstaller(Uninstaller)
     else if (Location <> '') and FileExists(AddBackslash(Location) + '{#OldExe}') then begin
-      Log(Format('old launcher: no uninstaller, folder %s deleted=%d', [Location, Ord(DelTree(Location, True, True, True))]));
+      Removed := DelTree(Location, True, True, True);
+      Log(Format('old launcher: no uninstaller, folder %s deleted=%d', [Location, Ord(Removed)]));
       if Roots[I] = HKCU then
         RegDeleteKeyIncludingSubkeys(HKCU, OldUninstallKey);
     end;
-    DeleteOldShortcuts(Group);
+    { the shortcuts of an install that is still there (its uninstaller refused, or its elevation was declined) stay with it }
+    if Removed then
+      DeleteOldShortcuts(Group)
+    else
+      Log('old launcher: not removed, its shortcuts stay');
   end;
+end;
+
+{ When Setup replaces the FH2MP Launcher: an interactive run (a player who runs Setup), or the FH2MP Launcher's own updater (a silent
+  run with /RESTARTAPPLICATIONS). Never Encore's own silent update (/RELAUNCH): an FH2MP Launcher installed for all users would ask
+  for elevation in the middle of it, and the player did not ask to remove anything then. }
+function ReplaceOldLauncherNow: Boolean;
+begin
+  Result := (not WizardSilent) or StartedByOldLauncher;
+  if not Result then
+    Log('old launcher: not looked for (a silent update of Encore)');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
 #ifdef ReplaceOldLauncher
-  RemoveOldLauncher;
+  if ReplaceOldLauncherNow then
+    RemoveOldLauncher;
 #endif
   Result := '';
 end;
