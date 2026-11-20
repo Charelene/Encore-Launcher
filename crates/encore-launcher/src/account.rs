@@ -31,6 +31,12 @@ pub enum Job {
     },
     /// The account's gamer picture: a 256 PNG to upload (PUT /v1/me/gamerpic), or None to remove it.
     Gamerpic(Option<Vec<u8>>),
+    /// The avatar the editor saved: its manifest, its colour lines and its body picture (PUT /v1/me/avatar).
+    Avatar {
+        manifest: Vec<u8>,
+        colours: String,
+        body: Vec<u8>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +57,7 @@ pub enum Done {
         text: String,
     },
     GamerpicSet,
+    AvatarSet,
     /// The server takes new accounts with an invite code only.
     NeedsInvite {
         gamertag: String,
@@ -169,6 +176,7 @@ pub fn start(job: Job, dev: bool, tx: Sender<Done>, wake: impl Fn() + Send + 'st
             Done::Renamed { gamertag } => tracing::info!(target: "auth", gamertag = %gamertag, "account.renamed"),
             Done::ProfileSet { field, .. } => tracing::info!(target: "auth", field = %field, "account.profile_set"),
             Done::GamerpicSet => tracing::info!(target: "auth", "account.gamerpic_set"),
+            Done::AvatarSet => tracing::info!(target: "auth", "account.avatar_set"),
         }
         let _ = tx.send(done);
         wake();
@@ -252,6 +260,17 @@ pub fn keep_new_key(err: &ApiError, login_after: Option<&ApiError>) -> bool {
 pub fn work(job: Job, dev: bool) -> Done {
     let mut api = Api::for_channel(dev);
     match job {
+        Job::Avatar { manifest, colours, body } => {
+            let Ok(Some((k, _))) = keystore::load(dev) else {
+                return Done::Failed("No account key on this PC.".into());
+            };
+            match signed_in(&mut api, &Identity::from_key(k), |a, token| {
+                a.put_avatar(token, &manifest, &colours, &body)
+            }) {
+                Ok(_) => Done::AvatarSet,
+                Err(e) => Done::Failed(friendly(&e)),
+            }
+        }
         Job::Gamerpic(png) => {
             let Ok(Some((k, _))) = keystore::load(dev) else {
                 return Done::Failed("No account key on this PC.".into());

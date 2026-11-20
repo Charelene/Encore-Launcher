@@ -466,6 +466,10 @@ recovery code: {code}"
             println!("gamer picture saved");
             Ok(())
         }
+        crate::account::Done::AvatarSet => {
+            println!("avatar saved");
+            Ok(())
+        }
         crate::account::Done::Failed(e) => Err(e),
     }
 }

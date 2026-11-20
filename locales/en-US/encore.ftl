@@ -227,6 +227,7 @@ row-gamertag = Gamertag
 row-avatar = Avatar
 # A toast while the avatar editor's files are read (downloaded the first time)
 avatar-loading = Getting the avatar editor ready
+avatar-saved = Your avatar is saved
 # The gamercard's texts
 row-motto = Motto
 row-real-name = Name

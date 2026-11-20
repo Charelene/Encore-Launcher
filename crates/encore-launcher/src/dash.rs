@@ -112,6 +112,8 @@ struct Dash {
     pic_seen: u32,
     /// The avatar editor's pack and data being read for it (avatar.rs): the editor opens when they are there.
     avatar_rx: Option<Receiver<Result<crate::avatar::Loaded, String>>>,
+    /// A saved avatar's upload to the account (avatar.rs).
+    avatar_up: Option<Receiver<crate::account::Done>>,
     update_row: Option<String>,
     update_tx: Sender<UpdateMsg>,
     update_rx: Receiver<UpdateMsg>,
@@ -528,6 +530,7 @@ fn build(
         copier: Default::default(),
         pic_rx: None,
         avatar_rx: None,
+        avatar_up: None,
         pic_seen: 0,
         update_row: None,
         update_tx: utx,
@@ -1504,6 +1507,21 @@ impl Dash {
     }
 
     fn avatar_results(&mut self, ctx: &egui::Context) {
+        match self.avatar_up.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            Some(crate::account::Done::AvatarSet) => {
+                self.avatar_up = None;
+                let title = self.strings.tr("avatar-saved");
+                self.flow
+                    .toasts
+                    .push(crate::toast::ToastKind::Info, title, "", crate::guideui::I_SETTINGS);
+            }
+            Some(crate::account::Done::Failed(why)) => {
+                self.avatar_up = None;
+                let b = self.message("avatar-not-saved", self.strings.tr("row-avatar"), why, &["button-ok"]);
+                self.flow.raise(b);
+            }
+            _ => {}
+        }
         let Some(r) = self.avatar_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
             return;
         };
@@ -1523,11 +1541,14 @@ impl Dash {
         }
     }
 
-    /// The editor closed (Save and Exit): its screen goes, and a saved avatar's pictures are made.
-    fn avatar_closed(&mut self, done: encore_avatar::editor::ui::Done) {
+    /// The editor closed (Save and Exit): its screen goes, and a saved avatar's pictures are made and it is uploaded.
+    fn avatar_closed(&mut self, ctx: &egui::Context, done: encore_avatar::editor::ui::Done) {
         if let Some(Screen::Avatar(a)) = self.stack.last() {
             if done.saved {
-                a.saved();
+                let (tx, rx) = channel();
+                let wake = ctx.clone();
+                a.saved(self.dev, tx, move || wake.request_repaint());
+                self.avatar_up = Some(rx);
             }
             self.stack.pop();
             self.fade = None;
@@ -2546,7 +2567,7 @@ impl eframe::App for Dash {
             window::act(&ctx, on_window, &mut self.window);
         }
         if let Some(done) = avatar_done {
-            self.avatar_closed(done);
+            self.avatar_closed(&ctx, done);
         }
         self.input(&ctx, pointer, hit, clicked && on_window == window::Spot::Dash);
     }

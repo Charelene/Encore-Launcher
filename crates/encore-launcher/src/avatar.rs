@@ -2,10 +2,12 @@
 //! FH2MP mirror (encore_core::x360::AVATAR; `ENCORE_AVATAR_DIR` for a folder on this PC), fetched the first time it opens. The avatar
 //! is kept in `<config>/avatar/<xuid>/`: avatar.bin (the 1000-byte manifest) and its .colours, .outfits and .seen. The dash gives the
 //! editor the window, the pad as it reads (pad::raw) and its sound out (sound.rs). The Guide still opens over it, and the editor takes
-//! no input while it is open. Save and Exit closes the screen and renders the avatar's pictures into its folder (body.png, head.png).
+//! no input while it is open. Save and Exit closes the screen, renders the avatar's pictures into its folder (body.png, head.png) and
+//! uploads the avatar to the account (PUT /v1/me/avatar) when there is one on this PC.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, OnceLock};
 
 use eframe::egui;
@@ -89,24 +91,40 @@ impl Avatar {
         self.app.frame(&mut child)
     }
 
-    /// After Save and Exit: the avatar's pictures (work::portraits) written beside it as body.png and head.png, on a thread.
-    pub fn saved(&self) {
+    /// After Save and Exit, on a thread: the avatar's pictures (work::portraits) written beside it as body.png and head.png, then the
+    /// avatar uploaded to the account with its colour lines as the editor wrote them and the body picture; the upload's result goes to
+    /// `tx` (nothing without an account key on this PC).
+    pub fn saved(&self, dev: bool, tx: Sender<crate::account::Done>, wake: impl Fn() + Send + 'static) {
         let (m, look) = self.app.avatar();
         let data = self.app.data();
-        let Some(dir) = data.paths.avatar.parent().map(PathBuf::from) else {
+        let avatar = data.paths.avatar.clone();
+        let Some(dir) = avatar.parent().map(PathBuf::from) else {
             return;
         };
         std::thread::spawn(move || {
             let (body, head) = work::portraits(&data, &m, &look);
             let (bw, bh) = work::BODY_PICTURE;
             let hs = work::HEAD_PICTURE;
-            for (file, w, h, rgba) in [("body.png", bw, bh, &body), ("head.png", hs, hs, &head)] {
+            let body = encore_avatar::png::rgba(bw, bh, &body);
+            for (file, png) in [("body.png", body.clone()), ("head.png", encore_avatar::png::rgba(hs, hs, &head))] {
                 let p = dir.join(file);
-                match std::fs::write(&p, encore_avatar::png::rgba(w, h, rgba)) {
+                match std::fs::write(&p, png) {
                     Ok(()) => tracing::info!(target: "avatar", file = %p.display(), "avatar.picture"),
                     Err(e) => tracing::warn!(target: "avatar", file = %p.display(), error = %e, "avatar.picture_failed"),
                 }
             }
+            if !crate::account::has_key(dev) {
+                return;
+            }
+            let mut colours = avatar.into_os_string();
+            colours.push(".colours");
+            let job = crate::account::Job::Avatar {
+                manifest: m,
+                colours: std::fs::read_to_string(PathBuf::from(colours)).unwrap_or_default(),
+                body,
+            };
+            let _ = tx.send(crate::account::work(job, dev));
+            wake();
         });
     }
 }

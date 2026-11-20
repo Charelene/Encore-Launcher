@@ -958,7 +958,7 @@ impl Flow {
                 self.close();
             }
             // the flow sets no picture
-            AccountDone::GamerpicSet => {}
+            AccountDone::GamerpicSet | AccountDone::AvatarSet => {}
             AccountDone::ProfileSet { .. } => {
                 self.changed = true;
                 self.scene = Scene::Keys(kb, field);
