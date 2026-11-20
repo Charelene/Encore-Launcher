@@ -218,6 +218,27 @@ mod tests {
         assert_eq!(Strings::new("zh-CN").tr("page-settings"), "设置");
     }
 
+    /// Crowdin's files are partial (2026-11-19: 15 locales with a few messages each): every message a locale lacks is the English one,
+    /// never its id or nothing.
+    #[test]
+    fn a_message_a_translation_lacks_is_english() {
+        let english = Strings::new(SOURCE);
+        let all = ids(SOURCE);
+        for l in available() {
+            let s = Strings::new(l);
+            assert_eq!(s.locale, l);
+            let own = ids(l);
+            for id in all.keys().filter(|id| !own.contains_key(*id)) {
+                assert_eq!(s.tr(id), english.tr(id), "{l}: {id}");
+            }
+        }
+        // a Crowdin locale of 2026-11-19 with a few messages: its own where it has one, English where not
+        let de = Strings::new("de-DE");
+        assert_eq!(de.tr("page-home"), "Startseite");
+        assert!(!ids("de-DE").contains_key("update-title"));
+        assert_eq!(de.tr("update-title"), "Encore Update");
+    }
+
     #[test]
     fn every_language_offered_has_its_own_name() {
         for l in available() {
