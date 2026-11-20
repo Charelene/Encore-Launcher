@@ -2,7 +2,8 @@
 # Encore Launcher's checks, by lane. With no lane: rust and guide.
 #   rust     cargo fmt, clippy (warnings are errors) and the tests of the workspace
 #   guide    builds the Guide (guide/build.sh) and runs its memory, voice, sound, swap chain and chat link tests; the headers copied
-#            from FH2MP must equal FH2MP's at proto/FH2MP_COMMIT (needs FH2MP_SRC)
+#            from FH2MP must equal FH2MP's at proto/FH2MP_COMMIT (needs FH2MP_SRC); builds AvatarDriver.dll (avatar-driver/build.sh) and
+#            holds its pose code to encore-fh2-driver's on made-up poses (frame_test)
 #   interop  the files copied from FH2MP (proto/fh2mp.tl, testdata/) must equal FH2MP's at proto/FH2MP_COMMIT; the Go chat test server is
 #            built from that commit and the Rust chat client is tested against it (needs FH2MP_SRC and Go)
 # FH2MP_SRC: an FH2MP checkout (default: ../FH2MP next to this repository). Exit 1 when a lane fails, with every failure listed.
@@ -54,6 +55,8 @@ lane_guide() {
     for t in memtest:memnotice-test voicetest:voice-test sfxtest:sfx-test chaintest:swapchain-test linktest:link-test; do
         run "guide $t" sh -c "bash guide/build.sh ${t%%:*} && guide/build/${t#*:}.exe"
     done
+    run "avatar driver build" bash avatar-driver/build.sh
+    run "avatar driver frame test" bash avatar-driver/build.sh test
 }
 
 lane_interop() {

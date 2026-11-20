@@ -14,5 +14,8 @@ __pycache__/
 # The Guide's build output
 /guide/build/
 
+# AvatarDriver.dll and its test (avatar-driver/build.sh)
+/avatar-driver/build/
+
 # The installer (packaging/windows/build.ps1)
 /dist/
