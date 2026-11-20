@@ -86,8 +86,22 @@ pub struct Player {
 impl Player {
     pub fn new(start: Arc<Clip>, looping: bool) -> Player {
         let mut tracks = VecDeque::new();
-        tracks.push_back(Track { clip: start, t: 0.0, looping, blend: 0.0, age: 0.0, handover: None });
-        Player { tracks, list: VecDeque::new(), default: None, wait: false, anchor: 0.0, restart_at: f32::INFINITY }
+        tracks.push_back(Track {
+            clip: start,
+            t: 0.0,
+            looping,
+            blend: 0.0,
+            age: 0.0,
+            handover: None,
+        });
+        Player {
+            tracks,
+            list: VecDeque::new(),
+            default: None,
+            wait: false,
+            anchor: 0.0,
+            restart_at: f32::INFINITY,
+        }
     }
 
     /// A new renderer as the library makes one (0x92140b60): the default animation looping as track 0 and the
@@ -102,7 +116,9 @@ impl Player {
     /// The library's random restart is due (0x921405d8): no list left, the newest track is the default
     /// animation and its time is past the threshold.
     pub fn restart_due(&self) -> bool {
-        let (Some(d), Some(top)) = (&self.default, self.tracks.back()) else { return false };
+        let (Some(d), Some(top)) = (&self.default, self.tracks.back()) else {
+            return false;
+        };
         self.list.is_empty() && Arc::ptr_eq(d, &top.clip) && top.t > self.restart_at
     }
 
@@ -154,7 +170,14 @@ impl Player {
         if self.tracks.len() == 4 {
             self.tracks.pop_front();
         }
-        self.tracks.push_back(Track { clip, t: 0.0, looping, blend, age: 0.0, handover: None });
+        self.tracks.push_back(Track {
+            clip,
+            t: 0.0,
+            looping,
+            blend,
+            age: 0.0,
+            handover: None,
+        });
     }
 
     /// A new sequence as the editor submits it (PlayAnimations flags 2, 0x9213d118): the first clip blends in now
@@ -191,7 +214,9 @@ impl Player {
     pub fn play_handover(&mut self, seq: &[(Arc<Clip>, bool)]) {
         self.play(seq);
         if let Some(t) = self.tracks.back_mut() {
-            let (Some(a), Some(b)) = (t.clip.frames.first(), t.clip.frames.last()) else { return };
+            let (Some(a), Some(b)) = (t.clip.frames.first(), t.clip.frames.last()) else {
+                return;
+            };
             let (a, b) = (a[0].0, b[0].0);
             t.handover = Some(([b[0] - a[0], 0.0, b[2] - a[2]], false));
         }
@@ -325,7 +350,9 @@ pub struct Points {
 /// A clip's root travel from its first frame to its last, in the console's world (the renderer's z negated),
 /// height dropped (FUN_920ae7a8).
 pub fn root_delta(c: &Clip) -> [f32; 3] {
-    let (Some(a), Some(b)) = (c.frames.first(), c.frames.last()) else { return [0.0; 3] };
+    let (Some(a), Some(b)) = (c.frames.first(), c.frames.last()) else {
+        return [0.0; 3];
+    };
     let (a, b) = (a[0].0, b[0].0);
     [b[0] - a[0], 0.0, -(b[2] - a[2])]
 }
@@ -360,7 +387,24 @@ pub struct Actor {
 
 impl Actor {
     fn new(idx: i32, home: [f32; 3], idle: f32) -> Actor {
-        Actor { idx, dummy: idx == -1 || idx == 5, k: None, state: 0, idle, delay: 0.0, reenter: false, moving: 0, pos: home, target: home, home, yaw: 0.0, yaw_to: 0.0, spin: 0.0, handed: false, player: None }
+        Actor {
+            idx,
+            dummy: idx == -1 || idx == 5,
+            k: None,
+            state: 0,
+            idle,
+            delay: 0.0,
+            reenter: false,
+            moving: 0,
+            pos: home,
+            target: home,
+            home,
+            yaw: 0.0,
+            yaw_to: 0.0,
+            spin: 0.0,
+            handed: false,
+            player: None,
+        }
     }
 
     /// The root's offset from `pos` in the console's world: bone 0 of the pose, z negated, turned by the yaw.
@@ -453,7 +497,21 @@ impl Lineup {
                 Actor::new(idx, points.home[b], idle)
             })
             .collect();
-        Lineup { actors, page: 0, want: 0, next: true, busy: 0, done: false, all_ready: false, pressed: None, performer: None, last_performer: None, points, arrived: false, sounds: Vec::new() }
+        Lineup {
+            actors,
+            page: 0,
+            want: 0,
+            next: true,
+            busy: 0,
+            done: false,
+            all_ready: false,
+            pressed: None,
+            performer: None,
+            last_performer: None,
+            points,
+            arrived: false,
+            sounds: Vec::new(),
+        }
     }
 
     /// The lineup avatar for a button on a page (0x920b0498).
@@ -491,7 +549,11 @@ impl Lineup {
                 p.play(&seq(ctx, &[(clip(ctx.data, OUT_OF_FLOAT), false)]));
             }
         }
-        let cross = if a.dummy { (next && a.idx == 5) || (!next && a.idx == -1) } else { (next && a.idx == 4) || (!next && a.idx == 0) };
+        let cross = if a.dummy {
+            (next && a.idx == 5) || (!next && a.idx == -1)
+        } else {
+            (next && a.idx == 4) || (!next && a.idx == 0)
+        };
         a.state = if cross { 6 } else { 4 };
         a.delay = (ctx.rand)(100) as f32 * 0.01 + 0.05;
     }
@@ -533,7 +595,13 @@ impl Lineup {
                     if let Some(p) = a.player.as_mut() {
                         p.play_cut(&seq(ctx, &[(run, false)]));
                     }
-                    let far = if a.dummy { (next && a.idx == 5) || (!next && a.idx == -1) } else if next { a.idx > 2 } else { a.idx < 2 };
+                    let far = if a.dummy {
+                        (next && a.idx == 5) || (!next && a.idx == -1)
+                    } else if next {
+                        a.idx > 2
+                    } else {
+                        a.idx < 2
+                    };
                     if far {
                         a.face(true);
                     }
@@ -601,7 +669,11 @@ impl Lineup {
                 }
                 a.k = None;
                 a.player = None;
-                a.reenter = if a.dummy { (next && a.idx == -1) || (!next && a.idx == 5) } else { (next && a.idx == 0) || (!next && a.idx == 4) };
+                a.reenter = if a.dummy {
+                    (next && a.idx == -1) || (!next && a.idx == 5)
+                } else {
+                    (next && a.idx == 0) || (!next && a.idx == 4)
+                };
                 a.state = 7;
             }
             6 => {
@@ -624,7 +696,11 @@ impl Lineup {
                 // Select buttons cross back to the dummy's place (d50 forward, d60 back); dummies to the front
                 // (AvatarButton1's place forward, AvatarButton5's back).
                 let (name, target) = if a.dummy {
-                    if next { (CROSS_TO_FRONT[1], points.home[1]) } else { (CROSS_TO_FRONT[0], points.home[5]) }
+                    if next {
+                        (CROSS_TO_FRONT[1], points.home[1])
+                    } else {
+                        (CROSS_TO_FRONT[0], points.home[5])
+                    }
                 } else if next {
                     (CROSS_TO_BACK[1], points.home[0])
                 } else {
@@ -639,7 +715,11 @@ impl Lineup {
                 a.spin = 0.0;
             }
             7 => {
-                let go = if a.dummy { self.busy == 0 && !self.done } else { (a.idx != 0 && a.idx != 4) || (self.busy == 0 && !self.done) };
+                let go = if a.dummy {
+                    self.busy == 0 && !self.done
+                } else {
+                    (a.idx != 0 && a.idx != 4) || (self.busy == 0 && !self.done)
+                };
                 if !go {
                     return;
                 }
@@ -650,7 +730,13 @@ impl Lineup {
                     a.pos = home;
                     a.target = home;
                     a.face(true);
-                    let from = (0..self.actors.len()).find(|&i| i != b && self.actors[i].state == 7 && !self.actors[i].reenter && self.actors[i].target == home && self.actors[i].player.is_some());
+                    let from = (0..self.actors.len()).find(|&i| {
+                        i != b
+                            && self.actors[i].state == 7
+                            && !self.actors[i].reenter
+                            && self.actors[i].target == home
+                            && self.actors[i].player.is_some()
+                    });
                     let handed = from.and_then(|i| self.actors[i].player.take());
                     let a = &mut self.actors[b];
                     a.player = handed;

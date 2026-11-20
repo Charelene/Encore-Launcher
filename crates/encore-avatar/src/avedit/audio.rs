@@ -124,12 +124,9 @@ impl Audio {
                 let m = mixer.clone();
                 let config: cpal::StreamConfig = cfg.clone().into();
                 let s = match cfg.sample_format() {
-                    cpal::SampleFormat::F32 => dev.build_output_stream(
-                        &config,
-                        move |out: &mut [f32], _| m.lock().unwrap().fill(out, channels),
-                        |_| {},
-                        None,
-                    ),
+                    cpal::SampleFormat::F32 => {
+                        dev.build_output_stream(&config, move |out: &mut [f32], _| m.lock().unwrap().fill(out, channels), |_| {}, None)
+                    }
                     _ => {
                         let mut buf = Vec::new();
                         dev.build_output_stream(
@@ -160,7 +157,12 @@ impl Audio {
                 .flatten()
                 .flatten()
                 .map(|e| e.path())
-                .filter(|p| p.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("xma")).unwrap_or(false))
+                .filter(|p| {
+                    p.extension()
+                        .and_then(|x| x.to_str())
+                        .map(|x| x.eq_ignore_ascii_case("xma"))
+                        .unwrap_or(false)
+                })
                 .collect();
             // Short effects first, music last.
             files.sort_by_key(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0));
@@ -183,7 +185,12 @@ impl Audio {
                 }
             }
         });
-        Audio { mixer, sounds, rate, _stream: stream }
+        Audio {
+            mixer,
+            sounds,
+            rate,
+            _stream: stream,
+        }
     }
 
     fn get(&self, name: &str) -> Option<Arc<Vec<f32>>> {
@@ -198,7 +205,13 @@ impl Audio {
         if let Some(pcm) = self.get(name) {
             let mut m = self.mixer.lock().unwrap();
             if m.sfx.len() < 24 {
-                m.sfx.push(Voice { pcm, pos: 0, gain: 1.0, fade: 0.0, looping: false });
+                m.sfx.push(Voice {
+                    pcm,
+                    pos: 0,
+                    gain: 1.0,
+                    fade: 0.0,
+                    looping: false,
+                });
             }
         }
     }
@@ -213,7 +226,13 @@ impl Audio {
             old.fade = -fade;
             m.old_music = Some(old);
         }
-        m.music = Some(Voice { pcm, pos: 0, gain: 0.0, fade, looping });
+        m.music = Some(Voice {
+            pcm,
+            pos: 0,
+            gain: 0.0,
+            fade,
+            looping,
+        });
         m.music_ended = false;
         true
     }

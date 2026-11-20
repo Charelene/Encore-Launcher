@@ -26,7 +26,13 @@ const TONES_RANDOM: u32 = 0x8163_4b00;
 /// hair list each of its targets draws from (count, table), as the switch's cases load them; any other place
 /// draws from the default list.
 const HAIR_JUMP: u32 = 0x8163_4b48;
-const HAIR_CASES: [(u8, u32, u32); 5] = [(0x00, 17, 0x8163_4778), (0x14, 24, 0x8163_47e0), (0x28, 11, 0x8163_46f4), (0x3c, 9, 0x8163_47bc), (0x50, 21, 0x8163_4840)];
+const HAIR_CASES: [(u8, u32, u32); 5] = [
+    (0x00, 17, 0x8163_4778),
+    (0x14, 24, 0x8163_47e0),
+    (0x28, 11, 0x8163_46f4),
+    (0x3c, 9, 0x8163_47bc),
+    (0x50, 21, 0x8163_4840),
+];
 const HAIR_DEFAULT: (u32, u32) = (22, 0x8163_4720);
 
 /// The editor's basic outfit slots at 0x300 by component (0x816331a0): shoes, bottoms, top, hair.
@@ -98,7 +104,11 @@ impl Tables {
         let words = |a: u32, n: u32| -> Result<Vec<u32>, String> { (0..n).map(|k| word(a + 4 * k)).collect() };
         let pair = |a: u32| -> Result<Vec<u32>, String> {
             let (t, n) = (word(a)?, word(a + 4)?);
-            if t == 0 { Ok(Vec::new()) } else { words(t, n) }
+            if t == 0 {
+                Ok(Vec::new())
+            } else {
+                words(t, n)
+            }
         };
         let mut cats = Vec::new();
         for k in 0..25 {
@@ -120,7 +130,16 @@ impl Tables {
             hair.push((target, words(t, n)?));
         }
         let hair_default = words(HAIR_DEFAULT.1, HAIR_DEFAULT.0)?;
-        Ok(Tables { cats, height, width, tones, skin_all, jump, hair, hair_default })
+        Ok(Tables {
+            cats,
+            height,
+            width,
+            tones,
+            skin_all,
+            jump,
+            hair,
+            hair_default,
+        })
     }
 }
 
@@ -190,7 +209,12 @@ impl Generator {
                 }
                 let flags = be32(r, 0);
                 let bit = flags.trailing_zeros();
-                (flags != 0 && bit <= 25 && flags & !(1 << bit) == 0).then_some(Rec { cat: bit as u8, b4: r[4], b5: r[5], b7: r[7] })
+                (flags != 0 && bit <= 25 && flags & !(1 << bit) == 0).then_some(Rec {
+                    cat: bit as u8,
+                    b4: r[4],
+                    b5: r[5],
+                    b7: r[7],
+                })
             })
             .collect();
         Ok(Generator { tables, recs, used_size: n })
@@ -341,7 +365,18 @@ impl Generator {
 
     /// One avatar's manifest (0x8197fe48); returns the components written.
     #[allow(clippy::too_many_arguments)]
-    fn write(&self, t: &Toc, m: &mut [u8], i: usize, cmask: u32, height: u32, width: u32, tone_idx: &[Vec<u32>], choice: &[Vec<u16>], rng: &mut dyn FnMut() -> u32) -> Result<u32, String> {
+    fn write(
+        &self,
+        t: &Toc,
+        m: &mut [u8],
+        i: usize,
+        cmask: u32,
+        height: u32,
+        width: u32,
+        tone_idx: &[Vec<u32>],
+        choice: &[Vec<u16>],
+        rng: &mut dyn FnMut() -> u32,
+    ) -> Result<u32, String> {
         let tb = &self.tables;
         let mut done = 0u32;
         let chosen = |c: u32| -> Option<usize> {
@@ -420,7 +455,10 @@ impl Generator {
     fn hair_for(&self, skin: u32, rng: &mut dyn FnMut() -> u32) -> u32 {
         let tb = &self.tables;
         let target = tb.skin_all.iter().take(18).position(|&s| s == skin).and_then(|p| tb.jump.get(p).copied());
-        let list = target.and_then(|j| tb.hair.iter().find(|h| h.0 == j)).map(|h| &h.1).unwrap_or(&tb.hair_default);
+        let list = target
+            .and_then(|j| tb.hair.iter().find(|h| h.0 == j))
+            .map(|h| &h.1)
+            .unwrap_or(&tb.hair_default);
         list[rand(rng, list.len() as u32) as usize]
     }
 }

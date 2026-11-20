@@ -9,8 +9,8 @@ use crate::data::{blend, Clip, Data, Pose};
 use crate::edit;
 use crate::pad;
 use crate::work::{self, Builder, Framing, Renderer, Shot, Shots, Size};
-use encore_avatar::{avatar, shade};
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Key, Pos2, Rect, Stroke, TextureHandle, TextureId, TextureOptions, Vec2};
+use encore_avatar::{avatar, shade};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -84,10 +84,12 @@ pub struct Cat {
 
 /// The examine slot for an item's own category (a colour variant page keeps its item's).
 fn examine_slot(f: u32) -> Option<usize> {
-    [&DRESS_UP, &TOPS, &BOTTOMS, &SHOES, &HEADWEAR, &GLASSES, &GLOVES, &WRIST, &EARRINGS, &RINGS]
-        .iter()
-        .find(|c| (c.pred)(f))
-        .and_then(|c| c.clip)
+    [
+        &DRESS_UP, &TOPS, &BOTTOMS, &SHOES, &HEADWEAR, &GLASSES, &GLOVES, &WRIST, &EARRINGS, &RINGS,
+    ]
+    .iter()
+    .find(|c| (c.pred)(f))
+    .and_then(|c| c.clip)
 }
 
 /// A side page's component mask and kind (the category table 0x92006310, +0x18; the pages are screens 0x21 to
@@ -168,29 +170,120 @@ fn is_outfit(f: u32) -> bool {
     cat_of(f) == 0x17
 }
 
-const FACE_EYES: Framing = Framing::Head { yaw: 0.0, y0: 0.27, y1: 0.6, dx: 0.0, dz: 0.0 };
-const FACE_MOUTH: Framing = Framing::Head { yaw: 0.0, y0: 0.0, y1: 0.36, dx: 0.0, dz: 0.0 };
-const FACE_BEARD: Framing = Framing::Head { yaw: 20.0, y0: -0.06, y1: 0.5, dx: 0.0, dz: 0.0 };
-const FACE_ALL: Framing = Framing::Head { yaw: 15.0, y0: 0.12, y1: 1.02, dx: 0.0, dz: 0.0 };
+const FACE_EYES: Framing = Framing::Head {
+    yaw: 0.0,
+    y0: 0.27,
+    y1: 0.6,
+    dx: 0.0,
+    dz: 0.0,
+};
+const FACE_MOUTH: Framing = Framing::Head {
+    yaw: 0.0,
+    y0: 0.0,
+    y1: 0.36,
+    dx: 0.0,
+    dz: 0.0,
+};
+const FACE_BEARD: Framing = Framing::Head {
+    yaw: 20.0,
+    y0: -0.06,
+    y1: 0.5,
+    dx: 0.0,
+    dz: 0.0,
+};
+const FACE_ALL: Framing = Framing::Head {
+    yaw: 15.0,
+    y0: 0.12,
+    y1: 1.02,
+    dx: 0.0,
+    dz: 0.0,
+};
 const ITEM: Framing = Framing::Fit { yaw: 20.0 };
 /// Pairs (shoes, gloves, earrings) from the side, so the two overlap.
 const SIDE: Framing = Framing::Fit { yaw: 75.0 };
 
 macro_rules! cat {
     ($title:expr, $what:expr, $pred:expr, $tone:expr, $remove:expr, $zoom:expr, $clip:expr, $framing:expr, $head:expr) => {
-        Cat { title: $title, what: $what, pred: $pred, tone: $tone, remove: $remove, zoom: $zoom, clip: $clip, framing: $framing, with_head: $head }
+        Cat {
+            title: $title,
+            what: $what,
+            pred: $pred,
+            tone: $tone,
+            remove: $remove,
+            zoom: $zoom,
+            clip: $clip,
+            framing: $framing,
+            with_head: $head,
+        }
     };
 }
 
-static HAIR: Cat = cat!(165, What::Worn, is_hair, Some((1, 136)), None, true, None, Framing::Head { yaw: 30.0, y0: 0.05, y1: 1.3, dx: 0.0, dz: 0.0 }, true);
+static HAIR: Cat = cat!(
+    165,
+    What::Worn,
+    is_hair,
+    Some((1, 136)),
+    None,
+    true,
+    None,
+    Framing::Head {
+        yaw: 30.0,
+        y0: 0.05,
+        y1: 1.3,
+        dx: 0.0,
+        dz: 0.0
+    },
+    true
+);
 static EYES: Cat = cat!(148, What::Face(1), is_eyes, Some((3, 134)), None, true, None, FACE_EYES, true);
 static EYEBROWS: Cat = cat!(146, What::Face(2), is_eyebrows, Some((4, 130)), None, true, None, FACE_EYES, true);
 static MOUTH: Cat = cat!(169, What::Face(0), is_mouth, Some((2, 138)), None, true, None, FACE_MOUTH, true);
 static CHIN: Cat = cat!(152, What::Shape(0), is_chin, None, None, true, None, FACE_ALL, true);
-static NOSE: Cat = cat!(172, What::Shape(1), is_nose, None, None, true, None, Framing::Head { yaw: 40.0, y0: 0.12, y1: 0.55, dx: 0.0, dz: 0.3 }, true);
-static EARS: Cat = cat!(144, What::Shape(2), is_ears, None, None, true, None, Framing::Head { yaw: 80.0, y0: 0.15, y1: 0.6, dx: -0.5, dz: -0.05 }, true);
-static FACIAL_HAIR: Cat =
-    cat!(157, What::Face(3), is_facial_hair, Some((6, 125)), Some((204, "remove_facial_hair_selected.png", "")), true, None, FACE_BEARD, true);
+static NOSE: Cat = cat!(
+    172,
+    What::Shape(1),
+    is_nose,
+    None,
+    None,
+    true,
+    None,
+    Framing::Head {
+        yaw: 40.0,
+        y0: 0.12,
+        y1: 0.55,
+        dx: 0.0,
+        dz: 0.3
+    },
+    true
+);
+static EARS: Cat = cat!(
+    144,
+    What::Shape(2),
+    is_ears,
+    None,
+    None,
+    true,
+    None,
+    Framing::Head {
+        yaw: 80.0,
+        y0: 0.15,
+        y1: 0.6,
+        dx: -0.5,
+        dz: -0.05
+    },
+    true
+);
+static FACIAL_HAIR: Cat = cat!(
+    157,
+    What::Face(3),
+    is_facial_hair,
+    Some((6, 125)),
+    Some((204, "remove_facial_hair_selected.png", "")),
+    true,
+    None,
+    FACE_BEARD,
+    true
+);
 static FEATURES_CAT: Cat = cat!(
     160,
     What::Face(5),
@@ -213,23 +306,111 @@ static HEADWEAR: Cat = cat!(
     Some((211, "remove_hat_selected.png", "remove_hat_female_selected.png")),
     false,
     Some(14),
-    Framing::Head { yaw: 25.0, y0: 0.1, y1: 1.4, dx: 0.0, dz: 0.0 },
+    Framing::Head {
+        yaw: 25.0,
+        y0: 0.1,
+        y1: 1.4,
+        dx: 0.0,
+        dz: 0.0
+    },
     true
 );
-static GLASSES: Cat = cat!(109, What::Worn, is_glasses, None, Some((209, "remove_glasses_selected.png", "")), false, Some(14), Framing::Head { yaw: 25.0, y0: 0.12, y1: 0.85, dx: 0.0, dz: 0.0 }, true);
-static GLOVES: Cat = cat!(111, What::Worn, is_gloves, None, Some((210, "remove_gloves_selected.png", "")), false, Some(13), SIDE, false);
-static WRIST: Cat = cat!(114, What::Worn, is_wrist, None, Some((213, "remove_watch_selected.png", "")), false, Some(13), ITEM, false);
-static EARRINGS: Cat = cat!(107, What::Worn, is_earrings, None, Some((206, "remove_earring_selected.png", "")), false, Some(14), Framing::Head { yaw: 0.0, y0: -0.15, y1: 0.75, dx: 0.0, dz: 0.0 }, true);
-static RINGS: Cat = cat!(113, What::Worn, is_rings, None, Some((212, "remove_ring_selected.png", "")), false, Some(13), ITEM, false);
+static GLASSES: Cat = cat!(
+    109,
+    What::Worn,
+    is_glasses,
+    None,
+    Some((209, "remove_glasses_selected.png", "")),
+    false,
+    Some(14),
+    Framing::Head {
+        yaw: 25.0,
+        y0: 0.12,
+        y1: 0.85,
+        dx: 0.0,
+        dz: 0.0
+    },
+    true
+);
+static GLOVES: Cat = cat!(
+    111,
+    What::Worn,
+    is_gloves,
+    None,
+    Some((210, "remove_gloves_selected.png", "")),
+    false,
+    Some(13),
+    SIDE,
+    false
+);
+static WRIST: Cat = cat!(
+    114,
+    What::Worn,
+    is_wrist,
+    None,
+    Some((213, "remove_watch_selected.png", "")),
+    false,
+    Some(13),
+    ITEM,
+    false
+);
+static EARRINGS: Cat = cat!(
+    107,
+    What::Worn,
+    is_earrings,
+    None,
+    Some((206, "remove_earring_selected.png", "")),
+    false,
+    Some(14),
+    Framing::Head {
+        yaw: 0.0,
+        y0: -0.15,
+        y1: 0.75,
+        dx: 0.0,
+        dz: 0.0
+    },
+    true
+);
+static RINGS: Cat = cat!(
+    113,
+    What::Worn,
+    is_rings,
+    None,
+    Some((212, "remove_ring_selected.png", "")),
+    false,
+    Some(13),
+    ITEM,
+    false
+);
 static DRESS_UP: Cat = cat!(141, What::Worn, is_outfit, None, None, false, Some(15), ITEM, false);
-static PROPS: Cat = cat!(121, What::Worn, is_prop, None, Some((205, "remove_carry_selected.png", "")), false, None, ITEM, false);
+static PROPS: Cat = cat!(
+    121,
+    What::Worn,
+    is_prop,
+    None,
+    Some((205, "remove_carry_selected.png", "")),
+    false,
+    None,
+    ITEM,
+    false
+);
 
 macro_rules! tile {
     ($label:expr, $icon:expr, $go:expr) => {
-        Tile { label: $label, icon: $icon, go: $go, female: None }
+        Tile {
+            label: $label,
+            icon: $icon,
+            go: $go,
+            female: None,
+        }
     };
     ($label:expr, $icon:expr, $go:expr, $fl:expr, $fi:expr, $fg:expr) => {
-        Tile { label: $label, icon: $icon, go: $go, female: Some(($fl, $fi, $fg)) }
+        Tile {
+            label: $label,
+            icon: $icon,
+            go: $go,
+            female: Some(($fl, $fi, $fg)),
+        }
     };
 }
 
@@ -237,14 +418,23 @@ macro_rules! tile {
 // and Chin, 0x920e9b90 Eyes and Eyebrows, 0x920e9cb8 Color, 0x920e8748 My Style, 0x920e7fc8 Accessories): entry
 // order is the getter's index order (grid position), labels and pictures are the entries' own, and the female
 // swaps are the getters' gender checks (0x92327340 + 0x118).
-static EYES_MENU: Menu = Menu { title: 149, tiles: &[tile!(151, "eyes", Go::Items(&EYES)), tile!(147, "eyebrows", Go::Items(&EYEBROWS))] };
+static EYES_MENU: Menu = Menu {
+    title: 149,
+    tiles: &[tile!(151, "eyes", Go::Items(&EYES)), tile!(147, "eyebrows", Go::Items(&EYEBROWS))],
+};
 static MOUTH_MENU: Menu = Menu {
     title: 153,
-    tiles: &[tile!(155, "faceshape", Go::Items(&CHIN)), tile!(170, "mouth_male", Go::Items(&MOUTH), 170, "mouth", Go::Items(&MOUTH))],
+    tiles: &[
+        tile!(155, "faceshape", Go::Items(&CHIN)),
+        tile!(170, "mouth_male", Go::Items(&MOUTH), 170, "mouth", Go::Items(&MOUTH)),
+    ],
 };
 static FACE_MENU: Menu = Menu {
     title: 156,
-    tiles: &[tile!(158, "facial_hair_male", Go::Items(&FACIAL_HAIR)), tile!(161, "facial_skin_male", Go::Items(&FEATURES_CAT))],
+    tiles: &[
+        tile!(158, "facial_hair_male", Go::Items(&FACIAL_HAIR)),
+        tile!(161, "facial_skin_male", Go::Items(&FEATURES_CAT)),
+    ],
 };
 static COLOUR_MENU: Menu = Menu {
     title: 124,
@@ -312,10 +502,27 @@ static ROOT: Menu = Menu {
 
 /// Every item category, for the self test.
 pub static CATS: &[&Cat] = &[
-    &HAIR, &EYES, &EYEBROWS, &MOUTH, &CHIN, &NOSE, &EARS, &FACIAL_HAIR, &FEATURES_CAT, &TOPS, &BOTTOMS, &SHOES, &HEADWEAR, &GLASSES,
-    &GLOVES, &WRIST, &EARRINGS, &RINGS, &PROPS, &DRESS_UP,
+    &HAIR,
+    &EYES,
+    &EYEBROWS,
+    &MOUTH,
+    &CHIN,
+    &NOSE,
+    &EARS,
+    &FACIAL_HAIR,
+    &FEATURES_CAT,
+    &TOPS,
+    &BOTTOMS,
+    &SHOES,
+    &HEADWEAR,
+    &GLASSES,
+    &GLOVES,
+    &WRIST,
+    &EARRINGS,
+    &RINGS,
+    &PROPS,
+    &DRESS_UP,
 ];
-
 
 // ---------------------------------------------------------------------------------------------------------
 // Layout helpers
@@ -337,7 +544,13 @@ const MAIN_CY: f32 = 383.8;
 
 impl Canvas {
     fn new(o: Pos2, k: f32) -> Canvas {
-        Canvas { o, k, dx: 0.0, s: 1.0, a: 1.0 }
+        Canvas {
+            o,
+            k,
+            dx: 0.0,
+            s: 1.0,
+            a: 1.0,
+        }
     }
     fn p(&self, x: f32, y: f32) -> Pos2 {
         let (x, y) = ((x - MAIN_CX) * self.s + MAIN_CX + self.dx, (y - MAIN_CY) * self.s + MAIN_CY);
@@ -441,10 +654,28 @@ fn main_r(x: f32, y: f32, w: f32, h: f32) -> [f32; 4] {
     [192.76 + 0.88 * x, 67.0 + 0.88 * y, 0.88 * w, 0.88 * h]
 }
 
-const GRID_MAIN: [(f32, f32); 8] = [(280.0, 66.77), (455.0, 66.77), (630.0, 66.77), (805.0, 66.77), (280.0, 323.97), (455.0, 323.97), (630.0, 323.97), (805.0, 323.97)];
+const GRID_MAIN: [(f32, f32); 8] = [
+    (280.0, 66.77),
+    (455.0, 66.77),
+    (630.0, 66.77),
+    (805.0, 66.77),
+    (280.0, 323.97),
+    (455.0, 323.97),
+    (630.0, 323.97),
+    (805.0, 323.97),
+];
 const GRID_2X3: [(f32, f32); 6] = [(0.0, 0.0), (0.0, 120.0), (0.0, 240.0), (631.0, 0.0), (631.0, 120.0), (631.0, 240.0)];
 /// Grid.xur's eight item buttons, slot 1 to 8: left and right in turn, four rows.
-const GRID8: [(f32, f32); 8] = [(0.0, 0.0), (631.0, 0.0), (0.0, 120.0), (631.0, 120.0), (0.0, 240.0), (631.0, 240.0), (0.0, 360.0), (631.0, 360.0)];
+const GRID8: [(f32, f32); 8] = [
+    (0.0, 0.0),
+    (631.0, 0.0),
+    (0.0, 120.0),
+    (631.0, 120.0),
+    (0.0, 240.0),
+    (631.0, 240.0),
+    (0.0, 360.0),
+    (631.0, 360.0),
+];
 /// EditorSkin's AvatarHeightWidthButton: where its `marker` group sits at each body size step (the visual's
 /// timeline, frames value0 to value4), in the button's own 310 x 131 units.
 const MARKERS: [f32; 5] = [1.0, 68.0, 133.0, 200.0, 263.0];
@@ -458,7 +689,15 @@ fn tutorial_r(x: f32, y: f32, w: f32, h: f32) -> [f32; 4] {
 
 /// EditorStart's avatar positions, AvatarButton0 to 6 left to right; the outer two (AvatarDummyScrollButtonOverride)
 /// show the neighbouring pages' avatars and never take the focus.
-const START: [(f32, f32); 7] = [(25.0, 166.97), (203.48, 220.37), (369.99, 229.97), (536.5, 238.37), (703.01, 229.97), (869.52, 220.37), (1048.0, 166.97)];
+const START: [(f32, f32); 7] = [
+    (25.0, 166.97),
+    (203.48, 220.37),
+    (369.99, 229.97),
+    (536.5, 238.37),
+    (703.01, 229.97),
+    (869.52, 220.37),
+    (1048.0, 166.97),
+];
 
 /// EditorStart's lineup (0x920f7158, which the scene's init 0x920b1fb8 runs on every visit): XAM's random avatars,
 /// 50 male and 50 female (XamAvatarGetMetadataRandom with masks 1 and 2), dealt five to a page over twenty pages
@@ -507,7 +746,11 @@ fn lineup_points(data: &Data) -> crate::lineup::Points {
     home[0] = [home[5][0] + right[0], home[5][1], home[5][2] + right[2]];
     home[6] = [home[1][0] + left[0], home[1][1], home[1][2] + left[2]];
     // enterExitPosLeft / Right: 207 x 318.76 at (-157, 146.97) and (1230, 146.97).
-    crate::lineup::Points { home, exit_left: floor(-157.0, 146.97), exit_right: floor(1230.0, 146.97) }
+    crate::lineup::Points {
+        home,
+        exit_left: floor(-157.0, 146.97),
+        exit_right: floor(1230.0, 146.97),
+    }
 }
 
 /// EditorBG's scnDynamicBG (AvatarDynamicBGOverride, FUN_920c1b38) is the dashboard's aura: the control pack's
@@ -536,14 +779,23 @@ fn draw_aura(p: &egui::Painter, cv: Canvas, win: Rect) {
         stops[stops.len() - 1].1
     };
     // Stops as (canvas y, [a, r, g, b]) with alpha 0..1 and the figure's opacity applied.
-    let floor: Vec<Stop> = [(0.0, [0.0, 204.0, 204.0, 204.0]), (0.26, [0.0, 204.0, 204.0, 204.0]), (0.75, [225.0, 204.0, 204.0, 204.0]), (1.0, [245.0, 204.0, 204.0, 204.0])]
-        .iter()
-        .map(|&(s, c)| (s * 800.0, [c[0] / 255.0, c[1], c[2], c[3]]))
-        .collect();
-    let bottom: Vec<Stop> = [(0.0, [0.0, 12.0, 11.0, 18.0]), (0.73, [0.0, 12.0, 11.0, 18.0]), (1.0, [190.0, 12.0, 11.0, 18.0])]
-        .iter()
-        .map(|&(s, c)| (720.0 - (1.0 - s) * 720.0, [c[0] / 255.0 * 0.4, c[1], c[2], c[3]]))
-        .collect();
+    let floor: Vec<Stop> = [
+        (0.0, [0.0, 204.0, 204.0, 204.0]),
+        (0.26, [0.0, 204.0, 204.0, 204.0]),
+        (0.75, [225.0, 204.0, 204.0, 204.0]),
+        (1.0, [245.0, 204.0, 204.0, 204.0]),
+    ]
+    .iter()
+    .map(|&(s, c)| (s * 800.0, [c[0] / 255.0, c[1], c[2], c[3]]))
+    .collect();
+    let bottom: Vec<Stop> = [
+        (0.0, [0.0, 12.0, 11.0, 18.0]),
+        (0.73, [0.0, 12.0, 11.0, 18.0]),
+        (1.0, [190.0, 12.0, 11.0, 18.0]),
+    ]
+    .iter()
+    .map(|&(s, c)| (720.0 - (1.0 - s) * 720.0, [c[0] / 255.0 * 0.4, c[1], c[2], c[3]]))
+    .collect();
     let top: Vec<Stop> = [(1.0, [255.0, 15.0, 15.0, 15.0]), (0.4, [6.0, 0.0, 0.0, 0.0]), (0.0, [0.0, 0.0, 0.0, 0.0])]
         .iter()
         .map(|&(s, c)| ((1.0 - s) * 720.0, [c[0] / 255.0 * 0.5, c[1], c[2], c[3]]))
@@ -681,7 +933,12 @@ impl Curve {
         let s = scale as f32 * 0.01;
         let a1 = (-(ease_in as f32)).mul_add(0.01, 1.0) * 0.785_398_2;
         let a2 = (ease_out as f32).mul_add(0.01, -1.0) * -0.785_398_2;
-        Curve { kind: 2, dir: 0, p1: s * a1.sin(), p2: -s * a2.sin() + 1.0 }
+        Curve {
+            kind: 2,
+            dir: 0,
+            p1: s * a1.sin(),
+            p2: -s * a2.sin() + 1.0,
+        }
     }
 
     /// FUN_92174808, the curves this editor's scenes use: 0 linear, 2 the Bezier
@@ -733,7 +990,13 @@ const fn tk(f: f32, x: f32, z: f32, a: f32) -> TKey {
 }
 
 const fn tke(f: f32, x: f32, z: f32, a: f32, ease_in: i8, ease_out: i8, scale: i8) -> TKey {
-    TKey { f, x, z, a, ease: Some((ease_in, ease_out, scale)) }
+    TKey {
+        f,
+        x,
+        z,
+        a,
+        ease: Some((ease_in, ease_out, scale)),
+    }
 }
 
 /// A grid scene: its `items` timeline (the scene's whole area, moved as the screens change) and the frames each
@@ -782,7 +1045,16 @@ static GRID_MAIN_SCENE: Scene = Scene {
         tk(541.0, 0.0, 0.0, 1.0),
         tk(550.0, 0.0, -100.0, 0.0),
     ],
-    ranges: [(471.0, 480.0), (481.0, 490.0), (491.0, 500.0), (501.0, 510.0), (511.0, 520.0), (521.0, 530.0), (531.0, 540.0), (541.0, 550.0)],
+    ranges: [
+        (471.0, 480.0),
+        (481.0, 490.0),
+        (491.0, 500.0),
+        (501.0, 510.0),
+        (511.0, 520.0),
+        (521.0, 530.0),
+        (531.0, 540.0),
+        (541.0, 550.0),
+    ],
 };
 
 /// Grid.xur, frames 551 to 630: the eight-item pages (two by four).
@@ -818,7 +1090,16 @@ static GRID_SCENE: Scene = Scene {
         tk(641.0, 0.0, -100.0, 0.0),
         tke(650.0, 0.0, 0.0, 1.0, -41, 98, 50),
     ],
-    ranges: [(551.0, 560.0), (561.0, 570.0), (571.0, 580.0), (581.0, 590.0), (591.0, 600.0), (601.0, 607.0), (608.0, 620.0), (621.0, 630.0)],
+    ranges: [
+        (551.0, 560.0),
+        (561.0, 570.0),
+        (571.0, 580.0),
+        (581.0, 590.0),
+        (591.0, 600.0),
+        (601.0, 607.0),
+        (608.0, 620.0),
+        (621.0, 630.0),
+    ],
 };
 
 /// Grid2x3.xur, frames 551 to 650: the six-item pages (two by three), colours and My Outfits.
@@ -854,7 +1135,16 @@ static GRID_2X3_SCENE: Scene = Scene {
         tk(641.0, 0.0, -100.0, 0.0),
         tke(650.0, 0.0, 0.0, 1.0, -41, 98, 50),
     ],
-    ranges: [(551.0, 560.0), (561.0, 570.0), (571.0, 580.0), (581.0, 590.0), (591.0, 600.0), (601.0, 610.0), (611.0, 620.0), (621.0, 630.0)],
+    ranges: [
+        (551.0, 560.0),
+        (561.0, 570.0),
+        (571.0, 580.0),
+        (581.0, 590.0),
+        (591.0, 600.0),
+        (601.0, 610.0),
+        (611.0, 620.0),
+        (621.0, 630.0),
+    ],
 };
 
 /// HeightAndWidth.xur, frames 471 to 810: the body size screen. Its Forward and Backward pairs run 50 frames
@@ -886,7 +1176,16 @@ static HEIGHT_WIDTH_SCENE: Scene = Scene {
         tk(790.0, 0.0, -100.0, 0.0),
         tke(810.0, 0.0, 0.0, 1.0, -41, 98, 50),
     ],
-    ranges: [(471.0, 480.0), (481.0, 490.0), (491.0, 500.0), (501.0, 510.0), (511.0, 560.0), (561.0, 610.0), (611.0, 660.0), (661.0, 710.0)],
+    ranges: [
+        (471.0, 480.0),
+        (481.0, 490.0),
+        (491.0, 500.0),
+        (501.0, 510.0),
+        (511.0, 560.0),
+        (561.0, 610.0),
+        (611.0, 660.0),
+        (661.0, 710.0),
+    ],
 };
 
 /// A scene's `items` timeline at frame `f`: the offset across, the depth and the opacity.
@@ -939,28 +1238,48 @@ struct Popup {
 
 /// Dialog.xur's pop, which its `items` timeline gives as z = 100 at frame 341, 0 at 350, 0 at 351 and 100 at 364.
 static POPUP_DIALOG: Popup = Popup {
-    keys: &[tk(341.0, 0.0, 100.0, 0.0), tk(350.0, 0.0, 0.0, 1.0), tk(351.0, 0.0, 0.0, 1.0), tk(364.0, 0.0, 100.0, 0.0)],
+    keys: &[
+        tk(341.0, 0.0, 100.0, 0.0),
+        tk(350.0, 0.0, 0.0, 1.0),
+        tk(351.0, 0.0, 0.0, 1.0),
+        tk(364.0, 0.0, 100.0, 0.0),
+    ],
     in_frames: (341.0, 350.0),
     out_frames: (351.0, 364.0),
 };
 
 /// MessageBox.xur is the same until its ForwardOut ends at 360.
 static POPUP_MESSAGE: Popup = Popup {
-    keys: &[tk(341.0, 0.0, 100.0, 0.0), tk(350.0, 0.0, 0.0, 1.0), tk(351.0, 0.0, 0.0, 1.0), tk(360.0, 0.0, 100.0, 0.0)],
+    keys: &[
+        tk(341.0, 0.0, 100.0, 0.0),
+        tk(350.0, 0.0, 0.0, 1.0),
+        tk(351.0, 0.0, 0.0, 1.0),
+        tk(360.0, 0.0, 100.0, 0.0),
+    ],
     in_frames: (341.0, 350.0),
     out_frames: (351.0, 360.0),
 };
 
 /// Tutorial.xur's scnGrid (the first-visit introductions): ForwardIn 341-350, ForwardOut 351-360.
 static POPUP_TUTORIAL: Popup = Popup {
-    keys: &[tk(341.0, 0.0, 100.0, 0.0), tk(350.0, 0.0, 0.0, 1.0), tk(351.0, 0.0, 0.0, 1.0), tk(360.0, 0.0, 100.0, 0.0)],
+    keys: &[
+        tk(341.0, 0.0, 100.0, 0.0),
+        tk(350.0, 0.0, 0.0, 1.0),
+        tk(351.0, 0.0, 0.0, 1.0),
+        tk(360.0, 0.0, 100.0, 0.0),
+    ],
     in_frames: (341.0, 350.0),
     out_frames: (351.0, 360.0),
 };
 
 /// Progress.xur's own scnGrid: ForwardIn 60-69, ForwardOut 70-79.
 static POPUP_PROGRESS: Popup = Popup {
-    keys: &[tk(60.0, 0.0, 100.0, 0.0), tk(69.0, 0.0, 0.0, 1.0), tk(70.0, 0.0, 0.0, 1.0), tk(79.0, 0.0, 100.0, 0.0)],
+    keys: &[
+        tk(60.0, 0.0, 100.0, 0.0),
+        tk(69.0, 0.0, 0.0, 1.0),
+        tk(70.0, 0.0, 0.0, 1.0),
+        tk(79.0, 0.0, 100.0, 0.0),
+    ],
     in_frames: (60.0, 69.0),
     out_frames: (70.0, 79.0),
 };
@@ -1187,20 +1506,31 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         for (name, file) in [("segoe", r"C:\Windows\Fonts\seguisb.ttf"), ("segoe-b", r"C:\Windows\Fonts\segoeuib.ttf")] {
             if let Ok(b) = std::fs::read(file) {
-                let family = if name == "segoe" { FontFamily::Proportional } else { FontFamily::Name("bold".into()) };
+                let family = if name == "segoe" {
+                    FontFamily::Proportional
+                } else {
+                    FontFamily::Name("bold".into())
+                };
                 ctx.add_font(egui::epaint::text::FontInsert::new(
                     name,
                     egui::FontData::from_owned(b),
-                    vec![egui::epaint::text::InsertFontFamily { family, priority: egui::epaint::text::FontPriority::Highest }],
+                    vec![egui::epaint::text::InsertFontFamily {
+                        family,
+                        priority: egui::epaint::text::FontPriority::Highest,
+                    }],
                 ));
             }
         }
-        let saved = std::fs::read(&data.paths.avatar).ok().filter(|m| m.len() == encore_avatar::manifest::SIZE);
+        let saved = std::fs::read(&data.paths.avatar)
+            .ok()
+            .filter(|m| m.len() == encore_avatar::manifest::SIZE);
         let have = saved.is_some();
         // Without an avatar the editor opens on EditorStart (0x920c2db8 pushes screen 3), whose lineup is made now;
         // the avatar being edited is not shown there until one is picked.
         let lineup = if have { Vec::new() } else { new_lineup(&data) };
-        let m = saved.or_else(|| lineup.first().cloned()).unwrap_or_else(|| vec![0; encore_avatar::manifest::SIZE]);
+        let m = saved
+            .or_else(|| lineup.first().cloned())
+            .unwrap_or_else(|| vec![0; encore_avatar::manifest::SIZE]);
         let mut look = avatar::Look::default();
         if have {
             if let Ok(s) = std::fs::read_to_string(colours_path(&data)) {
@@ -1212,14 +1542,28 @@ impl App {
                 }
             }
         }
-        let idle = data.clips.get("idle_n_look_up").cloned().or_else(|| data.clips.values().next().cloned()).unwrap_or_else(|| {
-            Arc::new(Clip { name: String::new(), fps: 30.0, frames: vec![vec![([0.0; 3], [0.0, 0.0, 0.0, 1.0]); data.bones.len()]], faces: Vec::new() })
-        });
+        let idle = data
+            .clips
+            .get("idle_n_look_up")
+            .cloned()
+            .or_else(|| data.clips.values().next().cloned())
+            .unwrap_or_else(|| {
+                Arc::new(Clip {
+                    name: String::new(),
+                    fps: 30.0,
+                    frames: vec![vec![([0.0; 3], [0.0, 0.0, 0.0, 1.0]); data.bones.len()]],
+                    faces: Vec::new(),
+                })
+            });
         let idle_pose = Arc::new(idle.pose(0.0));
         let (data_media, data_cache, data_ffmpeg) = (data.media.clone(), data.paths.sounds.clone(), data.paths.ffmpeg.clone());
         let builder = Builder::new(data.clone(), ctx.clone());
         let renderer = Renderer::new(data.clone(), ctx.clone());
-        let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(2).clamp(1, 4);
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .saturating_sub(2)
+            .clamp(1, 4);
         let shots = Shots::new(data.clone(), ctx.clone(), workers);
         let many = work::Many::new(data.clone(), ctx.clone());
         let mut app = App {
@@ -1237,7 +1581,11 @@ impl App {
             images: HashMap::new(),
             thumbs: HashMap::new(),
             asked: HashSet::new(),
-            stack: vec![if have { Screen::Menu { menu: &ROOT } } else { Screen::NewAvatar { page: 0 } }],
+            stack: vec![if have {
+                Screen::Menu { menu: &ROOT }
+            } else {
+                Screen::NewAvatar { page: 0 }
+            }],
             focus: if have { 0 } else { 2 },
             hits: Vec::new(),
             exit: false,
@@ -1269,7 +1617,11 @@ impl App {
             audio: crate::audio::Audio::new(&data_media, &data_cache, &data_ffmpeg),
             // With an avatar: music state 1 (ApplicationIntro, then the editing tracks, 0x920ed998); without one the
             // director stays in its initial state 4, nothing, until the start screen's timer 0x458 (DAT_923125c8).
-            music_want: if have { Some(("avatar_steve_burke_ver3_intro_main_screen", false)) } else { None },
+            music_want: if have {
+                Some(("avatar_steve_burke_ver3_intro_main_screen", false))
+            } else {
+                None
+            },
             music_fade_s: 0.5,
             lineup,
             stage: None,
@@ -1421,7 +1773,13 @@ impl App {
         // which the editor's flags 2 make loop.
         let tail = |d: &Data| d.slot(2).map(|c| vec![(c, true)]).unwrap_or_default();
         let Some(st) = self.stage.as_mut() else { return };
-        let mut ctx = crate::lineup::Ctx { data: &data, has_model: &has, rand: &mut rand, focus, tail: &tail };
+        let mut ctx = crate::lineup::Ctx {
+            data: &data,
+            has_model: &has,
+            rand: &mut rand,
+            focus,
+            tail: &tail,
+        };
         st.update(&mut ctx, dt);
         self.rng = seed;
         let sounds: Vec<&str> = std::mem::take(&mut st.sounds);
@@ -1467,7 +1825,9 @@ impl App {
         for b in [6usize, 0, 5, 1, 4, 2, 3] {
             let a = &st.actors[b];
             let (Some(k), Some(pl)) = (a.k, a.player.as_ref()) else { continue };
-            let (Some(parts), Some(m)) = (self.models.get(&k), self.lineup.get(k)) else { continue };
+            let (Some(parts), Some(m)) = (self.models.get(&k), self.lineup.get(k)) else {
+                continue;
+            };
             let world = crate::stage::lineup_world(a.pos, a.yaw);
             let (mvp, nrm) = crate::stage::matrices_world(&world, &vp);
             let eye = crate::stage::to_model(&world, crate::stage::EYE);
@@ -1478,9 +1838,32 @@ impl App {
             let rr = a.root();
             let at = [a.pos[0] + rr[0], crate::stage::LINEUP_FLOOR, a.pos[2] + rr[2]];
             let (w, h) = edit::size(m);
-            list.push(One { parts: parts.clone(), pose: pl.pose(), size: Size::new(w, h, edit::female(m)), mvp, nrm, eye, rig: shade::Rig::console(ang, if lit[2] > 2.0 { dim } else { 0.0 }), shadow: shadow_mvp(&vp, at, a.yaw), face: pl.face() });
+            list.push(One {
+                parts: parts.clone(),
+                pose: pl.pose(),
+                size: Size::new(w, h, edit::female(m)),
+                mvp,
+                nrm,
+                eye,
+                rig: shade::Rig::console(ang, if lit[2] > 2.0 { dim } else { 0.0 }),
+                shadow: shadow_mvp(&vp, at, a.yaw),
+                face: pl.face(),
+            });
         }
-        let items: Vec<crate::gpu::Item> = list.iter().map(|o| crate::gpu::Item { parts: o.parts.clone(), pose: &o.pose, size: &o.size, mvp: o.mvp, nrm: o.nrm, eye: o.eye, face: o.face, rig: o.rig.clone(), shadow: Some(o.shadow) }).collect();
+        let items: Vec<crate::gpu::Item> = list
+            .iter()
+            .map(|o| crate::gpu::Item {
+                parts: o.parts.clone(),
+                pose: &o.pose,
+                size: &o.size,
+                mvp: o.mvp,
+                nrm: o.nrm,
+                eye: o.eye,
+                face: o.face,
+                rig: o.rig.clone(),
+                shadow: Some(o.shadow),
+            })
+            .collect();
         let s = cv.k * ctx.pixels_per_point();
         let (w, h) = ((W * s).round() as u32, (H * s).round() as u32);
         let data = self.data.clone();
@@ -1686,7 +2069,11 @@ impl App {
                     self.queue_slot(s, false);
                 }
                 4 => {
-                    let s = if self.female() { crate::data::IDLES_F[self.rand(16)] } else { crate::data::IDLES_M[self.rand(16)] };
+                    let s = if self.female() {
+                        crate::data::IDLES_F[self.rand(16)]
+                    } else {
+                        crate::data::IDLES_M[self.rand(16)]
+                    };
                     self.queue_slot(s, false);
                 }
                 // The other two start 5..9 s of looking at the focused button ("ItemButton%i", 0x920c9ae8).
@@ -1773,7 +2160,11 @@ impl App {
         let dialog = self.dialog.is_some() || self.dialog_out.is_some();
         let id = if dialog { u32::MAX } else { self.stage_screen() };
         let (_, h) = edit::size(&self.m);
-        let mut target = if id == u32::MAX { crate::stage::OVERLAY } else { crate::stage::target(id, h) };
+        let mut target = if id == u32::MAX {
+            crate::stage::OVERLAY
+        } else {
+            crate::stage::target(id, h)
+        };
         // A side page's placement shows the other side (0x920c34f0 with its flag: yaw -> -yaw - 0.29).
         if self.side_flip && (0x21..=0x23).contains(&id) {
             target[1] = -target[1] - 0.29;
@@ -2093,7 +2484,8 @@ impl App {
         }
         while let Ok((key, w, h, rgba)) = self.shots.rx.try_recv() {
             let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
-            self.thumbs.insert(key, ctx.load_texture(format!("t{key:x}"), img, TextureOptions::LINEAR));
+            self.thumbs
+                .insert(key, ctx.load_texture(format!("t{key:x}"), img, TextureOptions::LINEAR));
         }
     }
 
@@ -2105,7 +2497,12 @@ impl App {
             // "dash/..." names the dashboard's own pictures in Encore's 360 pack (the button legend glyphs).
             // The editor's own pictures go through its picture table: a name may load another file, and the
             // "_unselected" ones are that file run through shader_unselected_icons.
-            let (file, made) = self.data.pictures.get(&name.to_lowercase()).cloned().unwrap_or_else(|| (name.to_string(), false));
+            let (file, made) = self
+                .data
+                .pictures
+                .get(&name.to_lowercase())
+                .cloned()
+                .unwrap_or_else(|| (name.to_string(), false));
             let p = match name.strip_prefix("dash/") {
                 Some(rest) => self.data.paths.x360pack.join("pictures").join("dash").join(rest),
                 None => self.data.media.join(&file),
@@ -2131,7 +2528,12 @@ impl App {
             return None;
         }
         let (lo, hi) = b.full;
-        let full = |x: f32, feet: f32, px: f32| Cam { x, y: feet, ppm: px / (hi[1] - lo[1]).max(0.1), look: [(lo[0] + hi[0]) / 2.0, lo[1], (lo[2] + hi[2]) / 2.0] };
+        let full = |x: f32, feet: f32, px: f32| Cam {
+            x,
+            y: feet,
+            ppm: px / (hi[1] - lo[1]).max(0.1),
+            look: [(lo[0] + hi[0]) / 2.0, lo[1], (lo[2] + hi[2]) / 2.0],
+        };
         let head = |x: f32, y: f32, px: f32| match b.head {
             Some((hl, hh)) => {
                 let (w, h) = edit::size(&self.m);
@@ -2141,7 +2543,12 @@ impl App {
                 // On the face: the avatar head is mostly cranium, the eyes sit about 0.4 up from the chin.
                 let f = [0.5, 0.42, 0.5];
                 let c = [0, 1, 2].map(|k| hl[k] + (hh[k] - hl[k]) * f[k] - bind[k] + rest[k]);
-                Cam { x, y, ppm: px / (hh[1] - hl[1]).max(0.05), look: c }
+                Cam {
+                    x,
+                    y,
+                    ppm: px / (hh[1] - hl[1]).max(0.05),
+                    look: c,
+                }
             }
             None => full(x, 612.0, 470.0),
         };
@@ -2162,7 +2569,12 @@ impl App {
             Some(c) => {
                 let a = 1.0 - (-dt * 7.0).exp();
                 let l = |x: f32, y: f32| x + (y - x) * a;
-                Cam { x: l(c.x, t.x), y: l(c.y, t.y), ppm: l(c.ppm, t.ppm), look: [0, 1, 2].map(|k| l(c.look[k], t.look[k])) }
+                Cam {
+                    x: l(c.x, t.x),
+                    y: l(c.y, t.y),
+                    ppm: l(c.ppm, t.ppm),
+                    look: [0, 1, 2].map(|k| l(c.look[k], t.look[k])),
+                }
             }
         };
         self.cam = Some(c);
@@ -2179,9 +2591,23 @@ impl App {
         let s = ppp.clamp(0.75, 1.5);
         let rect = [c.x - 300.0, 0.0, 600.0, H];
         let (w, h) = ((rect[2] * s) as usize, (rect[3] * s) as usize);
-        let view = shade::View { yaw: self.yaw, look: c.look, ppm: c.ppm * s, at_x: (c.x - rect[0]) * s, at_y: (c.y - rect[1]) * s, w, h };
+        let view = shade::View {
+            yaw: self.yaw,
+            look: c.look,
+            ppm: c.ppm * s,
+            at_x: (c.x - rect[0]) * s,
+            at_y: (c.y - rect[1]) * s,
+            w,
+            h,
+        };
         let (sw, sh) = edit::size(&self.m);
-        let job = work::RenderJob { parts: b.parts.clone(), pose: self.pose(), size: Size::new(sw, sh, self.female()), view, rect };
+        let job = work::RenderJob {
+            parts: b.parts.clone(),
+            pose: self.pose(),
+            size: Size::new(sw, sh, self.female()),
+            view,
+            rect,
+        };
         self.renderer.request(job);
         self.rendering = true;
     }
@@ -2206,11 +2632,21 @@ impl App {
     /// and earrings 2, rings 1: +0x18 of the category table at 0x92006310); true means the other side, when
     /// kind 1 finds x >= 0 or kind 2 finds x < 0. False on any other screen or without such an item.
     fn side(&self, m: &[u8]) -> bool {
-        let Some(Screen::Items { cat, .. }) = self.stack.last() else { return false };
+        let Some(Screen::Items { cat, .. }) = self.stack.last() else {
+            return false;
+        };
         let Some((mask, kind)) = side_of(cat) else { return false };
         let t = &self.data.toc;
-        let Some(e) = edit::worn(m).into_iter().rev().find(|e| u16::from_be_bytes([e[16], e[17]]) as u32 == mask) else { return false };
-        let Some(x) = avatar::stock(t, &e[..16]).and_then(|a| avatar::first_vertex_x(&a)) else { return false };
+        let Some(e) = edit::worn(m)
+            .into_iter()
+            .rev()
+            .find(|e| u16::from_be_bytes([e[16], e[17]]) as u32 == mask)
+        else {
+            return false;
+        };
+        let Some(x) = avatar::stock(t, &e[..16]).and_then(|a| avatar::first_vertex_x(&a)) else {
+            return false;
+        };
         (kind == 1) == (x >= 0.0)
     }
 
@@ -2222,7 +2658,9 @@ impl App {
         if side_of(cat).is_none() {
             return;
         }
-        let Some((_, Act::Cell(Cell::Item(i)), _)) = self.hits.get(self.focus).copied() else { return };
+        let Some((_, Act::Cell(Cell::Item(i)), _)) = self.hits.get(self.focus).copied() else {
+            return;
+        };
         let t = &self.data.toc;
         let worn = |m: &[u8]| edit::worn_records(m, t).contains(&i);
         let saved = self.saved.get(&self.stack.len()).map(|s| worn(&s.0)).unwrap_or(false);
@@ -2280,7 +2718,9 @@ impl App {
                 }
                 v
             }
-            Screen::Variants { index, .. } => (0..avatar::palettes(&self.data.toc, *index).len()).map(|p| Cell::Variant(*index, p)).collect(),
+            Screen::Variants { index, .. } => (0..avatar::palettes(&self.data.toc, *index).len())
+                .map(|p| Cell::Variant(*index, p))
+                .collect(),
             Screen::Colours { tone, .. } => {
                 // Eye Shadow Color starts with its remove button (0x920d9ae0: Grid1x1Button_deleteitem,
                 // remove_eyeshadow), five colours beside it on the first page.
@@ -2368,7 +2808,9 @@ impl App {
     }
 
     fn set_page(&mut self, p: usize) {
-        if let Some(Screen::Items { page, .. } | Screen::Variants { page, .. } | Screen::Colours { page, .. } | Screen::Outfits { page }) = self.stack.last_mut() {
+        if let Some(Screen::Items { page, .. } | Screen::Variants { page, .. } | Screen::Colours { page, .. } | Screen::Outfits { page }) =
+            self.stack.last_mut()
+        {
             *page = p;
         }
         self.shots.clear();
@@ -2379,7 +2821,10 @@ impl App {
 
     /// Screens that keep the avatar they started from (item pages, colours, colour variants, My Outfits).
     fn saves(s: &Screen) -> bool {
-        matches!(s, Screen::Items { .. } | Screen::Colours { .. } | Screen::Variants { .. } | Screen::Outfits { .. })
+        matches!(
+            s,
+            Screen::Items { .. } | Screen::Colours { .. } | Screen::Variants { .. } | Screen::Outfits { .. }
+        )
     }
 
     fn push(&mut self, s: Screen) {
@@ -2509,7 +2954,9 @@ impl App {
                 // visit shows Introducing Props either way.
                 let body = edit::body(&self.m);
                 let n = self.data.items(is_prop, body).len();
-                let worn = edit::worn_records(&self.m, &self.data.toc).iter().any(|&i| is_prop(self.data.toc.rec(i).flags()));
+                let worn = edit::worn_records(&self.m, &self.data.toc)
+                    .iter()
+                    .any(|&i| is_prop(self.data.toc.rec(i).flags()));
                 if n > 1 || worn {
                     self.open(Go::Items(&PROPS));
                 }
@@ -2592,7 +3039,9 @@ impl App {
     /// rests on them (their timer, 0x920dc090, 0.3 s only under a flag nothing sets), the colour buttons likewise
     /// (0x920dd190).
     fn try_on(&mut self, c: Cell) {
-        let Some((m, look)) = self.saved.get(&self.stack.len()).cloned() else { return };
+        let Some((m, look)) = self.saved.get(&self.stack.len()).cloned() else {
+            return;
+        };
         let Some(s) = self.stack.last().cloned() else { return };
         self.m = m;
         self.look = look;
@@ -2720,17 +3169,31 @@ impl App {
         let (w, h) = edit::size(&m);
         let female = edit::female(&m);
         let key = work::key_of(&m, &look, 0x0f17);
-        self.want_thumb(Shot { key, m, look, pose: Some(self.idle_pose.clone()), size: (w, h, female), framing: Framing::Stand { yaw: 0.0, metres: 2.0 }, mirror: false, w: 141, h: 193 })
+        self.want_thumb(Shot {
+            key,
+            m,
+            look,
+            pose: Some(self.idle_pose.clone()),
+            size: (w, h, female),
+            framing: Framing::Stand { yaw: 0.0, metres: 2.0 },
+            mirror: false,
+            w: 141,
+            h: 193,
+        })
     }
 
     fn load_outfits(&mut self) {
         self.outfits.clear();
-        let Ok(s) = std::fs::read_to_string(side_path(&self.data, "outfits")) else { return };
+        let Ok(s) = std::fs::read_to_string(side_path(&self.data, "outfits")) else {
+            return;
+        };
         for l in s.lines() {
             let mut it = l.split('\t');
             let (Some(name), Some(hex)) = (it.next(), it.next()) else { continue };
             let pals = it.next().unwrap_or("");
-            let worn: Vec<u8> = (0..hex.len() / 2).filter_map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()).collect();
+            let worn: Vec<u8> = (0..hex.len() / 2)
+                .filter_map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok())
+                .collect();
             let palettes = pals
                 .split(',')
                 .filter_map(|p| {
@@ -2739,7 +3202,11 @@ impl App {
                 })
                 .collect();
             if worn.len() == OUTFIT_BYTES {
-                self.outfits.push(Outfit { name: name.to_string(), worn, palettes });
+                self.outfits.push(Outfit {
+                    name: name.to_string(),
+                    worn,
+                    palettes,
+                });
             }
         }
     }
@@ -2763,7 +3230,13 @@ impl App {
             return;
         }
         let word = self.data.s(174).to_string();
-        let next = self.outfits.iter().filter_map(|o| o.name.strip_prefix(&word).and_then(|r| r.trim().parse::<u32>().ok())).max().unwrap_or(0) + 1;
+        let next = self
+            .outfits
+            .iter()
+            .filter_map(|o| o.name.strip_prefix(&word).and_then(|r| r.trim().parse::<u32>().ok()))
+            .max()
+            .unwrap_or(0)
+            + 1;
         self.audio.sfx("popup_appearing");
         self.dialog = Some(Dialog::Name(format!("{word} {next}")));
     }
@@ -2781,8 +3254,15 @@ impl App {
             return;
         }
         let t = &self.data.toc;
-        let palettes = edit::worn_records(&self.m, t).into_iter().filter_map(|i| self.look.palettes.get(&i).map(|&p| (i, p))).collect();
-        self.outfits.push(Outfit { name, worn: self.m.clone(), palettes });
+        let palettes = edit::worn_records(&self.m, t)
+            .into_iter()
+            .filter_map(|i| self.look.palettes.get(&i).map(|&p| (i, p)))
+            .collect();
+        self.outfits.push(Outfit {
+            name,
+            worn: self.m.clone(),
+            palettes,
+        });
         let msg = match self.write_outfits() {
             Ok(()) => self.data.s(195).to_string(),
             Err(_) => self.data.s(29).to_string(),
@@ -2819,7 +3299,10 @@ impl App {
             }
             return;
         }
-        if matches!(a, Act::Open(_) | Act::Cell(_) | Act::Accept | Act::Preset(_) | Act::Yes | Act::No | Act::Alt) {
+        if matches!(
+            a,
+            Act::Open(_) | Act::Cell(_) | Act::Accept | Act::Preset(_) | Act::Yes | Act::No | Act::Alt
+        ) {
             self.audio.sfx("passing_over_an_item");
         }
         match a {
@@ -2968,7 +3451,10 @@ impl App {
         self.start_ready = false;
         // 0x920c64d0: the lineup's built model becomes the editor's (0x920f8350), its transform the stage placement,
         // snapped (0x920c2650 with 1.0), from which the editor blends to the top menu's; the celebration plays on.
-        let actor = self.stage.as_mut().and_then(|st| st.actors.iter_mut().find(|a| !a.dummy && a.k == Some(k)));
+        let actor = self
+            .stage
+            .as_mut()
+            .and_then(|st| st.actors.iter_mut().find(|a| !a.dummy && a.k == Some(k)));
         let (handed, player) = match actor {
             Some(a) => (Some((a.pos, a.yaw)), a.player.take()),
             None => (None, None),
@@ -2998,7 +3484,13 @@ impl App {
             if let Some(parts) = model {
                 let full = shade::bounds(&parts);
                 let head = parts.iter().find(|p| p.mask == 1).map(|p| shade::bounds(std::slice::from_ref(p)));
-                self.built = Some(work::Built { seq: self.seq, parts, full, head, err: None });
+                self.built = Some(work::Built {
+                    seq: self.seq,
+                    parts,
+                    full,
+                    head,
+                    err: None,
+                });
             }
             // Its renderer, tracks and all: the celebration and the list after it play on where they are.
             if let Some(p) = player {
@@ -3063,7 +3555,17 @@ pub fn shot_for(data: &Data, m: &[u8], look: &avatar::Look, idle: &Arc<Pose>, ca
         l.palettes.insert(index, p);
     }
     let key = work::key_of(&m2, &l, cat as *const Cat as u64);
-    Shot { key, m: m2, look: l, pose, size: (0.0, 0.0, edit::female(m)), framing: cat.framing, mirror: false, w: 120, h: 120 }
+    Shot {
+        key,
+        m: m2,
+        look: l,
+        pose,
+        size: (0.0, 0.0, edit::female(m)),
+        framing: cat.framing,
+        mirror: false,
+        w: 120,
+        h: 120,
+    }
 }
 
 fn colours_path(data: &Data) -> std::path::PathBuf {
@@ -3094,13 +3596,23 @@ fn outfit_onto(m: &mut [u8], outfit: &[u8], data: &Data) {
     for k in [2, 5] {
         edit::set_tone(m, k, edit::tone(outfit, k));
     }
-    let shadow = if edit::face(outfit, t, 4).is_none() { None } else { edit::face(m, t, 1).and_then(|e| data.companion(e)) };
+    let shadow = if edit::face(outfit, t, 4).is_none() {
+        None
+    } else {
+        edit::face(m, t, 1).and_then(|e| data.companion(e))
+    };
     edit::set_face(m, t, 4, shadow);
 }
 
 /// A menu's entries for this avatar: (label, picture base name, target).
 fn menu_entries(menu: &'static Menu, female: bool) -> Vec<(u16, &'static str, Go)> {
-    menu.tiles.iter().map(|t| match (female, t.female) { (true, Some(f)) => f, _ => (t.label, t.icon, t.go) }).collect()
+    menu.tiles
+        .iter()
+        .map(|t| match (female, t.female) {
+            (true, Some(f)) => f,
+            _ => (t.label, t.icon, t.go),
+        })
+        .collect()
 }
 
 /// The face expressions the editor sets (0x920ac900, a switch on its expression number): the slices of
@@ -3142,8 +3654,14 @@ fn nod(f: f32) -> f32 {
 // ---------------------------------------------------------------------------------------------------------
 // Drawing and input
 
-const FULL_UV: Rect = Rect { min: Pos2 { x: 0.0, y: 0.0 }, max: Pos2 { x: 1.0, y: 1.0 } };
-const FLIP_UV: Rect = Rect { min: Pos2 { x: 1.0, y: 0.0 }, max: Pos2 { x: 0.0, y: 1.0 } };
+const FULL_UV: Rect = Rect {
+    min: Pos2 { x: 0.0, y: 0.0 },
+    max: Pos2 { x: 1.0, y: 1.0 },
+};
+const FLIP_UV: Rect = Rect {
+    min: Pos2 { x: 1.0, y: 0.0 },
+    max: Pos2 { x: 0.0, y: 1.0 },
+};
 const TEXT: Color32 = Color32::from_rgb(235, 235, 235);
 
 /// Text from the editor's scenes (not in its string table): EditorStart.xur and EditorMain.xur's buttons.
@@ -3173,7 +3691,13 @@ impl App {
     fn text(&self, p: &egui::Painter, cv: Canvas, at: [f32; 2], s: &str, px: f32, anchor: Align2, col: Color32) {
         let f = FontId::new(px * cv.k, FontFamily::Proportional);
         let pos = cv.p(at[0], at[1]);
-        p.text(pos + Vec2::splat(cv.k * cv.s), anchor, s, f.clone(), cv.t(Color32::from_rgba_unmultiplied(15, 15, 15, 128)));
+        p.text(
+            pos + Vec2::splat(cv.k * cv.s),
+            anchor,
+            s,
+            f.clone(),
+            cv.t(Color32::from_rgba_unmultiplied(15, 15, 15, 128)),
+        );
         p.text(pos, anchor, s, f, cv.t(col));
     }
 
@@ -3248,7 +3772,11 @@ impl App {
         let uv = [Pos2::new(0.0, 0.0), Pos2::new(1.0, 0.0), Pos2::new(1.0, 1.0), Pos2::new(0.0, 1.0)];
         let col = cv.t(tint);
         for k in 0..4 {
-            mesh.vertices.push(egui::epaint::Vertex { pos: cv.p(q[k].x, q[k].y), uv: uv[k], color: col });
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: cv.p(q[k].x, q[k].y),
+                uv: uv[k],
+                color: col,
+            });
         }
         mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
         p.add(egui::Shape::mesh(mesh));
@@ -3321,7 +3849,17 @@ impl App {
         let data = self.data.clone();
         let face = self.avatar_face();
         let g = self.gpu.as_mut()?;
-        let item = crate::gpu::Item { parts, pose: &pose, size: &size, mvp, nrm, eye, face, rig, shadow: Some(shadow) };
+        let item = crate::gpu::Item {
+            parts,
+            pose: &pose,
+            size: &size,
+            mvp,
+            nrm,
+            eye,
+            face,
+            rig,
+            shadow: Some(shadow),
+        };
         g.draw_many(slot, &data, &[item], w, h);
         g.texture(slot)
     }
@@ -3375,7 +3913,11 @@ impl App {
             // the selected picture from 74; FocusDisable 195..208 pops at 0.5, then only the selected picture
             // at 0.5 (the press-disabled one); PressDisable 289..307 shakes the label 10 units.
             let (scale, un, se, dx) = if sel {
-                let shake = self.shake.filter(|s| s.0 == k).map(|s| (self.time - s.1) as f32 * 30.0).filter(|&t| t < 18.0);
+                let shake = self
+                    .shake
+                    .filter(|s| s.0 == k)
+                    .map(|s| (self.time - s.1) as f32 * 30.0)
+                    .filter(|&t| t < 18.0);
                 if let Some(t) = shake {
                     let tri = 1.0 - ((t % 6.0) - 3.0).abs() / 3.0;
                     (1.0, 0.0, 0.5, 10.0 * tri)
@@ -3401,7 +3943,12 @@ impl App {
                 let bot = rr[1] + rr[3] * c;
                 let w = 1.0 + 0.001 * rr[3] * s;
                 let pr = |x: f32, y: f32| Pos2::new(MAIN_CX + (x - MAIN_CX) / w, MAIN_CY + (y - MAIN_CY) / w);
-                [Pos2::new(rr[0], rr[1]), Pos2::new(rr[0] + rr[2], rr[1]), pr(rr[0] + rr[2], bot), pr(rr[0], bot)]
+                [
+                    Pos2::new(rr[0], rr[1]),
+                    Pos2::new(rr[0] + rr[2], rr[1]),
+                    pr(rr[0] + rr[2], bot),
+                    pr(rr[0], bot),
+                ]
             });
             let alpha = |o: f32| Color32::from_white_alpha((o.clamp(0.0, 1.0) * 255.0) as u8);
             if un > 0.0 {
@@ -3412,7 +3959,11 @@ impl App {
                 }
             }
             if se > 0.0 {
-                let name = if on { format!("{icon}_selected.png") } else { format!("{icon}_pressdisable.png") };
+                let name = if on {
+                    format!("{icon}_selected.png")
+                } else {
+                    format!("{icon}_pressdisable.png")
+                };
                 self.img(ctx, p, cv, &name, rr, alpha(se));
             }
             let k8 = rr[2] / 170.0;
@@ -3448,8 +3999,18 @@ impl App {
             Pos2::new(c[0] + (q[0] - c[0]) / w, c[1] + (q[1] - c[1]) / w)
         };
         let at = |dx: f32, dy: f32| mul4(&xui_local([dx, dy, 0.0], [1.0, 1.0], [0.0, 0.0, 0.0, 1.0], [0.0; 3]), &scene);
-        let rect = |m: &M4, r: [f32; 4]| [proj(m, r[0], r[1]), proj(m, r[0] + r[2], r[1]), proj(m, r[0] + r[2], r[1] + r[3]), proj(m, r[0], r[1] + r[3])];
-        let fg = mul4(&xui_local([-93.9468, -48.8253, 0.0], [1.0, 1.0], [-0.001745, 0.002618, 0.0, -1.0], [0.0; 3]), &at(-10.0, 79.0));
+        let rect = |m: &M4, r: [f32; 4]| {
+            [
+                proj(m, r[0], r[1]),
+                proj(m, r[0] + r[2], r[1]),
+                proj(m, r[0] + r[2], r[1] + r[3]),
+                proj(m, r[0], r[1] + r[3]),
+            ]
+        };
+        let fg = mul4(
+            &xui_local([-93.9468, -48.8253, 0.0], [1.0, 1.0], [-0.001745, 0.002618, 0.0, -1.0], [0.0; 3]),
+            &at(-10.0, 79.0),
+        );
         let frame = rect(&fg, [0.0, 0.0, 512.0, 512.0]);
         // The console's screen is the canvas: nothing of the scene shows past it (it slides in from x - 640).
         if frame.iter().all(|q| q.x < 0.0) {
@@ -3458,7 +4019,10 @@ impl App {
         let p = p.with_clip_rect(cv.r(0.0, 0.0, W, H).intersect(p.clip_rect()));
         let bg = at(-12.0, 77.0);
         let fill = |q: [Pos2; 4], c: Color32| egui::Shape::convex_polygon(q.iter().map(|&v| cv.p(v.x, v.y)).collect(), c, egui::Stroke::NONE);
-        p.add(fill(rect(&bg, [-10.0, -10.0, 352.0, 444.0]), Color32::from_rgba_unmultiplied(15, 15, 15, (0.9f32 * 255.0).round() as u8)));
+        p.add(fill(
+            rect(&bg, [-10.0, -10.0, 352.0, 444.0]),
+            Color32::from_rgba_unmultiplied(15, 15, 15, (0.9f32 * 255.0).round() as u8),
+        ));
         p.add(fill(rect(&bg, [0.0, 0.0, 332.0, 424.0]), Color32::from_rgb(159, 152, 176)));
         // The reflection, only where the stencil figure covers: the avatar drawn again over the whole canvas
         // and shown through that quad.
@@ -3468,7 +4032,11 @@ impl App {
             if let Some(id) = self.render_avatar(ctx, cv, crate::gpu::MIRROR, Some(&r)) {
                 let mut mesh = egui::epaint::Mesh::with_texture(id);
                 for q in glass {
-                    mesh.vertices.push(egui::epaint::Vertex { pos: cv.p(q.x, q.y), uv: Pos2::new(q.x / W, q.y / H), color: Color32::WHITE });
+                    mesh.vertices.push(egui::epaint::Vertex {
+                        pos: cv.p(q.x, q.y),
+                        uv: Pos2::new(q.x / W, q.y / H),
+                        color: Color32::WHITE,
+                    });
                 }
                 mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
                 p.add(egui::Shape::mesh(mesh));
@@ -3476,8 +4044,22 @@ impl App {
         }
         let sheen = at(-118.0, 27.0);
         let half = (0.5f32 * 255.0).round() as u8;
-        self.img_map(ctx, &p, cv, "closet_mirror_sheen.png", &|u, v| proj(&sheen, 512.0 * u, 512.0 * v), Color32::from_rgba_premultiplied(half, half, half, 0));
-        self.img_map(ctx, &p, cv, "closet_mirror_border.png", &|u, v| proj(&fg, 512.0 * u, 512.0 * v), Color32::WHITE);
+        self.img_map(
+            ctx,
+            &p,
+            cv,
+            "closet_mirror_sheen.png",
+            &|u, v| proj(&sheen, 512.0 * u, 512.0 * v),
+            Color32::from_rgba_premultiplied(half, half, half, 0),
+        );
+        self.img_map(
+            ctx,
+            &p,
+            cv,
+            "closet_mirror_border.png",
+            &|u, v| proj(&fg, 512.0 * u, 512.0 * v),
+            Color32::WHITE,
+        );
     }
 
     /// A picture over a map of its unit square onto the canvas (a perspective one), cut into a 16 x 16 grid so
@@ -3491,7 +4073,11 @@ impl App {
             for i in 0..=N {
                 let (u, v) = (i as f32 / N as f32, j as f32 / N as f32);
                 let q = f(u, v);
-                mesh.vertices.push(egui::epaint::Vertex { pos: cv.p(q.x, q.y), uv: Pos2::new(u, v), color: col });
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: cv.p(q.x, q.y),
+                    uv: Pos2::new(u, v),
+                    color: col,
+                });
             }
         }
         for j in 0..N {
@@ -3514,10 +4100,7 @@ impl App {
         }
         let bar = main_r(344.0, 569.76, 328.0, 72.0);
         self.img(ctx, p, cv, "rotate_bar.png", bar, Color32::WHITE);
-        let (l, r) = (
-            main_r(354.0, 583.0, 44.0, 44.0),
-            main_r(618.0, 583.0, 44.0, 44.0),
-        );
+        let (l, r) = (main_r(354.0, 583.0, 44.0, 44.0), main_r(618.0, 583.0, 44.0, 44.0));
         self.img(ctx, p, cv, "legend_LT.png", l, Color32::WHITE);
         self.img(ctx, p, cv, "legend_RT.png", r, Color32::WHITE);
         let (lt, rt) = (
@@ -3542,7 +4125,14 @@ impl App {
         let female = self.female();
         match c {
             Cell::Item(i) => {
-                self.img(ctx, p, cv, if sel { "border_nofill_bg.png" } else { "border_nofill_bgunselected.png" }, r, tint);
+                self.img(
+                    ctx,
+                    p,
+                    cv,
+                    if sel { "border_nofill_bg.png" } else { "border_nofill_bgunselected.png" },
+                    r,
+                    tint,
+                );
                 let shot = match s {
                     Screen::Items { cat, .. } => Some(self.shot_for(*cat, i)),
                     _ => None,
@@ -3571,13 +4161,31 @@ impl App {
             Cell::SaveOutfit => {
                 // Save Outfit, greyed (its press-disabled picture) once storage is full.
                 let full = self.outfits.len() >= 99;
-                self.img(ctx, p, cv, if full { "saveoutfit_pressdisable.png" } else { "saveoutfit_selected.png" }, r, tint);
+                self.img(
+                    ctx,
+                    p,
+                    cv,
+                    if full {
+                        "saveoutfit_pressdisable.png"
+                    } else {
+                        "saveoutfit_selected.png"
+                    },
+                    r,
+                    tint,
+                );
                 if sel {
                     self.img(ctx, p, cv, "border_nofill_selected.png", r, tint);
                 }
             }
             Cell::Outfit(k) => {
-                self.img(ctx, p, cv, if sel { "border_nofill_bg.png" } else { "border_nofill_bgunselected.png" }, r, tint);
+                self.img(
+                    ctx,
+                    p,
+                    cv,
+                    if sel { "border_nofill_bg.png" } else { "border_nofill_bgunselected.png" },
+                    r,
+                    tint,
+                );
                 if let Some(id) = self.outfit_thumb(k) {
                     p.image(id, cv.rr(inset(r, 14.0, 14.0, 100.0, 100.0)), FULL_UV, cv.t(tint));
                 }
@@ -3588,7 +4196,12 @@ impl App {
                 if sel {
                     self.img(ctx, p, cv, "colour_tile_selected.png", r, tint);
                 } else {
-                    p.rect_stroke(cv.rr(sq), 2.0 * cv.k, Stroke::new(1.5 * cv.k, Color32::from_rgba_unmultiplied(15, 15, 15, 128)), egui::StrokeKind::Inside);
+                    p.rect_stroke(
+                        cv.rr(sq),
+                        2.0 * cv.k,
+                        Stroke::new(1.5 * cv.k, Color32::from_rgba_unmultiplied(15, 15, 15, 128)),
+                        egui::StrokeKind::Inside,
+                    );
                 }
             }
             Cell::Variant(i, pi) => {
@@ -3602,7 +4215,18 @@ impl App {
                     }
                 }
                 if sel {
-                    self.img(ctx, p, cv, if n == 3 { "colour_tile_three_selected.png" } else { "colour_tile_selected.png" }, r, tint);
+                    self.img(
+                        ctx,
+                        p,
+                        cv,
+                        if n == 3 {
+                            "colour_tile_three_selected.png"
+                        } else {
+                            "colour_tile_selected.png"
+                        },
+                        r,
+                        tint,
+                    );
                 }
             }
             Cell::Empty => {}
@@ -3630,8 +4254,11 @@ impl App {
         let cells = self.cells(s);
         let per = self.per_page(s);
         // Grid (8, from y 80, slots alternating left and right) or Grid2x3 (6, from y 139, left column first).
-        let (slots, top, left, right): (&[(f32, f32)], f32, &[usize], &[usize]) =
-            if per == 8 { (&GRID8, 80.0, &[0, 2, 4, 6], &[1, 3, 5, 7]) } else { (&GRID_2X3, 139.0, &[0, 1, 2], &[3, 4, 5]) };
+        let (slots, top, left, right): (&[(f32, f32)], f32, &[usize], &[usize]) = if per == 8 {
+            (&GRID8, 80.0, &[0, 2, 4, 6], &[1, 3, 5, 7])
+        } else {
+            (&GRID_2X3, 139.0, &[0, 1, 2], &[3, 4, 5])
+        };
         let pages = cells.len().div_ceil(per).max(1);
         let page = App::page_of(s).min(pages - 1);
         let first = cells[page * per..].iter().copied().find(|c| *c != Cell::Empty);
@@ -3680,7 +4307,11 @@ impl App {
         let f = (self.time - self.focus_t) as f32 * 30.0;
         drawn.sort_by_key(|x| x.2);
         for (c, r, sel, right) in drawn {
-            let keys: &[(f32, f32)] = if matches!(c, Cell::Tone(..) | Cell::Variant(..)) { &POP_COLOUR } else { &POP_ITEM };
+            let keys: &[(f32, f32)] = if matches!(c, Cell::Tone(..) | Cell::Variant(..)) {
+                &POP_COLOUR
+            } else {
+                &POP_ITEM
+            };
             let rr = if sel { grow(r, pop(keys, f)) } else { r };
             self.draw_cell(ctx, p, cv, s, c, rr, sel && f >= POP_DONE, 1.0);
             if sel && f >= POP_DONE {
@@ -3718,14 +4349,24 @@ impl App {
         self.header(p, cv, main_r(142.84, -26.0, 695.31, 61.93), self.data.s(117));
         let (w, h) = edit::size(&self.m);
         let nearest = |steps: &[f32], v: f32| {
-            steps.iter().enumerate().min_by(|a, b| (a.1 - v).abs().total_cmp(&(b.1 - v).abs())).map(|x| x.0).unwrap_or(2)
+            steps
+                .iter()
+                .enumerate()
+                .min_by(|a, b| (a.1 - v).abs().total_cmp(&(b.1 - v).abs()))
+                .map(|x| x.0)
+                .unwrap_or(2)
         };
         let (wi, hi) = (nearest(&self.data.steps[0], w), nearest(&self.data.steps[1], h));
         let n = self.data.steps[0].len().max(1);
         // Each step's clasp sits where AvatarHeightWidthButton's own timeline puts its marker (value0..value4).
         let at = |i: usize| MARKERS.get(i).copied().unwrap_or(*MARKERS.last().unwrap());
         // A step's mouse strip runs from the middle of the gap either side of its clasp to the button's ends.
-        let band = |i: usize| (if i == 0 { 0.0 } else { (at(i - 1) + at(i)) / 2.0 }, if i + 1 >= n { 310.0 } else { (at(i) + at(i + 1)) / 2.0 });
+        let band = |i: usize| {
+            (
+                if i == 0 { 0.0 } else { (at(i - 1) + at(i)) / 2.0 },
+                if i + 1 >= n { 310.0 } else { (at(i) + at(i + 1)) / 2.0 },
+            )
+        };
         // Width: HeightAndWidth's ItemButton2 at (350.23, 540), 310 x 131.
         let (bx, by) = (350.23, 540.0);
         self.img(ctx, p, cv, "width_rail_bg.png", main_r(bx + 19.0, by + 26.0, 278.0, 83.0), Color32::WHITE);
@@ -3736,15 +4377,40 @@ impl App {
         self.img(ctx, p, cv, "clasp_width.png", main_r(bx + at(wi), by, 51.0, 131.0), Color32::WHITE);
         // Height: ItemButton1 at (713.63, 464.5), the same button turned a quarter (taller upwards).
         let (hx, hy) = (713.63, 464.5);
-        self.img(ctx, p, cv, "height_rail_bg.png", main_r(hx + 26.0, hy - 19.0 - 278.0, 83.0, 278.0), Color32::WHITE);
+        self.img(
+            ctx,
+            p,
+            cv,
+            "height_rail_bg.png",
+            main_r(hx + 26.0, hy - 19.0 - 278.0, 83.0, 278.0),
+            Color32::WHITE,
+        );
         for i in 0..n {
             let (a, b) = band(i);
             self.hits.push((main_r(hx, hy - b, 131.0, b - a), Act::Step(1, i), false));
         }
-        self.img(ctx, p, cv, "clasp_height.png", main_r(hx, hy - at(hi) - 51.0, 131.0, 51.0), Color32::WHITE);
+        self.img(
+            ctx,
+            p,
+            cv,
+            "clasp_height.png",
+            main_r(hx, hy - at(hi) - 51.0, 131.0, 51.0),
+            Color32::WHITE,
+        );
         let r = main_r(172.23, 248.4, 120.0, 120.0);
         let sel = self.hit(r, Act::Accept, true);
-        self.img(ctx, p, cv, if sel { "option_dialog_yes_selected.png" } else { "option_dialog_yes_unselected.png" }, r, Color32::WHITE);
+        self.img(
+            ctx,
+            p,
+            cv,
+            if sel {
+                "option_dialog_yes_selected.png"
+            } else {
+                "option_dialog_yes_unselected.png"
+            },
+            r,
+            Color32::WHITE,
+        );
     }
 
     fn draw_new_avatar(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, page: usize) {
@@ -3758,7 +4424,15 @@ impl App {
         let _ = page;
         let shown = self.stage.as_ref().map(|st| st.page).unwrap_or(0);
         let label = self.data.s(201).replacen("%d", &(shown + 1).to_string(), 1).replacen("%d", "20", 1);
-        self.text(p, cv, [320.0 + 640.33 / 2.0, 625.0 + 50.1273 / 2.0], &label, 15.0 * (4.0 / 3.0) * cv.s, Align2::CENTER_CENTER, TEXT);
+        self.text(
+            p,
+            cv,
+            [320.0 + 640.33 / 2.0, 625.0 + 50.1273 / 2.0],
+            &label,
+            15.0 * (4.0 / 3.0) * cv.s,
+            Align2::CENTER_CENTER,
+            TEXT,
+        );
         if self.lineup.len() < 100 {
             return;
         }
@@ -3770,7 +4444,11 @@ impl App {
         let mut sel_slot = None;
         for s in 1..=5 {
             let r = [START[s].0, START[s].1, 207.0, 318.76];
-            let k = self.stage.as_ref().and_then(|st| st.actors[s].k).unwrap_or_else(|| lineup_index(shown, s));
+            let k = self
+                .stage
+                .as_ref()
+                .and_then(|st| st.actors[s].k)
+                .unwrap_or_else(|| lineup_index(shown, s));
             let enabled = self.stage.as_ref().map(|st| matches!(st.actors[s].state, 2 | 3)).unwrap_or(false);
             if self.hit(r, Act::Preset(k), enabled) {
                 sel_slot = Some(s);
@@ -3810,7 +4488,6 @@ impl App {
         }
     }
 
-
     /// The controller legend along the bottom (EditorMain's button row).
     /// The control pack's legend (controlpack://LegendScene.xur, which the editor loads as
     /// scnEditorBG/legendSceneParent): a 1088 x 32 row at (96, 632) on the 1280 x 720 canvas, each button a
@@ -3831,7 +4508,11 @@ impl App {
         }
         // The footage's item pages read "A Select   B Back   Y Avatar Store": the emote and the turning are not
         // in the legend (turning is the LT/RT bar under the avatar's feet), and the store is the Y entry.
-        let store = !new_avatar && matches!(self.stack.last(), Some(Screen::Items { .. } | Screen::Variants { .. } | Screen::Colours { .. } | Screen::Outfits { .. }));
+        let store = !new_avatar
+            && matches!(
+                self.stack.last(),
+                Some(Screen::Items { .. } | Screen::Variants { .. } | Screen::Colours { .. } | Screen::Outfits { .. })
+            );
         if store {
             entries.push(("dash/Legend_Y.png", self.data.s(215).to_string(), Some(Act::Store)));
         }
@@ -3842,10 +4523,14 @@ impl App {
         let f = FontId::new(PX * cv.k, FontFamily::Proportional);
         let glyph_w = |app: &mut App, ctx: &egui::Context, glyph: &str| -> f32 {
             let _ = app.image(ctx, glyph);
-            app.images.get(glyph).and_then(|t| t.as_ref()).map(|t| {
-                let s = t.size_vec2();
-                GLYPH * (s.x / s.y.max(1.0))
-            }).unwrap_or(GLYPH)
+            app.images
+                .get(glyph)
+                .and_then(|t| t.as_ref())
+                .map(|t| {
+                    let s = t.size_vec2();
+                    GLYPH * (s.x / s.y.max(1.0))
+                })
+                .unwrap_or(GLYPH)
         };
         let mut labels = Vec::new();
         for (glyph, label, _) in &entries {
@@ -3858,12 +4543,25 @@ impl App {
         for ((glyph, label, act), w) in entries.into_iter().zip(&widths) {
             let mut gw = GLYPH;
             if let Some(id) = self.image(ctx, glyph) {
-                let size = self.images.get(glyph).and_then(|t| t.as_ref()).map(|t| t.size_vec2()).unwrap_or(Vec2::new(32.0, 32.0));
+                let size = self
+                    .images
+                    .get(glyph)
+                    .and_then(|t| t.as_ref())
+                    .map(|t| t.size_vec2())
+                    .unwrap_or(Vec2::new(32.0, 32.0));
                 let k = GLYPH / size.y.max(1.0);
                 gw = size.x * k;
                 p.image(id, cv.r(x, TOP, gw, GLYPH), FULL_UV, Color32::WHITE);
             }
-            self.text(p, cv, [x + gw.max(LABEL), TOP + GLYPH / 2.0], &label, PX, Align2::LEFT_CENTER, Color32::WHITE);
+            self.text(
+                p,
+                cv,
+                [x + gw.max(LABEL), TOP + GLYPH / 2.0],
+                &label,
+                PX,
+                Align2::LEFT_CENTER,
+                Color32::WHITE,
+            );
             let r = [x, TOP, *w, GLYPH];
             if let Some(a) = act {
                 self.hits.push((r, a, false));
@@ -3886,7 +4584,11 @@ impl App {
     /// about its centre and its labels scaled 0.88 back, which leaves the text at its own size.
     fn draw_intro(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, title: u16, body: u16) {
         let r = tutorial_r;
-        p.rect_filled(cv.rr(r(-328.0, -147.0, 1719.0, 980.0)), 0.0, cv.t(Color32::from_rgba_unmultiplied(15, 15, 15, 200)));
+        p.rect_filled(
+            cv.rr(r(-328.0, -147.0, 1719.0, 980.0)),
+            0.0,
+            cv.t(Color32::from_rgba_unmultiplied(15, 15, 15, 200)),
+        );
         p.rect_filled(cv.rr(r(158.0, 43.2817, 700.0, 559.415)), 0.0, cv.t(Color32::from_rgb(109, 109, 109)));
         let (img, h, dy) = match title {
             198 => ("outfits_tutorial.png", 247.366, 4.95775),
@@ -3896,12 +4598,31 @@ impl App {
         self.img(ctx, p, cv, img, r(194.0, 93.0 + dy, 628.0, h), Color32::WHITE);
         let t = self.data.s(title).to_string();
         let tr = r(194.0, 54.0, 552.6, 62.0);
-        self.text(p, cv, [tr[0] + tr[2] / 2.0, tr[1] + tr[3] / 2.0], &t, cv.tp(24.0), Align2::CENTER_CENTER, TEXT);
+        self.text(
+            p,
+            cv,
+            [tr[0] + tr[2] / 2.0, tr[1] + tr[3] / 2.0],
+            &t,
+            cv.tp(24.0),
+            Align2::CENTER_CENTER,
+            TEXT,
+        );
         let br = r(382.1, 344.26, 441.27, 243.94);
         self.text_box_left(p, cv, br, self.data.s(body), cv.tp(18.0), TEXT);
         let ok = r(215.021, 368.394, 128.0, 128.0);
         let sel = self.hit(ok, Act::No, true);
-        self.img(ctx, p, cv, if sel { "option_dialog_yes_selected.png" } else { "option_dialog_yes_unselected.png" }, ok, Color32::WHITE);
+        self.img(
+            ctx,
+            p,
+            cv,
+            if sel {
+                "option_dialog_yes_selected.png"
+            } else {
+                "option_dialog_yes_unselected.png"
+            },
+            ok,
+            Color32::WHITE,
+        );
     }
 
     fn draw_dialog(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, d: &Dialog) {
@@ -3915,7 +4636,11 @@ impl App {
             Dialog::StartOver => (None, self.data.s(14).to_string(), Kind::YesNo),
             Dialog::Message(m) => (None, m.clone(), Kind::Ok),
             Dialog::Intro(t, b) => return self.draw_intro(ctx, p, cv, *t, *b),
-            Dialog::OutfitChoice(k) => (self.outfits.get(*k).map(|o| o.name.clone()), self.data.s(17).to_string(), Kind::Outfit(*k)),
+            Dialog::OutfitChoice(k) => (
+                self.outfits.get(*k).map(|o| o.name.clone()),
+                self.data.s(17).to_string(),
+                Kind::Outfit(*k),
+            ),
             Dialog::DeleteOutfit(_) => (None, self.data.s(13).to_string(), Kind::YesNo),
             // Naming goes through the console's keyboard; here the name is typed into the strip.
             Dialog::Name(n) => (Some(self.data.s(199).to_string()), format!("{}\n\n{}|", self.data.s(200), n), Kind::YesNo),
@@ -3929,14 +4654,32 @@ impl App {
         // grows its ringGroup from 0, 0.9 to 1, 1 by frame 39 on key 0's curve, 10 outward with p = 3 (`c10(3,0).out`).
         if let Kind::Progress(t0) = kind {
             let (ox, oy) = (-17.0, -85.0);
-            p.rect_filled(cv.rr(main_r(345.0 + ox, 269.0 + oy, 326.0, 182.0)), 0.0, cv.t(Color32::from_rgba_unmultiplied(15, 15, 15, 77)));
+            p.rect_filled(
+                cv.rr(main_r(345.0 + ox, 269.0 + oy, 326.0, 182.0)),
+                0.0,
+                cv.t(Color32::from_rgba_unmultiplied(15, 15, 15, 77)),
+            );
             self.text_box_at(p, cv, main_r(350.0 + ox, 278.5 + oy, 316.0, 79.0), &msg, cv.tp(18.0), TEXT, true);
             let f = ((self.time - t0) * 30.0) as f32;
-            let fade = Curve { kind: 10, dir: 1, p1: 3.0, p2: 0.0 }.at(f / 39.0);
+            let fade = Curve {
+                kind: 10,
+                dir: 1,
+                p1: 3.0,
+                p2: 0.0,
+            }
+            .at(f / 39.0);
             let s = 0.9 + 0.1 * fade;
             let angle = (f / 13.0) * std::f32::consts::FRAC_PI_2;
             let r = grow(main_r(472.0 + ox, 360.0 + oy, 72.0, 72.0), s);
-            self.img_rot(ctx, p, cv, "outerRing.png", [r[0], r[1] + 0.88, r[2], r[3]], angle, Color32::from_black_alpha((25.5 * fade) as u8));
+            self.img_rot(
+                ctx,
+                p,
+                cv,
+                "outerRing.png",
+                [r[0], r[1] + 0.88, r[2], r[3]],
+                angle,
+                Color32::from_black_alpha((25.5 * fade) as u8),
+            );
             self.img_rot(ctx, p, cv, "outerRing.png", r, angle, Color32::from_white_alpha((255.0 * fade) as u8));
             return;
         }
@@ -3949,22 +4692,53 @@ impl App {
             s.img(ctx, p, cv, if sel { on } else { off }, r, Color32::WHITE);
         };
         match kind {
-            Kind::Ok => button(self, main_r(115.0, 260.0, 128.0, 128.0), Act::No, "option_dialog_yes_selected.png", "option_dialog_yes_unselected.png"),
+            Kind::Ok => button(
+                self,
+                main_r(115.0, 260.0, 128.0, 128.0),
+                Act::No,
+                "option_dialog_yes_selected.png",
+                "option_dialog_yes_unselected.png",
+            ),
             Kind::YesNo => {
-                button(self, main_r(115.0, 260.0, 128.0, 128.0), Act::Yes, "option_dialog_yes_selected.png", "option_dialog_yes_unselected.png");
-                button(self, main_r(773.0, 260.0, 128.0, 128.0), Act::No, "option_dialog_no_selected.png", "option_dialog_no_unselected.png");
+                button(
+                    self,
+                    main_r(115.0, 260.0, 128.0, 128.0),
+                    Act::Yes,
+                    "option_dialog_yes_selected.png",
+                    "option_dialog_yes_unselected.png",
+                );
+                button(
+                    self,
+                    main_r(773.0, 260.0, 128.0, 128.0),
+                    Act::No,
+                    "option_dialog_no_selected.png",
+                    "option_dialog_no_unselected.png",
+                );
             }
             Kind::Progress(_) => {}
             Kind::Outfit(k) => {
                 // Wear: the outfit's box art; delete: the tall No button.
                 let r = main_r(104.0, 155.0, 180.0, 230.0);
                 let sel = self.hit(r, Act::Yes, true);
-                self.img(ctx, p, cv, if sel { "box_art_panel_selected.png" } else { "box_art_panel.png" }, r, Color32::WHITE);
+                self.img(
+                    ctx,
+                    p,
+                    cv,
+                    if sel { "box_art_panel_selected.png" } else { "box_art_panel.png" },
+                    r,
+                    Color32::WHITE,
+                );
                 if let Some(id) = self.outfit_thumb(k) {
                     p.image(id, cv.rr(main_r(104.0 + 18.75, 155.0 + 19.5, 141.0, 193.0)), FULL_UV, Color32::WHITE);
                 }
                 let r = main_r(732.0, 156.0, 180.0, 235.0);
-                button(self, r, Act::Alt, "option_dialog_no_tall_selected.png", "option_dialog_no_tall_unselected.png");
+                button(
+                    self,
+                    r,
+                    Act::Alt,
+                    "option_dialog_no_tall_selected.png",
+                    "option_dialog_no_tall_unselected.png",
+                );
             }
         }
     }
@@ -3973,7 +4747,11 @@ impl App {
         // The start screen's buttons swallow every key unless all seven avatars are ready and the focused one
         // floats (0x920b05b8).
         if matches!(self.stack.last(), Some(Screen::NewAvatar { .. })) {
-            let floating = self.stage.as_ref().map(|st| st.actors.iter().any(|a| !a.dummy && a.state == 3 && a.idx == self.focus as i32)).unwrap_or(false);
+            let floating = self
+                .stage
+                .as_ref()
+                .map(|st| st.actors.iter().any(|a| !a.dummy && a.state == 3 && a.idx == self.focus as i32))
+                .unwrap_or(false);
             if !(self.start_ready && floating) {
                 return;
             }
@@ -4009,7 +4787,10 @@ impl App {
                 self.focus = i
             }
             None if dir.x != 0.0 => {
-                let paged = matches!(self.stack.last(), Some(Screen::Items { .. } | Screen::Variants { .. } | Screen::Colours { .. } | Screen::Outfits { .. }));
+                let paged = matches!(
+                    self.stack.last(),
+                    Some(Screen::Items { .. } | Screen::Variants { .. } | Screen::Colours { .. } | Screen::Outfits { .. })
+                );
                 if paged {
                     self.act(Act::Page(dir.x.signum() as i32));
                 } else if let Some(Screen::NewAvatar { .. }) = self.stack.last() {
@@ -4031,7 +4812,11 @@ impl App {
         let naming = matches!(self.dialog, Some(Dialog::Name(_)));
         if let Some(Dialog::Name(name)) = &mut self.dialog {
             let (typed, bs) = ctx.input(|i| {
-                let t: String = i.events.iter().filter_map(|e| if let egui::Event::Text(t) = e { Some(t.clone()) } else { None }).collect();
+                let t: String = i
+                    .events
+                    .iter()
+                    .filter_map(|e| if let egui::Event::Text(t) = e { Some(t.clone()) } else { None })
+                    .collect();
                 (t, i.key_pressed(Key::Backspace))
             });
             name.push_str(&typed);
@@ -4196,7 +4981,11 @@ impl App {
             let y = (self.yaw / 180.0 + 1.0).rem_euclid(2.0) - 1.0;
             self.yaw = (y - (8.0 * y.abs() + 1.0) * y * dt) * 180.0;
         } else {
-            self.accel = if turn.abs() > 0.8 { (self.accel + dt).min(3.0) } else { (self.accel - dt).max(1.0) };
+            self.accel = if turn.abs() > 0.8 {
+                (self.accel + dt).min(3.0)
+            } else {
+                (self.accel - dt).max(1.0)
+            };
             self.yaw += turn * 180.0 * self.accel * dt;
         }
         // Past a factor of two the avatar balances (0x920ca618): a timer counts down every frame and is held at
@@ -4276,7 +5065,12 @@ impl App {
                 match hit_at(o, &self.hits) {
                     // Dragging along the body size rails moves the clasp.
                     Some(Act::Step(axis, _)) => {
-                        if let Some(a) = self.hits.iter().find(|x| matches!(x.1, Act::Step(ax, _) if ax == axis) && inside_band(x.0, h, axis)).map(|x| x.1) {
+                        if let Some(a) = self
+                            .hits
+                            .iter()
+                            .find(|x| matches!(x.1, Act::Step(ax, _) if ax == axis) && inside_band(x.0, h, axis))
+                            .map(|x| x.1)
+                        {
                             self.act(a);
                         }
                     }
@@ -4311,7 +5105,12 @@ impl App {
         if pgdn {
             self.act(Act::Page(1));
         }
-        for (pressed, d) in [(left, Vec2::new(-1.0, 0.0)), (right, Vec2::new(1.0, 0.0)), (up, Vec2::new(0.0, -1.0)), (dn, Vec2::new(0.0, 1.0))] {
+        for (pressed, d) in [
+            (left, Vec2::new(-1.0, 0.0)),
+            (right, Vec2::new(1.0, 0.0)),
+            (up, Vec2::new(0.0, -1.0)),
+            (dn, Vec2::new(0.0, 1.0)),
+        ] {
             if pressed {
                 if let Some(Screen::BodySize { .. }) = self.stack.last() {
                     self.size_key(d);
@@ -4332,7 +5131,12 @@ impl App {
         let (w, h) = edit::size(&self.m);
         let (axis, v, dir) = if d.x != 0.0 { (0, w, d.x) } else { (1, h, -d.y) };
         let steps = &self.data.steps[axis];
-        let cur = steps.iter().enumerate().min_by(|a, b| (a.1 - v).abs().total_cmp(&(b.1 - v).abs())).map(|x| x.0).unwrap_or(0);
+        let cur = steps
+            .iter()
+            .enumerate()
+            .min_by(|a, b| (a.1 - v).abs().total_cmp(&(b.1 - v).abs()))
+            .map(|x| x.0)
+            .unwrap_or(0);
         let next = (cur as i32 + dir as i32).clamp(0, steps.len() as i32 - 1) as usize;
         self.act(Act::Step(axis, next));
     }
@@ -4377,7 +5181,12 @@ impl eframe::App for App {
         p.rect_filled(win, 0.0, Color32::from_rgb(110, 170, 60));
         if let Some(bg) = self.image(&ctx, "background.jpg") {
             let kk = (win.width() / W).max(win.height() / H);
-            p.image(bg, Rect::from_center_size(win.center(), Vec2::new(W * kk, H * kk)), FULL_UV, Color32::WHITE);
+            p.image(
+                bg,
+                Rect::from_center_size(win.center(), Vec2::new(W * kk, H * kk)),
+                FULL_UV,
+                Color32::WHITE,
+            );
         }
         draw_aura(&p, cv, win);
         self.hits.clear();
@@ -4426,7 +5235,11 @@ impl eframe::App for App {
         let mut pop: Option<(Dialog, &'static Popup, f32)> = None;
         if let Some((incoming, t0)) = self.dialog_t {
             let el = ((self.time - t0) as f32 * 30.0).max(0.0);
-            let (d, opening) = if incoming { (self.dialog.clone(), true) } else { (self.dialog_out.clone(), false) };
+            let (d, opening) = if incoming {
+                (self.dialog.clone(), true)
+            } else {
+                (self.dialog_out.clone(), false)
+            };
             if let Some(d) = d {
                 let p = popup_of(&d);
                 let (a, b) = if opening { p.in_frames } else { p.out_frames };
@@ -4582,11 +5395,30 @@ const TOUR: &[Step] = &[
     // a mouse click opens My Features, the controller moves down a row and A opens that tile, B goes back.
     ("02_keys_right_twice", |a| a.inject_keys(&[Key::ArrowRight, Key::ArrowRight])),
     ("03_enter_takes_it", |a| a.inject_keys(&[Key::Enter])),
-    ("03b_click_my_features", |a| a.inject_click(192.76 + 0.88 * (280.0 + 85.0), 67.0 + 0.88 * (66.77 + 126.0))),
+    ("03b_click_my_features", |a| {
+        a.inject_click(192.76 + 0.88 * (280.0 + 85.0), 67.0 + 0.88 * (66.77 + 126.0))
+    }),
     ("03c_pad_down_a", |a| a.inject_pad(&[pad::DPAD_DOWN, pad::A])),
     ("03d_pad_b", |a| a.inject_pad(&[pad::B])),
-    ("03e_right_stick_up_right", |a| a.inject_hold(pad::State { rx: 1.0, ry: 0.7, ..Default::default() }, 600)),
-    ("03f_trigger_held", |a| a.inject_hold(pad::State { rt: 1.0, ..Default::default() }, 600)),
+    ("03e_right_stick_up_right", |a| {
+        a.inject_hold(
+            pad::State {
+                rx: 1.0,
+                ry: 0.7,
+                ..Default::default()
+            },
+            600,
+        )
+    }),
+    ("03f_trigger_held", |a| {
+        a.inject_hold(
+            pad::State {
+                rt: 1.0,
+                ..Default::default()
+            },
+            600,
+        )
+    }),
     ("04_hairstyles", |a| {
         a.tour_go(&[&FEATURES]);
         a.open(Go::Items(&HAIR));
@@ -4623,7 +5455,11 @@ const TOUR: &[Step] = &[
     ("11_tops", |a| a.open(Go::Items(&TOPS))),
     ("12_top_colours", |a| {
         let body = edit::body(&a.m);
-        let pick = a.data.items(is_top, body).into_iter().find(|&i| avatar::palettes(&a.data.toc, i).len() > 1);
+        let pick = a
+            .data
+            .items(is_top, body)
+            .into_iter()
+            .find(|&i| avatar::palettes(&a.data.toc, i).len() > 1);
         if let Some(i) = pick {
             a.cell(Cell::Item(i));
             a.focus = 2;
@@ -4699,7 +5535,13 @@ impl App {
     fn inject_keys(&mut self, keys: &[Key]) {
         for &key in keys {
             for pressed in [true, false] {
-                self.inject.push_back(vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }]);
+                self.inject.push_back(vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Default::default(),
+                }]);
             }
         }
     }
@@ -4709,7 +5551,12 @@ impl App {
         let p = self.cv_last.p(x, y);
         self.inject.push_back(vec![egui::Event::PointerMoved(p)]);
         for pressed in [true, false] {
-            self.inject.push_back(vec![egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+            self.inject.push_back(vec![egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }]);
         }
     }
 
@@ -4723,7 +5570,10 @@ impl App {
     /// Controller buttons pressed one after another, each held a frame then let go.
     fn inject_pad(&mut self, buttons: &[u16]) {
         for &b in buttons {
-            self.pad_fake.push_back(pad::State { buttons: b, ..Default::default() });
+            self.pad_fake.push_back(pad::State {
+                buttons: b,
+                ..Default::default()
+            });
             self.pad_fake.push_back(pad::State::default());
         }
     }
@@ -4791,24 +5641,44 @@ impl App {
 
 /// The tour: the full one, or with AVEDIT_NAVTOUR set, a walk through the menus with key presses only.
 fn tour_list() -> &'static [Step] {
-    if std::env::var_os("AVEDIT_NAVTOUR").is_some() { NAV_TOUR } else { TOUR }
+    if std::env::var_os("AVEDIT_NAVTOUR").is_some() {
+        NAV_TOUR
+    } else {
+        TOUR
+    }
 }
 
 const NAV_TOUR: &[Step] = &[
     ("n01_start", |_| {}),
     ("n02_enter_avatar", |a| a.inject_keys(&[Key::Enter])),
     ("n03_enter_features", |a| a.inject_keys(&[Key::Enter])),
-    ("n04_right_right_down", |a| a.inject_keys(&[Key::ArrowRight, Key::ArrowRight, Key::ArrowDown])),
+    ("n04_right_right_down", |a| {
+        a.inject_keys(&[Key::ArrowRight, Key::ArrowRight, Key::ArrowDown])
+    }),
     ("n05_left_enter", |a| a.inject_keys(&[Key::ArrowLeft, Key::Enter])),
     ("n06_right_right", |a| a.inject_keys(&[Key::ArrowRight, Key::ArrowRight])),
     ("n07_down_enter", |a| a.inject_keys(&[Key::ArrowDown, Key::Enter])),
     ("n08_esc", |a| a.inject_keys(&[Key::Escape])),
-    ("n09_up_enter_hair", |a| a.inject_keys(&[Key::ArrowUp, Key::ArrowLeft, Key::ArrowLeft, Key::ArrowLeft, Key::Enter])),
+    ("n09_up_enter_hair", |a| {
+        a.inject_keys(&[Key::ArrowUp, Key::ArrowLeft, Key::ArrowLeft, Key::ArrowLeft, Key::Enter])
+    }),
     ("n10_right_down", |a| a.inject_keys(&[Key::ArrowRight, Key::ArrowDown])),
     ("n11_esc", |a| a.inject_keys(&[Key::Escape])),
     ("n12_spin_right_then_left", |a| {
-        a.inject_hold(pad::State { rx: 1.0, ..Default::default() }, 260);
-        a.inject_hold(pad::State { rx: -1.0, ..Default::default() }, 20);
+        a.inject_hold(
+            pad::State {
+                rx: 1.0,
+                ..Default::default()
+            },
+            260,
+        );
+        a.inject_hold(
+            pad::State {
+                rx: -1.0,
+                ..Default::default()
+            },
+            20,
+        );
     }),
     ("n13_click_right_stick", |a| a.inject_pad(&[pad::RS])),
     ("n14_esc_root", |a| a.inject_keys(&[Key::Escape])),
@@ -4835,7 +5705,12 @@ mod tests {
     /// The Spinner's fade: curve 10 outward with p = 3, 1 - (e^(3 (1 - t)) - 1) / (e^3 - 1).
     #[test]
     fn expo_out() {
-        let c = Curve { kind: 10, dir: 1, p1: 3.0, p2: 0.0 };
+        let c = Curve {
+            kind: 10,
+            dir: 1,
+            p1: 3.0,
+            p2: 0.0,
+        };
         assert!((c.at(0.5) - 0.817_574).abs() < 1e-5);
         assert!(c.at(0.0).abs() < 1e-6 && (c.at(1.0) - 1.0).abs() < 1e-6);
     }

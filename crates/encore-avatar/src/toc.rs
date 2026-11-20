@@ -57,12 +57,22 @@ impl<'a> Toc<'a> {
         if first + count * rec > d.len() {
             return Err(format!("{count} records do not fit in {} bytes", d.len()));
         }
-        Ok(Toc { d, version, count, slots, first, rec })
+        Ok(Toc {
+            d,
+            version,
+            count,
+            slots,
+            first,
+            rec,
+        })
     }
 
     pub fn rec(&self, i: usize) -> Rec<'a> {
         let o = self.first + i * self.rec;
-        Rec { raw: &self.d[o..o + self.rec], slots: self.slots }
+        Rec {
+            raw: &self.d[o..o + self.rec],
+            slots: self.slots,
+        }
     }
 
     pub fn string(&self, off: u32) -> String {

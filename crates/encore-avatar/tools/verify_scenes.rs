@@ -23,7 +23,16 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const DEFAULT_DUMPS: &str = r"S:\DevCache\avedit-pack\avedit\xur-out";
-const RANGES: [&str; 8] = ["LeftIn", "LeftOut", "RightIn", "RightOut", "ForwardIn", "ForwardOut", "BackwardIn", "BackwardOut"];
+const RANGES: [&str; 8] = [
+    "LeftIn",
+    "LeftOut",
+    "RightIn",
+    "RightOut",
+    "ForwardIn",
+    "ForwardOut",
+    "BackwardIn",
+    "BackwardOut",
+];
 
 /// A table key: frame, offset across, depth, opacity, curve (`tk` "", `tke` "ease(in,out,scale)").
 type Key = (f32, f32, f32, f32, String);
@@ -57,7 +66,11 @@ fn rust_keys(block: &str) -> Vec<Key> {
                 let n = if eased { 7 } else { 4 };
                 if v.len() == n && v.iter().all(Option::is_some) {
                     let v: Vec<f32> = v.into_iter().flatten().collect();
-                    let curve = if eased { format!("ease({},{},{})", v[4], v[5], v[6]) } else { String::new() };
+                    let curve = if eased {
+                        format!("ease({},{},{})", v[4], v[5], v[6])
+                    } else {
+                        String::new()
+                    };
                     out.push((v[0], v[1], v[2], v[3], curve));
                 }
                 i = open + close + 1;
@@ -163,9 +176,7 @@ fn same_curve(mine: &str, xkeys: &[XKey], at: usize) -> bool {
     if mine == x.5 {
         return true;
     }
-    mine.is_empty()
-        && x.5 == "none"
-        && xkeys.get(at + 1).is_none_or(|n| (n.1, n.2, n.3, n.4) == (x.1, x.2, x.3, x.4))
+    mine.is_empty() && x.5 == "none" && xkeys.get(at + 1).is_none_or(|n| (n.1, n.2, n.3, n.4) == (x.1, x.2, x.3, x.4))
 }
 
 fn check_keys(tag: &str, mine: &[Key], xkeys: &[XKey], bad: &mut u32) {
@@ -177,7 +188,10 @@ fn check_keys(tag: &str, mine: &[Key], xkeys: &[XKey], bad: &mut u32) {
         };
         let x = &xkeys[at];
         if (k.1 - x.1).abs() > 0.02 || (k.2 - x.3).abs() > 0.001 || (k.3 - x.4).abs() > 0.001 || !same_curve(&k.4, xkeys, at) {
-            println!("  {tag}: key {} ui.rs x={} z={} a={} curve={:?} | scene x={} z={} a={} curve={:?}", k.0, k.1, k.2, k.3, k.4, x.1, x.3, x.4, x.5);
+            println!(
+                "  {tag}: key {} ui.rs x={} z={} a={} curve={:?} | scene x={} z={} a={} curve={:?}",
+                k.0, k.1, k.2, k.3, k.4, x.1, x.3, x.4, x.5
+            );
             *bad += 1;
         }
     }
@@ -237,7 +251,11 @@ fn main() -> ExitCode {
     match run(&dumps) {
         Ok(bad) => {
             println!("differences: {bad}");
-            if bad == 0 { ExitCode::SUCCESS } else { ExitCode::from(1) }
+            if bad == 0 {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
         }
         Err(e) => {
             eprintln!("verify-scenes: {e}");

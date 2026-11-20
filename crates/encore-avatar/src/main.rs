@@ -7,7 +7,6 @@
 
 use encore_avatar::{anim, avatar, bake, manifest, mesh, patch, png, shade, skeleton, stfs, strb, texture, toc, xenos, xex};
 
-
 /// Every texture of each STRB file, one PNG per slice: <stem>_b<block>_t<index>_s<slice>.png (RGBA).
 fn tex_cmd(args: &[String]) -> Result<(), String> {
     let (out, files) = args.split_last().ok_or("tex needs files and an output folder")?;
@@ -27,7 +26,9 @@ fn tex_cmd(args: &[String]) -> Result<(), String> {
             for s in 0..t.slices as usize {
                 let rgba = t.decode(s)?;
                 let n = (rgba.len() / 4).max(1) as u64;
-                let avg: Vec<u64> = (0..4).map(|c| rgba.iter().skip(c).step_by(4).map(|&v| v as u64).sum::<u64>() / n).collect();
+                let avg: Vec<u64> = (0..4)
+                    .map(|c| rgba.iter().skip(c).step_by(4).map(|&v| v as u64).sum::<u64>() / n)
+                    .collect();
                 if s == 0 {
                     println!("\t\tslice 0 average rgba {:?}", avg);
                 }
@@ -102,7 +103,12 @@ fn mesh_cmd(p: &Path, out: Option<&Path>) -> Result<(), String> {
 /// whether the block is an LZX chunk stream (with --unpack <dir>, its unpacked bytes are written there).
 fn strb_cmd(args: &[String]) -> Result<(), String> {
     let unpack_dir = args.iter().position(|a| a == "--unpack").and_then(|i| args.get(i + 1)).map(PathBuf::from);
-    let files: Vec<&String> = args.iter().enumerate().filter(|(i, a)| *a != "--unpack" && (*i == 0 || args[i - 1] != "--unpack")).map(|(_, a)| a).collect();
+    let files: Vec<&String> = args
+        .iter()
+        .enumerate()
+        .filter(|(i, a)| *a != "--unpack" && (*i == 0 || args[i - 1] != "--unpack"))
+        .map(|(_, a)| a)
+        .collect();
     for f in files {
         let d = std::fs::read(f).map_err(|e| format!("{f}: {e}"))?;
         let s = match strb::Strb::open(&d) {
@@ -112,7 +118,11 @@ fn strb_cmd(args: &[String]) -> Result<(), String> {
                 continue;
             }
         };
-        let fmt = if s.format == strb::AVATAR_FORMAT { format!("avatar/v{}", s.version) } else { toc::guid(&s.format) };
+        let fmt = if s.format == strb::AVATAR_FORMAT {
+            format!("avatar/v{}", s.version)
+        } else {
+            toc::guid(&s.format)
+        };
         match s.blocks() {
             Ok(bs) => {
                 for (i, b) in bs.iter().enumerate() {
@@ -175,12 +185,21 @@ fn manifest_cmd(files: &[String]) -> Result<(), String> {
 fn toc_cmd(p: &Path, out: Option<&Path>) -> Result<(), String> {
     let d = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
     let t = toc::Toc::open(&d)?;
-    println!("# version {}, {} records, {} name slots, pack {}", t.version, t.count, t.slots, toc::guid(&d[0..16]));
+    println!(
+        "# version {}, {} records, {} name slots, pack {}",
+        t.version,
+        t.count,
+        t.slots,
+        toc::guid(&d[0..16])
+    );
     println!("# idx\tflags\ttag\tid\tw98\tblob_off\tblob_size\tmagic\textra\tname0\tname1");
     for i in 0..t.count {
         let r = t.rec(i);
         let (bo, bs) = r.blob();
-        let magic = d.get(bo as usize..bo as usize + 4).map(|m| String::from_utf8_lossy(m).into_owned()).unwrap_or_default();
+        let magic = d
+            .get(bo as usize..bo as usize + 4)
+            .map(|m| String::from_utf8_lossy(m).into_owned())
+            .unwrap_or_default();
         // Any non-zero word in the unnamed middle part, as +off=value.
         let mut extra = Vec::new();
         for o in (0x08..0x98).step_by(4).chain((0xac..0xbc).step_by(4)) {
@@ -205,7 +224,9 @@ fn toc_cmd(p: &Path, out: Option<&Path>) -> Result<(), String> {
         );
         if let Some(o) = out {
             std::fs::create_dir_all(o).map_err(|e| format!("{}: {e}", o.display()))?;
-            let blob = d.get(bo as usize..(bo + bs) as usize).ok_or_else(|| format!("record {i}: blob past the end"))?;
+            let blob = d
+                .get(bo as usize..(bo + bs) as usize)
+                .ok_or_else(|| format!("record {i}: blob past the end"))?;
             std::fs::write(o.join(format!("{i:04}_{}.strb", r.id())), blob).map_err(|e| format!("{e}"))?;
         }
     }
@@ -221,7 +242,13 @@ fn imports_cmd(xp: &Path, ip: &Path, tables: &Path) -> Result<(), String> {
         println!("0x{a:08x}\t{ty}\t{lib}\t{ord}\t{nm}");
     }
     let me = xp.file_name().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
-    let me = if me.contains("xam") { "xam" } else if me.contains("xboxkrnl") { "xboxkrnl" } else { "" };
+    let me = if me.contains("xam") {
+        "xam"
+    } else if me.contains("xboxkrnl") {
+        "xboxkrnl"
+    } else {
+        ""
+    };
     for (a, ord) in xex::exports(&x, &img, base)? {
         let nm = names.get(&(me.to_string(), ord)).cloned().unwrap_or_else(|| format!("export_{ord}"));
         println!("0x{a:08x}\t2\tself\t{ord}\t{nm}");
@@ -370,7 +397,11 @@ fn random_cmd(a: &[String]) -> Result<(), String> {
         println!("  worn {c:08x}: male {:3}  female {:3}", n[0], n[1]);
     }
     println!("rule breaks: {bad}");
-    if bad == 0 { Ok(()) } else { Err(format!("{bad} rule breaks")) }
+    if bad == 0 {
+        Ok(())
+    } else {
+        Err(format!("{bad} rule breaks"))
+    }
 }
 
 /// Every embedded Xenos shader of an image, disassembled into <out-dir>/<name>.txt.
@@ -380,9 +411,21 @@ fn shaders_cmd(img: &Path, out: &Path) -> Result<(), String> {
     let mut seen = std::collections::HashMap::new();
     for s in xenos::find(&d) {
         let n = seen.entry(s.name.clone()).or_insert(0);
-        let file = if *n == 0 { format!("{}.txt", s.name) } else { format!("{}_{}.txt", s.name, n) };
+        let file = if *n == 0 {
+            format!("{}.txt", s.name)
+        } else {
+            format!("{}_{}.txt", s.name, n)
+        };
         *n += 1;
-        println!("0x{:x}\t{}\t{}\t{} constants\t{} literals\t{} dwords", s.at, if s.pixel { "ps" } else { "vs" }, file, s.consts.len(), s.literals.len(), s.micro.len());
+        println!(
+            "0x{:x}\t{}\t{}\t{} constants\t{} literals\t{} dwords",
+            s.at,
+            if s.pixel { "ps" } else { "vs" },
+            file,
+            s.consts.len(),
+            s.literals.len(),
+            s.micro.len()
+        );
         std::fs::write(out.join(&file), s.disasm()).map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -402,7 +445,11 @@ fn patch_cmd(files: &[String]) -> Result<(), String> {
             let maxv = p.vertices.iter().map(|v| v.0).max().unwrap_or(0);
             println!(
                 "{f}\ttarget {}\tindex bytes 0x{:x}\tdrops {} (max {maxd})\tvertex bytes 0x{:x}\treplaces {} (max {maxv})",
-                toc::guid(&p.target), p.target_index_bytes, p.dropped.len(), p.target_vertex_bytes, p.vertices.len()
+                toc::guid(&p.target),
+                p.target_index_bytes,
+                p.dropped.len(),
+                p.target_vertex_bytes,
+                p.vertices.len()
             );
             println!("		dropped: {:?}", &p.dropped[..p.dropped.len().min(60)]);
             for v in p.vertices.iter().take(3) {
@@ -425,9 +472,20 @@ fn anim_cmd(files: &[String]) -> Result<(), String> {
             let bounds = [(0usize, a.header[6] as usize), (a.header[6] as usize, a.header[8] as usize)];
             for (k, ts) in a.sets.iter().enumerate() {
                 let bits = (bounds[k].1 - bounds[k].0) * 8;
-                let frames = if ts.frame_bits > 0 { (bits.saturating_sub(ts.data_bit)) as f64 / ts.frame_bits as f64 } else { 0.0 };
-                println!("\tset {k}: first {}, {} bones, {} bits per frame, data at bit {}, section {} bits -> {:.3} frames", ts.first, ts.bones, ts.frame_bits, ts.data_bit, bits, frames);
-                for (bi, q) in ts.q.iter().enumerate().take(std::env::var("AVDUMP_BONES").ok().and_then(|v| v.parse().ok()).unwrap_or(3)) {
+                let frames = if ts.frame_bits > 0 {
+                    (bits.saturating_sub(ts.data_bit)) as f64 / ts.frame_bits as f64
+                } else {
+                    0.0
+                };
+                println!(
+                    "\tset {k}: first {}, {} bones, {} bits per frame, data at bit {}, section {} bits -> {:.3} frames",
+                    ts.first, ts.bones, ts.frame_bits, ts.data_bit, bits, frames
+                );
+                for (bi, q) in
+                    ts.q.iter()
+                        .enumerate()
+                        .take(std::env::var("AVDUMP_BONES").ok().and_then(|v| v.parse().ok()).unwrap_or(3))
+                {
                     println!("\t\tbone {bi}: {:?}", q.iter().map(|c| (c.scale, c.off, c.w)).collect::<Vec<_>>());
                 }
             }
@@ -501,11 +559,29 @@ fn skeleton_cmd(xam: &Path, body: Option<&Path>) -> Result<(), String> {
     }
     println!("{} bones", bones.len());
     for (i, b) in bones.iter().enumerate() {
-        let c = if cent[i].1 > 0.0 { format!("{:.3} {:.3} {:.3} (w {:.0})", cent[i].0[0] / cent[i].1, cent[i].0[1] / cent[i].1, cent[i].0[2] / cent[i].1, cent[i].1) } else { "-".into() };
+        let c = if cent[i].1 > 0.0 {
+            format!(
+                "{:.3} {:.3} {:.3} (w {:.0})",
+                cent[i].0[0] / cent[i].1,
+                cent[i].0[1] / cent[i].1,
+                cent[i].0[2] / cent[i].1,
+                cent[i].1
+            )
+        } else {
+            "-".into()
+        };
         println!(
             "{i:2} parent {:>2}  t {:7.3} {:7.3} {:7.3}  r {:6.3} {:6.3} {:6.3}  world {:6.3} {:6.3} {:6.3}  verts {c}",
             b.parent.map(|p| p.to_string()).unwrap_or("-".into()),
-            b.t[0], b.t[1], b.t[2], b.r[0], b.r[1], b.r[2], w[i].1[0], w[i].1[1], w[i].1[2]
+            b.t[0],
+            b.t[1],
+            b.t[2],
+            b.r[0],
+            b.r[1],
+            b.r[2],
+            w[i].1[0],
+            w[i].1[1],
+            w[i].1[2]
         );
     }
     Ok(())
@@ -543,10 +619,17 @@ fn render_cmd(args: &[String]) -> Result<(), String> {
             let (bo, bs) = t.rec(idx).blob();
             let blob = &td[bo as usize..(bo + bs) as usize];
             let s = strb::Strb::open(blob)?;
-            let b = s.blocks()?.into_iter().find(|b| b.kind == 1).ok_or("that record has no animation block")?;
+            let b = s
+                .blocks()?
+                .into_iter()
+                .find(|b| b.kind == 1)
+                .ok_or("that record has no animation block")?;
             let data = &blob[b.data..b.data + b.len as usize];
             let a = anim::parse(data)?;
-            let frame: usize = arg(args, "--frame").and_then(|f| f.parse().ok()).unwrap_or(0).min(a.sets[0].first.saturating_sub(1) as usize);
+            let frame: usize = arg(args, "--frame")
+                .and_then(|f| f.parse().ok())
+                .unwrap_or(0)
+                .min(a.sets[0].first.saturating_sub(1) as usize);
             let section = &data[0x28..0x28 + a.header[6] as usize];
             let ts = &a.sets[0];
             for bi in 0..bones.len().min(ts.bones) {
@@ -554,7 +637,12 @@ fn render_cmd(args: &[String]) -> Result<(), String> {
                 dt[bi] = c[0];
                 rot[bi] = skeleton::exp(c[1]);
             }
-            println!("animation #{idx} \"{}\": frame {frame} of {}, {} fps", t.string(t.rec(idx).name_off(1)), ts.first, f32::from_bits(a.header[1]));
+            println!(
+                "animation #{idx} \"{}\": frame {frame} of {}, {} fps",
+                t.string(t.rec(idx).name_off(1)),
+                ts.first,
+                f32::from_bits(a.header[1])
+            );
         }
         // Body size from the manifest (+0x04 width, +0x08 height); --width / --height override them.
         let fl = |o: usize| f32::from_bits(u32::from_be_bytes([m[o], m[o + 1], m[o + 2], m[o + 3]]));
@@ -597,20 +685,38 @@ fn animorder_cmd(file: &Path) -> Result<(), String> {
     let bone_bits: Vec<[usize; 3]> = ts.q.iter().map(|q| [q[0].bits(), q[1].bits(), q[2].bits()]).collect();
     // offset of (frame, bone, channel) under each layout
     let layouts: Vec<(&str, Box<dyn Fn(usize, usize, usize) -> usize>)> = vec![
-        ("frame/bone/channel", Box::new(|f, b, c| {
-            ts.data_bit + f * ts.frame_bits + bone_bits[..b].iter().map(|x| x.iter().sum::<usize>()).sum::<usize>() + bone_bits[b][..c].iter().sum::<usize>()
-        })),
-        ("frame/channel/bone", Box::new(|f, b, c| {
-            let before_ch: usize = (0..c).map(|cc| bone_bits.iter().map(|x| x[cc]).sum::<usize>()).sum();
-            ts.data_bit + f * ts.frame_bits + before_ch + bone_bits[..b].iter().map(|x| x[c]).sum::<usize>()
-        })),
-        ("bone/frame/channel", Box::new(|f, b, c| {
-            ts.data_bit + bone_bits[..b].iter().map(|x| x.iter().sum::<usize>() * frames).sum::<usize>() + f * bone_bits[b].iter().sum::<usize>() + bone_bits[b][..c].iter().sum::<usize>()
-        })),
-        ("channel/bone/frame", Box::new(|f, b, c| {
-            let before_ch: usize = (0..c).map(|cc| bone_bits.iter().map(|x| x[cc]).sum::<usize>() * frames).sum();
-            ts.data_bit + before_ch + bone_bits[..b].iter().map(|x| x[c] * frames).sum::<usize>() + f * bone_bits[b][c]
-        })),
+        (
+            "frame/bone/channel",
+            Box::new(|f, b, c| {
+                ts.data_bit
+                    + f * ts.frame_bits
+                    + bone_bits[..b].iter().map(|x| x.iter().sum::<usize>()).sum::<usize>()
+                    + bone_bits[b][..c].iter().sum::<usize>()
+            }),
+        ),
+        (
+            "frame/channel/bone",
+            Box::new(|f, b, c| {
+                let before_ch: usize = (0..c).map(|cc| bone_bits.iter().map(|x| x[cc]).sum::<usize>()).sum();
+                ts.data_bit + f * ts.frame_bits + before_ch + bone_bits[..b].iter().map(|x| x[c]).sum::<usize>()
+            }),
+        ),
+        (
+            "bone/frame/channel",
+            Box::new(|f, b, c| {
+                ts.data_bit
+                    + bone_bits[..b].iter().map(|x| x.iter().sum::<usize>() * frames).sum::<usize>()
+                    + f * bone_bits[b].iter().sum::<usize>()
+                    + bone_bits[b][..c].iter().sum::<usize>()
+            }),
+        ),
+        (
+            "channel/bone/frame",
+            Box::new(|f, b, c| {
+                let before_ch: usize = (0..c).map(|cc| bone_bits.iter().map(|x| x[cc]).sum::<usize>() * frames).sum();
+                ts.data_bit + before_ch + bone_bits[..b].iter().map(|x| x[c] * frames).sum::<usize>() + f * bone_bits[b][c]
+            }),
+        ),
     ];
     for (name, off) in &layouts {
         let mut total = 0f64;
@@ -674,7 +780,15 @@ fn animscan_cmd(file: &Path, width: usize) -> Result<(), String> {
         let vals: Vec<f64> = (0..frames).map(|f| bits.get(ts.data_bit + f * ts.frame_bits + o, width) as f64).collect();
         let mean_d = vals.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f64>() / (frames - 1) as f64;
         let score = mean_d / (1u64 << width) as f64;
-        line.push(if score < 0.01 { '#' } else if score < 0.05 { '+' } else if score < 0.15 { '.' } else { ' ' });
+        line.push(if score < 0.01 {
+            '#'
+        } else if score < 0.05 {
+            '+'
+        } else if score < 0.15 {
+            '.'
+        } else {
+            ' '
+        });
     }
     for (i, c) in line.as_bytes().chunks(100).enumerate() {
         println!("{:4} {}", i * 100, String::from_utf8_lossy(c));
@@ -711,7 +825,11 @@ fn skinpair_cmd(xam: &Path, body: &Path) -> Result<(), String> {
             n += 1;
         }
     }
-    println!("{n} blended vertices: weighted joint distance same order {:.4}, reversed {:.4}", same / n as f64, rev / n as f64);
+    println!(
+        "{n} blended vertices: weighted joint distance same order {:.4}, reversed {:.4}",
+        same / n as f64,
+        rev / n as f64
+    );
     Ok(())
 }
 
@@ -739,7 +857,16 @@ fn dropcheck_cmd(template: &Path, body: &Path) -> Result<(), String> {
         let ymin = cs.iter().map(|c| c[1]).fold(f32::MAX, f32::min);
         let ymax = cs.iter().map(|c| c[1]).fold(f32::MIN, f32::max);
         let xabs = cs.iter().map(|c| c[0].abs()).fold(0f32, f32::max);
-        println!("{name:28} n {:4}  mean {:6.3} {:6.3} {:6.3}  y {:6.3}..{:6.3}  max|x| {:5.3}", cs.len(), mean[0], mean[1], mean[2], ymin, ymax, xabs);
+        println!(
+            "{name:28} n {:4}  mean {:6.3} {:6.3} {:6.3}  y {:6.3}..{:6.3}  max|x| {:5.3}",
+            cs.len(),
+            mean[0],
+            mean[1],
+            mean[2],
+            ymin,
+            ymax,
+            xabs
+        );
     };
     let ids: Vec<usize> = p.dropped.iter().map(|&v| v as usize).collect();
     report("as triangle index", ids.clone());
@@ -789,14 +916,18 @@ fn driver_cmd(args: &[String]) -> Result<(), String> {
     std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let mut usage = vec![0f64; bones.len()];
     let mut js = String::from("{\n");
-    js.push_str(&format!("\"female\": {female},\n\"width\": {width},\n\"height\": {height},\n\"bones\": [\n"));
+    js.push_str(&format!(
+        "\"female\": {female},\n\"width\": {width},\n\"height\": {height},\n\"bones\": [\n"
+    ));
     for (i, b) in bones.iter().enumerate() {
         let p = sized[i].1;
         js.push_str(&format!(
             "  {{\"name\": \"{}\", \"parent\": {}, \"pos\": [{}, {}, {}]}}{}\n",
             skeleton::NAMES.get(i).copied().unwrap_or("?"),
             b.parent.map(|p| p as i64).unwrap_or(-1),
-            p[0], p[1], p[2],
+            p[0],
+            p[1],
+            p[2],
             if i + 1 < bones.len() { "," } else { "" }
         ));
     }
@@ -819,12 +950,22 @@ fn driver_cmd(args: &[String]) -> Result<(), String> {
         let file = format!("part{k:02}.png");
         std::fs::write(out.join(&file), png::rgba(b.w, b.h, &b.rgba)).map_err(|e| format!("{file}: {e}"))?;
         let (shader, transparent, shiny) = match &p.mat {
-            shade::Mat::Body { transparency, reflect, .. } => (if transparency.is_some() { "body_transparent" } else { "body" }, transparency.is_some(), reflect.is_some()),
+            shade::Mat::Body { transparency, reflect, .. } => (
+                if transparency.is_some() { "body_transparent" } else { "body" },
+                transparency.is_some(),
+                reflect.is_some(),
+            ),
             shade::Mat::Head { .. } => ("head", false, false),
         };
         let name = names.get(&p.mask).cloned().unwrap_or_default();
-        println!("part {k:2}: mask {:08x} \"{name}\" {shader}: {} vertices, {} triangles, {file} {size}px, {} texels in conflict, {} UVs outside 0..1",
-            p.mask, p.verts.len(), p.tris.len(), b.conflicts, b.outside);
+        println!(
+            "part {k:2}: mask {:08x} \"{name}\" {shader}: {} vertices, {} triangles, {file} {size}px, {} texels in conflict, {} UVs outside 0..1",
+            p.mask,
+            p.verts.len(),
+            p.tris.len(),
+            b.conflicts,
+            b.outside
+        );
         let f3 = |v: [f32; 3]| format!("[{:.5},{:.5},{:.5}]", v[0], v[1], v[2]);
         let list = |it: Vec<String>| it.join(",");
         js.push_str(&format!(
@@ -835,14 +976,36 @@ fn driver_cmd(args: &[String]) -> Result<(), String> {
         js.push_str(&format!("   \"nrm\": [{}],\n", list(p.verts.iter().map(|v| f3(v.nrm)).collect())));
         js.push_str(&format!(
             "   \"uv\": [{}],\n",
-            list(p.verts.iter().map(|v| v.uv.first().map(|u| format!("[{:.6},{:.6}]", u[0], u[1])).unwrap_or("[0,0]".into())).collect())
+            list(
+                p.verts
+                    .iter()
+                    .map(|v| v.uv.first().map(|u| format!("[{:.6},{:.6}]", u[0], u[1])).unwrap_or("[0,0]".into()))
+                    .collect()
+            )
         ));
-        js.push_str(&format!("   \"joints\": [{}],\n", list(p.verts.iter().map(|v| format!("[{},{},{},{}]", v.skin[0].0, v.skin[1].0, v.skin[2].0, v.skin[3].0)).collect())));
+        js.push_str(&format!(
+            "   \"joints\": [{}],\n",
+            list(
+                p.verts
+                    .iter()
+                    .map(|v| format!("[{},{},{},{}]", v.skin[0].0, v.skin[1].0, v.skin[2].0, v.skin[3].0))
+                    .collect()
+            )
+        ));
         js.push_str(&format!(
             "   \"weights\": [{}],\n",
-            list(p.verts.iter().map(|v| format!("[{:.4},{:.4},{:.4},{:.4}]", v.skin[0].1, v.skin[1].1, v.skin[2].1, v.skin[3].1)).collect())
+            list(
+                p.verts
+                    .iter()
+                    .map(|v| format!("[{:.4},{:.4},{:.4},{:.4}]", v.skin[0].1, v.skin[1].1, v.skin[2].1, v.skin[3].1))
+                    .collect()
+            )
         ));
-        js.push_str(&format!("   \"tris\": [{}]}}{}\n", list(p.tris.iter().map(|t| format!("[{},{},{}]", t[0], t[1], t[2])).collect()), if k + 1 < np { "," } else { "" }));
+        js.push_str(&format!(
+            "   \"tris\": [{}]}}{}\n",
+            list(p.tris.iter().map(|t| format!("[{},{},{}]", t[0], t[1], t[2])).collect()),
+            if k + 1 < np { "," } else { "" }
+        ));
     }
     js.push_str("]\n}\n");
     std::fs::write(out.join("avatar.json"), js).map_err(|e| format!("avatar.json: {e}"))?;

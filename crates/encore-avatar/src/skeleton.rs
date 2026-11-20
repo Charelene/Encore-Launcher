@@ -16,17 +16,76 @@ use crate::mesh::Bits;
 /// an animation package"); those carry a `~` and a name of ours from where they sit in the bind skeleton and which
 /// bones they hang from (reading).
 pub const NAMES: [&str; 71] = [
-    "Root", "BackLower", "HipLeft", "HipRight", "~Waist", "BackUpper", "KneeLeft", "~ThighLeft", "KneeRight",
-    "~ThighRight", "~BackMiddle", "AnkleLeft", "CollarLeft", "~CalfLeft", "Neck", "AnkleRight", "CollarRight",
-    "~CalfRight", "~Chest", "Head", "ShoulderLeft", "ToeLeft", "ShoulderRight", "ToeRight", "~NeckUpper", "ElbowLeft",
-    "~UpperArmLeft", "~DeltoidLeft", "ElbowRight", "~UpperArmRight", "~DeltoidRight", "~ForearmTwistLeft",
-    "~ForearmLeft", "WristLeft", "~ForearmTwistRight", "~ForearmRight", "WristRight", "FingerIndexLeft",
-    "FingerMiddleLeft", "FingerRingLeft", "FingerSmallLeft", "PropLeft", "SpecialLeft", "FingerThumbLeft",
-    "FingerIndexRight", "FingerMiddleRight", "FingerRingRight", "FingerSmallRight", "PropRight", "SpecialRight",
-    "FingerThumbRight", "FingerIndex2Left", "FingerMiddle2Left", "FingerRing2Left", "FingerSmall2Left",
-    "FingerThumb2Left", "FingerIndex2Right", "FingerMiddle2Right", "FingerRing2Right", "FingerSmall2Right",
-    "FingerThumb2Right", "FingerIndex3Left", "FingerMiddle3Left", "FingerRing3Left", "FingerSmall3Left",
-    "FingerThumb3Left", "FingerIndex3Right", "FingerMiddle3Right", "FingerRing3Right", "FingerSmall3Right",
+    "Root",
+    "BackLower",
+    "HipLeft",
+    "HipRight",
+    "~Waist",
+    "BackUpper",
+    "KneeLeft",
+    "~ThighLeft",
+    "KneeRight",
+    "~ThighRight",
+    "~BackMiddle",
+    "AnkleLeft",
+    "CollarLeft",
+    "~CalfLeft",
+    "Neck",
+    "AnkleRight",
+    "CollarRight",
+    "~CalfRight",
+    "~Chest",
+    "Head",
+    "ShoulderLeft",
+    "ToeLeft",
+    "ShoulderRight",
+    "ToeRight",
+    "~NeckUpper",
+    "ElbowLeft",
+    "~UpperArmLeft",
+    "~DeltoidLeft",
+    "ElbowRight",
+    "~UpperArmRight",
+    "~DeltoidRight",
+    "~ForearmTwistLeft",
+    "~ForearmLeft",
+    "WristLeft",
+    "~ForearmTwistRight",
+    "~ForearmRight",
+    "WristRight",
+    "FingerIndexLeft",
+    "FingerMiddleLeft",
+    "FingerRingLeft",
+    "FingerSmallLeft",
+    "PropLeft",
+    "SpecialLeft",
+    "FingerThumbLeft",
+    "FingerIndexRight",
+    "FingerMiddleRight",
+    "FingerRingRight",
+    "FingerSmallRight",
+    "PropRight",
+    "SpecialRight",
+    "FingerThumbRight",
+    "FingerIndex2Left",
+    "FingerMiddle2Left",
+    "FingerRing2Left",
+    "FingerSmall2Left",
+    "FingerThumb2Left",
+    "FingerIndex2Right",
+    "FingerMiddle2Right",
+    "FingerRing2Right",
+    "FingerSmall2Right",
+    "FingerThumb2Right",
+    "FingerIndex3Left",
+    "FingerMiddle3Left",
+    "FingerRing3Left",
+    "FingerSmall3Left",
+    "FingerThumb3Left",
+    "FingerIndex3Right",
+    "FingerMiddle3Right",
+    "FingerRing3Right",
+    "FingerSmall3Right",
     "FingerThumb3Right",
 ];
 
@@ -39,7 +98,11 @@ pub struct Bone {
 
 fn quant(b: &Bits, at: usize) -> Quant {
     let f = |o: usize| f32::from_bits(b.get(at + o, 32) as u32);
-    Quant { scale: f(0), off: [f(0x20), f(0x40), f(0x60)], w: [b.get(at + 0x80, 6) as usize, b.get(at + 0x86, 6) as usize, b.get(at + 0x8c, 6) as usize] }
+    Quant {
+        scale: f(0),
+        off: [f(0x20), f(0x40), f(0x60)],
+        w: [b.get(at + 0x80, 6) as usize, b.get(at + 0x86, 6) as usize, b.get(at + 0x8c, 6) as usize],
+    }
 }
 
 pub fn parse(d: &[u8]) -> Result<Vec<Bone>, String> {
@@ -60,7 +123,11 @@ pub fn parse(d: &[u8]) -> Result<Vec<Bone>, String> {
         let parent = b.get(p, 8) as usize;
         let t = qa.decode(&b, p + 8);
         let r = qb.decode(&b, p + 8 + qa.bits());
-        out.push(Bone { parent: if parent >= n { None } else { Some(parent) }, t, r });
+        out.push(Bone {
+            parent: if parent >= n { None } else { Some(parent) },
+            t,
+            r,
+        });
         p += per;
     }
     Ok(out)
@@ -150,10 +217,42 @@ pub fn body_size(width: f32, height: f32, female: bool) -> (Vec<[f32; 3]>, f32) 
     let arms = [26usize, 27, 29, 30, 32, 35];
     let legs = [7usize, 9, 13, 17];
     let (a, l, neck, chest, spine, low, damp) = match (width >= 0.0, female) {
-        (true, false) => ([1.0, 1.5, 1.5], [1.5, 1.0, 1.5], [1.9, 1.0, 1.5], [1.5, 1.0, 1.4], [1.8, 1.0, 1.9], [1.6, 1.6, 2.2], 0.6),
-        (true, true) => ([1.0, 1.6, 1.6], [1.6, 1.0, 1.6], [2.0, 1.0, 1.6], [1.6, 1.0, 1.6], [1.6, 1.0, 2.0], [1.5, 1.5, 2.0], 0.6),
-        (false, false) => ([1.0, 0.76, 0.76], [0.76, 1.0, 0.76], [0.76, 1.0, 0.76], [0.92, 1.0, 0.84], [0.68, 1.0, 0.68], [0.84, 1.0, 0.92], 1.0),
-        (false, true) => ([1.0, 0.82, 0.82], [0.82, 1.0, 0.82], [0.82, 1.0, 0.82], [0.88, 1.0, 0.82], [0.82, 1.0, 0.7], [0.79, 1.0, 0.82], 1.0),
+        (true, false) => (
+            [1.0, 1.5, 1.5],
+            [1.5, 1.0, 1.5],
+            [1.9, 1.0, 1.5],
+            [1.5, 1.0, 1.4],
+            [1.8, 1.0, 1.9],
+            [1.6, 1.6, 2.2],
+            0.6,
+        ),
+        (true, true) => (
+            [1.0, 1.6, 1.6],
+            [1.6, 1.0, 1.6],
+            [2.0, 1.0, 1.6],
+            [1.6, 1.0, 1.6],
+            [1.6, 1.0, 2.0],
+            [1.5, 1.5, 2.0],
+            0.6,
+        ),
+        (false, false) => (
+            [1.0, 0.76, 0.76],
+            [0.76, 1.0, 0.76],
+            [0.76, 1.0, 0.76],
+            [0.92, 1.0, 0.84],
+            [0.68, 1.0, 0.68],
+            [0.84, 1.0, 0.92],
+            1.0,
+        ),
+        (false, true) => (
+            [1.0, 0.82, 0.82],
+            [0.82, 1.0, 0.82],
+            [0.82, 1.0, 0.82],
+            [0.88, 1.0, 0.82],
+            [0.82, 1.0, 0.7],
+            [0.79, 1.0, 0.82],
+            1.0,
+        ),
     };
     let mut table: Vec<(usize, [f32; 3])> = arms.iter().map(|&b| (b, a)).collect();
     table.extend(legs.iter().map(|&b| (b, l)));

@@ -78,7 +78,12 @@ impl Clip {
             }
             None => Vec::new(),
         };
-        Ok(Clip { name: name.to_string(), fps, frames, faces })
+        Ok(Clip {
+            name: name.to_string(),
+            fps,
+            frames,
+            faces,
+        })
     }
 
     /// The face at `t` (a track's time, already wrapped or clamped as it plays): the frame trunc(t x fps), no
@@ -225,7 +230,10 @@ fn tables(img: &[u8], at: u32, n: usize) -> Result<Vec<Vec<u32>>, String> {
     let mut out = Vec::new();
     for k in 0..n {
         let o = (at - EDITOR_BASE) as usize + 8 * k;
-        let (p, c) = (be32(img, o).ok_or("table past the image")?, be32(img, o + 4).ok_or("table past the image")?);
+        let (p, c) = (
+            be32(img, o).ok_or("table past the image")?,
+            be32(img, o + 4).ok_or("table past the image")?,
+        );
         if p == 0 {
             out.push(Vec::new());
             continue;
@@ -247,7 +255,11 @@ fn xus(b: &[u8]) -> Result<Vec<String>, String> {
     let mut pos = 12;
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
-        let end = b[pos.min(b.len())..].iter().position(|&c| c == 0).map(|e| pos + e).ok_or("string past the end")?;
+        let end = b[pos.min(b.len())..]
+            .iter()
+            .position(|&c| c == 0)
+            .map(|e| pos + e)
+            .ok_or("string past the end")?;
         out.push(String::from_utf8_lossy(&b[pos..end]).into_owned());
         pos = end + 1;
     }
@@ -259,7 +271,9 @@ impl Data {
         let pack: &'static [u8] = Box::leak(read(&paths.pack)?.into_boxed_slice());
         let toc = toc::Toc::open(pack)?;
         let xam = read(&paths.xam)?;
-        let sk = xam.get(0x81633d98 - 0x815f0000..0x81633d98 - 0x815f0000 + 0x21a).ok_or("XAM image too short for the skeleton")?;
+        let sk = xam
+            .get(0x81633d98 - 0x815f0000..0x81633d98 - 0x815f0000 + 0x21a)
+            .ok_or("XAM image too short for the skeleton")?;
         let bones = skeleton::parse(sk)?;
         let bind = skeleton::bind_positions(&bones);
         let random = encore_avatar::random::Generator::new(&xam, &toc)?;
@@ -267,7 +281,10 @@ impl Data {
         let palettes = tables(&editor, 0x92051f30, 18)?;
         let pictures = picture_table(&editor);
         let st = tables(&editor, 0x92051a70, 2)?;
-        let steps = [st[0].iter().map(|&v| f32::from_bits(v)).collect(), st[1].iter().map(|&v| f32::from_bits(v)).collect()];
+        let steps = [
+            st[0].iter().map(|&v| f32::from_bits(v)).collect(),
+            st[1].iter().map(|&v| f32::from_bits(v)).collect(),
+        ];
         let strings = xus(&read(&paths.media.join("Strings.xus"))?)?;
         let mut presets = Vec::new();
         for k in 0..12 {
@@ -279,7 +296,10 @@ impl Data {
             }
         }
         let mut clips = HashMap::new();
-        for e in std::fs::read_dir(&paths.media).map_err(|e| format!("{}: {e}", paths.media.display()))?.flatten() {
+        for e in std::fs::read_dir(&paths.media)
+            .map_err(|e| format!("{}: {e}", paths.media.display()))?
+            .flatten()
+        {
             let p = e.path();
             if p.extension().and_then(|x| x.to_str()) != Some("MsLiveAvatarAsset") {
                 continue;
@@ -290,9 +310,27 @@ impl Data {
             }
         }
         let companions = (0..toc.count)
-            .filter_map(|i| encore_avatar::avatar::stock(&toc, &toc.rec(i).raw[0x9c..0xac]).filter(|a| a.mask == toc.rec(i).flags()).map(|a| a.index))
+            .filter_map(|i| {
+                encore_avatar::avatar::stock(&toc, &toc.rec(i).raw[0x9c..0xac])
+                    .filter(|a| a.mask == toc.rec(i).flags())
+                    .map(|a| a.index)
+            })
             .collect();
-        Ok(Data { toc, bones, bind, strings, palettes, steps, presets, random, clips, companions, pictures, media: paths.media.clone(), paths })
+        Ok(Data {
+            toc,
+            bones,
+            bind,
+            strings,
+            palettes,
+            steps,
+            presets,
+            random,
+            clips,
+            companions,
+            pictures,
+            media: paths.media.clone(),
+            paths,
+        })
     }
 
     pub fn s(&self, id: u16) -> &str {
@@ -451,7 +489,9 @@ fn picture_table(img: &[u8]) -> HashMap<String, (String, bool)> {
     let mut out = HashMap::new();
     for k in 0..193usize {
         let o = (0x9200_2558 - EDITOR_BASE) as usize + 12 * k;
-        let (Some(a), Some(b), Some(f)) = (be32(img, o), be32(img, o + 4), be32(img, o + 8)) else { break };
+        let (Some(a), Some(b), Some(f)) = (be32(img, o), be32(img, o + 4), be32(img, o + 8)) else {
+            break;
+        };
         if let (Some(name), Some(src)) = (utf16_at(img, a), utf16_at(img, b)) {
             out.insert(name.to_lowercase(), (src, f != 0));
         }
@@ -467,7 +507,13 @@ pub fn unselected_icon(rgba: &mut [u8]) {
         let (r, g, b) = (px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0);
         let lum = (0.4 * (r + g + b)).min(1.0);
         let d = b - lum;
-        let t = if d.abs() < 0.05 { 0.5 - 10.0 * d } else if d < 0.0 { 1.0 } else { 0.0 };
+        let t = if d.abs() < 0.05 {
+            0.5 - 10.0 * d
+        } else if d < 0.0 {
+            1.0
+        } else {
+            0.0
+        };
         let rg = 0.75 * lum + 0.25 * lum * t;
         let bb = b + ((1.3 * lum).min(1.0) - b) * t;
         px[0] = (rg.clamp(0.0, 1.0) * 255.0).round() as u8;

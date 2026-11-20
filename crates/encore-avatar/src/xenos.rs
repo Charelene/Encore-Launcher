@@ -96,22 +96,100 @@ fn parse(img: &[u8], at: usize) -> Option<Shader> {
         })
         .collect();
     let micro = (0..mic_bytes / 4).map(|i| be32(img, d0 + lit_bytes + 4 * i)).collect();
-    Some(Shader { at, pixel: be32(img, at) == 0x102a_1100, name, consts, literals, micro })
+    Some(Shader {
+        at,
+        pixel: be32(img, at) == 0x102a_1100,
+        name,
+        consts,
+        literals,
+        micro,
+    })
 }
 
 const VEC_OPS: [(&str, usize); 30] = [
-    ("add", 2), ("mul", 2), ("max", 2), ("min", 2), ("seq", 2), ("sgt", 2), ("sge", 2), ("sne", 2),
-    ("frc", 1), ("trunc", 1), ("floor", 1), ("mad", 3), ("cndeq", 3), ("cndge", 3), ("cndgt", 3),
-    ("dp4", 2), ("dp3", 2), ("dp2add", 3), ("cube", 2), ("max4", 1), ("setp_eq_push", 2),
-    ("setp_ne_push", 2), ("setp_gt_push", 2), ("setp_ge_push", 2), ("kill_eq", 2), ("kill_gt", 2),
-    ("kill_ge", 2), ("kill_ne", 2), ("dst", 2), ("maxa", 2),
+    ("add", 2),
+    ("mul", 2),
+    ("max", 2),
+    ("min", 2),
+    ("seq", 2),
+    ("sgt", 2),
+    ("sge", 2),
+    ("sne", 2),
+    ("frc", 1),
+    ("trunc", 1),
+    ("floor", 1),
+    ("mad", 3),
+    ("cndeq", 3),
+    ("cndge", 3),
+    ("cndgt", 3),
+    ("dp4", 2),
+    ("dp3", 2),
+    ("dp2add", 3),
+    ("cube", 2),
+    ("max4", 1),
+    ("setp_eq_push", 2),
+    ("setp_ne_push", 2),
+    ("setp_gt_push", 2),
+    ("setp_ge_push", 2),
+    ("kill_eq", 2),
+    ("kill_gt", 2),
+    ("kill_ge", 2),
+    ("kill_ne", 2),
+    ("dst", 2),
+    ("maxa", 2),
 ];
 const SCA_OPS: [&str; 51] = [
-    "adds", "adds_prev", "muls", "muls_prev", "muls_prev2", "maxs", "mins", "seqs", "sgts", "sges", "snes",
-    "frcs", "truncs", "floors", "exp", "logc", "log", "rcpc", "rcpf", "rcp", "rsqc", "rsqf", "rsq", "maxas",
-    "maxasf", "subs", "subs_prev", "setp_eq", "setp_ne", "setp_gt", "setp_ge", "setp_inv", "setp_pop",
-    "setp_clr", "setp_rstr", "kills_eq", "kills_gt", "kills_ge", "kills_ne", "kills_one", "sqrt", "?41",
-    "mulsc0", "mulsc1", "addsc0", "addsc1", "subsc0", "subsc1", "sin", "cos", "retain_prev",
+    "adds",
+    "adds_prev",
+    "muls",
+    "muls_prev",
+    "muls_prev2",
+    "maxs",
+    "mins",
+    "seqs",
+    "sgts",
+    "sges",
+    "snes",
+    "frcs",
+    "truncs",
+    "floors",
+    "exp",
+    "logc",
+    "log",
+    "rcpc",
+    "rcpf",
+    "rcp",
+    "rsqc",
+    "rsqf",
+    "rsq",
+    "maxas",
+    "maxasf",
+    "subs",
+    "subs_prev",
+    "setp_eq",
+    "setp_ne",
+    "setp_gt",
+    "setp_ge",
+    "setp_inv",
+    "setp_pop",
+    "setp_clr",
+    "setp_rstr",
+    "kills_eq",
+    "kills_gt",
+    "kills_ge",
+    "kills_ne",
+    "kills_one",
+    "sqrt",
+    "?41",
+    "mulsc0",
+    "mulsc1",
+    "addsc0",
+    "addsc1",
+    "subsc0",
+    "subsc1",
+    "sin",
+    "cos",
+    "retain_prev",
 ];
 
 fn mask(m: u32) -> String {
@@ -133,7 +211,11 @@ impl Shader {
         // A float constant register may sit inside an array (count > 1).
         for ((set, start), (nm, cnt)) in &self.consts {
             if *set == 2 && idx >= *start as u32 && idx < (*start + *cnt) as u32 {
-                return if *cnt > 1 { format!("{nm}[{}]", idx - *start as u32) } else { nm.clone() };
+                return if *cnt > 1 {
+                    format!("{nm}[{}]", idx - *start as u32)
+                } else {
+                    nm.clone()
+                };
             }
         }
         String::new()
@@ -181,7 +263,11 @@ impl Shader {
         let dst = |r: u32| {
             if export {
                 if self.pixel {
-                    if r == 61 { "oDepth".to_string() } else { format!("oC{r}") }
+                    if r == 61 {
+                        "oDepth".to_string()
+                    } else {
+                        format!("oC{r}")
+                    }
                 } else if r == 62 {
                     "oPos".into()
                 } else {
@@ -223,7 +309,10 @@ impl Shader {
             let operands = if (42..=47).contains(&sop) {
                 let t = (sop & 1) | (sel3 << 1) | (sw3 & 0x3c);
                 let cn = self.cname(reg3);
-                format!("{n}c{reg3}{}.{ca}, {n}r{t}.{cb}", if cn.is_empty() { String::new() } else { format!("<{cn}>") })
+                format!(
+                    "{n}c{reg3}{}.{ca}, {n}r{t}.{cb}",
+                    if cn.is_empty() { String::new() } else { format!("<{cn}>") }
+                )
             } else {
                 let base = if sel3 == 1 {
                     format!("r{}", reg3 & 0x3f)
@@ -293,8 +382,21 @@ impl Shader {
         for (d0, d1) in &cfs {
             let op = d1 >> 12;
             let names = [
-                "nop", "exec", "exec_end", "cexec", "cexec_end", "cexec_pred", "cexec_pred_end", "loop_start",
-                "loop_end", "ccall", "return", "cjmp", "alloc", "cexec_pred_clean", "cexec_pred_clean_end",
+                "nop",
+                "exec",
+                "exec_end",
+                "cexec",
+                "cexec_end",
+                "cexec_pred",
+                "cexec_pred_end",
+                "loop_start",
+                "loop_end",
+                "ccall",
+                "return",
+                "cjmp",
+                "alloc",
+                "cexec_pred_clean",
+                "cexec_pred_clean_end",
                 "mark_vs_fetch_done",
             ];
             let nm = names[op as usize];
@@ -321,7 +423,11 @@ impl Shader {
                     s.push_str(&format!("  {:3}  {line}\n", addr + k));
                 }
             } else if op == 12 {
-                s.push_str(&format!("alloc {} size {}\n", ["none", "position/colors", "interpolators", "memory"][((d1 >> 9) & 3) as usize], d0 & 7));
+                s.push_str(&format!(
+                    "alloc {} size {}\n",
+                    ["none", "position/colors", "interpolators", "memory"][((d1 >> 9) & 3) as usize],
+                    d0 & 7
+                ));
             } else {
                 s.push_str(&format!("{nm} {d0:08x} {d1:04x}\n"));
             }

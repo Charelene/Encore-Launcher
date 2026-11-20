@@ -35,7 +35,11 @@ pub fn describe(id: &[u8], toc: Option<&Toc>) -> String {
         Some(t) if idx < t.count => {
             let r = t.rec(idx);
             let ok = if r.flags() == mask { "" } else { " MASK MISMATCH" };
-            format!("{g}  #{idx} \"{}\" / \"{}\" mask {mask:08x} body {body}{ok}", t.string(r.name_off(1)), t.string(r.name_off(0)))
+            format!(
+                "{g}  #{idx} \"{}\" / \"{}\" mask {mask:08x} body {body}{ok}",
+                t.string(r.name_off(1)),
+                t.string(r.name_off(0))
+            )
         }
         _ => format!("{g}  #{idx} mask {mask:08x} body {body}"),
     }
@@ -62,7 +66,10 @@ pub fn print(m: &[u8], toc: Option<&Toc>) -> Result<(), String> {
     while o + 32 <= SIZE {
         let e = &m[o..o + 32];
         if e.iter().any(|&b| b != 0) {
-            let rest: Vec<String> = e[16..].chunks(4).map(|c| format!("{:02x}{:02x}{:02x}{:02x}", c[0], c[1], c[2], c[3])).collect();
+            let rest: Vec<String> = e[16..]
+                .chunks(4)
+                .map(|c| format!("{:02x}{:02x}{:02x}{:02x}", c[0], c[1], c[2], c[3]))
+                .collect();
             println!("asset[{i:2}] @{o:03x}  {}  | {}", describe(&e[..16], toc), rest.join(" "));
         }
         o += 32;

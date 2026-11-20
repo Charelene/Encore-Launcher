@@ -114,7 +114,11 @@ pub fn take_off(m: &mut [u8], t: &toc::Toc, pred: fn(u32) -> bool) {
 /// screen strips 0x1fc0 - headwear, gloves, glasses, wristwear, earrings, rings, props - from its lineup.
 pub fn strip(m: &mut [u8], mask: u16) {
     let mask_of = |m: &[u8], k: usize| u16::from_be_bytes([m[WORN + 32 * k + 16], m[WORN + 32 * k + 17]]);
-    let count = |m: &[u8]| (0..WORN_N).take_while(|&k| m[WORN + 32 * k..WORN + 32 * k + 16].iter().any(|&b| b != 0)).count();
+    let count = |m: &[u8]| {
+        (0..WORN_N)
+            .take_while(|&k| m[WORN + 32 * k..WORN + 32 * k + 16].iter().any(|&b| b != 0))
+            .count()
+    };
     let mut n = count(m);
     let mut k = 0;
     while k < n {

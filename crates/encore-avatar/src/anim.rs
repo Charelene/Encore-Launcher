@@ -53,7 +53,11 @@ pub struct TrackSet {
 
 fn quant(b: &Bits, at: usize) -> Quant {
     let f = |o: usize| f32::from_bits(b.get(at + o, 32) as u32);
-    Quant { scale: f(0), off: [f(0x20), f(0x40), f(0x60)], w: [b.get(at + 0x80, 6) as usize, b.get(at + 0x86, 6) as usize, b.get(at + 0x8c, 6) as usize] }
+    Quant {
+        scale: f(0),
+        off: [f(0x20), f(0x40), f(0x60)],
+        w: [b.get(at + 0x80, 6) as usize, b.get(at + 0x86, 6) as usize, b.get(at + 0x8c, 6) as usize],
+    }
 }
 
 pub fn track_set(d: &[u8]) -> TrackSet {
@@ -72,7 +76,13 @@ pub fn track_set(d: &[u8]) -> TrackSet {
     // The set always reserves 72 bone headers (0x921456b8 reads a 0xF6E-byte block: 0x40 + 72 * 0x1B6 bits),
     // so frame data starts after all 72 whatever the bone count.
     let _ = at;
-    TrackSet { first, bones, q, frame_bits, data_bit: 0x40 + 72 * 0x1b6 }
+    TrackSet {
+        first,
+        bones,
+        q,
+        frame_bits,
+        data_bit: 0x40 + 72 * 0x1b6,
+    }
 }
 
 impl TrackSet {
@@ -172,5 +182,8 @@ pub fn parse(d: &[u8]) -> Result<Anim, String> {
     let (e1, e2) = (header[6] as usize, header[8] as usize);
     let s1 = body.get(0..e1).ok_or("section 1 past the end")?;
     let s2 = body.get(e1..e2).ok_or("section 2 past the end")?;
-    Ok(Anim { header, sets: vec![track_set(s1), track_set(s2)] })
+    Ok(Anim {
+        header,
+        sets: vec![track_set(s1), track_set(s2)],
+    })
 }

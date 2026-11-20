@@ -31,7 +31,9 @@ pub struct Entry {
 }
 
 fn be32(d: &[u8], o: usize) -> Result<u32, String> {
-    d.get(o..o + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]])).ok_or_else(|| format!("read past the end at 0x{o:x}"))
+    d.get(o..o + 4)
+        .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+        .ok_or_else(|| format!("read past the end at 0x{o:x}"))
 }
 fn le24(b: &[u8]) -> u32 {
     b[0] as u32 | (b[1] as u32) << 8 | (b[2] as u32) << 16
@@ -58,7 +60,11 @@ impl<'a> Package<'a> {
         let ft_block = le24(&d[vd + 5..vd + 8]);
         let name_bytes = d.get(0x411..0x411 + 0x80).ok_or("header too short")?;
         let display_name = String::from_utf16_lossy(
-            &name_bytes.chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect::<Vec<_>>(),
+            &name_bytes
+                .chunks(2)
+                .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                .take_while(|&c| c != 0)
+                .collect::<Vec<_>>(),
         );
         let mut p = Package {
             d,
@@ -117,12 +123,17 @@ impl<'a> Package<'a> {
 
     fn block(&self, b: u32) -> Result<&'a [u8], String> {
         let o = self.first_table + ((self.data_block(b) as usize) << 12);
-        self.d.get(o..o + 0x1000).ok_or_else(|| format!("block {b} lies past the end of the file"))
+        self.d
+            .get(o..o + 0x1000)
+            .ok_or_else(|| format!("block {b} lies past the end of the file"))
     }
 
     fn next_block(&self, b: u32) -> Result<u32, String> {
         let o = self.first_table + ((self.level0_hash_block(b) as usize) << 12) + (b % 0xaa) as usize * 0x18;
-        let e = self.d.get(o..o + 0x18).ok_or_else(|| format!("hash entry of block {b} lies past the end"))?;
+        let e = self
+            .d
+            .get(o..o + 0x18)
+            .ok_or_else(|| format!("hash entry of block {b} lies past the end"))?;
         Ok(be24(&e[0x15..0x18]))
     }
 

@@ -203,7 +203,10 @@ pub fn read(d: &[u8], mut at: usize, prefix: bool) -> Result<(Texture, usize), S
     at += 0x21;
     if !t.empty {
         let n = t.slices as usize * t.rows as usize * t.row_bytes as usize;
-        t.data = d.get(at..at + n).ok_or_else(|| format!("texture data ({n} bytes) past the end"))?.to_vec();
+        t.data = d
+            .get(at..at + n)
+            .ok_or_else(|| format!("texture data ({n} bytes) past the end"))?
+            .to_vec();
         at += n;
     }
     Ok((t, at))

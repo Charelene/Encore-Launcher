@@ -37,14 +37,24 @@ fn skin(weights: u32, bones: u32) -> [(u8, f32); 4] {
 }
 
 fn rgb(argb: u32) -> [f32; 3] {
-    [((argb >> 16) & 0xff) as f32 / 255.0, ((argb >> 8) & 0xff) as f32 / 255.0, (argb & 0xff) as f32 / 255.0]
+    [
+        ((argb >> 16) & 0xff) as f32 / 255.0,
+        ((argb >> 8) & 0xff) as f32 / 255.0,
+        (argb & 0xff) as f32 / 255.0,
+    ]
 }
 
 fn decode_tex(t: &texture::Texture, slice: usize) -> Option<shade::Tex> {
     if t.empty {
         return None;
     }
-    t.decode(slice).ok().map(|rgba| shade::Tex { w: t.width as usize, h: t.height as usize, rgba: std::sync::Arc::new(rgba), border: false, layers: 1 })
+    t.decode(slice).ok().map(|rgba| shade::Tex {
+        w: t.width as usize,
+        h: t.height as usize,
+        rgba: std::sync::Arc::new(rgba),
+        border: false,
+        layers: 1,
+    })
 }
 
 /// Every slice of a texture, one after another (the face layers' expression slices).
@@ -57,7 +67,13 @@ fn decode_all(t: &texture::Texture) -> Option<shade::Tex> {
     for s in 0..n {
         rgba.extend(t.decode(s).ok()?);
     }
-    Some(shade::Tex { w: t.width as usize, h: t.height as usize, rgba: std::sync::Arc::new(rgba), border: false, layers: n })
+    Some(shade::Tex {
+        w: t.width as usize,
+        h: t.height as usize,
+        rgba: std::sync::Arc::new(rgba),
+        border: false,
+        layers: n,
+    })
 }
 
 pub struct Asset<'a> {
@@ -77,7 +93,12 @@ pub fn stock<'a>(t: &toc::Toc<'a>, id: &[u8]) -> Option<Asset<'a>> {
     }
     let r = t.rec(idx);
     let (bo, bs) = r.blob();
-    Some(Asset { index: idx, name: t.string(r.name_off(1)), blob: t.d.get(bo as usize..(bo + bs) as usize)?, mask: r.flags() })
+    Some(Asset {
+        index: idx,
+        name: t.string(r.name_off(1)),
+        blob: t.d.get(bo as usize..(bo + bs) as usize)?,
+        mask: r.flags(),
+    })
 }
 
 /// One sub-mesh's material: its shader, texture bindings and shader constants. The shader index picks the
@@ -128,11 +149,20 @@ pub fn first_vertex_x(a: &Asset) -> Option<f32> {
 /// Mesh block `which` (0 = first) of an asset.
 fn mesh_part(a: &Asset, which: usize) -> Result<Option<Built>, String> {
     let s = strb::Strb::open(a.blob)?;
-    let Some(b) = s.blocks()?.into_iter().filter(|b| b.kind == 3).nth(which) else { return Ok(None) };
+    let Some(b) = s.blocks()?.into_iter().filter(|b| b.kind == 3).nth(which) else {
+        return Ok(None);
+    };
     let raw = strb::unpack(&a.blob[b.data..b.data + b.len as usize])?;
     let m = mesh::parse(&raw)?;
-    let mut out =
-        Built { verts: Vec::new(), tris: Vec::new(), binds: Vec::new(), texs: Vec::new(), offsets: Vec::new(), alive: Vec::new(), subs: Vec::new() };
+    let mut out = Built {
+        verts: Vec::new(),
+        tris: Vec::new(),
+        binds: Vec::new(),
+        texs: Vec::new(),
+        offsets: Vec::new(),
+        alive: Vec::new(),
+        subs: Vec::new(),
+    };
     let mut off = 0u32;
     for sm in &m.subs {
         let base = out.verts.len() as u32;
@@ -142,7 +172,14 @@ fn mesh_part(a: &Asset, which: usize) -> Result<Option<Built>, String> {
             let r = &sm.raw16[i];
             let uv = r.chunks(2).filter(|c| c.len() == 2).map(|c| [half(c[0]), half(c[1])]).collect();
             let alpha = (f[3] >> 24) as f32 / 255.0;
-            out.verts.push(shade::Vert { pos: *p, nrm: normal(f[0]), uv, col: rgb(f[3]), alpha, skin: skin(f[1], f[2]) });
+            out.verts.push(shade::Vert {
+                pos: *p,
+                nrm: normal(f[0]),
+                uv,
+                col: rgb(f[3]),
+                alpha,
+                skin: skin(f[1], f[2]),
+            });
             out.offsets.push(off);
             off += sm.stride;
         }
@@ -172,7 +209,11 @@ fn mesh_part(a: &Asset, which: usize) -> Result<Option<Built>, String> {
                     0x19 if shiny => sub.reflect = Some(x),
                     0x1a if blended => sub.transparency = Some(x),
                     0x1b => {
-                        let f = |k: usize| e.get(8 + 4 * k..12 + 4 * k).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).unwrap_or(0.0);
+                        let f = |k: usize| {
+                            e.get(8 + 4 * k..12 + 4 * k)
+                                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                                .unwrap_or(0.0)
+                        };
                         sub.rim = Some([f(0), f(1), f(2), f(3)]);
                     }
                     _ => {}
@@ -462,7 +503,11 @@ pub fn build_with(m: &[u8], t: &toc::Toc, cache: &mut Cache, look: &Look) -> Res
             "#{} \"{}\"{}: {} vertices, {} triangles, {} textures",
             a.index,
             a.name,
-            if hat_hair.is_some() { format!(" as #{}", src.index) } else { String::new() },
+            if hat_hair.is_some() {
+                format!(" as #{}", src.index)
+            } else {
+                String::new()
+            },
             b.verts.len(),
             b.alive.iter().filter(|&&a| a).count(),
             b.texs.len()
@@ -471,7 +516,9 @@ pub fn build_with(m: &[u8], t: &toc::Toc, cache: &mut Cache, look: &Look) -> Res
         let mut groups: Vec<(&Sub, Vec<[u32; 3]>)> = Vec::new();
         for s in &b.subs {
             let tris = s.tris.clone().filter(|&k| b.alive[k]).map(|k| b.tris[k]);
-            match groups.iter_mut().find(|g| g.0.shader == s.shader && g.0.binds == s.binds && g.0.reflect == s.reflect && g.0.transparency == s.transparency && g.0.rim == s.rim) {
+            match groups.iter_mut().find(|g| {
+                g.0.shader == s.shader && g.0.binds == s.binds && g.0.reflect == s.reflect && g.0.transparency == s.transparency && g.0.rim == s.rim
+            }) {
                 Some(g) => g.1.extend(tris),
                 None => groups.push((s, tris.collect())),
             }
@@ -491,7 +538,12 @@ pub fn build_with(m: &[u8], t: &toc::Toc, cache: &mut Cache, look: &Look) -> Res
             let mat = if a.mask == 1 {
                 // The head half whose eyebrow and eye elements are 0x08 / 0x0A is side 1.
                 let side = u8::from(s.binds.iter().any(|b| b.0 == 0x08 || b.0 == 0x0a));
-                shade::Mat::Head { tex: face.clone(), tones, side, rim }
+                shade::Mat::Head {
+                    tex: face.clone(),
+                    tones,
+                    side,
+                    rim,
+                }
             } else {
                 shade::Mat::Body {
                     colour: cache.tex(src.index, 0, &b, &s.binds, 1),
@@ -505,7 +557,12 @@ pub fn build_with(m: &[u8], t: &toc::Toc, cache: &mut Cache, look: &Look) -> Res
                     rim,
                 }
             };
-            parts.push(shade::Part { verts: b.verts.clone(), tris, mat, mask: a.mask });
+            parts.push(shade::Part {
+                verts: b.verts.clone(),
+                tris,
+                mat,
+                mask: a.mask,
+            });
         }
     }
     Ok((parts, log))

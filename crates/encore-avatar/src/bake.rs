@@ -20,7 +20,11 @@ pub fn bake(p: &Part, w: usize, h: usize) -> Baked {
     let mut rgba = vec![0u8; w * h * 4];
     let mut set = vec![false; w * h];
     let mut conflicts = 0;
-    let outside = p.verts.iter().filter(|v| v.uv.first().map_or(true, |u| u[0] < 0.0 || u[0] > 1.0 || u[1] < 0.0 || u[1] > 1.0)).count();
+    let outside = p
+        .verts
+        .iter()
+        .filter(|v| v.uv.first().map_or(true, |u| u[0] < 0.0 || u[0] > 1.0 || u[1] < 0.0 || u[1] > 1.0))
+        .count();
     for t in &p.tris {
         let v = [&p.verts[t[0] as usize], &p.verts[t[1] as usize], &p.verts[t[2] as usize]];
         if v.iter().any(|x| x.uv.is_empty()) {
@@ -48,7 +52,9 @@ pub fn bake(p: &Part, w: usize, h: usize) -> Baked {
                     continue;
                 }
                 let l = [l0, l1, l2];
-                let uv: Vec<[f32; 2]> = (0..nuv).map(|k| [0, 1].map(|c| (0..3).map(|j| l[j] * v[j].uv[k][c]).sum::<f32>())).collect();
+                let uv: Vec<[f32; 2]> = (0..nuv)
+                    .map(|k| [0, 1].map(|c| (0..3).map(|j| l[j] * v[j].uv[k][c]).sum::<f32>()))
+                    .collect();
                 let col = [0, 1, 2].map(|c| (0..3).map(|j| l[j] * v[j].col[c]).sum::<f32>());
                 let alpha = (0..3).map(|j| l[j] * v[j].alpha).sum::<f32>();
                 let a = albedo(&p.mat, &uv, col, alpha);
@@ -94,5 +100,11 @@ pub fn bake(p: &Part, w: usize, h: usize) -> Baked {
             }
         }
     }
-    Baked { w, h, rgba, conflicts, outside }
+    Baked {
+        w,
+        h,
+        rgba,
+        conflicts,
+        outside,
+    }
 }

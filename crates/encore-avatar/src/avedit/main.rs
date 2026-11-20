@@ -13,18 +13,18 @@
 //!       loads everything, checks the manifest rules against the presets, renders the avatar, every item
 //!       category's previews and the presets to PNGs in <out-dir>, and prints timings.
 
+mod audio;
 mod data;
 mod edit;
 mod gpu;
 mod lineup;
 mod pad;
 mod stage;
-mod audio;
 mod ui;
 mod work;
 
-use encore_avatar::{avatar, png, shade};
 use eframe::egui;
+use encore_avatar::{avatar, png, shade};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -35,7 +35,11 @@ fn main() -> ExitCode {
     let mut paths = data::Paths::from_args(&args);
     // --tour <dir>: walks the screens, saves a screenshot of each to <dir> and closes (starting from no avatar,
     // with nothing saved).
-    let tour = args.iter().position(|a| a == "--tour").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
+    let tour = args
+        .iter()
+        .position(|a| a == "--tour")
+        .and_then(|i| args.get(i + 1))
+        .map(std::path::PathBuf::from);
     if let Some(t) = &tour {
         let _ = std::fs::create_dir_all(t);
         paths.avatar = t.join("tour-avatar.bin");
@@ -58,7 +62,10 @@ fn main() -> ExitCode {
         }
     };
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 720.0]).with_min_inner_size([640.0, 360.0]).with_title("Avatar Editor"),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1280.0, 720.0])
+            .with_min_inner_size([640.0, 360.0])
+            .with_title("Avatar Editor"),
         ..Default::default()
     };
     match eframe::run_native("avedit", options, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, data, tour))))) {
@@ -116,7 +123,11 @@ fn selftest(paths: data::Paths, out: &Path) -> Result<(), String> {
     );
     println!("colour tables: {:?}", data.palettes.iter().map(|p| p.len()).collect::<Vec<_>>());
     println!("body size steps: width {:?}, height {:?}", data.steps[0], data.steps[1]);
-    let mut names: Vec<_> = data.clips.values().map(|c| format!("{} ({} frames, {} fps)", c.name, c.frames.len(), c.fps)).collect();
+    let mut names: Vec<_> = data
+        .clips
+        .values()
+        .map(|c| format!("{} ({} frames, {} fps)", c.name, c.frames.len(), c.fps))
+        .collect();
     names.sort();
     println!("editor animations: {}", names.join(", "));
 
@@ -184,12 +195,17 @@ fn selftest(paths: data::Paths, out: &Path) -> Result<(), String> {
             let mut r = [[f32::MAX, f32::MIN, f32::MAX, f32::MIN]; 2];
             for v in &head.verts {
                 if let Some(c) = v.uv.get(k) {
-                    if c[0] < -0.01 || c[0] > 1.01 || c[1] < -0.01 || c[1] > 1.01 { continue; }
+                    if c[0] < -0.01 || c[0] > 1.01 || c[1] < -0.01 || c[1] > 1.01 {
+                        continue;
+                    }
                     let s = if v.pos[0] < 0.0 { 0 } else { 1 };
                     r[s] = [r[s][0].min(c[0]), r[s][1].max(c[0]), r[s][2].min(c[1]), r[s][3].max(c[1])];
                 }
             }
-            println!("head uv{k}: x<0 u {:.2}..{:.2} v {:.2}..{:.2} | x>0 u {:.2}..{:.2} v {:.2}..{:.2}", r[0][0], r[0][1], r[0][2], r[0][3], r[1][0], r[1][1], r[1][2], r[1][3]);
+            println!(
+                "head uv{k}: x<0 u {:.2}..{:.2} v {:.2}..{:.2} | x>0 u {:.2}..{:.2} v {:.2}..{:.2}",
+                r[0][0], r[0][1], r[0][2], r[0][3], r[1][0], r[1][1], r[1][2], r[1][3]
+            );
         }
     }
 
@@ -217,7 +233,13 @@ fn selftest(paths: data::Paths, out: &Path) -> Result<(), String> {
     let first = tb.elapsed();
     let tb = Instant::now();
     let b = work::build(&data, &mut cache, 2, m, &avatar::Look::default());
-    println!("build: {:.0?} first, {:.1?} cached; {} parts, bounds {:?}", first, tb.elapsed(), b.parts.len(), b.full);
+    println!(
+        "build: {:.0?} first, {:.1?} cached; {} parts, bounds {:?}",
+        first,
+        tb.elapsed(),
+        b.parts.len(),
+        b.full
+    );
     let idle = data.clips.get("idle_n_look_up").cloned().ok_or("no idle_n_look_up animation")?;
     let pose = idle.pose(2.0);
     let (w, h) = edit::size(m);

@@ -2,8 +2,8 @@
 //! rendering item previews. Each worker serves the newest request; previews are served newest first.
 
 use crate::data::{Data, Pose};
-use encore_avatar::{avatar, shade, skeleton};
 use eframe::egui;
+use encore_avatar::{avatar, shade, skeleton};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
@@ -18,7 +18,10 @@ struct Latest<T> {
 
 impl<T> Latest<T> {
     fn new() -> Arc<Self> {
-        Arc::new(Latest { slot: Mutex::new(None), cv: Condvar::new() })
+        Arc::new(Latest {
+            slot: Mutex::new(None),
+            cv: Condvar::new(),
+        })
     }
     fn put(&self, v: T) {
         *self.slot.lock().unwrap() = Some(v);
@@ -49,9 +52,21 @@ pub fn build(data: &Data, cache: &mut avatar::Cache, seq: u64, m: &[u8], look: &
         Ok((parts, _)) => {
             let full = shade::bounds(&parts);
             let head = parts.iter().find(|p| p.mask == 1).map(|p| shade::bounds(std::slice::from_ref(p)));
-            Built { seq, parts: Arc::new(parts), full, head, err: None }
+            Built {
+                seq,
+                parts: Arc::new(parts),
+                full,
+                head,
+                err: None,
+            }
         }
-        Err(e) => Built { seq, parts: Arc::new(Vec::new()), full: ([0.0; 3], [0.0; 3]), head: None, err: Some(e) },
+        Err(e) => Built {
+            seq,
+            parts: Arc::new(Vec::new()),
+            full: ([0.0; 3], [0.0; 3]),
+            head: None,
+            err: Some(e),
+        },
     }
 }
 
@@ -198,7 +213,15 @@ impl Renderer {
             let j = r.take();
             let posed = pose_parts(&data, &j.parts, Some(&j.pose), &j.size);
             let rgba = shade::render_view(&posed, &j.view, 2);
-            if tx.send(Frame { rgba, w: j.view.w, h: j.view.h, rect: j.rect }).is_err() {
+            if tx
+                .send(Frame {
+                    rgba,
+                    w: j.view.w,
+                    h: j.view.h,
+                    rect: j.rect,
+                })
+                .is_err()
+            {
                 return;
             }
             ctx.request_repaint();
@@ -281,21 +304,57 @@ pub fn shoot(data: &Data, cache: &mut avatar::Cache, s: &Shot) -> Vec<u8> {
             // The centre in turned space, mapped back: x' = x c + z s with z at the mean depth.
             let (xm, ym) = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0);
             let zm = zc.0 / zc.1 as f32;
-            let look = if c.abs() > 1e-3 { [(xm - zm * sn) / c, ym, zm] } else { [0.0, ym, (xm) / sn] };
-            shade::View { yaw, look, ppm: w.min(h) * 0.86 / ext, at_x: w / 2.0, at_y: h / 2.0, w: s.w, h: s.h }
+            let look = if c.abs() > 1e-3 {
+                [(xm - zm * sn) / c, ym, zm]
+            } else {
+                [0.0, ym, (xm) / sn]
+            };
+            shade::View {
+                yaw,
+                look,
+                ppm: w.min(h) * 0.86 / ext,
+                at_x: w / 2.0,
+                at_y: h / 2.0,
+                w: s.w,
+                h: s.h,
+            }
         }
         Framing::Head { yaw, y0, y1, dx, dz } => {
-            let hb = parts.iter().find(|p| p.mask == 1).map(|p| shade::bounds(std::slice::from_ref(p))).unwrap_or(shade::bounds(&parts));
+            let hb = parts
+                .iter()
+                .find(|p| p.mask == 1)
+                .map(|p| shade::bounds(std::slice::from_ref(p)))
+                .unwrap_or(shade::bounds(&parts));
             let (lo, hi) = hb;
             let hy = hi[1] - lo[1];
             let span = ((y1 - y0) * hy).max(1e-4);
-            let look = [(lo[0] + hi[0]) / 2.0 + dx * (hi[0] - lo[0]), lo[1] + hy * (y0 + y1) / 2.0, (lo[2] + hi[2]) / 2.0 + dz * (hi[2] - lo[2])];
-            shade::View { yaw, look, ppm: h / span, at_x: w / 2.0, at_y: h / 2.0, w: s.w, h: s.h }
+            let look = [
+                (lo[0] + hi[0]) / 2.0 + dx * (hi[0] - lo[0]),
+                lo[1] + hy * (y0 + y1) / 2.0,
+                (lo[2] + hi[2]) / 2.0 + dz * (hi[2] - lo[2]),
+            ];
+            shade::View {
+                yaw,
+                look,
+                ppm: h / span,
+                at_x: w / 2.0,
+                at_y: h / 2.0,
+                w: s.w,
+                h: s.h,
+            }
         }
         Framing::Stand { yaw, metres } => {
             let (lo, hi) = shade::bounds(&parts);
             let look = [(lo[0] + hi[0]) / 2.0, lo[1], (lo[2] + hi[2]) / 2.0];
-            shade::View { yaw, look, ppm: h * 0.96 / metres, at_x: w / 2.0, at_y: h * 0.98, w: s.w, h: s.h }
+            shade::View {
+                yaw,
+                look,
+                ppm: h * 0.96 / metres,
+                at_x: w / 2.0,
+                at_y: h * 0.98,
+                w: s.w,
+                h: s.h,
+            }
         }
     };
     shade::render_view_on(&parts, &view, 2, 1)

@@ -6,10 +6,14 @@
 use std::collections::HashMap;
 
 fn be32(d: &[u8], o: usize) -> Result<u32, String> {
-    d.get(o..o + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]])).ok_or_else(|| format!("read past the end at 0x{o:x}"))
+    d.get(o..o + 4)
+        .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+        .ok_or_else(|| format!("read past the end at 0x{o:x}"))
 }
 fn be16(d: &[u8], o: usize) -> Result<u16, String> {
-    d.get(o..o + 2).map(|b| u16::from_be_bytes([b[0], b[1]])).ok_or_else(|| format!("read past the end at 0x{o:x}"))
+    d.get(o..o + 2)
+        .map(|b| u16::from_be_bytes([b[0], b[1]]))
+        .ok_or_else(|| format!("read past the end at 0x{o:x}"))
 }
 
 pub fn header_value(x: &[u8], key: u32) -> Result<Option<u32>, String> {
@@ -29,7 +33,9 @@ pub fn header_value(x: &[u8], key: u32) -> Result<Option<u32>, String> {
 pub fn load_names(table_dir: &std::path::Path) -> HashMap<(String, u32), String> {
     let mut m = HashMap::new();
     for lib in ["xam", "xboxkrnl"] {
-        let Ok(t) = std::fs::read_to_string(table_dir.join(format!("{lib}_table.inc"))) else { continue };
+        let Ok(t) = std::fs::read_to_string(table_dir.join(format!("{lib}_table.inc"))) else {
+            continue;
+        };
         for line in t.lines() {
             let Some(rest) = line.trim().strip_prefix("XE_EXPORT(") else { continue };
             let f: Vec<&str> = rest.split(',').map(str::trim).collect();
@@ -50,11 +56,17 @@ fn short_lib(name: &str) -> String {
 
 /// (record address, record type, library, ordinal, name) for every import record.
 pub fn imports(x: &[u8], img: &[u8], base: u32, names: &HashMap<(String, u32), String>) -> Result<Vec<(u32, u32, String, u32, String)>, String> {
-    let Some(at) = header_value(x, 0x0001_03ff)? else { return Ok(Vec::new()) };
+    let Some(at) = header_value(x, 0x0001_03ff)? else {
+        return Ok(Vec::new());
+    };
     let at = at as usize;
     let total = be32(x, at)? as usize;
     let st = be32(x, at + 4)? as usize;
-    let libs: Vec<String> = String::from_utf8_lossy(&x[at + 12..at + 12 + st]).split('\0').filter(|s| !s.is_empty()).map(String::from).collect();
+    let libs: Vec<String> = String::from_utf8_lossy(&x[at + 12..at + 12 + st])
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
     let mut o = at + 12 + st;
     let mut out = Vec::new();
     while o < at + total {

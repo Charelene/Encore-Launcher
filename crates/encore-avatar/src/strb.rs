@@ -68,7 +68,9 @@ pub fn unpack(d: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     for (o, packed, _at, size) in cs {
         let mut z = lzxd::Lzxd::new(lzxd::WindowSize::KB32);
-        let part = z.decompress_next(&d[o..o + packed], size).map_err(|e| format!("LZX chunk at 0x{o:x}: {e}"))?;
+        let part = z
+            .decompress_next(&d[o..o + packed], size)
+            .map_err(|e| format!("LZX chunk at 0x{o:x}: {e}"))?;
         out.extend_from_slice(part);
     }
     Ok(out)
@@ -119,7 +121,16 @@ impl<'a> Strb<'a> {
         if ![1, 2, 4, 8].contains(&type_w) || ![1, 2, 4, 8].contains(&len_w) {
             return Err(format!("field widths {type_w}/{len_w} are not 1, 2, 4 or 8"));
         }
-        Ok(Strb { d, version, little_endian, format, type_w, len_w, align, first })
+        Ok(Strb {
+            d,
+            version,
+            little_endian,
+            format,
+            type_w,
+            len_w,
+            align,
+            first,
+        })
     }
 
     pub fn value(&self, o: usize, w: usize) -> u64 {
@@ -149,7 +160,13 @@ impl<'a> Strb<'a> {
             if data as u64 + len > self.d.len() as u64 {
                 return Err(format!("block at 0x{o:x} (type {kind}) runs {len} bytes past the end"));
             }
-            out.push(Block { off: o, kind, len, count, data });
+            out.push(Block {
+                off: o,
+                kind,
+                len,
+                count,
+                data,
+            });
             o = data + up(len as usize, self.align);
         }
         if o != self.d.len() && o < self.d.len() {

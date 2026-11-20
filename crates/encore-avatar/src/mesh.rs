@@ -181,7 +181,11 @@ pub fn parse(d: &[u8]) -> Result<Mesh, String> {
         at = next;
         subs.push(s);
     }
-    Ok(Mesh { header, subs, textures_at: at })
+    Ok(Mesh {
+        header,
+        subs,
+        textures_at: at,
+    })
 }
 
 /// Wavefront OBJ of every sub-mesh (positions and faces only).

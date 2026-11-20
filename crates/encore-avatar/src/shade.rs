@@ -48,7 +48,12 @@ impl Tex {
             let o = (yi * self.w + xi) * 4;
             [0, 1, 2, 3].map(|k| self.rgba[o + k] as f32 / 255.0)
         };
-        let (a, b, c, d) = (at(x0 as i64, y0 as i64), at(x0 as i64 + 1, y0 as i64), at(x0 as i64, y0 as i64 + 1), at(x0 as i64 + 1, y0 as i64 + 1));
+        let (a, b, c, d) = (
+            at(x0 as i64, y0 as i64),
+            at(x0 as i64 + 1, y0 as i64),
+            at(x0 as i64, y0 as i64 + 1),
+            at(x0 as i64 + 1, y0 as i64 + 1),
+        );
         [0, 1, 2, 3].map(|k| (a[k] * (1.0 - fx) + b[k] * fx) * (1.0 - fy) + (c[k] * (1.0 - fx) + d[k] * fx) * fy)
     }
 }
@@ -85,7 +90,12 @@ pub enum Mat {
     /// feature 1, feature 2).
     /// `side`: the head sub-mesh, 0 the x >= 0 half (eyebrow 0x07, eye 0x09), 1 the other (0x08, 0x0A); the
     /// expressions pick eyebrow and eye slices per side.
-    Head { tex: [Option<Tex>; 6], tones: [[f32; 3]; 9], side: u8, rim: [f32; 4] },
+    Head {
+        tex: [Option<Tex>; 6],
+        tones: [[f32; 3]; 9],
+        side: u8,
+        rim: [f32; 4],
+    },
 }
 
 impl Mat {
@@ -115,7 +125,15 @@ pub fn albedo(m: &Mat, uv: &[[f32; 2]], col: [f32; 3], valpha: f32) -> [f32; 4] 
         }
     };
     let (c, a) = match m {
-        Mat::Body { colour, intensity, decal, cc, reflect, transparency, .. } => {
+        Mat::Body {
+            colour,
+            intensity,
+            decal,
+            cc,
+            reflect,
+            transparency,
+            ..
+        } => {
             let base = match colour {
                 Some(_) => tap(colour, 0),
                 None => [1.0; 4],
@@ -231,7 +249,12 @@ fn light(rig: &Rig, m: &Mat, alb: [f32; 4], n: [f32; 3]) -> ([f32; 3], f32) {
     let rim = (1.0 - n[2].clamp(0.0, 1.0)).powf(rimc[3].max(0.0));
     let mut c = [0, 1, 2].map(|k| alb[k] * (l[k] + rig.ambient[k]) + rim * rimc[k]);
     let mut env_b = 0.0;
-    if let Mat::Body { reflect: Some(r), env: Some(e), .. } = m {
+    if let Mat::Body {
+        reflect: Some(r),
+        env: Some(e),
+        ..
+    } = m
+    {
         let s = e.sample(0.5 + 0.5 * n[0], 0.5 - 0.5 * n[1]);
         for k in 0..3 {
             c[k] += s[k] * r;
@@ -295,7 +318,18 @@ fn project(parts: &[Part], v: &View) -> Vec<Vec<([f32; 3], [f32; 3])>> {
 /// view starting at column `x0`) and `zb` (the same rows, `v.w` per row). Opaque parts first, then the
 /// transparent ones blended over them.
 #[allow(clippy::too_many_arguments)]
-fn raster(parts: &[Part], tv: &[Vec<([f32; 3], [f32; 3])>], v: &View, rig: &Rig, img: &mut [u8], zb: &mut [f32], stride: usize, x0: usize, y0: usize, y1: usize) {
+fn raster(
+    parts: &[Part],
+    tv: &[Vec<([f32; 3], [f32; 3])>],
+    v: &View,
+    rig: &Rig,
+    img: &mut [u8],
+    zb: &mut [f32],
+    stride: usize,
+    x0: usize,
+    y0: usize,
+    y1: usize,
+) {
     let w1 = v.w;
     for pass in 0..2 {
         for (p, tv) in parts.iter().zip(tv) {
@@ -360,7 +394,11 @@ fn raster(parts: &[Part], tv: &[Vec<([f32; 3], [f32; 3])>], v: &View, rig: &Rig,
                             for k in 0..3 {
                                 let src = (c[k] * 255.0).clamp(0.0, 255.0);
                                 let dst = img[o + k] as f32;
-                                img[o + k] = if oa > 0.0 { ((src * a + dst * da * (1.0 - a)) / oa).clamp(0.0, 255.0) as u8 } else { 0 };
+                                img[o + k] = if oa > 0.0 {
+                                    ((src * a + dst * da * (1.0 - a)) / oa).clamp(0.0, 255.0) as u8
+                                } else {
+                                    0
+                                };
                             }
                             img[o + 3] = (oa * 255.0) as u8;
                         }
@@ -397,7 +435,14 @@ pub fn render_view(parts: &[Part], v: &View, ss: usize) -> Vec<u8> {
 /// `render_view` on at most `threads` threads.
 pub fn render_view_on(parts: &[Part], v: &View, ss: usize, threads: usize) -> Vec<u8> {
     let ss = ss.max(1);
-    let big = View { ppm: v.ppm * ss as f32, at_x: v.at_x * ss as f32, at_y: v.at_y * ss as f32, w: v.w * ss, h: v.h * ss, ..*v };
+    let big = View {
+        ppm: v.ppm * ss as f32,
+        at_x: v.at_x * ss as f32,
+        at_y: v.at_y * ss as f32,
+        w: v.w * ss,
+        h: v.h * ss,
+        ..*v
+    };
     let mut img = vec![0u8; big.w * big.h * 4];
     let mut zb = vec![f32::MIN; big.w * big.h];
     draw(parts, &big, &mut img, big.w, 0, &mut zb, threads);
@@ -439,10 +484,22 @@ pub fn render(parts: &[Part], views: &[f32], h: usize) -> (usize, usize, Vec<u8>
     // on y = 0 instead of the bounds centre.
     let fixed: Option<f32> = std::env::var("AVDUMP_SPAN").ok().and_then(|v| v.parse().ok());
     let span = fixed.unwrap_or((hi[1] - lo[1]).max(hi[0] - lo[0]).max(hi[2] - lo[2]).max(1e-6) * 1.08);
-    let look = [(lo[0] + hi[0]) / 2.0, if fixed.is_some() { span * 0.46 } else { (lo[1] + hi[1]) / 2.0 }, (lo[2] + hi[2]) / 2.0];
+    let look = [
+        (lo[0] + hi[0]) / 2.0,
+        if fixed.is_some() { span * 0.46 } else { (lo[1] + hi[1]) / 2.0 },
+        (lo[2] + hi[2]) / 2.0,
+    ];
     let mut out = Vec::new();
     for &yaw in views {
-        let v = View { yaw, look, ppm: h as f32 / span, at_x: h as f32 / 2.0, at_y: h as f32 / 2.0, w: h, h };
+        let v = View {
+            yaw,
+            look,
+            ppm: h as f32 / span,
+            at_x: h as f32 / 2.0,
+            at_y: h as f32 / 2.0,
+            w: h,
+            h,
+        };
         out.push(render_view(parts, &v, 2));
     }
     // Side by side over the old dark blue backdrop.

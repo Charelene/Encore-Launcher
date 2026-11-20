@@ -151,7 +151,12 @@ pub fn apply(m: &M4, q: [f32; 3]) -> [f32; 3] {
 
 /// The editor stage's world to clip space (column vectors): the camera at EYE with no rotation, 45 degrees.
 fn view_proj(aspect: f32) -> M4 {
-    let view = [[1.0, 0.0, 0.0, -EYE[0]], [0.0, 1.0, 0.0, -EYE[1]], [0.0, 0.0, 1.0, -EYE[2]], [0.0, 0.0, 0.0, 1.0]];
+    let view = [
+        [1.0, 0.0, 0.0, -EYE[0]],
+        [0.0, 1.0, 0.0, -EYE[1]],
+        [0.0, 0.0, 1.0, -EYE[2]],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
     let (n, f) = (0.01f32, 200.0f32);
     let ys = 1.0 / (std::f32::consts::FRAC_PI_4 / 2.0).tan();
     let xs = ys / aspect;
@@ -192,7 +197,12 @@ pub fn matrices_seen(p: &Place, spin_deg: f32, aspect: f32, refl: Option<&M4>) -
 /// origin, then T(-0.5, -0.75, 0.5) - with a PerspectiveFovLH of 45 degrees at the back buffer's aspect, near 1
 /// and far 20 (0x92326c7c: pi/4, aspect, 1, 20).
 pub fn lineup_view_proj(aspect: f32) -> M4 {
-    let view = [[1.0, 0.0, 0.0, -EYE[0]], [0.0, 1.0, 0.0, -EYE[1]], [0.0, 0.0, 1.0, -EYE[2]], [0.0, 0.0, 0.0, 1.0]];
+    let view = [
+        [1.0, 0.0, 0.0, -EYE[0]],
+        [0.0, 1.0, 0.0, -EYE[1]],
+        [0.0, 0.0, 1.0, -EYE[2]],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
     let (n, f) = (1.0f32, 20.0f32);
     let ys = 1.0 / (std::f32::consts::FRAC_PI_4 / 2.0).tan();
     let xs = ys / aspect;

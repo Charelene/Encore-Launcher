@@ -177,7 +177,11 @@ fn run(media: &Path, xurdump: &Path, schema: &Path) -> Result<(), String> {
         }
     }
     for f in files {
-        src.push_str(&std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?.replace("\r\n", "\n"));
+        src.push_str(
+            &std::fs::read_to_string(&f)
+                .map_err(|e| format!("{}: {e}", f.display()))?
+                .replace("\r\n", "\n"),
+        );
     }
     let pics = literals(&src);
     let pats = patterns(&src);
@@ -223,8 +227,16 @@ fn run(media: &Path, xurdump: &Path, schema: &Path) -> Result<(), String> {
             drawn.extend(quoted(&t, open).into_iter().filter(|s| !s.is_empty()));
         }
         let played: BTreeSet<&str> = quoted(&t, "File=\"").into_iter().filter(|s| s.len() > 4 && s.ends_with(".xma")).collect();
-        let mp: Vec<String> = drawn.iter().filter(|p| picture_ext(p, true) && !named(p)).map(|s| s.to_string()).collect();
-        let ms: Vec<String> = played.iter().filter(|s| !sfx.contains(&stem(s).to_lowercase())).map(|s| s.to_string()).collect();
+        let mp: Vec<String> = drawn
+            .iter()
+            .filter(|p| picture_ext(p, true) && !named(p))
+            .map(|s| s.to_string())
+            .collect();
+        let ms: Vec<String> = played
+            .iter()
+            .filter(|s| !sfx.contains(&stem(s).to_lowercase()))
+            .map(|s| s.to_string())
+            .collect();
         rows.push((f.clone(), mp, ms));
     }
 
