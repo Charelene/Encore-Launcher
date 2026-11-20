@@ -1504,23 +1504,7 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, data: Arc<Data>, tour: Option<std::path::PathBuf>) -> App {
         let ctx = cc.egui_ctx.clone();
-        for (name, file) in [("segoe", r"C:\Windows\Fonts\seguisb.ttf"), ("segoe-b", r"C:\Windows\Fonts\segoeuib.ttf")] {
-            if let Ok(b) = std::fs::read(file) {
-                let family = if name == "segoe" {
-                    FontFamily::Proportional
-                } else {
-                    FontFamily::Name("bold".into())
-                };
-                ctx.add_font(egui::epaint::text::FontInsert::new(
-                    name,
-                    egui::FontData::from_owned(b),
-                    vec![egui::epaint::text::InsertFontFamily {
-                        family,
-                        priority: egui::epaint::text::FontPriority::Highest,
-                    }],
-                ));
-            }
-        }
+        // The faces are the host's (avedit's main, or the launcher's own): the editor draws in its Proportional family.
         let saved = std::fs::read(&data.paths.avatar)
             .ok()
             .filter(|m| m.len() == encore_avatar::manifest::SIZE);
@@ -1556,7 +1540,7 @@ impl App {
                 })
             });
         let idle_pose = Arc::new(idle.pose(0.0));
-        let (data_media, data_cache, data_ffmpeg) = (data.media.clone(), data.paths.sounds.clone(), data.paths.ffmpeg.clone());
+        let files = data.files.clone();
         let builder = Builder::new(data.clone(), ctx.clone());
         let renderer = Renderer::new(data.clone(), ctx.clone());
         let workers = std::thread::available_parallelism()
@@ -1614,7 +1598,7 @@ impl App {
             inject: Default::default(),
             pad_fake: Default::default(),
             cv_last: Canvas::new(Pos2::ZERO, 1.0),
-            audio: crate::audio::Audio::new(&data_media, &data_cache, &data_ffmpeg),
+            audio: crate::audio::Audio::new(files),
             // With an avatar: music state 1 (ApplicationIntro, then the editing tracks, 0x920ed998); without one the
             // director stays in its initial state 4, nothing, until the start screen's timer 0x458 (DAT_923125c8).
             music_want: if have {
@@ -1801,7 +1785,8 @@ impl App {
             return;
         }
         if !self.gpu.as_ref().map(|g| g.has_shadow()).unwrap_or(true) {
-            if let Ok(i) = image::open(self.data.media.join("AvatarShadow.png")) {
+            let shadow = self.data.files.read(&format!("{}AvatarShadow.png", encore_avatar::pack::MEDIA));
+            if let Some(i) = shadow.and_then(|b| image::load_from_memory(&b).ok()) {
                 let i = i.to_rgba8();
                 if let Some(g) = self.gpu.as_mut() {
                     g.set_shadow(i.width(), i.height(), i.as_raw());
@@ -2494,7 +2479,7 @@ impl App {
             return None;
         }
         if !self.images.contains_key(name) {
-            // "dash/..." names the dashboard's own pictures in Encore's 360 pack (the button legend glyphs).
+            // "dash/..." names the dashboard's own pictures (the button legend glyphs), which the pack carries in pictures/dash.
             // The editor's own pictures go through its picture table: a name may load another file, and the
             // "_unselected" ones are that file run through shader_unselected_icons.
             let (file, made) = self
@@ -2503,11 +2488,11 @@ impl App {
                 .get(&name.to_lowercase())
                 .cloned()
                 .unwrap_or_else(|| (name.to_string(), false));
-            let p = match name.strip_prefix("dash/") {
-                Some(rest) => self.data.paths.x360pack.join("pictures").join("dash").join(rest),
-                None => self.data.media.join(&file),
+            let bytes = match name.strip_prefix("dash/") {
+                Some(rest) => self.data.files.read(&format!("{}{rest}", encore_avatar::pack::DASH_PICTURES)),
+                None => self.data.files.read(&format!("{}{file}", encore_avatar::pack::MEDIA)),
             };
-            let t = image::open(&p).ok().map(|i| {
+            let t = bytes.and_then(|b| image::load_from_memory(&b).ok()).map(|i| {
                 let mut i = i.to_rgba8();
                 if made {
                     crate::data::unselected_icon(&mut i);

@@ -1,9 +1,10 @@
-//! The editor's music and sounds (MEDIA/*.xma, XMA2), decoded once with ffmpeg into 16-bit stereo WAV files at
-//! the output device's rate (a cache folder), and mixed through cpal: one music voice and any number of effects.
+//! The editor's music and sounds (MEDIA/*.xma, XMA2), from the avatar pack's sounds/ (16-bit WAV at their own rate, decoded when the
+//! pack was built), made stereo at the output device's rate when the editor opens, and mixed through cpal: one music voice and any
+//! number of effects.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use encore_avatar::pack::{self, Files};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 struct Voice {
@@ -90,35 +91,70 @@ pub struct Audio {
     _stream: Option<cpal::Stream>,
 }
 
-/// A 16-bit PCM WAV file's samples as f32.
-fn read_wav(p: &Path) -> Option<Vec<f32>> {
-    let b = std::fs::read(p).ok()?;
+/// A 16-bit PCM WAV file: its channels, its rate and its samples as f32, interleaved.
+fn read_wav(b: &[u8]) -> Option<(usize, u32, Vec<f32>)> {
     if b.get(..4)? != b"RIFF" || b.get(8..12)? != b"WAVE" {
         return None;
     }
+    let mut format = None;
     let mut o = 12;
     while o + 8 <= b.len() {
         let id = &b[o..o + 4];
         let len = u32::from_le_bytes([b[o + 4], b[o + 5], b[o + 6], b[o + 7]]) as usize;
-        if id == b"data" {
-            let d = b.get(o + 8..(o + 8 + len).min(b.len()))?;
-            return Some(
-                d.as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0)
-                    .collect(),
+        if id == b"fmt " {
+            let f = b.get(o + 8..o + 8 + 16)?;
+            let (tag, channels, rate, bits) = (
+                u16::from_le_bytes([f[0], f[1]]),
+                u16::from_le_bytes([f[2], f[3]]),
+                u32::from_le_bytes([f[4], f[5], f[6], f[7]]),
+                u16::from_le_bytes([f[14], f[15]]),
             );
+            if tag != 1 || bits != 16 || channels == 0 || rate == 0 {
+                return None;
+            }
+            format = Some((channels as usize, rate));
+        }
+        if id == b"data" {
+            let (channels, rate) = format?;
+            let d = b.get(o + 8..(o + 8 + len).min(b.len()))?;
+            let pcm = d
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0)
+                .collect();
+            return Some((channels, rate, pcm));
         }
         o += 8 + len + (len & 1);
     }
     None
 }
 
+/// Interleaved samples made stereo at `rate`: mono to both sides, more than two channels down to the first two, the rate changed by
+/// linear interpolation between neighbouring frames.
+fn stereo_at(channels: usize, from: u32, pcm: &[f32], rate: u32) -> Vec<f32> {
+    let frames = pcm.len() / channels;
+    if frames == 0 {
+        return Vec::new();
+    }
+    let at = |f: usize, side: usize| pcm[f.min(frames - 1) * channels + side.min(channels - 1)];
+    let step = from as f64 / rate as f64;
+    let n = ((frames as f64) / step).floor() as usize;
+    let mut out = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let t = i as f64 * step;
+        let (f, k) = (t as usize, (t - t.floor()) as f32);
+        for side in 0..2 {
+            let (a, b) = (at(f, side), at(f + 1, side));
+            out.push(a + (b - a) * k);
+        }
+    }
+    out
+}
+
 impl Audio {
-    /// Opens the default output and starts decoding `media`'s XMA files into `cache` in the background (already
-    /// decoded files load straight away).
-    pub fn new(media: &Path, cache: &Path, ffmpeg: &Path) -> Audio {
+    /// Opens the default output and makes the pack's sounds ready for it in the background, short effects first.
+    pub fn new(files: Arc<dyn Files>) -> Audio {
         let mixer: Arc<Mutex<Mixer>> = Arc::default();
         let sounds: Arc<Mutex<HashMap<String, Arc<Vec<f32>>>>> = Arc::default();
         let mut rate = 48000;
@@ -155,39 +191,23 @@ impl Audio {
                 }
             }
         }
-        let (media, cache, ffmpeg, snd) = (media.to_path_buf(), cache.join(format!("{rate}")), ffmpeg.to_path_buf(), sounds.clone());
+        let snd = sounds.clone();
         std::thread::spawn(move || {
-            let _ = std::fs::create_dir_all(&cache);
-            let mut files: Vec<PathBuf> = std::fs::read_dir(&media)
+            let mut wavs: Vec<(String, Vec<u8>)> = files
+                .names()
                 .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| {
-                    p.extension()
-                        .and_then(|x| x.to_str())
-                        .map(|x| x.eq_ignore_ascii_case("xma"))
-                        .unwrap_or(false)
+                .filter_map(|n| {
+                    let stem = n.strip_prefix(pack::SOUNDS)?.strip_suffix(".wav")?.to_string();
+                    Some((stem, files.read(&n)?))
                 })
                 .collect();
             // Short effects first, music last.
-            files.sort_by_key(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0));
-            for f in files {
-                let stem = f.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
-                let wav = cache.join(format!("{stem}.wav"));
-                if !wav.exists() {
-                    let _ = std::process::Command::new(&ffmpeg)
-                        .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
-                        .arg(&f)
-                        .args(["-ac", "2", "-ar", &rate.to_string(), "-c:a", "pcm_s16le"])
-                        .arg(&wav)
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .status();
-                }
-                if let Some(pcm) = read_wav(&wav) {
-                    snd.lock().unwrap().insert(stem.to_lowercase(), Arc::new(pcm));
+            wavs.sort_by_key(|(_, b)| b.len());
+            for (stem, b) in wavs {
+                if let Some((channels, from, pcm)) = read_wav(&b) {
+                    snd.lock()
+                        .unwrap()
+                        .insert(stem.to_lowercase(), Arc::new(stereo_at(channels, from, &pcm, rate)));
                 }
             }
         });
@@ -257,5 +277,34 @@ impl Audio {
     /// True once after a non-looping track has played out.
     pub fn music_ended(&self) -> bool {
         std::mem::take(&mut self.mixer.lock().unwrap().music_ended)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mono_doubles_to_stereo() {
+        let out = stereo_at(1, 22050, &[0.0, 0.5, 1.0, 0.5], 44100);
+        assert_eq!(
+            out,
+            vec![0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 0.75, 0.75, 0.5, 0.5, 0.5, 0.5]
+        );
+    }
+
+    #[test]
+    fn wav_reads_its_format() {
+        let mut b = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&[1, 0, 2, 0]);
+        b.extend_from_slice(&22050u32.to_le_bytes());
+        b.extend_from_slice(&(22050u32 * 4).to_le_bytes());
+        b.extend_from_slice(&[4, 0, 16, 0]);
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&4u32.to_le_bytes());
+        b.extend_from_slice(&16384i16.to_le_bytes());
+        b.extend_from_slice(&(-16384i16).to_le_bytes());
+        assert_eq!(read_wav(&b), Some((2, 22050, vec![0.5, -0.5])));
     }
 }

@@ -1,12 +1,15 @@
 //! avedit: an avatar editor in the manner of the Xbox 360 dashboard's (2.0.17559), on the readers in this
-//! crate. What it shows comes from the console's own files on this PC (nothing from a console is in this
-//! repository): the stock asset pack, XAM's skeleton, and from AvatarEditor.xex its scenes' art, strings,
-//! colour palettes, body-size steps and idle animations.
+//! crate. What it shows comes from the avatar pack (encore_avatar::pack, built from the console's own files
+//! by `xurdump avatar-pack`; nothing from a console is in this repository): the stock asset pack, XAM's
+//! skeleton and random-avatar tables, and from AvatarEditor.xex its scenes' art, strings, colour palettes,
+//! body-size steps and idle animations.
 //!
-//!   avedit [--pack <AvatarAssetPack.toc>] [--dump <dump folder>] [--avatar <manifest>]
-//!       --dump is the folder holding AvatarEditor\, $flash_xam\ and Guide.AvatarMiniCreator\; --avatar is the
-//!       1000-byte manifest to start from and to write on Save and Exit (with the colour variants picked for
-//!       items beside it in <manifest>.colours). Without one, the editor starts at Choose New Avatar.
+//!   avedit [--pack <avatar pack folder>] [--avatar <manifest>] [--fonts <folder>]
+//!       --pack defaults to ENCORE_AVATAR_DIR; --avatar is the 1000-byte manifest to start from and to write
+//!       on Save and Exit (with the colour variants picked for items beside it in <manifest>.colours), by
+//!       default avatar.bin in the working folder; without one, the editor starts at Choose New Avatar.
+//!       --fonts is where Segoe UI Semibold (seguisb.ttf) is found, by default Windows' fonts folder; egui's
+//!       own face is used without it.
 //!   avedit --tour <out-dir> [same options]
 //!       walks through the screens, saves a screenshot of each to <out-dir> and closes; nothing is saved.
 //!   avedit --selftest <out-dir> [same options]
@@ -24,15 +27,22 @@ mod ui;
 mod work;
 
 use eframe::egui;
+use encore_avatar::pack::{Files, Folder};
 use encore_avatar::{avatar, png, shade};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut paths = data::Paths::from_args(&args);
+    let (mut paths, files) = match data::Paths::from_args(&args).and_then(|p| Folder::open(&p.pack).map(|f| (p, f))) {
+        Ok((p, f)) => (p, Arc::new(f) as Arc<dyn Files>),
+        Err(e) => {
+            eprintln!("avedit: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     // --tour <dir>: walks the screens, saves a screenshot of each to <dir> and closes (starting from no avatar,
     // with nothing saved).
     let tour = args
@@ -46,7 +56,7 @@ fn main() -> ExitCode {
     }
     if let Some(i) = args.iter().position(|a| a == "--selftest") {
         let out = args.get(i + 1).cloned().unwrap_or_else(|| ".".into());
-        return match selftest(paths, Path::new(&out)) {
+        return match selftest(paths, files, Path::new(&out)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("avedit: {e}");
@@ -54,7 +64,13 @@ fn main() -> ExitCode {
             }
         };
     }
-    let data = match data::Data::load(paths) {
+    let fonts = args
+        .iter()
+        .position(|a| a == "--fonts")
+        .and_then(|i| args.get(i + 1))
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("WINDIR").map(|w| PathBuf::from(w).join("Fonts")));
+    let data = match data::Data::load(paths, files) {
         Ok(d) => Arc::new(d),
         Err(e) => {
             eprintln!("avedit: {e}");
@@ -68,13 +84,32 @@ fn main() -> ExitCode {
             .with_title("Avatar Editor"),
         ..Default::default()
     };
-    match eframe::run_native("avedit", options, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, data, tour))))) {
+    let app = move |cc: &eframe::CreationContext<'_>| -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
+        host_fonts(&cc.egui_ctx, fonts.as_deref());
+        Ok(Box::new(ui::App::new(cc, data, tour)))
+    };
+    match eframe::run_native("avedit", options, Box::new(app)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("avedit: {e}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// The host's face for the editor (the launcher gives its own): Segoe UI Semibold first in the Proportional family, when `dir` has it.
+fn host_fonts(ctx: &egui::Context, dir: Option<&Path>) {
+    let Some(b) = dir.and_then(|d| std::fs::read(d.join("seguisb.ttf")).ok()) else {
+        return;
+    };
+    ctx.add_font(egui::epaint::text::FontInsert::new(
+        "segoe",
+        egui::FontData::from_owned(b),
+        vec![egui::epaint::text::InsertFontFamily {
+            family: egui::FontFamily::Proportional,
+            priority: egui::epaint::text::FontPriority::Highest,
+        }],
+    ));
 }
 
 /// RGBA with transparency over the editor's green, as a PNG.
@@ -108,10 +143,10 @@ fn sheet(tiles: &[(usize, usize, Vec<u8>)], cols: usize, w: usize, h: usize) -> 
     (sw, sh, img)
 }
 
-fn selftest(paths: data::Paths, out: &Path) -> Result<(), String> {
+fn selftest(paths: data::Paths, files: Arc<dyn Files>, out: &Path) -> Result<(), String> {
     std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let t0 = Instant::now();
-    let data = Arc::new(data::Data::load(paths)?);
+    let data = Arc::new(data::Data::load(paths, files)?);
     let t = &data.toc;
     println!(
         "loaded in {:.0?}: {} records, {} strings, {} presets, {} animations",

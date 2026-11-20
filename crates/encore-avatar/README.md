@@ -41,20 +41,35 @@ Both live in `tools/` and default to the paths on this PC.
 ## avedit
 
 An avatar editor laid out like the dashboard's: the editor's own scenes (EditorMain, GridMain, Grid2x3,
-HeightAndWidth, EditorStart), art, strings, colour palettes, body-size steps and idle animations, read at run
-time from the dump on this PC, with the stock asset pack. The avatar is drawn on the GPU (wgpu) with the
-avatar shaders' math; item previews and the starter lineup are rendered on the CPU.
+HeightAndWidth, EditorStart), art, strings, colour palettes, body-size steps and idle animations, read from the
+avatar pack (below), with the stock asset pack. The avatar is drawn on the GPU (wgpu) with the avatar shaders' math;
+item previews and the starter lineup are rendered on the CPU.
 
-    avedit [--pack <AvatarAssetPack.toc>] [--dump <dump folder>] [--avatar <manifest>]
+    avedit [--pack <avatar pack folder>] [--avatar <manifest>] [--fonts <folder>]
     avedit --tour <out-dir>        walks through the screens and saves a screenshot of each
     avedit --selftest <out-dir>    checks the manifest rules against the 12 presets, renders previews to PNGs
 
-`--dump` is the folder holding `AvatarEditor\`, `$flash_xam\` and `Guide.AvatarMiniCreator\`. `--avatar` is the
-manifest to start from and to write on Save and Exit; without one the editor starts at Choose New Avatar. Sounds and
-music are the editor's own XMA files, decoded once with FFmpeg (`--ffmpeg`) into `--sounds`; the A / B legend pictures
-come from Encore's 360 pack (`--x360pack`).
+`--pack` defaults to `ENCORE_AVATAR_DIR`. `--avatar` is the manifest to start from and to write on Save and Exit
+(`avatar.bin` in the working folder when not given); without one the editor starts at Choose New Avatar. `--fonts` is
+where Segoe UI Semibold (`seguisb.ttf`) is found, Windows' fonts folder by default; without it egui's own face is used.
+
 Mouse (wheel turns pages), keyboard (arrows or WASD, Enter, Esc, Q and E to turn, Tab for an emote) or an Xbox
 controller through XInput (D-pad or stick, A, B, LB for an emote, triggers or right stick to turn).
+
+## The avatar pack
+
+Everything the editor reads, in one folder that Encore fetches from the FH2MP mirror (`encore_core::x360::AVATAR`) and
+checks against its manifest, as it does the 360 pack. `src/pack.rs` lists its files. Microsoft's files never go in this
+repository or in Encore's download. Build it from a 17559 dump with Encore's xurdump:
+
+    xurdump avatar-pack <dump> <out> --toc <AvatarAssetPack.toc> --ffmpeg <ffmpeg> [--modules <dir>]
+
+`<dump>` is the folder `xurdump pack` reads (its `xzp/dash` gives the legend pictures). The modules unpacked by `xurdump
+xex` (AvatarEditor, `$flash_xam`, Guide.AvatarMiniCreator) are in `<dump>/all/x` unless `--modules` says otherwise. The
+stock asset pack is not in a dashboard dump, so `--toc` names it. The sounds are decoded at pack time (players need no
+FFmpeg), and the tables are cut out of XAM's and AvatarEditor.xex's images (`pack::cut`) and checked to read back the
+same, so no executable goes in. `<out>` must be a new folder. Two builds from the same files give the same manifest and
+zip.
 
 ## ppcdis
 

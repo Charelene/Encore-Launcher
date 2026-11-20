@@ -1,45 +1,32 @@
-//! What the editor loads from the dump on this PC: the stock asset pack, XAM's skeleton, and from
-//! AvatarEditor.xex its string table, colour palettes, body-size steps, scene art and its own animations.
+//! What the editor loads from the avatar pack (encore_avatar::pack, built by `xurdump avatar-pack`): the stock asset pack, XAM's
+//! skeleton and random-avatar tables, and from AvatarEditor.xex its string table, colour palettes, body-size steps, picture table,
+//! scene art and its own animations.
 
+use encore_avatar::pack::{self, Files};
 use encore_avatar::{anim, skeleton, strb, toc};
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 pub struct Paths {
+    /// The avatar pack's folder.
     pub pack: PathBuf,
-    pub media: PathBuf,
-    pub xam: PathBuf,
-    pub editor: PathBuf,
-    pub presets: PathBuf,
+    /// The avatar's manifest, read at the start and written on Save and Exit (its colours, outfits and seen items beside it).
     pub avatar: PathBuf,
-    /// ffmpeg (decodes the editor's XMA sounds once) and the folder the decoded sounds are kept in.
-    pub ffmpeg: PathBuf,
-    pub sounds: PathBuf,
-    /// Encore's 360 pack (the dashboard's button legend pictures).
-    pub x360pack: PathBuf,
 }
 
 impl Paths {
-    pub fn from_args(args: &[String]) -> Paths {
+    /// `--pack <folder>` (else `ENCORE_AVATAR_DIR`) and `--avatar <manifest>` (else avatar.bin in the working folder).
+    pub fn from_args(args: &[String]) -> Result<Paths, String> {
         let get = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).map(PathBuf::from);
-        let dump = get("--dump").unwrap_or_else(|| PathBuf::from(r"S:\Forza\Projects\FH2MP\scratch\x17559\all\x"));
-        Paths {
-            pack: get("--pack").unwrap_or_else(|| PathBuf::from(r"S:\DevCache\avatar-pack\AvatarAssetPack.toc")),
-            media: dump.join("AvatarEditor").join("AvatarEditor.xex.MEDIA"),
-            xam: dump.join("$flash_xam").join("xam.xex.image"),
-            editor: dump.join("AvatarEditor").join("AvatarEditor.xex.image"),
-            presets: dump.join("Guide.AvatarMiniCreator").join("Guide.AvatarMiniCreator.xex.avatarmc"),
-            avatar: get("--avatar").unwrap_or_else(|| PathBuf::from(r"S:\DevCache\avatar-pack\avatar.bin")),
-            ffmpeg: get("--ffmpeg").unwrap_or_else(|| PathBuf::from(r"S:\DevCache\tools\ffmpeg\ffmpeg.exe")),
-            sounds: get("--sounds").unwrap_or_else(|| PathBuf::from(r"S:\DevCache\avatar-pack\sounds")),
-            x360pack: get("--x360pack").unwrap_or_else(|| PathBuf::from(r"S:\DevCache\x360pack")),
-        }
+        let pack = get("--pack")
+            .or_else(|| std::env::var_os("ENCORE_AVATAR_DIR").map(PathBuf::from))
+            .ok_or("no avatar pack: pass --pack <folder> or set ENCORE_AVATAR_DIR (`xurdump avatar-pack` builds one)")?;
+        Ok(Paths {
+            pack,
+            avatar: get("--avatar").unwrap_or_else(|| PathBuf::from("avatar.bin")),
+        })
     }
-}
-
-fn read(p: &Path) -> Result<Vec<u8>, String> {
-    std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))
 }
 
 /// An animation decoded to (translation offset, rotation) per bone per frame.
@@ -138,7 +125,7 @@ pub fn blend(a: &Pose, b: &Pose, t: f32) -> Pose {
 pub struct Data {
     /// The editor's picture table (0x92002558, 193 entries walked by 0x920b4e20): a name, the file it is loaded
     /// from, and whether shader_unselected_icons is run over it (the "_unselected" pictures are made this way).
-    pub pictures: HashMap<String, (String, bool)>,
+    pub pictures: BTreeMap<String, (String, bool)>,
     pub toc: toc::Toc<'static>,
     pub bones: Vec<skeleton::Bone>,
     pub bind: Vec<[f32; 3]>,
@@ -158,11 +145,10 @@ pub struct Data {
     /// hairstyles, not offered on their own. (The other pairs: clothes name their hiding template, eyes the
     /// eye shadow shaped for them, props their animation.)
     pub companions: std::collections::HashSet<usize>,
-    pub media: PathBuf,
+    /// The pack's files: pictures and sounds are read from it as they are needed.
+    pub files: Arc<dyn Files>,
     pub paths: Paths,
 }
-
-const EDITOR_BASE: u32 = 0x9200_0000;
 
 /// The editor's item categories (table 0x92053098, read by FUN_922169e0): an item belongs to the first entry whose
 /// required component bits it has and that leaves none outside required | allowed. 0xd tops, 0xe bottoms, 0xf
@@ -221,30 +207,6 @@ pub fn colourable(raw: &[u8]) -> bool {
     n >= 2 || (n == 0 && raw[6] & 8 != 0)
 }
 
-fn be32(d: &[u8], o: usize) -> Option<u32> {
-    d.get(o..o + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
-}
-
-/// (pointer, count) pairs at `at` read as arrays of big-endian u32.
-fn tables(img: &[u8], at: u32, n: usize) -> Result<Vec<Vec<u32>>, String> {
-    let mut out = Vec::new();
-    for k in 0..n {
-        let o = (at - EDITOR_BASE) as usize + 8 * k;
-        let (p, c) = (
-            be32(img, o).ok_or("table past the image")?,
-            be32(img, o + 4).ok_or("table past the image")?,
-        );
-        if p == 0 {
-            out.push(Vec::new());
-            continue;
-        }
-        let po = p.checked_sub(EDITOR_BASE).ok_or("table pointer below the image")? as usize;
-        let v: Option<Vec<u32>> = (0..c as usize).map(|i| be32(img, po + 4 * i)).collect();
-        out.push(v.ok_or("table entries past the image")?);
-    }
-    Ok(out)
-}
-
 /// The XUIS string table (as Trinculo54's XB360_DASH documents it): "XUIS", count at +10, then
 /// null-terminated UTF-8 strings from +12; ids are positions.
 fn xus(b: &[u8]) -> Result<Vec<String>, String> {
@@ -267,45 +229,29 @@ fn xus(b: &[u8]) -> Result<Vec<String>, String> {
 }
 
 impl Data {
-    pub fn load(paths: Paths) -> Result<Data, String> {
-        let pack: &'static [u8] = Box::leak(read(&paths.pack)?.into_boxed_slice());
+    pub fn load(paths: Paths, files: Arc<dyn Files>) -> Result<Data, String> {
+        let f = &*files;
+        let pack: &'static [u8] = Box::leak(pack::need(f, pack::TOC)?.into_boxed_slice());
         let toc = toc::Toc::open(pack)?;
-        let xam = read(&paths.xam)?;
-        let sk = xam
-            .get(0x81633d98 - 0x815f0000..0x81633d98 - 0x815f0000 + 0x21a)
-            .ok_or("XAM image too short for the skeleton")?;
-        let bones = skeleton::parse(sk)?;
+        let bones = skeleton::parse(&pack::need(f, pack::SKELETON)?)?;
         let bind = skeleton::bind_positions(&bones);
-        let random = encore_avatar::random::Generator::new(&xam, &toc)?;
-        let editor = read(&paths.editor)?;
-        let palettes = tables(&editor, 0x92051f30, 18)?;
-        let pictures = picture_table(&editor);
-        let st = tables(&editor, 0x92051a70, 2)?;
-        let steps = [
-            st[0].iter().map(|&v| f32::from_bits(v)).collect(),
-            st[1].iter().map(|&v| f32::from_bits(v)).collect(),
-        ];
-        let strings = xus(&read(&paths.media.join("Strings.xus"))?)?;
-        let mut presets = Vec::new();
-        for k in 0..12 {
-            let p = paths.presets.join(format!("avatar_metadata{k:02}.bin"));
-            if let Ok(m) = std::fs::read(&p) {
-                if m.len() == encore_avatar::manifest::SIZE {
-                    presets.push(m);
-                }
-            }
-        }
+        let random = encore_avatar::random::Generator::with_tables(pack::table(f, pack::RANDOM)?, &toc);
+        let palettes: Vec<Vec<u32>> = pack::table(f, pack::PALETTES)?;
+        let pictures: BTreeMap<String, (String, bool)> = pack::table(f, pack::PICTURES)?;
+        let steps: [Vec<f32>; 2] = pack::table(f, pack::STEPS)?;
+        let strings = xus(&pack::need(f, &format!("{}Strings.xus", pack::MEDIA))?)?;
+        let presets = (0..pack::PRESET_COUNT)
+            .filter_map(|k| f.read(&format!("{}avatar_metadata{k:02}.bin", pack::PRESETS)))
+            .filter(|m| m.len() == encore_avatar::manifest::SIZE)
+            .collect();
         let mut clips = HashMap::new();
-        for e in std::fs::read_dir(&paths.media)
-            .map_err(|e| format!("{}: {e}", paths.media.display()))?
-            .flatten()
-        {
-            let p = e.path();
-            if p.extension().and_then(|x| x.to_str()) != Some("MsLiveAvatarAsset") {
+        for name in f.names() {
+            let Some(file) = name.strip_prefix(pack::MEDIA) else { continue };
+            let Some(stem) = file.strip_suffix(".MsLiveAvatarAsset") else { continue };
+            if stem.contains('/') {
                 continue;
             }
-            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
-            if let Ok(c) = std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| Clip::parse(&stem, &b)) {
+            if let Some(c) = f.read(&name).and_then(|b| Clip::parse(stem, &b).ok()) {
                 clips.insert(stem.to_lowercase(), Arc::new(c));
             }
         }
@@ -328,7 +274,7 @@ impl Data {
             clips,
             companions,
             pictures,
-            media: paths.media.clone(),
+            files,
             paths,
         })
     }
@@ -468,36 +414,6 @@ pub const IDLES_F: [usize; 16] = [20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
 /// The right stick's look poses ("Animation Creator Look ..." records 28-36): neutral, up, down, left, right,
 /// up-left, up-right, down-left, down-right.
 pub const LOOKS: [usize; 9] = [30, 32, 28, 29, 31, 35, 36, 33, 34];
-
-/// A big-endian UTF-16 string at an editor address.
-fn utf16_at(img: &[u8], at: u32) -> Option<String> {
-    let mut o = at.checked_sub(EDITOR_BASE)? as usize;
-    let mut s = Vec::new();
-    loop {
-        let c = u16::from_be_bytes([*img.get(o)?, *img.get(o + 1)?]);
-        if c == 0 {
-            break;
-        }
-        s.push(c);
-        o += 2;
-    }
-    String::from_utf16(&s).ok()
-}
-
-/// The editor's picture table at 0x92002558: (name, source file, made with shader_unselected_icons) x 193.
-fn picture_table(img: &[u8]) -> HashMap<String, (String, bool)> {
-    let mut out = HashMap::new();
-    for k in 0..193usize {
-        let o = (0x9200_2558 - EDITOR_BASE) as usize + 12 * k;
-        let (Some(a), Some(b), Some(f)) = (be32(img, o), be32(img, o + 4), be32(img, o + 8)) else {
-            break;
-        };
-        if let (Some(name), Some(src)) = (utf16_at(img, a), utf16_at(img, b)) {
-            out.insert(name.to_lowercase(), (src, f != 0));
-        }
-    }
-    out
-}
 
 /// The editor's shader_unselected_icons pixel shader (run over pictures by 0x920b49d8): lum = min(0.4 (r + g + b),
 /// 1); a pixel not bluish (blue below lum, blended across 0.05) becomes (lum, lum, min(1.3 lum, 1)), a bluish one
