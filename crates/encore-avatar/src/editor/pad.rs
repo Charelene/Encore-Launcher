@@ -61,7 +61,7 @@ mod sys {
                 if m.is_null() {
                     continue;
                 }
-                let f = GetProcAddress(m, b"XInputGetState\0".as_ptr());
+                let f = GetProcAddress(m, c"XInputGetState".as_ptr().cast());
                 if !f.is_null() {
                     return Some(std::mem::transmute::<*mut c_void, GetState>(f));
                 }
@@ -128,7 +128,7 @@ impl Pad {
                     });
                 }
                 self.idle += 1;
-                if self.idle % 60 != 0 {
+                if !self.idle.is_multiple_of(60) {
                     return None;
                 }
                 self.user = (self.user + 1) % 4;
