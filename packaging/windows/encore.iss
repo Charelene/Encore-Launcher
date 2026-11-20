@@ -5,6 +5,8 @@
 ;   /DStubExe=<path>           encore-stub.exe, the stub
 ;   /DGuideDll=<path>          FH2MPGuide.dll, the in-game Guide built from guide/ (installed beside the app; Encore puts it into the
 ;                              Azimuth folder's fh2-mods at Play: encore-fh2 shim.rs carried_guide)
+;   /DAvatarDriverDll=<path>   AvatarDriver.dll, built from avatar-driver/ (beside the app; Save in the avatar editor puts it into the
+;                              Azimuth folder's fh2-mods with the avatar's driver package: encore-fh2 avatar_driver.rs carried_dll)
 ;   /DNotice=<path>            (optional) THIRD-PARTY-NOTICES.txt
 ; Output: EncoreSetup-<AppVersion>.exe
 ;
@@ -48,6 +50,9 @@
 #endif
 #ifndef GuideDll
   #error Pass /DGuideDll=<path to FH2MPGuide.dll> (build.ps1 builds it with guide/build.sh)
+#endif
+#ifndef AvatarDriverDll
+  #error Pass /DAvatarDriverDll=<path to AvatarDriver.dll> (build.ps1 builds it with avatar-driver/build.sh)
 #endif
 ; The FH2MP Launcher's AppId, display name, exe and start menu folder, from FH2MP launcher/packaging/fh2mp.iss. Overridable only so a
 ; test build can remove a fake install instead of a real one (build.ps1 -OldAppId).
@@ -133,6 +138,8 @@ Source: "{#StubExe}"; DestDir: "{app}"; DestName: "Encore.exe"; Flags: ignorever
 Source: "{#AppExe}"; DestDir: "{app}\versions\{#AppVersion}"; DestName: "Encore.exe"; Flags: ignoreversion
 ; the in-game Guide, beside the app it belongs to: each version brings its own (an update's zip carries it too)
 Source: "{#GuideDll}"; DestDir: "{app}\versions\{#AppVersion}"; DestName: "FH2MPGuide.dll"; Flags: ignoreversion
+; the FH2 Mod Platform mod that poses the avatar as the player's driver, beside the app the same way
+Source: "{#AvatarDriverDll}"; DestDir: "{app}\versions\{#AppVersion}"; DestName: "AvatarDriver.dll"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 ; the licences of what Encore.exe carries from others: Dear ImGui (Omar Cornut, MIT), compiled in with the Guide over the dash
 ; (crates/encore-guide), and Material Icons (Google, Apache-2.0), the Guide's and the dash's icon font
@@ -140,6 +147,10 @@ Source: "..\..\guide\third_party\imgui\LICENSE.txt"; DestDir: "{app}\licenses"; 
 Source: "..\..\guide\third_party\material-icons\LICENSE"; DestDir: "{app}\licenses"; DestName: "Material Icons.txt"; Flags: ignoreversion
 ; libopus (Xiph.Org and contributors, BSD-3-Clause), linked into FH2MPGuide.dll for the Guide's voice
 Source: "..\..\guide\third_party\opus\COPYING"; DestDir: "{app}\licenses"; DestName: "libopus.txt"; Flags: ignoreversion
+; the FH2 Mod Platform's API header (Trinculo54, MIT), compiled into FH2MPGuide.dll and AvatarDriver.dll
+Source: "..\..\avatar-driver\third_party\fh2-mod-platform\LICENSE"; DestDir: "{app}\licenses"; DestName: "FH2 Mod Platform.txt"; Flags: ignoreversion
+; Go's math package (The Go Authors, BSD-3-Clause), ported into Encore.exe for the avatar's driver build (encore-fh2-driver math.rs)
+Source: "..\..\crates\encore-fh2-driver\third_party\go\LICENSE"; DestDir: "{app}\licenses"; DestName: "Go.txt"; Flags: ignoreversion
 #ifdef Notice
 Source: "{#Notice}"; DestDir: "{app}"; DestName: "THIRD-PARTY-NOTICES.txt"; Flags: ignoreversion
 #endif

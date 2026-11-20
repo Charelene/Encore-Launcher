@@ -10,13 +10,17 @@ name: release
 #   bin/encore-launcher.exe      the app (unsigned)
 #   bin/encore-stub.exe          the stub (unsigned)
 #   bin/FH2MPGuide.dll           the in-game Guide, built from guide/ with MSYS2's mingw64 g++ and libopus (unsigned)
-#   linux/Encore-<v>-x86_64.AppImage   built on Ubuntu 22.04 (glibc 2.35, so SteamOS runs it), with the Guide of this run inside
+#   bin/AvatarDriver.dll         the FH2 Mod Platform mod that poses the avatar as the driver, built from avatar-driver/ with mingw64's
+#                                gcc (unsigned)
+#   linux/Encore-<v>-x86_64.AppImage   built on Ubuntu 22.04 (glibc 2.35, so SteamOS runs it), with the Guide and AvatarDriver.dll of
+#                                this run inside
 #   THIRD-PARTY-NOTICES.txt      tools/notice, for the shipped crates of both targets
 #   cargo-metadata-<target>.json what the Signer's credits gate checks the notices against
 #   notes.md                     release/notes/<version>.md, when written: the release's notes
 #   repo/                        what Setup and the zips are packaged from: Cargo.toml, Cargo.lock, LICENSE, README.md, assets/encore.ico,
 #                                packaging/windows/ (build.ps1 -Signed builds them from signed exes) and the licences Setup installs
-#                                (guide/third_party: Dear ImGui, Material Icons, libopus)
+#                                (guide/third_party: Dear ImGui, Material Icons, libopus; avatar-driver/third_party: the FH2 Mod
+#                                Platform; crates/encore-fh2-driver/third_party: Go)
 #
 # Run by hand (gh workflow run release.yml -R Charelene/Encore-Launcher --ref <branch>) it builds the same kit from a branch, for a
 # look at its files (gh run download <run> -R Charelene/Encore-Launcher -n kit-linux): the Signer takes only a successful tag push.
@@ -85,11 +89,18 @@ jobs:
         run: |
           C:\msys64\usr\bin\bash.exe -lc "bash guide/build.sh dll"
           if ($LASTEXITCODE) { throw "guide/build.sh failed" }
+      # AvatarDriver.dll: C, with the same toolchain's gcc
+      - name: build AvatarDriver.dll
+        shell: pwsh
+        env: { MSYSTEM: MINGW64, CHERE_INVOKING: "1" }
+        run: |
+          C:\msys64\usr\bin\bash.exe -lc "bash avatar-driver/build.sh"
+          if ($LASTEXITCODE) { throw "avatar-driver/build.sh failed" }
       - name: the kit
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force kit\bin, kit\repo\assets, kit\repo\packaging | Out-Null
-          Copy-Item target\release\encore-launcher.exe, target\release\encore-stub.exe, guide\build\FH2MPGuide.dll kit\bin\
+          Copy-Item target\release\encore-launcher.exe, target\release\encore-stub.exe, guide\build\FH2MPGuide.dll, avatar-driver\build\AvatarDriver.dll kit\bin\
           cargo run --release --locked -p encore-notice -- kit\THIRD-PARTY-NOTICES.txt
           if ($LASTEXITCODE) { throw "encore-notice failed" }
           foreach ($t in "x86_64-pc-windows-gnu", "x86_64-unknown-linux-gnu") {
@@ -103,18 +114,21 @@ jobs:
           if (Test-Path "release\notes\$env:VERSION.md") { Copy-Item "release\notes\$env:VERSION.md" kit\notes.md }
           Copy-Item -Recurse packaging\windows kit\repo\packaging\
           # the licences Setup and the portable zip install (encore.iss, build.ps1)
-          foreach ($l in "imgui\LICENSE.txt", "material-icons\LICENSE", "opus\COPYING") {
-            $to = Join-Path kit\repo\guide\third_party $l
+          foreach ($l in "guide\third_party\imgui\LICENSE.txt", "guide\third_party\material-icons\LICENSE", "guide\third_party\opus\COPYING",
+                         "avatar-driver\third_party\fh2-mod-platform\LICENSE", "crates\encore-fh2-driver\third_party\go\LICENSE") {
+            $to = Join-Path kit\repo $l
             New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
-            Copy-Item (Join-Path guide\third_party $l) $to
+            Copy-Item $l $to
           }
           @{ product = "encore"; version = $env:VERSION; tag = "${{ github.ref_name }}"; commit = "${{ github.sha }}";
              repository = "${{ github.repository }}"; run = "${{ github.run_id }}" } | ConvertTo-Json | Out-File -Encoding utf8 kit\product.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: kit-windows, path: kit, if-no-files-found: error }
-      # the same Guide for the AppImage (the Linux job has no mingw libopus to build it with)
+      # the same Guide and AvatarDriver.dll for the AppImage (the Linux job has no mingw libopus to build the Guide with)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: guide, path: guide/build/FH2MPGuide.dll, if-no-files-found: error }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: avatar-driver, path: avatar-driver/build/AvatarDriver.dll, if-no-files-found: error }
 
   linux:
     needs: windows
@@ -123,16 +137,18 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: guide, path: guide-dll }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: avatar-driver, path: avatar-driver-dll }
       # Ubuntu 22.04's glibc (2.35) is the oldest the AppImage starts on: SteamOS, Debian 12 and older distributions run it
       - name: the AppImage
         env: { GLIBC_MAX: "2.35" }
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y libasound2-dev pkg-config
           rustup toolchain install stable --profile minimal
-          GUIDE_DLL="$PWD/guide-dll/FH2MPGuide.dll" bash packaging/linux/build-appimage.sh
+          GUIDE_DLL="$PWD/guide-dll/FH2MPGuide.dll" AVATAR_DRIVER_DLL="$PWD/avatar-driver-dll/AvatarDriver.dll" bash packaging/linux/build-appimage.sh
           mkdir -p kit/linux && mv dist/Encore-*-x86_64.AppImage kit/linux/
       # the AppImage starts on this system: unpacked by its own runtime (the runner has no FUSE), `--cli version` needs no display,
-      # network or keyring; it must name this version and the Guide inside the AppImage
+      # network or keyring; it must name this version, and the Guide and AvatarDriver.dll inside the AppImage
       - name: the AppImage starts
         run: |
           image=$(ls kit/linux/Encore-*-x86_64.AppImage)
@@ -141,5 +157,6 @@ jobs:
           echo "$out"
           grep -qx "Encore $version" <<<"$out" || { echo "the AppImage did not say Encore $version" >&2; exit 1; }
           grep -q '^guide .*/lib/encore/FH2MPGuide.dll$' <<<"$out" || { echo "the AppImage does not carry the Guide" >&2; exit 1; }
+          grep -q '^avatar driver .*/lib/encore/AvatarDriver.dll$' <<<"$out" || { echo "the AppImage does not carry AvatarDriver.dll" >&2; exit 1; }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: kit-linux, path: kit, if-no-files-found: error }

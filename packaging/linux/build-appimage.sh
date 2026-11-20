@@ -5,7 +5,9 @@
 #   bash packaging/linux/build-appimage.sh [--skip-build]
 # The in-game Guide goes in as usr/lib/encore/FH2MPGuide.dll, which Encore puts into the Azimuth folder at Play (encore-fh2 shim.rs
 # carried_guide): GUIDE_DLL=<file>, else guide/build/FH2MPGuide.dll (guide/build.sh, a mingw-w64 g++ with a static libopus; release.yml
-# builds it on Windows with MSYS2 and hands it to this job). Without one the script stops.
+# builds it on Windows with MSYS2 and hands it to this job). Without one the script stops. AvatarDriver.dll goes in beside it as
+# usr/lib/encore/AvatarDriver.dll, which Save in the avatar editor installs with the avatar's driver (encore-fh2 avatar_driver.rs
+# carried_dll): AVATAR_DRIVER_DLL=<file>, else avatar-driver/build/AvatarDriver.dll (avatar-driver/build.sh, a mingw-w64 gcc).
 # Runs on x86_64 Linux. Needs: cargo (stable), a C compiler and pkg-config, ALSA's headers (Debian/Ubuntu: libasound2-dev; Fedora:
 # alsa-lib-devel), curl and sha256sum. CARGO_TARGET_DIR is used when set, else <repo>/target. The glibc of the build system is the
 # oldest one the AppImage starts on: build on Ubuntu 22.04 (glibc 2.35) so SteamOS, Debian 12, Fedora and Arch all run it.
@@ -44,6 +46,11 @@ fi
 guide=${GUIDE_DLL:-$root/guide/build/FH2MPGuide.dll}
 [ -f "$guide" ] && [ "$(head -c 2 "$guide")" = MZ ] || {
     echo "no Guide at $guide: build it (CXX=x86_64-w64-mingw32-g++ bash guide/build.sh, with a static mingw libopus) or set GUIDE_DLL" >&2
+    exit 1
+}
+driver=${AVATAR_DRIVER_DLL:-$root/avatar-driver/build/AvatarDriver.dll}
+[ -f "$driver" ] && [ "$(head -c 2 "$driver")" = MZ ] || {
+    echo "no AvatarDriver.dll at $driver: build it (CC=x86_64-w64-mingw32-gcc bash avatar-driver/build.sh) or set AVATAR_DRIVER_DLL" >&2
     exit 1
 }
 
@@ -89,6 +96,8 @@ mkdir -p "$app/usr/bin" "$app/usr/lib/encore" "$app/usr/share/applications" "$ap
 install -m 0755 "$bin" "$app/usr/bin/encore"
 # the in-game Guide (a Windows DLL the game loads under Proton), which Encore installs from here
 install -m 0644 "$guide" "$app/usr/lib/encore/FH2MPGuide.dll"
+# the FH2 Mod Platform mod that poses the player's avatar as their driver (a Windows DLL too), which Save in the avatar editor installs
+install -m 0644 "$driver" "$app/usr/lib/encore/AvatarDriver.dll"
 install -m 0644 assets/fh2mp-color-E.png "$app/usr/share/icons/hicolor/512x512/apps/encore.png"
 install -m 0644 LICENSE "$app/usr/share/licenses/encore/LICENSE"
 # Material Icons (Google, Apache-2.0): the dash's icon font, embedded in the binary and the Guide
@@ -97,6 +106,10 @@ install -m 0644 guide/third_party/material-icons/LICENSE "$app/usr/share/license
 install -m 0644 guide/third_party/imgui/LICENSE.txt "$app/usr/share/licenses/encore/Dear ImGui"
 # libopus (Xiph.Org and contributors, BSD-3-Clause): the Guide's voice, linked into FH2MPGuide.dll
 install -m 0644 guide/third_party/opus/COPYING "$app/usr/share/licenses/encore/libopus"
+# the FH2 Mod Platform's API header (Trinculo54, MIT): compiled into FH2MPGuide.dll and AvatarDriver.dll
+install -m 0644 avatar-driver/third_party/fh2-mod-platform/LICENSE "$app/usr/share/licenses/encore/FH2 Mod Platform"
+# Go's math package (The Go Authors, BSD-3-Clause): ported into the binary for the avatar's driver build (encore-fh2-driver math.rs)
+install -m 0644 crates/encore-fh2-driver/third_party/go/LICENSE "$app/usr/share/licenses/encore/Go"
 # Selawik (Microsoft, SIL OFL 1.1): the dash's and the Guide's words where the player has no Segoe UI, embedded in the binary
 install -m 0644 assets/selawik/LICENSE "$app/usr/share/licenses/encore/Selawik"
 cat > "$app/usr/share/applications/encore.desktop" <<'DESK'
