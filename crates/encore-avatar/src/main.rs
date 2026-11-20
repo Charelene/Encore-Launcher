@@ -5,7 +5,7 @@
 //!                                       every import record (address, type, lib, ordinal, name) and every export
 //!                                       (address, 2, self, ordinal, name) as TSV; names from Xenia's *_table.inc
 
-use avatar_re::{anim, avatar, bake, manifest, mesh, patch, png, shade, skeleton, stfs, strb, texture, toc, xenos, xex};
+use encore_avatar::{anim, avatar, bake, manifest, mesh, patch, png, shade, skeleton, stfs, strb, texture, toc, xenos, xex};
 
 
 /// Every texture of each STRB file, one PNG per slice: <stem>_b<block>_t<index>_s<slice>.png (RGBA).
@@ -307,8 +307,8 @@ fn random_cmd(a: &[String]) -> Result<(), String> {
     let t = toc::Toc::open(&data)?;
     let mask: u8 = a[2].parse().map_err(|_| "mask: 1 male, 2 female, 3 either")?;
     let count: usize = a[3].parse().map_err(|_| "count")?;
-    let g = avatar_re::random::Generator::new(&img, &t)?;
-    let ms = g.generate(&t, mask, count, &mut avatar_re::random::os_random)?;
+    let g = encore_avatar::random::Generator::new(&img, &t)?;
+    let ms = g.generate(&t, mask, count, &mut encore_avatar::random::os_random)?;
     let mut bad = 0;
     let mut worn_by = std::collections::BTreeMap::<u32, [usize; 2]>::new();
     let mut sexes = [0usize; 2];

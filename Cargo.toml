@@ -2,6 +2,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/encore-avatar",
     "crates/encore-core",
     "crates/encore-fh2",
     "crates/encore-fh3",
@@ -37,6 +38,9 @@ eframe = "0.37"
 # eframe's own system font fallback, given the launcher's language (dash.rs system_fonts); the version eframe pulls in
 egui_system_font_provider = { version = "0.37", default-features = false }
 getrandom = "0.4.3"
+# the launcher's and encore-avatar's pictures (the launcher adds webp) and sound
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+cpal = "0.16"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }

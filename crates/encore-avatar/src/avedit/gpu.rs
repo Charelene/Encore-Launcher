@@ -4,7 +4,7 @@
 
 use crate::data::{Data, Pose};
 use crate::work::Size;
-use avatar_re::{shade, skeleton};
+use encore_avatar::{shade, skeleton};
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use std::collections::HashMap;

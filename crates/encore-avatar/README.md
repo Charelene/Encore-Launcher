@@ -25,8 +25,8 @@ nothing from a console is in it. The findings are written up in the Forza Wiki (
                                                 counts of what they wear; NNN.bin manifests into <out-dir>
     avdump animorder|animraw|animscan|skinpair|dropcheck ...   checks used while decoding (see src/main.rs)
 
-Build (Git Bash): `PATH=/s/DevCache/cargo/bin:$PATH CARGO_TARGET_DIR=/s/DevCache/target/encore-avatar cargo build --release`
-(builds `avdump`, `avedit` and the two checks below).
+Build from the workspace with `cargo build --release -p encore-avatar` (builds `avdump`, `avedit` and the two checks
+below), in the build environment of Encore's README.
 
 ## Checks
 

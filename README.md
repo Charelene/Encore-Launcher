@@ -24,6 +24,9 @@ Forza Motorsport 4, 5 and 6 are listed as not available.
 - `crates/encore-guide/`: the in-game Guide in the dash (Windows and Linux): `guide/`'s C++ compiled into Encore from the same sources as
   FH2MPGuide.dll and hosted by `guide/src/dash_host.cpp` instead of the game's overlay; the dash paints its Dear ImGui lists with egui
   and gives it the session and the chat link (`cargo run -p encore-guide --example shot -- out.png friends` draws it on its own).
+- `crates/encore-avatar/`: the Xbox 360 Avatar Editor (dashboard 2.0.17559), carried from Encore-AvatarEditor with its history:
+  `avdump` reads the avatar's files from a dump (and exports an avatar as a driver model's source), `avedit` is the editor, and
+  `verify-scenes` and `audit` check it against the console's scenes (`AUDIT.md`).
 - `crates/fh2mp-tl/`, `crates/fh2mp-mtproto/`: the chat schema's Rust types and the MTProto 2.0 client, carried from FH2MP's `client/`
   with their history. The chat itself (session, friends, presence, club chat) is `encore-core::chat`; the dash draws it.
 - `proto/fh2mp.tl`, `testdata/`: copies of FH2MP's chat schema and cross-language vectors at the commit in `proto/FH2MP_COMMIT`. FH2MP's

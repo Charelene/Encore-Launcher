@@ -9,7 +9,7 @@ use crate::data::{blend, Clip, Data, Pose};
 use crate::edit;
 use crate::pad;
 use crate::work::{self, Builder, Framing, Renderer, Shot, Shots, Size};
-use avatar_re::{avatar, shade};
+use encore_avatar::{avatar, shade};
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Key, Pos2, Rect, Stroke, TextureHandle, TextureId, TextureOptions, Vec2};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -470,7 +470,7 @@ const START: [(f32, f32); 7] = [(25.0, 166.97), (203.48, 220.37), (369.99, 229.9
 /// for both bodies), so that path is not copied and the lineup is left empty.
 fn new_lineup(data: &Data) -> Vec<Vec<u8>> {
     let t = &data.toc;
-    let mut rng = avatar_re::random::os_random;
+    let mut rng = encore_avatar::random::os_random;
     let (Ok(men), Ok(women)) = (data.random.generate(t, 1, 50, &mut rng), data.random.generate(t, 2, 50, &mut rng)) else {
         return Vec::new();
     };
@@ -1195,12 +1195,12 @@ impl App {
                 ));
             }
         }
-        let saved = std::fs::read(&data.paths.avatar).ok().filter(|m| m.len() == avatar_re::manifest::SIZE);
+        let saved = std::fs::read(&data.paths.avatar).ok().filter(|m| m.len() == encore_avatar::manifest::SIZE);
         let have = saved.is_some();
         // Without an avatar the editor opens on EditorStart (0x920c2db8 pushes screen 3), whose lineup is made now;
         // the avatar being edited is not shown there until one is picked.
         let lineup = if have { Vec::new() } else { new_lineup(&data) };
-        let m = saved.or_else(|| lineup.first().cloned()).unwrap_or_else(|| vec![0; avatar_re::manifest::SIZE]);
+        let m = saved.or_else(|| lineup.first().cloned()).unwrap_or_else(|| vec![0; encore_avatar::manifest::SIZE]);
         let mut look = avatar::Look::default();
         if have {
             if let Ok(s) = std::fs::read_to_string(colours_path(&data)) {
@@ -3041,7 +3041,7 @@ impl App {
 /// in the avatar's tones.
 pub fn shot_for(data: &Data, m: &[u8], look: &avatar::Look, idle: &Arc<Pose>, cat: &'static Cat, index: usize) -> Shot {
     let t = &data.toc;
-    let mut m2 = vec![0u8; avatar_re::manifest::SIZE];
+    let mut m2 = vec![0u8; encore_avatar::manifest::SIZE];
     m2[0xfc..0x120].copy_from_slice(&m[0xfc..0x120]);
     if cat.with_head {
         m2[0x0c..0xfc].copy_from_slice(&m[0x0c..0xfc]);
@@ -3079,7 +3079,7 @@ fn side_path(data: &Data, ext: &str) -> std::path::PathBuf {
 }
 
 /// The bytes an outfit keeps: the whole manifest.
-const OUTFIT_BYTES: usize = avatar_re::manifest::SIZE;
+const OUTFIT_BYTES: usize = encore_avatar::manifest::SIZE;
 
 /// An outfit put on an avatar as 0x920da1e8 does: every worn item but hair comes off, the outfit's worn items
 /// but hair go on, the lip and eye shadow colours (tones 2 and 5) are the outfit's, and eye shadow is off when
@@ -4745,7 +4745,7 @@ impl App {
             if let Some(img) = t.film_shot.lock().unwrap().take() {
                 let [w, h] = img.size;
                 let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-                let _ = std::fs::write(t.dir.join(format!("film_{:04}.png", t.film_n)), avatar_re::png::rgba(w, h, &rgba));
+                let _ = std::fs::write(t.dir.join(format!("film_{:04}.png", t.film_n)), encore_avatar::png::rgba(w, h, &rgba));
                 t.film_n += 1;
                 t.film_asked = false;
             }
@@ -4776,7 +4776,7 @@ impl App {
             let [w, h] = img.size;
             let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
             let path = t.dir.join(format!("{name}.png"));
-            let _ = std::fs::write(&path, avatar_re::png::rgba(w, h, &rgba));
+            let _ = std::fs::write(&path, encore_avatar::png::rgba(w, h, &rgba));
             println!("{}  {:.0} fps", path.display(), t.frames as f64 / (now - t.since));
             t.frames = 0;
             t.step += 1;

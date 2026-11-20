@@ -2,7 +2,7 @@
 //! rendering item previews. Each worker serves the newest request; previews are served newest first.
 
 use crate::data::{Data, Pose};
-use avatar_re::{avatar, shade, skeleton};
+use encore_avatar::{avatar, shade, skeleton};
 use eframe::egui;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};

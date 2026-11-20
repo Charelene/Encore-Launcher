@@ -1,9 +1,11 @@
 [package]
-name = "avatar-re"
+name = "encore-avatar"
 version = "0.1.0"
+description = "The Xbox 360 Avatar Editor (dashboard 2.0.17559) for Encore: avdump, which reads its files from a dump, the editor avedit and their checks"
+# Encore-AvatarEditor's edition; the workspace's 2024 is a change of its own
 edition = "2021"
-description = "Tools for reading the Xbox 360 Avatar Editor's files from a dump on this PC"
-publish = false
+license.workspace = true
+publish.workspace = true
 
 [lib]
 path = "src/lib.rs"
@@ -27,12 +29,6 @@ path = "tools/audit.rs"
 
 [dependencies]
 lzxd = "0.2.7"
-eframe = "0.37"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-cpal = "0.16"
-
-[profile.release]
-debug = false
-
-[profile.dev.package."*"]
-opt-level = 2
+eframe = { workspace = true }
+image = { workspace = true }
+cpal = { workspace = true }

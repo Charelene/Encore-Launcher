@@ -1,7 +1,7 @@
 //! What the editor loads from the dump on this PC: the stock asset pack, XAM's skeleton, and from
 //! AvatarEditor.xex its string table, colour palettes, body-size steps, scene art and its own animations.
 
-use avatar_re::{anim, skeleton, strb, toc};
+use encore_avatar::{anim, skeleton, strb, toc};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -146,7 +146,7 @@ pub struct Data {
     pub steps: [Vec<f32>; 2],
     pub presets: Vec<Vec<u8>>,
     /// XAM's random avatar generator (XamAvatarGetMetadataRandom), its tables from the XAM image and the pack.
-    pub random: avatar_re::random::Generator,
+    pub random: encore_avatar::random::Generator,
     /// The editor's own animations (MEDIA/*.MsLiveAvatarAsset) by file stem.
     pub clips: HashMap<String, Arc<Clip>>,
     /// Records another record of the same component names as its companion (+0x9C): the "(Hat)" versions of
@@ -262,7 +262,7 @@ impl Data {
         let sk = xam.get(0x81633d98 - 0x815f0000..0x81633d98 - 0x815f0000 + 0x21a).ok_or("XAM image too short for the skeleton")?;
         let bones = skeleton::parse(sk)?;
         let bind = skeleton::bind_positions(&bones);
-        let random = avatar_re::random::Generator::new(&xam, &toc)?;
+        let random = encore_avatar::random::Generator::new(&xam, &toc)?;
         let editor = read(&paths.editor)?;
         let palettes = tables(&editor, 0x92051f30, 18)?;
         let pictures = picture_table(&editor);
@@ -273,7 +273,7 @@ impl Data {
         for k in 0..12 {
             let p = paths.presets.join(format!("avatar_metadata{k:02}.bin"));
             if let Ok(m) = std::fs::read(&p) {
-                if m.len() == avatar_re::manifest::SIZE {
+                if m.len() == encore_avatar::manifest::SIZE {
                     presets.push(m);
                 }
             }
@@ -290,7 +290,7 @@ impl Data {
             }
         }
         let companions = (0..toc.count)
-            .filter_map(|i| avatar_re::avatar::stock(&toc, &toc.rec(i).raw[0x9c..0xac]).filter(|a| a.mask == toc.rec(i).flags()).map(|a| a.index))
+            .filter_map(|i| encore_avatar::avatar::stock(&toc, &toc.rec(i).raw[0x9c..0xac]).filter(|a| a.mask == toc.rec(i).flags()).map(|a| a.index))
             .collect();
         Ok(Data { toc, bones, bind, strings, palettes, steps, presets, random, clips, companions, pictures, media: paths.media.clone(), paths })
     }
@@ -318,7 +318,7 @@ impl Data {
 
     /// The record a record names as its companion (+0x9C).
     pub fn companion(&self, index: usize) -> Option<usize> {
-        avatar_re::avatar::stock(&self.toc, &self.toc.rec(index).raw[0x9c..0xac]).map(|a| a.index)
+        encore_avatar::avatar::stock(&self.toc, &self.toc.rec(index).raw[0x9c..0xac]).map(|a| a.index)
     }
 
     /// An animation slot of the editor (0x920f7500 fills slots 1..66 from stock records and its own files).

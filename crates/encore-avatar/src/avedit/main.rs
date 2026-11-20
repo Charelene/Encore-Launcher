@@ -23,7 +23,7 @@ mod audio;
 mod ui;
 mod work;
 
-use avatar_re::{avatar, png, shade};
+use encore_avatar::{avatar, png, shade};
 use eframe::egui;
 use std::path::Path;
 use std::process::ExitCode;
@@ -200,7 +200,7 @@ fn selftest(paths: data::Paths, out: &Path) -> Result<(), String> {
             let n = data.bones.len();
             let rot: Vec<_> = (0..n).map(|i| pose.get(i).map(|p| p.1).unwrap_or([0.0, 0.0, 0.0, 1.0])).collect();
             let dt: Vec<_> = (0..n).map(|i| pose.get(i).map(|p| p.0).unwrap_or([0.0; 3])).collect();
-            let posed = avatar_re::skeleton::pose_scaled(&data.bones, &rot, &dt, &vec![[1.0; 3]; 72], 1.0);
+            let posed = encore_avatar::skeleton::pose_scaled(&data.bones, &rot, &dt, &vec![[1.0; 3]; 72], 1.0);
             let mm = posed[19].0;
             println!("look {name}: head forward ({:.2}, {:.2}, {:.2})", mm[0][2], mm[1][2], mm[2][2]);
         }
