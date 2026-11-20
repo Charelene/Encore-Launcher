@@ -47,8 +47,10 @@ fn main() {
         println!("cargo:warning=encore-guide: ENCORE_GUIDE_NO_CXX is set: the Guide's C++ is not compiled (nothing will link)");
         return;
     }
-    // crates/encore-guide -> the repository's guide/ (no canonicalize: g++ does not take Windows' \\?\ paths)
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // crates/encore-guide -> the repository's guide/ (no canonicalize: g++ does not take Windows' \\?\ paths). Read when the script runs,
+    // not baked in when it is compiled: a target folder shared by two checkouts keeps one compiled script (hotfix-2.0.1's build scripts)
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
+    let manifest = Path::new(&manifest_dir);
     let guide = manifest.parent().and_then(Path::parent).expect("the repository").join("guide");
     let src = guide.join("src");
     let third = guide.join("third_party");
