@@ -162,12 +162,12 @@ impl Ini {
             self.lines.push(String::new());
             return true;
         };
-        for i in s + 1..e {
-            if self.lines[i].split('=').next().is_some_and(|k| k.trim() == key) && self.lines[i].contains('=') {
-                if self.lines[i] == line {
+        for l in &mut self.lines[s + 1..e] {
+            if l.split('=').next().is_some_and(|k| k.trim() == key) && l.contains('=') {
+                if *l == line {
                     return false;
                 }
-                self.lines[i] = line;
+                *l = line;
                 return true;
             }
         }

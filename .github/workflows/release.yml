@@ -48,8 +48,8 @@ jobs:
         run: |
           C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils mingw-w64-x86_64-opus"
           if ($LASTEXITCODE) { throw "pacman failed" }
-          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component rustfmt,clippy
-          rustup default stable-x86_64-pc-windows-gnu
+          rustup toolchain install 1.99.1-x86_64-pc-windows-gnu --profile minimal --component rustfmt,clippy
+          rustup default 1.99.1-x86_64-pc-windows-gnu
       # Git Bash with MSYS2's mingw64 on PATH, as on the maintainer's PC
       - name: rust, guide and interop lanes
         shell: bash
@@ -71,8 +71,8 @@ jobs:
         run: |
           C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils mingw-w64-x86_64-opus"
           if ($LASTEXITCODE) { throw "pacman failed" }
-          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
-          rustup default stable-x86_64-pc-windows-gnu
+          rustup toolchain install 1.99.1-x86_64-pc-windows-gnu --profile minimal
+          rustup default 1.99.1-x86_64-pc-windows-gnu
           rustup target add x86_64-unknown-linux-gnu
       - name: the tag is the workspace's version
         shell: pwsh
@@ -150,7 +150,8 @@ jobs:
         env: { GLIBC_MAX: "2.35" }
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y libasound2-dev pkg-config
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
           GUIDE_DLL="$PWD/guide-dll/FH2MPGuide.dll" AVATAR_DRIVER_DLL="$PWD/avatar-driver-dll/AvatarDriver.dll" bash packaging/linux/build-appimage.sh
           mkdir -p kit/linux && mv dist/Encore-*-x86_64.AppImage kit/linux/
       # the AppImage starts on this system: unpacked by its own runtime (the runner has no FUSE), `--cli version` needs no display,

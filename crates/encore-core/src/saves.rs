@@ -354,10 +354,8 @@ fn needs_adoption(profile: &Path) -> std::io::Result<bool> {
     }
     // an unknown layout may hold valuable data: only a recognised empty profile is replaced by itself
     let rev = newest_revision(profile)?;
-    if !listdir(profile)?.is_empty() && rev.is_none_or(|r| !r.join("data").join("BinarySaveState").is_file()) {
-        return Ok(false);
-    }
-    Ok(true)
+    let unknown = !listdir(profile)?.is_empty() && rev.is_none_or(|r| !r.join("data").join("BinarySaveState").is_file());
+    Ok(!unknown)
 }
 
 /// The save to adopt for account `xuid`: this Azimuth folder first, then the player's other ones; in each, the account's own profile wins,
