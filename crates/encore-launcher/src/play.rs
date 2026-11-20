@@ -229,7 +229,7 @@ pub fn start(
                 f.steps = steps;
                 f.chat_link = chat_link;
                 let notes = if offline {
-                    f.play_offline(window).map(|_| Vec::new())
+                    f.play_offline(window)
                 } else if f.identity.is_none() {
                     return Err(("no_key", "No account key on this PC.".to_string()));
                 } else {

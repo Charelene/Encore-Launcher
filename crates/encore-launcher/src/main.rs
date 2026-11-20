@@ -19,6 +19,7 @@ mod cli;
 mod dash;
 mod desktop;
 mod details;
+mod driver;
 mod encore;
 mod faces;
 mod firstrun;

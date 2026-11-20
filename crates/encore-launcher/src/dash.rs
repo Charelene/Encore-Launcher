@@ -1526,6 +1526,27 @@ impl Dash {
             }
             _ => {}
         }
+        for msg in crate::driver::heard() {
+            use crate::driver::Msg;
+            use crate::toast::ToastKind;
+            use encore_fh2::avatar_driver::Outcome;
+            let (kind, id) = match msg {
+                Msg::Making => (ToastKind::Saving, "avatar-driver-making"),
+                Msg::Done(Outcome::Selected(_)) => (ToastKind::Info, "avatar-driver-in"),
+                Msg::Done(Outcome::Listed(_)) => (ToastKind::Info, "avatar-driver-listed"),
+                Msg::Done(Outcome::Kept) => (ToastKind::Info, "avatar-driver-later"),
+                Msg::Failed(why) => {
+                    let text = self
+                        .strings
+                        .tr_args("avatar-driver-failed", &[("why", encore_core::i18n::FluentValue::from(why))]);
+                    let b = self.message("avatar-driver-failed", self.strings.tr("row-avatar"), text, &["button-ok"]);
+                    self.flow.raise(b);
+                    continue;
+                }
+            };
+            let title = self.strings.tr(id);
+            self.flow.toasts.push(kind, title, "", crate::guideui::I_SETTINGS);
+        }
         let Some(r) = self.avatar_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
             return;
         };
@@ -1545,7 +1566,7 @@ impl Dash {
         }
     }
 
-    /// The editor closed (Save and Exit): its screen goes, and a saved avatar's pictures are made and it is uploaded.
+    /// The editor closed (Save and Exit): its screen goes, and a saved avatar's pictures are made, it is uploaded and made the FH2 driver.
     fn avatar_closed(&mut self, ctx: &egui::Context, done: encore_avatar::editor::ui::Done) {
         if let Some(Screen::Avatar(a)) = self.stack.last() {
             if done.saved {

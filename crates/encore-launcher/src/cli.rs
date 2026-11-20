@@ -21,6 +21,9 @@
 //!                 what there is; `--prepare`: gets it ready, no restart). The restart is refused while a game runs from an Azimuth
 //!                 folder of the settings.
 //!   release-key   the public key this build trusts for its own updates (the Signer checks it against the key it signs with)
+//!   avatar-driver the avatar on this PC (the account's, else `local`) made the Forza Horizon 2 driver as Save and Exit makes it after the
+//!                 pictures and the upload (driver.rs): built from the game folders Encore knows, put into the FH2 Azimuth folder of the
+//!                 settings (`--folder` for another), or kept for the next Play while the game runs there
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -39,6 +42,10 @@ pub fn run(dev: bool, args: &[String]) -> ExitCode {
             match encore_fh2::shim::carried_guide() {
                 Some(p) => println!("guide {}", p.display()),
                 None => println!("guide none"),
+            }
+            match encore_fh2::avatar_driver::carried_dll() {
+                Some(p) => println!("avatar driver {}", p.display()),
+                None => println!("avatar driver none"),
             }
             Ok(())
         }
@@ -62,8 +69,9 @@ pub fn run(dev: bool, args: &[String]) -> ExitCode {
             Ok(())
         }
         "save-copy" => crate::savecopy::cli(args),
+        "avatar-driver" => avatar_driver(dev, args),
         "crossover" => crossover(dev),
-        _ => Err("commands: version, status, key, chat, manifest, pins, mods, home, setup, session, fh3-manifest, fh3-setup, fh3-session, fh3-play, crossover, account-new, account-restore, account-rename, self-update, release-key".to_string()),
+        _ => Err("commands: version, status, key, chat, manifest, pins, mods, home, setup, session, fh3-manifest, fh3-setup, fh3-session, fh3-play, crossover, account-new, account-restore, account-rename, self-update, release-key, avatar-driver".to_string()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -546,4 +554,26 @@ fn self_update(dev: bool, args: &[String]) -> Result<(), String> {
         selfupdate::Kind::AppImage => println!("Encore {} took the AppImage's place; it starts when this Encore exits", u.version),
     }
     Ok(())
+}
+
+fn avatar_driver(dev: bool, args: &[String]) -> Result<(), String> {
+    let mut settings = crate::screens::settings_of(dev);
+    if let Some(i) = args.iter().position(|a| a == "--folder") {
+        settings.azimuth_dir = args.get(i + 1).ok_or("--folder needs a folder")?.clone();
+        settings.save(&paths::config_dir(dev)).map_err(|e| e.to_string())?;
+    }
+    let loaded = crate::avatar::load(dev, settings.xuid)?;
+    let (m, look) = crate::avatar::saved_avatar(dev, settings.xuid)?;
+    let failed = std::sync::Mutex::new(None);
+    let t = std::time::Instant::now();
+    crate::driver::make(dev, loaded.data(), &m, &look, &|msg| {
+        println!("{:>6.1} s  {msg:?}", t.elapsed().as_secs_f64());
+        if let crate::driver::Msg::Failed(e) = msg {
+            *failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
+        }
+    });
+    match failed.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }

@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 encore-core = { workspace = true }
+encore-fh2-driver = { workspace = true }
 lzma-rs = "0.3"
 regex = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }

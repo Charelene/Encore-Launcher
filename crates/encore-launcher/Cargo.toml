@@ -17,6 +17,8 @@ encore-guide = { path = "../encore-guide" }
 # the avatar editor as a screen (avatar.rs)
 encore-avatar = { path = "../encore-avatar" }
 encore-fh2 = { workspace = true }
+# Save in the avatar editor makes the avatar the FH2 driver (driver.rs)
+encore-fh2-driver = { workspace = true }
 encore-fh3 = { workspace = true }
 fh2mp-mtproto = { workspace = true }
 getrandom = { workspace = true }

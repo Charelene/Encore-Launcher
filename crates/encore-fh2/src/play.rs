@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::shim::{self, Installed};
-use crate::{TITLE, TITLE_DIR, addons, extra, gamedb, pins, upstream};
+use crate::{TITLE, TITLE_DIR, addons, avatar_driver, extra, gamedb, pins, upstream};
 
 /// FH2's own settings (`games.fh2` in settings.json; the FH2MP launcher's keys).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -826,16 +826,32 @@ impl Fh2 {
         let folder = self.folder();
         let _ = shim::take_online_setup_note(&folder);
         if self.settings.offline_mode {
-            self.play_offline(azimuth_window)?;
-            return Ok(vec!["offline mode: online features and progress sync are off".into()]);
+            let mut notes = self.play_offline(azimuth_window)?;
+            notes.insert(0, "offline mode: online features and progress sync are off".into());
+            return Ok(notes);
         }
         let mut notes = self
             .prepare_play(!azimuth_window)
             .inspect_err(|b| tracing::warn!(target: "play", code = b.code, error = %b.message, "play.blocked"))?;
         notes.extend(launch::start_warnings(&self.folder(), &TITLE));
+        notes.extend(self.avatar_driver_kept());
         self.start(azimuth_window)?;
         tracing::info!(target: "play", "play.done");
         Ok(notes)
+    }
+
+    /// The avatar made into a driver while the game ran (avatar_driver::put), into the folder before the game starts. -> its note.
+    fn avatar_driver_kept(&self) -> Option<String> {
+        let folder = self.folder();
+        match avatar_driver::install_pending(&folder, &self.cache_dir, pins::EXTRA_OPTIONS.dll_sha256) {
+            Ok(Some(avatar_driver::Outcome::Selected(_))) => Some("your avatar is your driver now".into()),
+            Ok(Some(avatar_driver::Outcome::Listed(_))) => Some("your avatar is in Extra Options' Player Character list".into()),
+            Ok(_) => None,
+            Err(e) => {
+                tracing::warn!(target: "avatar", folder = %folder.display(), error = %e, kept = true, "avatar_driver.not_installed");
+                Some(format!("your avatar could not be made your driver: {e}"))
+            }
+        }
     }
 
     fn start(&mut self, azimuth_window: bool) -> Result<(), Blocked> {
@@ -863,7 +879,7 @@ impl Fh2 {
 
     /// Solo play with the account's local save: the shim only sets the save id; its online hooks stay off (or it is turned off on the
     /// MODS tab when there is no account on this PC).
-    pub fn play_offline(&mut self, azimuth_window: bool) -> Result<(), Blocked> {
+    pub fn play_offline(&mut self, azimuth_window: bool) -> Result<Vec<String>, Blocked> {
         let folder = self.folder();
         if !folder.is_dir() {
             return Err(blocked("Choose your Azimuth folder.", "no_azimuth"));
@@ -902,11 +918,12 @@ impl Fh2 {
         let enabled = use_identity && shim::enable(&folder).unwrap_or(false);
         let disabled = !use_identity && shim::disable(&folder).unwrap_or(false);
         self.offline_run = Some((enabled, disabled));
+        let notes = self.avatar_driver_kept().into_iter().collect();
         if let Err(b) = self.start(azimuth_window) {
             self.undo_offline_switches();
             return Err(b);
         }
-        Ok(())
+        Ok(notes)
     }
 
     fn undo_offline_switches(&mut self) {

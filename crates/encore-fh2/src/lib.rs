@@ -10,6 +10,7 @@ pub const PACKAGE: &str = "Anthem";
 
 pub mod achievements;
 pub mod addons;
+pub mod avatar_driver;
 pub mod extra;
 pub mod gamedb;
 pub mod modlayout;

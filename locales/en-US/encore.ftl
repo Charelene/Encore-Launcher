@@ -228,6 +228,13 @@ row-avatar = Avatar
 # A toast while the avatar editor's files are read (downloaded the first time)
 avatar-loading = Getting the avatar editor ready
 avatar-saved = Your avatar is saved
+# Toasts after Save and Exit: the avatar made into the Forza Horizon 2 driver (Extra Options' Player Character)
+avatar-driver-making = Making your avatar your driver
+avatar-driver-in = Your avatar is your driver
+avatar-driver-listed = Your avatar is in Extra Options' Player Character list
+avatar-driver-later = Your avatar becomes your driver at the next Play
+# $why: what went wrong, as the build or the install says it
+avatar-driver-failed = Your avatar could not be made your driver: { $why }
 # The gamercard's texts
 row-motto = Motto
 row-real-name = Name

@@ -3,7 +3,7 @@
 //! is kept in `<config>/avatar/<xuid>/`: avatar.bin (the 1000-byte manifest) and its .colours, .outfits and .seen. The dash gives the
 //! editor the window, the pad as it reads (pad::raw) and its sound out (sound.rs). The Guide still opens over it, and the editor takes
 //! no input while it is open. Save and Exit closes the screen, renders the avatar's pictures into its folder (body.png, head.png) and
-//! uploads the avatar to the account (PUT /v1/me/avatar) when there is one on this PC.
+//! uploads the avatar to the account (PUT /v1/me/avatar) when there is one on this PC, then makes it the Forza Horizon 2 driver (driver.rs).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -53,6 +53,30 @@ pub fn folder(dev: bool, xuid: u64) -> PathBuf {
 /// The editor's data, read from the pack: made off the UI thread (`load`), the screen from it on the UI thread (`Avatar::new`).
 pub struct Loaded(Arc<Data>);
 
+impl Loaded {
+    pub fn data(&self) -> &Data {
+        &self.0
+    }
+}
+
+/// The avatar as Save and Exit last wrote it: its manifest (avatar.bin) and the colour variants of its .colours ("record variant"
+/// lines), read as the editor reads them when it opens. For `--cli avatar-driver`.
+pub fn saved_avatar(dev: bool, xuid: u64) -> Result<(Vec<u8>, encore_avatar::avatar::Look), String> {
+    let p = folder(dev, xuid).join("avatar.bin");
+    let m = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    if m.len() != encore_avatar::manifest::SIZE {
+        return Err(format!("{}: {} bytes, not a manifest", p.display(), m.len()));
+    }
+    let mut look = encore_avatar::avatar::Look::default();
+    for l in std::fs::read_to_string(p.with_extension("bin.colours")).unwrap_or_default().lines() {
+        let mut it = l.split_whitespace().filter_map(|v| v.parse::<usize>().ok());
+        if let (Some(a), Some(b)) = (it.next(), it.next()) {
+            look.palettes.insert(a, b);
+        }
+    }
+    Ok((m, look))
+}
+
 /// The pack in the cache (fetched from the mirror where files are missing, every file checked) or `ENCORE_AVATAR_DIR`, and the editor's
 /// data read from it, for the avatar of `xuid`. Slow the first time (the pack is about 65 MB): on a thread.
 pub fn load(dev: bool, xuid: u64) -> Result<Loaded, String> {
@@ -92,9 +116,11 @@ impl Avatar {
     }
 
     /// After Save and Exit, on a thread: the avatar's pictures (work::portraits) written beside it as body.png and head.png, then the
-    /// avatar uploaded to the account with its colour lines as the editor wrote them and the body picture; the upload's result goes to
-    /// `tx` (nothing without an account key on this PC).
+    /// avatar uploaded to the account with its colour lines as the editor wrote them and the body picture (the upload's result to `tx`;
+    /// no upload without an account key on this PC), then the avatar made the Forza Horizon 2 driver (driver.rs; its word to
+    /// driver::heard).
     pub fn saved(&self, dev: bool, tx: Sender<crate::account::Done>, wake: impl Fn() + Send + 'static) {
+        let driver = crate::driver::sender();
         let (m, look) = self.app.avatar();
         let data = self.app.data();
         let avatar = data.paths.avatar.clone();
@@ -113,18 +139,21 @@ impl Avatar {
                     Err(e) => tracing::warn!(target: "avatar", file = %p.display(), error = %e, "avatar.picture_failed"),
                 }
             }
-            if !crate::account::has_key(dev) {
-                return;
+            if crate::account::has_key(dev) {
+                let mut colours = avatar.into_os_string();
+                colours.push(".colours");
+                let job = crate::account::Job::Avatar {
+                    manifest: m.clone(),
+                    colours: std::fs::read_to_string(PathBuf::from(colours)).unwrap_or_default(),
+                    body,
+                };
+                let _ = tx.send(crate::account::work(job, dev));
+                wake();
             }
-            let mut colours = avatar.into_os_string();
-            colours.push(".colours");
-            let job = crate::account::Job::Avatar {
-                manifest: m,
-                colours: std::fs::read_to_string(PathBuf::from(colours)).unwrap_or_default(),
-                body,
-            };
-            let _ = tx.send(crate::account::work(job, dev));
-            wake();
+            crate::driver::make(dev, &data, &m, &look, &|msg| {
+                let _ = driver.send(msg);
+                wake();
+            });
         });
     }
 }

@@ -1480,6 +1480,7 @@ version = "2.1.0"
 dependencies = [
  "chrono",
  "encore-core",
+ "encore-fh2-driver",
  "lzma-rs",
  "regex",
  "rusqlite",
@@ -1546,6 +1547,7 @@ dependencies = [
  "encore-avatar",
  "encore-core",
  "encore-fh2",
+ "encore-fh2-driver",
  "encore-fh3",
  "encore-guide",
  "encore-winres",
