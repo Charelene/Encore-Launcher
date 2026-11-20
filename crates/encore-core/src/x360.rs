@@ -63,7 +63,55 @@ pub const ART: Pinned = Pinned {
     archive: None,
 };
 
+/// What the avatar editor reads (encore_avatar::pack): the stock asset pack, AvatarEditor.xex's MEDIA (animations, pictures, strings),
+/// its sounds decoded, the presets, the legend pictures and the tables cut out of XAM and AvatarEditor.xex, built from a 17559 dump by
+/// `xurdump avatar-pack` (2026-11-20). `ENCORE_AVATAR_DIR` uses a pack folder on this PC instead.
+pub const AVATAR: Pinned = Pinned {
+    mirror: "encore-avatar",
+    cache: "avatar",
+    sha256: "044eb51f8ae958e1dfa51daa72216efe16c6050cdf634d4519ad46cf4147fe75",
+    size: 67783,
+    what: "the avatar pack",
+    archive: Some(Archive {
+        name: "pack.zip",
+        sha256: "4f7d800f00cb1254642b93ec825249598c9c2b54e796f6b439f245b2018efdbc",
+        size: 65_346_763,
+    }),
+};
+
+/// The environment variable that points the avatar editor at a pack folder on this PC (development).
+pub const AVATAR_DIR_ENV: &str = "ENCORE_AVATAR_DIR";
+
 impl Pinned {
+    /// Its folder with every file checked against the manifest there, and that manifest against this pin when `pinned`.
+    pub fn open(&self, dir: &Path, pinned: bool) -> Result<Pack, PackError> {
+        let text = std::fs::read(dir.join("manifest.json")).map_err(|e| PackError(format!("{}: {e}", dir.join("manifest.json").display())))?;
+        if pinned && sha256_bytes(&text) != self.sha256 {
+            return Err(PackError(format!("{} is not the one this launcher was built for", self.what)));
+        }
+        let files = parse_manifest(&text)?;
+        for (name, (size, sha)) in &files {
+            let p = dir.join(name);
+            let ok = std::fs::metadata(&p).map(|m| m.len() == *size).unwrap_or(false) && sha256_file(&p).is_ok_and(|h| &h == sha);
+            if !ok {
+                return Err(PackError(format!("{name} in {} is missing or changed", self.what)));
+            }
+        }
+        Ok(Pack {
+            dir: dir.to_path_buf(),
+            files,
+        })
+    }
+
+    /// The folder `env` names when it is set (unpinned: development), else this pack in the cache, fetched from the mirror where files
+    /// are missing.
+    pub fn locate(&self, env: &str, cache: &Path, progress: &mut dyn FnMut(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<Pack, PackError> {
+        if let Some(d) = std::env::var_os(env) {
+            return self.open(Path::new(&d), false);
+        }
+        Pack::fetch(self, cache, progress, cancelled)
+    }
+
     pub fn url(&self) -> String {
         format!("{}{}/{}/", crate::azimuth_install::MIRROR_BASE, self.mirror, self.sha256)
     }
@@ -119,34 +167,17 @@ impl Pack {
         Pack::open_as(dir, pinned.then_some(&DASH))
     }
 
-    /// A pack folder checked as `open` does, against `pinned`'s manifest hash when given.
+    /// A pack folder checked as `open` does, against `pinned`'s manifest hash when given (without one: the 360 pack, unpinned).
     pub fn open_as(dir: &Path, pinned: Option<&Pinned>) -> Result<Pack, PackError> {
-        let text = std::fs::read(dir.join("manifest.json")).map_err(|e| PackError(format!("{}: {e}", dir.join("manifest.json").display())))?;
-        if let Some(p) = pinned
-            && sha256_bytes(&text) != p.sha256
-        {
-            return Err(PackError(format!("{} is not the one this launcher was built for", p.what)));
+        match pinned {
+            Some(p) => p.open(dir, true),
+            None => DASH.open(dir, false),
         }
-        let files = parse_manifest(&text)?;
-        for (name, (size, sha)) in &files {
-            let p = dir.join(name);
-            let ok = std::fs::metadata(&p).map(|m| m.len() == *size).unwrap_or(false) && sha256_file(&p).is_ok_and(|h| &h == sha);
-            if !ok {
-                return Err(PackError(format!("{name} in the 360 asset pack is missing or changed")));
-            }
-        }
-        Ok(Pack {
-            dir: dir.to_path_buf(),
-            files,
-        })
     }
 
     /// `ENCORE_X360_DIR` when set; else `<cache>/x360/<manifest sha>`, filled from the mirror where files are missing.
     pub fn locate(cache: &Path, progress: &mut dyn FnMut(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<Pack, PackError> {
-        if let Some(d) = std::env::var_os("ENCORE_X360_DIR") {
-            return Pack::open(Path::new(&d), false);
-        }
-        Pack::fetch(&DASH, cache, progress, cancelled)
+        DASH.locate("ENCORE_X360_DIR", cache, progress, cancelled)
     }
 
     /// `pinned` in the cache, its missing or changed files fetched from the mirror and every file checked.
@@ -274,6 +305,50 @@ mod tests {
         std::fs::write(d.join("sounds/a.wav"), b"RIFX").unwrap();
         assert!(Pack::open(&d, false).is_err());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A changed file is named with the pack it is in (the avatar pack's own words, not the 360 pack's).
+    #[test]
+    fn a_changed_file_names_its_pack() {
+        let d = std::env::temp_dir().join(format!("encore-avatar-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("tables")).unwrap();
+        std::fs::write(d.join("tables/steps.json"), b"[[],[]]").unwrap();
+        let m = format!(
+            r#"{{"schema":1,"files":[{{"name":"tables/steps.json","size":7,"sha256":"{}"}}]}}"#,
+            sha256_bytes(b"[[],[]]")
+        );
+        std::fs::write(d.join("manifest.json"), &m).unwrap();
+        assert!(AVATAR.open(&d, false).is_ok());
+        assert_eq!(
+            AVATAR.open(&d, true).unwrap_err().0,
+            "the avatar pack is not the one this launcher was built for"
+        );
+        std::fs::write(d.join("tables/steps.json"), b"[[1],[]]").unwrap();
+        assert_eq!(
+            AVATAR.open(&d, false).unwrap_err().0,
+            "tables/steps.json in the avatar pack is missing or changed"
+        );
+        assert_eq!(
+            Pack::open(&d, false).unwrap_err().0,
+            "tables/steps.json in the 360 asset pack is missing or changed"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// With ENCORE_AVATAR_DIR set (a pack `xurdump avatar-pack` built on this PC), that pack is the pinned one, every file checked
+    /// (nothing to check without it).
+    #[test]
+    fn the_avatar_pack_here_is_the_pinned_one() {
+        let Some(d) = std::env::var_os(AVATAR_DIR_ENV) else { return };
+        let p = Pack::open_as(Path::new(&d), Some(&AVATAR)).unwrap();
+        assert!(p.files.contains_key("AvatarAssetPack.toc") && p.files.contains_key("tables/random.json"));
+        let zip = std::fs::metadata(Path::new(&d).join("pack.zip")).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(zip, AVATAR.archive.as_ref().unwrap().size);
+        assert_eq!(
+            sha256_file(&Path::new(&d).join("pack.zip")).unwrap(),
+            AVATAR.archive.as_ref().unwrap().sha256
+        );
     }
 
     /// The game art is pinned the way the 360 pack is: kept by its manifest's hash, refused when that manifest is another one.
