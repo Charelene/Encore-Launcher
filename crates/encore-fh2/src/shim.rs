@@ -634,7 +634,7 @@ mod tests {
             install(&az, &shim("1.4.1"), None, None, None, None)
                 .unwrap_err()
                 .0
-                .contains("FH2 Mod Platform 2.9.0")
+                .contains(&format!("FH2 Mod Platform {}", crate::pins::PLATFORM.version))
         );
         assert!(
             install(&az, b"MZ not ours", None, Some(&Files::new()), None, None)
