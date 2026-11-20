@@ -5195,6 +5195,16 @@ impl App {
         }
     }
 
+    /// The avatar as it is now (after Save and Exit: as saved), with its colour variants.
+    pub fn avatar(&self) -> (Vec<u8>, avatar::Look) {
+        (self.m.clone(), self.look.clone())
+    }
+
+    /// The data the editor runs on (a host renders the saved avatar's pictures with it: work::portraits).
+    pub fn data(&self) -> Arc<Data> {
+        self.data.clone()
+    }
+
     /// The editor's music and sounds, for a host that mixes them (SoundTo::Host).
     pub fn sound(&self) -> crate::editor::audio::Feed {
         self.audio.feed()

@@ -344,6 +344,18 @@ fn selftest(paths: data::Paths, files: Arc<dyn Files>, out: &Path) -> Result<(),
     }
     let (sw, sh, img) = sheet(&tiles, 6, 260, 400);
     write_png(&out.join("presets.png"), sw, sh, &img)?;
-    println!("wrote avatar.png, previews.png, presets.png to {}", out.display());
+    // The pictures a saved avatar goes out with, for the first preset.
+    if let Some(pm) = data.presets.first() {
+        let (body, head) = work::portraits(&data, pm, &avatar::Look::default());
+        let (bw, bh) = work::BODY_PICTURE;
+        let hs = work::HEAD_PICTURE;
+        for (file, w, h, rgba) in [("portrait-body.png", bw, bh, &body), ("portrait-head.png", hs, hs, &head)] {
+            std::fs::write(out.join(file), png::rgba(w, h, rgba)).map_err(|e| format!("{file}: {e}"))?;
+        }
+    }
+    println!(
+        "wrote avatar.png, previews.png, presets.png, portrait-body.png, portrait-head.png to {}",
+        out.display()
+    );
     Ok(())
 }

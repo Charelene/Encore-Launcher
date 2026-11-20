@@ -299,6 +299,7 @@ pub enum Framing {
     Stand { yaw: f32, metres: f32 },
 }
 
+#[derive(Clone)]
 pub struct Shot {
     pub key: u64,
     /// A manifest with only what the preview shows.
@@ -312,6 +313,44 @@ pub struct Shot {
     pub mirror: bool,
     pub w: usize,
     pub h: usize,
+}
+
+/// The size of the pictures a saved avatar goes out with: its whole body standing (the server's body picture) and its head.
+pub const BODY_PICTURE: (usize, usize) = (256, 512);
+pub const HEAD_PICTURE: usize = 256;
+
+/// A saved avatar's pictures, RGBA over transparency: its whole body standing in the editor's idle pose (BODY_PICTURE, two metres
+/// from the feet up) and its head facing front (HEAD_PICTURE square, in the bind pose as the face pages' previews are).
+pub fn portraits(data: &Data, m: &[u8], look: &avatar::Look) -> (Vec<u8>, Vec<u8>) {
+    let size = crate::editor::edit::size(m);
+    let female = crate::editor::edit::female(m);
+    let idle = data.clips.get("idle_n_look_up").map(|c| Arc::new(c.pose(0.0)));
+    let mut cache = avatar::Cache::default();
+    let body = Shot {
+        key: 0,
+        m: m.to_vec(),
+        look: look.clone(),
+        pose: idle,
+        size: (size.0, size.1, female),
+        framing: Framing::Stand { yaw: 0.0, metres: 2.0 },
+        mirror: false,
+        w: BODY_PICTURE.0,
+        h: BODY_PICTURE.1,
+    };
+    let head = Shot {
+        pose: None,
+        framing: Framing::Head {
+            yaw: 0.0,
+            y0: -0.15,
+            y1: 1.25,
+            dx: 0.0,
+            dz: 0.0,
+        },
+        w: HEAD_PICTURE,
+        h: HEAD_PICTURE,
+        ..body.clone()
+    };
+    (shoot(data, &mut cache, &body), shoot(data, &mut cache, &head))
 }
 
 pub fn key_of(m: &[u8], look: &avatar::Look, salt: u64) -> u64 {
