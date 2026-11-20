@@ -7,34 +7,44 @@ use eframe::egui;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 
 pub type Bounds = ([f32; 3], [f32; 3]);
 
-/// Keeps only the newest value put in.
+/// Keeps only the newest value put in, until it is closed.
 struct Latest<T> {
-    slot: Mutex<Option<T>>,
+    /// (the newest value, closed)
+    slot: Mutex<(Option<T>, bool)>,
     cv: Condvar,
 }
 
 impl<T> Latest<T> {
     fn new() -> Arc<Self> {
         Arc::new(Latest {
-            slot: Mutex::new(None),
+            slot: Mutex::new((None, false)),
             cv: Condvar::new(),
         })
     }
     fn put(&self, v: T) {
-        *self.slot.lock().unwrap() = Some(v);
+        self.slot.lock().unwrap().0 = Some(v);
         self.cv.notify_one();
     }
-    fn take(&self) -> T {
+    /// The newest value, waiting for one; None once closed.
+    fn take(&self) -> Option<T> {
         let mut g = self.slot.lock().unwrap();
         loop {
-            if let Some(v) = g.take() {
-                return v;
+            if g.1 {
+                return None;
+            }
+            if let Some(v) = g.0.take() {
+                return Some(v);
             }
             g = self.cv.wait(g).unwrap();
         }
+    }
+    fn close(&self) {
+        self.slot.lock().unwrap().1 = true;
+        self.cv.notify_all();
     }
 }
 
@@ -73,6 +83,7 @@ pub fn build(data: &Data, cache: &mut avatar::Cache, seq: u64, m: &[u8], look: &
 pub struct Builder {
     req: Arc<Latest<(u64, Vec<u8>, avatar::Look)>>,
     pub rx: mpsc::Receiver<Built>,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl Builder {
@@ -80,17 +91,20 @@ impl Builder {
         let req: Arc<Latest<(u64, Vec<u8>, avatar::Look)>> = Latest::new();
         let (tx, rx) = mpsc::channel();
         let r = req.clone();
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             let mut cache = avatar::Cache::default();
-            loop {
-                let (seq, m, look) = r.take();
+            while let Some((seq, m, look)) = r.take() {
                 if tx.send(build(&data, &mut cache, seq, &m, &look)).is_err() {
                     return;
                 }
                 ctx.request_repaint();
             }
         });
-        Builder { req, rx }
+        Builder {
+            req,
+            rx,
+            worker: Some(worker),
+        }
     }
 
     pub fn request(&self, seq: u64, m: Vec<u8>, look: avatar::Look) {
@@ -98,11 +112,22 @@ impl Builder {
     }
 }
 
+/// The worker stops after what it is building and is joined, so a closed editor leaves no thread holding the pack.
+impl Drop for Builder {
+    fn drop(&mut self) {
+        self.req.close();
+        if let Some(w) = self.worker.take() {
+            let _ = w.join();
+        }
+    }
+}
+
 /// Builds avatars one after another in the order asked (the start screen's lineup, as its buttons load their
 /// models), each answered with the key it was asked under.
 pub struct Many {
-    tx: mpsc::Sender<(u64, Vec<u8>)>,
+    tx: Option<mpsc::Sender<(u64, Vec<u8>)>>,
     pub rx: mpsc::Receiver<(u64, Built)>,
+    workers: Vec<JoinHandle<()>>,
 }
 
 impl Many {
@@ -114,9 +139,10 @@ impl Many {
         let req = Arc::new(Mutex::new(req));
         let (out, rx) = mpsc::channel();
         let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 7);
+        let mut workers = Vec::new();
         for _ in 0..n {
             let (req, out, data, ctx) = (req.clone(), out.clone(), data.clone(), ctx.clone());
-            std::thread::spawn(move || {
+            workers.push(std::thread::spawn(move || {
                 let mut cache = avatar::Cache::default();
                 loop {
                     let next = req.lock().map(|r| r.recv());
@@ -127,13 +153,25 @@ impl Many {
                     }
                     ctx.request_repaint();
                 }
-            });
+            }));
         }
-        Many { tx, rx }
+        Many { tx: Some(tx), rx, workers }
     }
 
     pub fn request(&self, key: u64, m: Vec<u8>) {
-        let _ = self.tx.send((key, m));
+        if let Some(tx) = &self.tx {
+            let _ = tx.send((key, m));
+        }
+    }
+}
+
+/// The request channel closes, so each builder ends after the avatar it is on (the ones not started are dropped), and is joined.
+impl Drop for Many {
+    fn drop(&mut self) {
+        self.tx = None;
+        for w in self.workers.drain(..) {
+            let _ = w.join();
+        }
     }
 }
 
@@ -202,6 +240,7 @@ pub struct RenderJob {
 pub struct Renderer {
     req: Arc<Latest<RenderJob>>,
     pub rx: mpsc::Receiver<Frame>,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl Renderer {
@@ -209,28 +248,43 @@ impl Renderer {
         let req: Arc<Latest<RenderJob>> = Latest::new();
         let (tx, rx) = mpsc::channel();
         let r = req.clone();
-        std::thread::spawn(move || loop {
-            let j = r.take();
-            let posed = pose_parts(&data, &j.parts, Some(&j.pose), &j.size);
-            let rgba = shade::render_view(&posed, &j.view, 2);
-            if tx
-                .send(Frame {
-                    rgba,
-                    w: j.view.w,
-                    h: j.view.h,
-                    rect: j.rect,
-                })
-                .is_err()
-            {
-                return;
+        let worker = std::thread::spawn(move || {
+            while let Some(j) = r.take() {
+                let posed = pose_parts(&data, &j.parts, Some(&j.pose), &j.size);
+                let rgba = shade::render_view(&posed, &j.view, 2);
+                if tx
+                    .send(Frame {
+                        rgba,
+                        w: j.view.w,
+                        h: j.view.h,
+                        rect: j.rect,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                ctx.request_repaint();
             }
-            ctx.request_repaint();
         });
-        Renderer { req, rx }
+        Renderer {
+            req,
+            rx,
+            worker: Some(worker),
+        }
     }
 
     pub fn request(&self, j: RenderJob) {
         self.req.put(j);
+    }
+}
+
+/// As Builder's: the worker stops after the frame it is on and is joined.
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        self.req.close();
+        if let Some(w) = self.worker.take() {
+            let _ = w.join();
+        }
     }
 }
 
@@ -362,23 +416,29 @@ pub fn shoot(data: &Data, cache: &mut avatar::Cache, s: &Shot) -> Vec<u8> {
 
 /// Preview workers: requests wait in a stack (newest first), results come back by key.
 pub struct Shots {
-    queue: Arc<(Mutex<Vec<Shot>>, Condvar)>,
+    /// (the requests, closed)
+    queue: Arc<(Mutex<(Vec<Shot>, bool)>, Condvar)>,
     pub rx: mpsc::Receiver<(u64, usize, usize, Vec<u8>)>,
+    workers: Vec<JoinHandle<()>>,
 }
 
 impl Shots {
     pub fn new(data: Arc<Data>, ctx: egui::Context, workers: usize) -> Shots {
-        let queue: Arc<(Mutex<Vec<Shot>>, Condvar)> = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
+        let queue: Arc<(Mutex<(Vec<Shot>, bool)>, Condvar)> = Arc::new((Mutex::new((Vec::new(), false)), Condvar::new()));
         let (tx, rx) = mpsc::channel();
+        let mut handles = Vec::new();
         for _ in 0..workers.max(1) {
             let (q, tx, data, ctx) = (queue.clone(), tx.clone(), data.clone(), ctx.clone());
-            std::thread::spawn(move || {
+            handles.push(std::thread::spawn(move || {
                 let mut cache = avatar::Cache::default();
                 loop {
                     let s = {
                         let mut g = q.0.lock().unwrap();
                         loop {
-                            if let Some(s) = g.pop() {
+                            if g.1 {
+                                return;
+                            }
+                            if let Some(s) = g.0.pop() {
                                 break s;
                             }
                             g = q.1.wait(g).unwrap();
@@ -390,20 +450,61 @@ impl Shots {
                     }
                     ctx.request_repaint();
                 }
-            });
+            }));
         }
-        Shots { queue, rx }
+        Shots { queue, rx, workers: handles }
     }
 
     pub fn request(&self, s: Shot) {
         let mut g = self.queue.0.lock().unwrap();
-        g.retain(|x| x.key != s.key);
-        g.push(s);
+        g.0.retain(|x| x.key != s.key);
+        g.0.push(s);
         self.queue.1.notify_one();
     }
 
     /// Drops requests not yet started.
     pub fn clear(&self) {
-        self.queue.0.lock().unwrap().clear();
+        self.queue.0.lock().unwrap().0.clear();
+    }
+}
+
+/// The requests not started are dropped, each worker ends after the preview it is on, and is joined.
+impl Drop for Shots {
+    fn drop(&mut self) {
+        {
+            let mut g = self.queue.0.lock().unwrap();
+            g.0.clear();
+            g.1 = true;
+        }
+        self.queue.1.notify_all();
+        for w in self.workers.drain(..) {
+            let _ = w.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_closed_latest_lets_its_worker_go() {
+        let l: Arc<Latest<u32>> = Latest::new();
+        l.put(1);
+        l.put(2);
+        assert_eq!(l.take(), Some(2), "only the newest value is kept");
+        let w = {
+            let l = l.clone();
+            std::thread::spawn(move || {
+                let mut got = Vec::new();
+                while let Some(v) = l.take() {
+                    got.push(v);
+                }
+                got
+            })
+        };
+        l.close();
+        assert!(w.join().unwrap().len() <= 1, "the worker ends once closed");
+        assert_eq!(l.take(), None);
     }
 }

@@ -89,6 +89,9 @@ pub struct Audio {
     sounds: Arc<Mutex<HashMap<String, Arc<Vec<f32>>>>>,
     rate: u32,
     _stream: Option<cpal::Stream>,
+    /// The thread making the pack's sounds ready, stopped between two sounds and joined when the editor closes.
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    loader: Option<std::thread::JoinHandle<()>>,
 }
 
 /// A 16-bit PCM WAV file: its channels, its rate and its samples as f32, interleaved.
@@ -192,7 +195,9 @@ impl Audio {
             }
         }
         let snd = sounds.clone();
-        std::thread::spawn(move || {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = stop.clone();
+        let loader = std::thread::spawn(move || {
             let mut wavs: Vec<(String, Vec<u8>)> = files
                 .names()
                 .into_iter()
@@ -204,6 +209,9 @@ impl Audio {
             // Short effects first, music last.
             wavs.sort_by_key(|(_, b)| b.len());
             for (stem, b) in wavs {
+                if stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
                 if let Some((channels, from, pcm)) = read_wav(&b) {
                     snd.lock()
                         .unwrap()
@@ -216,6 +224,8 @@ impl Audio {
             sounds,
             rate,
             _stream: stream,
+            stop,
+            loader: Some(loader),
         }
     }
 
@@ -277,6 +287,15 @@ impl Audio {
     /// True once after a non-looping track has played out.
     pub fn music_ended(&self) -> bool {
         std::mem::take(&mut self.mixer.lock().unwrap().music_ended)
+    }
+}
+
+impl Drop for Audio {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(l) = self.loader.take() {
+            let _ = l.join();
+        }
     }
 }
 
