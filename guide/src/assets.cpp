@@ -1,8 +1,12 @@
-// The Guide's fonts: Segoe UI (regular and bold) from Windows, the Xbox One toast's font from Game Bar or Windows, Material Icons (filled) embedded in the DLL. Sized like CSS: a font size of
-// N gives N-pixel em glyphs (ImFontConfig::ExtraSizeScale = (ascender - descender) / em), so the canvas' pixel sizes can be used as they are.
+// The Guide's fonts. The game's Guide (load_fonts, Windows): Segoe UI (regular and bold) from Windows, the Xbox One toast's font from
+// Game Bar or Windows. A host's Guide (load_fonts_given: Encore's dash) draws in the faces it gives. Material Icons (filled) is embedded
+// in both. Sized like CSS: a font size of N gives N-pixel em glyphs (ImFontConfig::ExtraSizeScale = (ascender - descender) / em), so the
+// canvas' pixel sizes can be used as they are.
 #define WIN32_LEAN_AND_MEAN
+#ifdef _WIN32
 #include <windows.h>
 #include <appmodel.h>
+#endif
 
 #include <cstdint>
 #include <cstdlib>
@@ -39,6 +43,28 @@ bool ttf_metrics(const unsigned char* d, size_t n, FontMetrics* m) {
     return true;
 }
 
+// A face from a TrueType file's bytes; null when they are none or not one.
+ImFont* add_ttf(const unsigned char* data, size_t n, FontMetrics* m) {
+    if (!n || !ttf_metrics(data, n, m)) return nullptr;
+    ImFontConfig cfg;
+    cfg.ExtraSizeScale = m->asc + m->desc;
+    // ImGui keeps its own copy (IM_ALLOC), so the bytes can go
+    void* copy = IM_ALLOC(n);
+    memcpy(copy, data, n);
+    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(copy, int(n), 26.0f, &cfg);
+}
+
+// Material Icons, embedded
+void add_icons(GuideAssets& a) {
+    const unsigned char* icons = _binary_MaterialIcons_Regular_ttf_start;
+    size_t n = size_t(_binary_MaterialIcons_Regular_ttf_end - _binary_MaterialIcons_Regular_ttf_start);
+    ImFontConfig icfg;
+    icfg.FontDataOwnedByAtlas = false;
+    if (ttf_metrics(icons, n, &a.icons_m)) icfg.ExtraSizeScale = a.icons_m.asc + a.icons_m.desc;
+    a.icons = ImGui::GetIO().Fonts->AddFontFromMemoryTTF((void*)icons, int(n), 32.0f, &icfg);
+}
+
+#ifdef _WIN32
 std::vector<unsigned char> read_file(const std::string& path) {
     std::vector<unsigned char> out;
     HANDLE f = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -53,13 +79,7 @@ std::vector<unsigned char> read_file(const std::string& path) {
 
 ImFont* load_ttf(const std::string& path, FontMetrics* m) {
     std::vector<unsigned char> data = read_file(path);
-    if (data.empty() || !ttf_metrics(data.data(), data.size(), m)) return nullptr;
-    ImFontConfig cfg;
-    cfg.ExtraSizeScale = m->asc + m->desc;
-    // ImGui keeps its own copy (IM_ALLOC), so the file's bytes can go
-    void* copy = IM_ALLOC(data.size());
-    memcpy(copy, data.data(), data.size());
-    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(copy, int(data.size()), 26.0f, &cfg);
+    return add_ttf(data.data(), data.size(), m);
 }
 
 // Game Bar's folder of pictures and fonts on this PC, with its trailing backslash; "" where Game Bar is not installed.
@@ -78,9 +98,11 @@ std::string gamebar_assets() {
     int n = WideCharToMultiByte(CP_ACP, 0, path, -1, ansi, sizeof ansi, nullptr, nullptr);
     return n > 1 ? std::string(ansi) + "\\Assets\\" : "";
 }
+#endif
 
 }  // namespace
 
+#ifdef _WIN32
 void load_fonts(GuideAssets& a) {
     char win[MAX_PATH];
     GetWindowsDirectoryA(win, MAX_PATH);
@@ -100,10 +122,19 @@ void load_fonts(GuideAssets& a) {
     if (!a.text_one_bold) a.text_one_bold = a.text_bold, a.one_bold_m = a.bold_m;
     if (!a.text_one) a.text_one = load_ttf(fonts + "seguisb.ttf", &a.one_m);
     if (!a.text_one) a.text_one = a.text, a.one_m = a.text_m;
-    const unsigned char* icons = _binary_MaterialIcons_Regular_ttf_start;
-    size_t n = size_t(_binary_MaterialIcons_Regular_ttf_end - _binary_MaterialIcons_Regular_ttf_start);
-    ImFontConfig icfg;
-    icfg.FontDataOwnedByAtlas = false;
-    if (ttf_metrics(icons, n, &a.icons_m)) icfg.ExtraSizeScale = a.icons_m.asc + a.icons_m.desc;
-    a.icons = ImGui::GetIO().Fonts->AddFontFromMemoryTTF((void*)icons, int(n), 32.0f, &icfg);
+    add_icons(a);
+}
+#endif
+
+void load_fonts_given(GuideAssets& a, const GuideFonts& f) {
+    a.text = add_ttf(f.text.data, f.text.size, &a.text_m);
+    if (!a.text) a.text = ImGui::GetIO().Fonts->AddFontDefault(), a.text_m = FontMetrics{};
+    a.text_bold = add_ttf(f.bold.data, f.bold.size, &a.bold_m);
+    if (!a.text_bold) a.text_bold = a.text, a.bold_m = a.text_m;
+    a.text_one = add_ttf(f.one.data, f.one.size, &a.one_m);
+    a.text_one_bold = add_ttf(f.one_bold.data, f.one_bold.size, &a.one_bold_m);
+    a.icons_one = add_ttf(f.one_icons.data, f.one_icons.size, &a.icons_one_m);
+    if (!a.text_one_bold) a.text_one_bold = a.text_bold, a.one_bold_m = a.bold_m;
+    if (!a.text_one) a.text_one = a.text, a.one_m = a.text_m;
+    add_icons(a);
 }

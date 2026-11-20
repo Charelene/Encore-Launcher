@@ -7,7 +7,15 @@
 // game's own events and keeps them in fh2-mods\Achievements\User_<id>.ini ([unlocked] id=YYYY-MM-DD HH:MM:SS UTC). The Guide only reads
 // that file. Without the mod there is nothing to show and the Achievements row stays greyed.
 #define WIN32_LEAN_AND_MEAN
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <dirent.h>
+#include <locale.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <time.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -16,6 +24,7 @@
 
 #include "achievements.h"
 #include "guide.h"
+#include "port.h"
 #include "ui.h"
 
 using namespace ui;
@@ -92,11 +101,13 @@ void ach_parse(const std::string& text, AchUnlocks* out) {
     }
 }
 
-bool ach_refresh(const std::wstring& azimuth_dir, uint64_t* stamp, AchUnlocks* out) {
-    std::wstring dir = azimuth_dir + L"\\fh2-mods\\Achievements\\";
-    // the profile played last: the unlock file written last (the mod's .bak and .damaged copies are not unlock files)
-    std::wstring newest;
-    uint64_t newest_time = 0, cur = 1;
+// The newest unlock file in dir (the mod's .bak and .damaged copies are not unlock files): its name, and a stamp that changes when it
+// or which file is newest changes (1 without one).
+#ifdef _WIN32
+static GuidePath newest_unlocks(const GuidePath& dir, uint64_t* cur) {
+    GuidePath newest;
+    uint64_t newest_time = 0;
+    *cur = 1;
     WIN32_FIND_DATAW fd;
     HANDLE find = FindFirstFileW((dir + L"User_*.ini").c_str(), &fd);
     if (find != INVALID_HANDLE_VALUE) {
@@ -104,21 +115,49 @@ bool ach_refresh(const std::wstring& azimuth_dir, uint64_t* stamp, AchUnlocks* o
             std::wstring name = fd.cFileName;
             if (name.size() < 5 || _wcsicmp(name.c_str() + name.size() - 4, L".ini") != 0) continue;
             uint64_t t = (uint64_t(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
-            if (newest.empty() || t > newest_time) newest = name, newest_time = t, cur = t * 31 + fd.nFileSizeLow + 2;
+            if (newest.empty() || t > newest_time) newest = name, newest_time = t, *cur = t * 31 + fd.nFileSizeLow + 2;
         } while (FindNextFileW(find, &fd));
         FindClose(find);
     }
+    return newest;
+}
+#else
+// User_*.ini in any case, as Windows finds it
+static GuidePath newest_unlocks(const GuidePath& dir, uint64_t* cur) {
+    GuidePath newest;
+    uint64_t newest_time = 0;
+    *cur = 1;
+    DIR* d = opendir(dir.c_str());
+    if (!d) return newest;
+    while (const dirent* e = readdir(d)) {
+        std::string name = e->d_name;
+        if (name.size() < 9 || strncasecmp(name.c_str(), "user_", 5) != 0 || strcasecmp(name.c_str() + name.size() - 4, ".ini") != 0) continue;
+        struct stat st;
+        if (stat((dir + name).c_str(), &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        uint64_t t = uint64_t(st.st_mtim.tv_sec) * 10000000ull + uint64_t(st.st_mtim.tv_nsec) / 100;  // in Windows' units
+        if (newest.empty() || t > newest_time) newest = name, newest_time = t, *cur = t * 31 + uint64_t(st.st_size) + 2;
+    }
+    closedir(d);
+    return newest;
+}
+#endif
+
+bool ach_refresh(const GuidePath& azimuth_dir, uint64_t* stamp, AchUnlocks* out) {
+    GuidePath dir = path_in(azimuth_dir, "fh2-mods/Achievements/");
+    // the profile played last: the unlock file written last
+    uint64_t cur;
+    GuidePath newest = newest_unlocks(dir, &cur);
     if (cur == *stamp) return false;
     AchUnlocks u;
     if (!newest.empty()) {
         // the mod replaces the file while the game runs: opened without keeping anyone out, and a failed read is tried again
-        HANDLE h = CreateFileW((dir + newest).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
-        if (h == INVALID_HANDLE_VALUE) return false;
+        GuideFile* h = file_open(dir + newest);
+        if (!h) return false;
         std::string text;
         char buf[8192];
-        DWORD got = 0;
-        while (text.size() < (1u << 20) && ReadFile(h, buf, sizeof buf, &got, nullptr) && got) text.append(buf, got);
-        CloseHandle(h);
+        size_t got = 0;
+        while (text.size() < (1u << 20) && file_read(h, buf, sizeof buf, &got) && got) text.append(buf, got);
+        file_close(h);
         if (text.find("[unlocked]") == std::string::npos) return false;  // being written, or damaged: the mod repairs it
         ach_parse(text, &u);
         u.known = true;
@@ -128,6 +167,7 @@ bool ach_refresh(const std::wstring& azimuth_dir, uint64_t* stamp, AchUnlocks* o
     return true;
 }
 
+#ifdef _WIN32
 std::string ach_date(const std::string& when) {
     SYSTEMTIME utc{}, local{};
     int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
@@ -141,6 +181,23 @@ std::string ach_date(const std::string& when) {
     int len = WideCharToMultiByte(CP_UTF8, 0, w, n - 1, out, sizeof out, nullptr, nullptr);
     return std::string(out, size_t(std::max(0, len)));
 }
+#else
+// the short date of the locale the environment names (LC_ALL, LC_TIME, LANG), as Windows takes the user's; month/day/year without one
+std::string ach_date(const std::string& when) {
+    struct tm utc {}, local {};
+    int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
+    if (sscanf(when.c_str(), "%d-%d-%d %d:%d:%d", &y, &mo, &d, &h, &mi, &s) < 3) return "";
+    utc.tm_year = y - 1900, utc.tm_mon = mo - 1, utc.tm_mday = d, utc.tm_hour = h, utc.tm_min = mi, utc.tm_sec = s;
+    time_t t = timegm(&utc);
+    if (t == time_t(-1) || !localtime_r(&t, &local)) return "";
+    char out[128];
+    size_t n = 0;
+    static locale_t user = newlocale(LC_TIME_MASK, "", locale_t(0));
+    if (user) n = strftime_l(out, sizeof out, "%x", &local, user);
+    if (!n) n = size_t(std::max(0, snprintf(out, sizeof out, "%d/%d/%d", local.tm_mon + 1, local.tm_mday, local.tm_year + 1900)));
+    return std::string(out, std::min(n, sizeof out - 1));
+}
+#endif
 
 // ---- the Guide's page
 

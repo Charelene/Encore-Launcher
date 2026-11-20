@@ -1485,6 +1485,7 @@ dependencies = [
  "cc",
  "eframe",
  "egui",
+ "encore-core",
  "image",
 ]
 

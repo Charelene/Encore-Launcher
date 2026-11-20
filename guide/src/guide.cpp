@@ -6,14 +6,13 @@
 // its 7.5 s keyframes once.
 #include "guide.h"
 
-#include <windows.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 
 #include "one.h"
+#include "port.h"
 #include "ui.h"
 
 using namespace ui;
@@ -873,11 +872,10 @@ void Guide::draw_header(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, flo
     }
     text_fit(dl, a.text, a.text_m, v.sz(uu(16)), t.x, t.y, v.sz(uu(410 - 8 - tx)), alpha(WHITE, op * title_op * 235 / 255), title);  // up to the picture
     player_pic(dl, a, a.gamerpic, social_.me.xuid, v.pt(ux(410), uy(py)), v.pt(ux(442), uy(py + 32)), op);
-    SYSTEMTIME st;
-    GetLocalTime(&st);
+    LocalTime st = local_time();
     char clock[32];
-    int h12 = st.wHour % 12 == 0 ? 12 : st.wHour % 12;
-    snprintf(clock, sizeof clock, "%d:%02d  %s", h12, st.wMinute, st.wHour < 12 ? "AM" : "PM");
+    int h12 = st.hour % 12 == 0 ? 12 : st.hour % 12;
+    snprintf(clock, sizeof clock, "%d:%02d  %s", h12, st.minute, st.hour < 12 ? "AM" : "PM");
     ImVec2 c = v.pt(ux(cx), uy(cy));
     text_mid(dl, a.text, a.text_m, v.sz(uu(14.667f)), c.x, c.y, alpha(IM_COL32(217, 217, 217, 255), op), clock, true);
 }

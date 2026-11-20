@@ -95,10 +95,18 @@ struct PicReady {
     int w = 0, h = 0;
 };
 
-void net_start(const std::wstring& azimuth_dir, void (*log)(const char*));
-// Encore's dash runs the Guide in its own process (dash_host.cpp): the session and the chat link are the dash's to give, not files.
-// net_start_given starts the worker and the chat link's thread with neither; dir: the folder whose data\bin keeps the Guide's own files.
-void net_start_given(const std::wstring& dir, void (*log)(const char*));
+// One request to the server, made on the worker's thread: method ("GET", "POST", "PATCH", "DELETE"); base: the server's URL as the
+// session names it; path: /v1/...; token: the session's, sent as "Authorization: Bearer"; body: JSON (empty: none, and no
+// Content-Type). The HTTP status, with out the answer's body whatever the status; 0 when no answer came, with err saying why.
+typedef int (*NetHttp)(const char* method, const std::string& base, const std::string& path, const std::string& token,
+                       const std::string& body, std::string* out, std::string* err);
+
+// The game's Guide (overlay.cpp, Windows): the session from the files the launcher wrote into data\bin, asked over WinHTTP.
+void net_start(const GuidePath& azimuth_dir, void (*log)(const char*));
+// Encore's dash runs the Guide in its own process (dash_host.cpp): the session and the chat link are the dash's to give, not files,
+// and http is the dash's own HTTP client (null: WinHTTP on Windows, nothing elsewhere). net_start_given starts the worker and the chat
+// link's thread with neither; dir: the folder whose data\bin keeps the Guide's own files.
+void net_start_given(const GuidePath& dir, NetHttp http, void (*log)(const char*));
 // The dash's session (its server URL, the player, the token), or none (on false: signed out; the worker asks nothing until one is
 // given). A new one replaces the old at once (Play signs in afresh and the old token stops working).
 void net_set_session(bool on, const std::string& base, uint64_t xuid, const std::string& token);

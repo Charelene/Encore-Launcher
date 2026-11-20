@@ -7,9 +7,16 @@ license.workspace = true
 publish.workspace = true
 links = "encore_guide_host"
 
-# Windows only for now: the Guide's network part is WinHTTP and Win32. Elsewhere the crate is empty (build.rs compiles nothing).
-[target.'cfg(windows)'.dependencies]
-egui = { version = "0.37", default-features = false }
+# Windows and Linux. default_fonts: egui's own faces, the Guide's words on Linux when the dash gives none (eframe has them anyway).
+[dependencies]
+egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
+# the Guide's requests to the server through the launcher's own HTTP client (encore_core::api); without it Windows' WinHTTP (and on Linux
+# none). Off only to check the crate where encore-core's C parts cannot be built (`--no-default-features`).
+encore-core = { workspace = true, optional = true }
+
+[features]
+default = ["core-http"]
+core-http = ["dep:encore-core"]
 
 [build-dependencies]
 cc = { version = "1", features = ["parallel"] }

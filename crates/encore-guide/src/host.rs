@@ -2,8 +2,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::os::windows::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -11,11 +10,70 @@ use std::time::Duration;
 use egui::epaint::{Mesh, Vertex};
 use egui::{Color32, ColorImage, Context, Painter, Pos2, Rect, Shape, TextureHandle, TextureOptions, pos2, vec2};
 
+/// A path as the system names files (dash_host.h GhPathChar): UTF-16 on Windows, bytes elsewhere.
+#[cfg(windows)]
+type PathChar = u16;
+#[cfg(not(windows))]
+type PathChar = c_char;
+
+/// `dir` as the host takes it, NUL-terminated.
+#[cfg(windows)]
+fn path_chars(dir: &Path) -> Vec<PathChar> {
+    use std::os::windows::ffi::OsStrExt;
+    dir.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+#[cfg(not(windows))]
+fn path_chars(dir: &Path) -> Vec<PathChar> {
+    use std::os::unix::ffi::OsStrExt;
+    dir.as_os_str().as_bytes().iter().map(|&b| b as c_char).chain(Some(0)).collect()
+}
+
+/// dash_host.h GhHttp
+type GhHttp = extern "C" fn(
+    method: *const c_char,
+    base: *const c_char,
+    path: *const c_char,
+    token: *const c_char,
+    body: *const u8,
+    body_len: usize,
+    out: *mut c_void,
+    put: extern "C" fn(*mut c_void, *const u8, usize),
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int;
+
+#[repr(C)]
+struct GhFont {
+    data: *const u8,
+    len: usize,
+}
+
+impl GhFont {
+    fn of(f: &Option<Vec<u8>>) -> GhFont {
+        match f {
+            Some(b) if !b.is_empty() => GhFont {
+                data: b.as_ptr(),
+                len: b.len(),
+            },
+            _ => GhFont {
+                data: std::ptr::null(),
+                len: 0,
+            },
+        }
+    }
+}
+
 #[repr(C)]
 struct GhConfig {
-    dir: *const u16,
+    dir: *const PathChar,
     gamertag: *const c_char,
     log: Option<extern "C" fn(*const c_char)>,
+    http: Option<GhHttp>,
+    text: GhFont,
+    bold: GhFont,
+    one: GhFont,
+    one_bold: GhFont,
+    one_icons: GhFont,
 }
 
 #[repr(C)]
@@ -118,6 +176,37 @@ pub struct Config {
     pub gamertag: String,
     /// One line of the Guide's log at a time; called from the Guide's network threads too.
     pub log: fn(&str),
+}
+
+/// The faces the Guide's words are drawn in, as TrueType (or OpenType) files' bytes: the dash's own. The Guide's icons (Material
+/// Icons) are built in. A face not given falls back as the game's Guide falls back: `bold` to `text`, `one` to `text`, `one_bold` to
+/// `bold`, `one_icons` to the Material icons. With no `text` at all: on Windows the game's Guide's own faces (Segoe UI from Windows' Fonts,
+/// Game Bar's Segoe Sans Text and Xbox Fluent icons for the Xbox One look), elsewhere egui's own (Ubuntu Light).
+#[derive(Clone, Debug, Default)]
+pub struct Fonts {
+    /// The words (Segoe UI, `segoeui.ttf`, in the game).
+    pub text: Option<Vec<u8>>,
+    /// Titles, the toasts' and the keyboard's keys (Segoe UI Bold, `segoeuib.ttf`).
+    pub bold: Option<Vec<u8>>,
+    /// The Xbox One toast's words (Game Bar's Segoe Sans Text, else Segoe UI Semibold, `seguisb.ttf`).
+    pub one: Option<Vec<u8>>,
+    /// The Xbox One guide's names (Game Bar's Segoe Sans Text Bold).
+    pub one_bold: Option<Vec<u8>>,
+    /// The Xbox One guide's icons (Game Bar's `XboxFluentGB2.ttf`).
+    pub one_icons: Option<Vec<u8>>,
+}
+
+impl Fonts {
+    /// What the Guide draws in when the dash gives nothing: on Windows nothing (the game's Guide's faces, from Windows), elsewhere egui's
+    /// proportional face.
+    fn or_default(mut self) -> Fonts {
+        if !cfg!(windows) && self.text.is_none() {
+            let defs = egui::FontDefinitions::default();
+            let name = defs.families.get(&egui::FontFamily::Proportional).and_then(|f| f.first());
+            self.text = name.and_then(|n| defs.font_data.get(n)).map(|d| (**d).as_ref().to_vec());
+        }
+        self
+    }
 }
 
 /// The session Encore is signed in with (encore_core::session): the Guide's friends, invites and messages are asked with it.
@@ -228,23 +317,101 @@ fn text(chars: &[c_char]) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// The longest answer the Guide takes (WinHTTP's Guide stops reading at 4 MB), and how long a request may take (WinHTTP's: 5 s to
+/// connect, 8 s to answer).
+#[cfg(feature = "core-http")]
+const HTTP_LIMIT: u64 = 8 << 20;
+#[cfg(feature = "core-http")]
+const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// net.cpp's requests (dash_host.h GhHttp) through the launcher's own HTTP client (encore_core::api: its proxy and certificate
+/// handling, IPv4, its User-Agent), on the Guide's network thread. A refusal comes back with its status and body, as WinHTTP hands them
+/// to the game's Guide.
+#[cfg(feature = "core-http")]
+#[allow(clippy::too_many_arguments)]
+extern "C" fn http_request(
+    method: *const c_char,
+    base: *const c_char,
+    path: *const c_char,
+    token: *const c_char,
+    body: *const u8,
+    body_len: usize,
+    out: *mut c_void,
+    put: extern "C" fn(*mut c_void, *const u8, usize),
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    let said = |why: &str| {
+        if !err.is_null() && err_cap > 0 {
+            let n = why.len().min(err_cap - 1);
+            // SAFETY: err has err_cap bytes (dash_host.cpp)
+            unsafe {
+                std::ptr::copy_nonoverlapping(why.as_ptr(), err as *mut u8, n);
+                *err.add(n) = 0;
+            }
+        }
+        0
+    };
+    let answer = std::panic::catch_unwind(|| {
+        // SAFETY: NUL-terminated strings and body_len bytes from net.cpp that live for the call
+        let s = |p: *const c_char| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
+        let (method, base, path, token) = (s(method), s(base), s(path), s(token));
+        let body = (body_len > 0).then(|| unsafe { std::slice::from_raw_parts(body, body_len) });
+        let api = encore_core::api::Api::new(&base, true).map_err(|e| e.to_string())?;
+        api.call_status(
+            &method,
+            &path,
+            body.map(|b| (b, "application/json")),
+            (!token.is_empty()).then_some(token.as_str()),
+            HTTP_LIMIT,
+            HTTP_TIMEOUT,
+        )
+        .map_err(|e| e.to_string())
+    });
+    match answer {
+        Ok(Ok((status, payload))) => {
+            put(out, payload.as_ptr(), payload.len());
+            c_int::from(status.max(1))
+        }
+        Ok(Err(why)) => said(&why),
+        Err(_) => said("the request failed inside Encore"),
+    }
+}
+
 impl Guide {
-    /// Starts the Guide: its fonts, theme and settings from `cfg.dir`, its network worker and its chat link's thread, with no session
-    /// and no link until given. None when this process already started it.
+    /// Starts the Guide with the faces it draws its words in by default (`Fonts::default()`): its fonts, theme and settings from
+    /// `cfg.dir`, its network worker and its chat link's thread, with no session and no link until given. None when this process already
+    /// started it.
     pub fn start(cfg: Config) -> Option<Guide> {
+        Guide::start_with_fonts(cfg, Fonts::default())
+    }
+
+    /// `start` with the dash's own faces (see `Fonts`).
+    pub fn start_with_fonts(cfg: Config, fonts: Fonts) -> Option<Guide> {
         if STARTED.swap(true, Ordering::SeqCst) {
             return None;
         }
         let _ = LOG.set(cfg.log);
         let _ = std::fs::create_dir_all(cfg.dir.join("data").join("bin"));
-        let dir: Vec<u16> = cfg.dir.as_os_str().encode_wide().chain(Some(0)).collect();
+        let dir = path_chars(&cfg.dir);
         let tag = cstring(&cfg.gamertag);
+        let fonts = fonts.or_default();
+        #[cfg(feature = "core-http")]
+        let http: Option<GhHttp> = Some(http_request);
+        #[cfg(not(feature = "core-http"))]
+        let http: Option<GhHttp> = None;
         let c = GhConfig {
             dir: dir.as_ptr(),
             gamertag: tag.as_ptr(),
             log: Some(log_line),
+            http,
+            text: GhFont::of(&fonts.text),
+            bold: GhFont::of(&fonts.bold),
+            one: GhFont::of(&fonts.one),
+            one_bold: GhFont::of(&fonts.one_bold),
+            one_icons: GhFont::of(&fonts.one_icons),
         };
-        // SAFETY: c and the strings it points at live for the call; the host copies them
+        // SAFETY: c and the strings and faces it points at live for the call; the host copies them
         unsafe { guide_host_start(&c) };
         Some(Guide {
             textures: HashMap::new(),
@@ -565,6 +732,57 @@ mod tests {
         drop(s);
         g.set_chat_link(None);
         g.set_session(None);
+    }
+
+    /// One HTTP request as it reached `s`: its request line and headers, lowercase.
+    #[cfg(feature = "core-http")]
+    fn http_head(s: &mut TcpStream) -> String {
+        let mut head = Vec::new();
+        let mut b = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") && s.read_exact(&mut b).is_ok() {
+            head.push(b[0]);
+        }
+        String::from_utf8_lossy(&head).to_lowercase()
+    }
+
+    /// The Guide's network worker asks the server the dash's session names through the launcher's HTTP client (net.cpp's requests in
+    /// Rust, encore_core::api): GET /v1/community with the session's token, then the invites.
+    #[cfg(feature = "core-http")]
+    #[test]
+    fn the_guide_asks_the_server_through_encores_http_client() {
+        let mut g = guide();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        g.set_session(Some(&Session {
+            server: format!("http://127.0.0.1:{port}"),
+            xuid: 0x0009_0000_0000_0d01,
+            token: "http-token".into(),
+            gamertag: "Tester".into(),
+        }));
+        let mut seen = Vec::new();
+        while seen.len() < 2 {
+            let Some(mut s) = accept(&l, 8.0) else { break };
+            let head = http_head(&mut s);
+            assert!(head.contains("authorization: bearer http-token\r\n"), "the session's token: {head}");
+            let line = head.lines().next().unwrap_or("").to_string();
+            let body = if line.starts_with("get /v1/community ") {
+                r#"{"me":{"xuid":"2533274790399233","gamertag":"Tester"},"friends":[],"chats":[]}"#
+            } else {
+                r#"{"invites":[]}"#
+            };
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(answer.as_bytes()).unwrap();
+            seen.push(line);
+        }
+        g.set_session(None);
+        assert!(seen.first().is_some_and(|l| l.starts_with("get /v1/community http/1.1")), "{seen:?}");
+        assert!(
+            seen.get(1).is_some_and(|l| l.starts_with("get /v1/community/invites http/1.1")),
+            "{seen:?}"
+        );
     }
 
     /// The Guide starts once per process with no session, opens on Friends, and a frame of it through egui is meshes on the Guide's own

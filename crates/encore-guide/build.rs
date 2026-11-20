@@ -1,10 +1,15 @@
 //! Compiles the in-game Guide's C++ (guide/src: the Guide, its pages, fonts, themes, net.cpp's worker, the chat link) with Dear ImGui
 //! 1.92.9b's core (guide/third_party/imgui, MIT, Omar Cornut) and the dash's host for it (guide/src/dash_host.cpp) into one static
-//! library, as guide/build.sh compiles them for FH2MPGuide.dll: the same flags and defines, the MinGW g++ of the GNU toolchain. What only
-//! a game needs stays out (overlay.cpp's hooks, Direct3D 12's backend, d3dcompile.cpp, probe.cpp, sysui.cpp, join.cpp, voice.cpp).
+//! library, as guide/build.sh compiles them for FH2MPGuide.dll: the same flags and defines. What only a game needs stays out
+//! (overlay.cpp's hooks, Direct3D 12's backend, d3dcompile.cpp, probe.cpp, sysui.cpp, join.cpp, voice.cpp).
 //! Google's Material Icons font (guide/third_party/material-icons, Apache-2.0) is embedded as build.sh's objcopy embeds it: its bytes
-//! between `_binary_MaterialIcons_Regular_ttf_start` and `_end`. libstdc++ is linked statically, so encore-launcher.exe needs no MinGW DLL.
-//! Nothing is built for other systems (the Guide's network part is WinHTTP).
+//! between `_binary_MaterialIcons_Regular_ttf_start` and `_end` (an `.incbin` into the read-only data of COFF on Windows, ELF on Linux).
+//! Windows: the MinGW g++ of the GNU toolchain, libstdc++ and winpthread linked statically, so encore-launcher.exe needs no MinGW DLL.
+//! Linux: the system's g++ (CXX or cc's own choice), libstdc++ linked statically where the compiler has libstdc++.a (the AppImage then
+//! needs none of the system's), else the system's libstdc++.so.
+//! `ENCORE_GUIDE_NO_CXX=1` compiles nothing (a check of the Rust side without a C++ compiler for the target, e.g.
+//! `cargo check --target x86_64-unknown-linux-gnu` on Windows); a build that links then fails for want of the guide_host_* functions.
+//! Cross-checking for Linux from another system without one is skipped the same way, with a warning.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -22,11 +27,21 @@ const SOURCES: &[&str] = &[
     "gfx.cpp",
     "net.cpp",
     "chatlink.cpp",
+    "port.cpp",
     "dash_host.cpp",
 ];
 
 fn main() {
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+    println!("cargo:rerun-if-env-changed=ENCORE_GUIDE_NO_CXX");
+    println!("cargo:rerun-if-changed=build.rs");
+    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let windows = os == "windows";
+    if !windows && os != "linux" {
+        println!("cargo:warning=encore-guide: the Guide is built for Windows and Linux only; nothing compiled for {os}");
+        return;
+    }
+    if std::env::var_os("ENCORE_GUIDE_NO_CXX").is_some_and(|v| !v.is_empty() && v != "0") {
+        println!("cargo:warning=encore-guide: ENCORE_GUIDE_NO_CXX is set: the Guide's C++ is not compiled (nothing will link)");
         return;
     }
     // crates/encore-guide -> the repository's guide/ (no canonicalize: g++ does not take Windows' \\?\ paths)
@@ -41,11 +56,16 @@ fn main() {
     let ttf = third.join("material-icons").join("MaterialIcons-Regular.ttf");
     let icons = out.join("icons.cpp");
     let asm_path = ttf.display().to_string().replace('\\', "/");
+    let section = if windows {
+        r#".section .rdata,\"dr\"\n"#
+    } else {
+        r#".section .rodata,\"a\"\n"#
+    };
     std::fs::write(
         &icons,
         format!(
             "// Material Icons (Apache-2.0, Google), embedded as guide/build.sh's objcopy embeds it\n\
-             __asm__(\".section .rdata,\\\"dr\\\"\\n\"\n\
+             __asm__(\"{section}\"\n\
              \".global _binary_MaterialIcons_Regular_ttf_start\\n\"\n\
              \".global _binary_MaterialIcons_Regular_ttf_end\\n\"\n\
              \"_binary_MaterialIcons_Regular_ttf_start:\\n\"\n\
@@ -63,13 +83,16 @@ fn main() {
         .debug(false)
         .warnings(false)
         .flag("-std=c++17")
-        .define("WIDL_EXPLICIT_AGGREGATE_RETURNS", None)
-        .define("NOMINMAX", None)
         .include(&src)
         .include(guide.join("include"))
         .include(&imgui)
         .include(third.join("fh2-mod-platform"))
         .include(third.join("stb"));
+    if windows {
+        b.define("WIDL_EXPLICIT_AGGREGATE_RETURNS", None).define("NOMINMAX", None);
+    } else {
+        b.flag("-pthread");
+    }
     for s in SOURCES {
         b.file(src.join(s));
     }
@@ -77,28 +100,51 @@ fn main() {
         b.file(imgui.join(s));
     }
     b.file(&icons);
-    let compiler = b.get_compiler();
+    let compiler = match b.try_get_compiler() {
+        Ok(c) if Command::new(c.path()).arg("--version").output().is_ok_and(|o| o.status.success()) => c,
+        found => {
+            let host_linux = std::env::var("HOST").is_ok_and(|h| h.contains("linux"));
+            if !windows && !host_linux {
+                println!(
+                    "cargo:warning=encore-guide: no C++ compiler for Linux on this system (set CXX_x86_64_unknown_linux_gnu): the Guide's C++ \
+                     is not compiled (nothing will link)"
+                );
+                return;
+            }
+            panic!(
+                "encore-guide needs a C++ compiler for the Guide ({}): g++ (Windows: MSYS2 mingw64; Linux: build-essential or gcc-c++)",
+                found.map(|c| c.path().display().to_string()).unwrap_or_else(|e| e.to_string())
+            );
+        }
+    };
     b.compile("encore_guide_host");
 
-    // libstdc++ (and the winpthread it uses) from the compiler's own folder, statically
-    for lib in ["libstdc++.a", "libwinpthread.a"] {
-        if let Some(dir) = lib_dir(compiler.path(), lib) {
-            println!("cargo:rustc-link-search=native={}", dir.display());
+    if windows {
+        // libstdc++ (and the winpthread it uses) from the compiler's own folder, statically
+        for lib in ["libstdc++.a", "libwinpthread.a"] {
+            if let Some(dir) = lib_dir(compiler.path(), lib) {
+                println!("cargo:rustc-link-search=native={}", dir.display());
+            }
         }
-    }
-    println!("cargo:rustc-link-lib=static:-bundle=stdc++");
-    println!("cargo:rustc-link-lib=static:-bundle=winpthread");
-    // what g++ links by default and rustc does not (it links with -nodefaultlibs): Dear ImGui's default shell and IME functions
-    for lib in [
-        "winhttp", "ws2_32", "ole32", "user32", "gdi32", "shell32", "imm32", "advapi32", "kernel32",
-    ] {
-        println!("cargo:rustc-link-lib=dylib={lib}");
+        println!("cargo:rustc-link-lib=static:-bundle=stdc++");
+        println!("cargo:rustc-link-lib=static:-bundle=winpthread");
+        // what g++ links by default and rustc does not (it links with -nodefaultlibs): Dear ImGui's default shell and IME functions
+        for lib in [
+            "winhttp", "ws2_32", "ole32", "user32", "gdi32", "shell32", "imm32", "advapi32", "kernel32",
+        ] {
+            println!("cargo:rustc-link-lib=dylib={lib}");
+        }
+    } else if let Some(dir) = lib_dir(compiler.path(), "libstdc++.a") {
+        println!("cargo:rustc-link-search=native={}", dir.display());
+        println!("cargo:rustc-link-lib=static:-bundle=stdc++");
+    } else {
+        println!("cargo:warning=encore-guide: the compiler has no libstdc++.a: linked with the system's libstdc++.so");
+        println!("cargo:rustc-link-lib=dylib=stdc++");
     }
     println!("cargo:rerun-if-changed={}", src.display());
     println!("cargo:rerun-if-changed={}", guide.join("include").display());
     println!("cargo:rerun-if-changed={}", imgui.display());
     println!("cargo:rerun-if-changed={}", ttf.display());
-    println!("cargo:rerun-if-changed=build.rs");
 }
 
 /// The folder the compiler finds `lib` in (`g++ -print-file-name=<lib>`), when it has it.

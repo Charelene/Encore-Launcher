@@ -91,7 +91,23 @@ struct GuideAssets {
 };
 
 // Loads Segoe UI, Segoe UI Bold and the embedded Material Icons into ImGui's atlas with CSS sizing (assets.cpp). Needs an ImGui context.
+// Windows only: the game's Guide.
 void load_fonts(GuideAssets& a);
+
+// The faces a host gives the Guide (Encore's dash: the dash's own), TrueType bytes read during load_fonts_given; size 0: not given.
+struct FontBytes {
+    const unsigned char* data = nullptr;
+    size_t size = 0;
+};
+struct GuideFonts {
+    FontBytes text;       // the words (Segoe UI's place); none: ImGui's own font
+    FontBytes bold;       // titles, the keyboard's keys; none: text
+    FontBytes one;        // the Xbox One toast's words; none: text
+    FontBytes one_bold;   // the Xbox One guide's names; none: bold
+    FontBytes one_icons;  // the Xbox One guide's icons (Game Bar's Xbox Fluent); none: the Material ones
+};
+// The same as load_fonts with the given faces in place of Windows' and Game Bar's, and the embedded Material Icons.
+void load_fonts_given(GuideAssets& a, const GuideFonts& f);
 
 // The canvas' toast kinds (artboard 7): the square's colour, the title's colour, and whether a player's picture glides in (invites only).
 enum class ToastKind { Invite, Info, Saving, Warning };

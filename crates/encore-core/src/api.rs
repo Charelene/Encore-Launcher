@@ -228,6 +228,43 @@ impl Api {
         limit: u64,
         timeout: Duration,
     ) -> Result<Vec<u8>, ApiError> {
+        let where_ = path.split('?').next().unwrap_or(path).to_string();
+        let t0 = Instant::now();
+        let (status, payload) = self.call_status(method, path, body, token, limit, timeout)?;
+        if (200..300).contains(&status) {
+            tracing::trace!(target: "api", method, path = %where_, bytes = payload.len(), elapsed_ms = t0.elapsed().as_millis() as u64, "api.ok");
+            return Ok(payload);
+        }
+        let (code, message) = match serde_json::from_slice::<Value>(&payload) {
+            Ok(v) => (
+                v.get("error").and_then(|e| e.as_str()).unwrap_or("http_error").to_string(),
+                v.get("message").and_then(|m| m.as_str()).unwrap_or("").to_string(),
+            ),
+            Err(_) => ("http_error".to_string(), format!("server answered {status}")),
+        };
+        if let Some(rep) = crate::logs::every(Duration::from_secs(60), &format!("{method} {where_} {status}")) {
+            let rep = (rep > 0).then_some(rep);
+            if status == 404 {
+                tracing::info!(target: "api", method, path = %where_, status, error = %code, repeated = rep, "api.http_error");
+            } else {
+                tracing::warn!(target: "api", method, path = %where_, status, error = %code, repeated = rep, "api.http_error");
+            }
+        }
+        Err(ApiError::Refused { status, code, message })
+    }
+
+    /// One call as the server answered it, whatever the status: (status, body of at most `limit` bytes). Unreachable when no answer
+    /// came (the proxy, the direct route and the bundled roots tried as `call` tries them). For a caller that reads the server's refusals
+    /// itself: the in-game Guide over the dash (encore-guide), whose net.cpp reads them as it does over WinHTTP in the game.
+    pub fn call_status(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<(&[u8], &str)>,
+        token: Option<&str>,
+        limit: u64,
+        timeout: Duration,
+    ) -> Result<(u16, Vec<u8>), ApiError> {
         let ours = !path.starts_with("https://");
         let url = if ours { format!("{}{path}", self.base) } else { path.to_string() };
         let where_ = path.split('?').next().unwrap_or(path).to_string();
@@ -283,26 +320,7 @@ impl Api {
         if took >= SLOW_CALL && crate::logs::every(Duration::from_secs(60), &format!("api.slow {where_}")).is_some() {
             tracing::warn!(target: "api", method, path = %where_, elapsed_ms = took.as_millis() as u64, "api.slow");
         }
-        if (200..300).contains(&status) {
-            tracing::trace!(target: "api", method, path = %where_, bytes = payload.len(), elapsed_ms = took.as_millis() as u64, "api.ok");
-            return Ok(payload);
-        }
-        let (code, message) = match serde_json::from_slice::<Value>(&payload) {
-            Ok(v) => (
-                v.get("error").and_then(|e| e.as_str()).unwrap_or("http_error").to_string(),
-                v.get("message").and_then(|m| m.as_str()).unwrap_or("").to_string(),
-            ),
-            Err(_) => ("http_error".to_string(), format!("server answered {status}")),
-        };
-        if let Some(rep) = crate::logs::every(Duration::from_secs(60), &format!("{method} {where_} {status}")) {
-            let rep = (rep > 0).then_some(rep);
-            if status == 404 {
-                tracing::info!(target: "api", method, path = %where_, status, error = %code, repeated = rep, "api.http_error");
-            } else {
-                tracing::warn!(target: "api", method, path = %where_, status, error = %code, repeated = rep, "api.http_error");
-            }
-        }
-        Err(ApiError::Refused { status, code, message })
+        Ok((status, payload))
     }
 
     #[allow(clippy::too_many_arguments)]

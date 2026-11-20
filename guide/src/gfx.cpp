@@ -1,7 +1,9 @@
 #define WIN32_LEAN_AND_MEAN
 #include "gfx.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <cstring>
 
@@ -19,6 +21,7 @@ bool decode_png(const unsigned char* data, size_t size, std::vector<unsigned cha
     return true;
 }
 
+#ifdef _WIN32
 ID3D12Resource* upload_texture(ID3D12Device* dev, ID3D12CommandQueue* queue, const unsigned char* rgba, int w, int h, D3D12_CPU_DESCRIPTOR_HANDLE srv) {
     D3D12_HEAP_PROPERTIES def{D3D12_HEAP_TYPE_DEFAULT}, up{D3D12_HEAP_TYPE_UPLOAD};
     D3D12_RESOURCE_DESC td{};
@@ -81,3 +84,4 @@ ID3D12Resource* upload_texture(ID3D12Device* dev, ID3D12CommandQueue* queue, con
     if (!ok && tex) tex->Release(), tex = nullptr;
     return tex;
 }
+#endif

@@ -1,12 +1,17 @@
 #define WIN32_LEAN_AND_MEAN
 #include "net.h"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <winhttp.h>
+#endif
 
 #include <algorithm>
 #include <condition_variable>
+#include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -15,11 +20,13 @@
 #include "chatlink.h"
 #include "gfx.h"
 #include "json.h"
+#include "port.h"
 
 namespace {
 
-std::wstring g_dir;
+GuidePath g_dir;
 void (*g_log)(const char*);
+NetHttp g_http_given;  // Encore's dash: its HTTP client (net_start_given)
 std::mutex g_mu;
 std::condition_variable g_cv;
 Social g_social;
@@ -52,21 +59,16 @@ void logf(const char* fmt, ...) {
     if (g_log) g_log(buf);
 }
 
-std::string narrow(const std::wstring& w) {
-    std::string s;
-    for (wchar_t c : w) s += (c > 0 && c < 0x80) ? char(c) : '?';
-    return s;
-}
-
-bool read_file(const std::wstring& path, std::string* out, FILETIME* written) {
-    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return false;
-    DWORD size = GetFileSize(f, nullptr), got = 0;
-    out->assign(size < (1u << 20) ? size : 0, '\0');
-    bool ok = ReadFile(f, &(*out)[0], DWORD(out->size()), &got, nullptr) != 0;
+// The whole file (nothing of one of 1 MB or more), shared with whoever writes or replaces it.
+bool read_file(const GuidePath& path, std::string* out) {
+    GuideFile* f = file_open(path);
+    if (!f) return false;
+    uint64_t size = file_size(f);
+    size_t got = 0;
+    out->assign(size < (1u << 20) ? size_t(size) : 0, '\0');
+    bool ok = file_read(f, &(*out)[0], out->size(), &got);
     out->resize(got);
-    if (written) GetFileTime(f, nullptr, nullptr, written);
-    CloseHandle(f);
+    file_close(f);
     return ok;
 }
 
@@ -91,12 +93,11 @@ std::string trim(std::string s) {
 
 // The session the launcher wrote for this game.
 struct Conn {
-    std::wstring host;
-    INTERNET_PORT port = 0;
+    std::string host;
+    uint16_t port = 0;
     bool https = false;
     std::string token, base;
     uint64_t xuid = 0;
-    FILETIME written{};
 };
 
 // Encore's dash (net_start_given): the session it gave instead of the files, under g_mu; g_given_gen counts every change.
@@ -115,8 +116,8 @@ bool parse_base(std::string url, Conn* n) {
     std::string hostport = rest.substr(0, rest.find('/'));
     size_t colon = hostport.rfind(':');
     std::string host = colon == std::string::npos ? hostport : hostport.substr(0, colon);
-    n->port = colon == std::string::npos ? (n->https ? 443 : 80) : INTERNET_PORT(atoi(hostport.c_str() + colon + 1));
-    n->host.assign(host.begin(), host.end());
+    n->port = colon == std::string::npos ? (n->https ? 443 : 80) : uint16_t(atoi(hostport.c_str() + colon + 1));
+    n->host = host;
     return true;
 }
 
@@ -136,13 +137,10 @@ bool load_conn(Conn* c, std::string* why, uint64_t* gen) {
         }
     }
     *gen = 0;
-    std::wstring bin = g_dir + L"\\data\\bin\\";
     std::string session, url;
-    FILETIME w{};
-    if (!read_file(bin + L"fh2mp-session.txt", &session, &w)) return *why = "no session file (the game was not started with Play)", false;
-    if (!read_file(bin + L"fh2mp-lsp.txt", &url, nullptr)) return *why = "no fh2mp-lsp.txt", false;
+    if (!read_file(path_in(g_dir, "data/bin/fh2mp-session.txt"), &session)) return *why = "no session file (the game was not started with Play)", false;
+    if (!read_file(path_in(g_dir, "data/bin/fh2mp-lsp.txt"), &url)) return *why = "no fh2mp-lsp.txt", false;
     Conn n;
-    n.written = w;
     size_t at = 0;
     while (at < session.size()) {
         size_t end = session.find('\n', at);
@@ -157,20 +155,22 @@ bool load_conn(Conn* c, std::string* why, uint64_t* gen) {
     return true;
 }
 
+#ifdef _WIN32
 HINTERNET g_http;
 
-// One request; the status (0 when the server could not be reached, with err set).
-int request(const Conn& c, const wchar_t* method, const std::string& path, const std::string& body, std::string* out, std::string* err) {
+// One request over WinHTTP (the game's Guide); the status (0 when the server could not be reached, with err set).
+int winhttp_request(const Conn& c, const char* method_a, const std::string& path, const std::string& body, std::string* out, std::string* err) {
     out->clear();
     if (!g_http) {
         g_http = WinHttpOpen(L"fh2mp-guide", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (g_http) WinHttpSetTimeouts(g_http, 5000, 5000, 6000, 8000);
     }
     if (!g_http) return *err = "WinHTTP is not available", 0;
-    HINTERNET con = WinHttpConnect(g_http, c.host.c_str(), c.port, 0);
+    std::wstring host(c.host.begin(), c.host.end()), method(method_a, method_a + strlen(method_a));
+    HINTERNET con = WinHttpConnect(g_http, host.c_str(), c.port, 0);
     if (!con) return *err = "could not open a connection (" + std::to_string(GetLastError()) + ")", 0;
     std::wstring wpath(path.begin(), path.end());
-    HINTERNET req = WinHttpOpenRequest(con, method, wpath.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, c.https ? WINHTTP_FLAG_SECURE : 0);
+    HINTERNET req = WinHttpOpenRequest(con, method.c_str(), wpath.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, c.https ? WINHTTP_FLAG_SECURE : 0);
     int status = 0;
     if (req) {
         std::wstring hdr = L"Authorization: Bearer " + std::wstring(c.token.begin(), c.token.end()) + L"\r\n";
@@ -197,6 +197,22 @@ int request(const Conn& c, const wchar_t* method, const std::string& path, const
     }
     WinHttpCloseHandle(con);
     return status;
+}
+#endif
+
+// One request: through Encore's dash's HTTP client when it gave one, else WinHTTP (Windows); the status (0 when the server could not be
+// reached, with err set).
+int request(const Conn& c, const char* method, const std::string& path, const std::string& body, std::string* out, std::string* err) {
+    if (g_http_given) {
+        out->clear();
+        return g_http_given(method, c.base, path, c.token, body, out, err);
+    }
+#ifdef _WIN32
+    return winhttp_request(c, method, path, body, out, err);
+#else
+    out->clear();
+    return *err = "no HTTP client was given", 0;
+#endif
 }
 
 // The server's own words for a refusal, else the status. code: the server's error code when it gave one.
@@ -246,11 +262,11 @@ void push_result(NetResult r) {
 }
 
 // The messages deleted in the Message Center, one id per line.
-std::wstring hidden_path() { return g_dir + L"\\data\\bin\\fh2mp-guide-hidden.txt"; }
+GuidePath hidden_path() { return path_in(g_dir, "data/bin/fh2mp-guide-hidden.txt"); }
 
 void load_hidden() {
     std::string text;
-    if (!read_file(hidden_path(), &text, nullptr)) return;
+    if (!read_file(hidden_path(), &text)) return;
     size_t at = 0;
     while (at < text.size()) {
         int64_t id = strtoll(text.c_str() + at, nullptr, 10);
@@ -268,14 +284,8 @@ void save_hidden(const std::set<int64_t>& ids) {
         if (skip) { skip--; continue; }
         text += std::to_string(id) + "\n";
     }
-    HANDLE f = CreateFileW(hidden_path().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f == INVALID_HANDLE_VALUE) {
-        logf("guide: deleted messages not saved: %ls could not be written (%lu); they show again after a restart", hidden_path().c_str(), GetLastError());
-        return;
-    }
-    DWORD put = 0;
-    WriteFile(f, text.data(), DWORD(text.size()), &put, nullptr);
-    CloseHandle(f);
+    if (!file_write(hidden_path(), text))
+        logf("guide: deleted messages not saved: " GUIDE_PATH_FMT " could not be written (%lu); they show again after a restart", hidden_path().c_str(), last_error());
 }
 
 // One friend's conversation as last read: the messages they sent (the newest 20).
@@ -284,18 +294,18 @@ struct ThreadCache {
     std::vector<TextMessage> msgs;
 };
 
-DWORD WINAPI worker(LPVOID) {
+void worker() {
     Conn conn;
     bool have = false, reachable = true;
     std::string why_none;
-    ULONGLONG next_comm = 0, next_inv = 0, next_session = 0, next_ach = 0;
+    uint64_t next_comm = 0, next_inv = 0, next_session = 0, next_ach = 0;
     std::string ach_fail;  // why the last report of the achievements failed (said once)
     std::set<int64_t> seen_invites;
     bool first_invites = true, first_comm = true, link_was = false;  // link_was: Encore's chat link was up at the last read
     std::map<uint64_t, double> pic_done;  // xuid -> picture version fetched (-1: none on the server)
     std::map<std::string, ThreadCache> threads;
     std::map<uint64_t, Friend::State> was_state;
-    std::map<uint64_t, ULONGLONG> online_told;
+    std::map<uint64_t, uint64_t> online_told;
     std::set<uint64_t> seen_requests;
     uint64_t conn_gen = 0, last_xuid = 0;  // Encore's dash: the session given that conn holds; the player the caches above are for
     load_hidden();
@@ -304,18 +314,18 @@ DWORD WINAPI worker(LPVOID) {
         bool has_op = false, open = false, given = false;
         {
             std::unique_lock<std::mutex> l(g_mu);
-            ULONGLONG now = GetTickCount64();
-            ULONGLONG due = std::min(next_comm, next_inv);
+            uint64_t now = tick_ms();
+            uint64_t due = std::min(next_comm, next_inv);
             // Encore's dash signed out: nothing is asked until it gives a session (net_set_session wakes the worker)
             if (g_given_mode && !have) due = next_session;
-            if (g_ops.empty() && !g_wake && due > now) g_cv.wait_for(l, std::chrono::milliseconds(std::min<ULONGLONG>(due - now, 2000)));
+            if (g_ops.empty() && !g_wake && due > now) g_cv.wait_for(l, std::chrono::milliseconds(std::min<uint64_t>(due - now, 2000)));
             if (g_wake) next_comm = next_inv = 0, g_wake = false;
             if (!g_ops.empty()) op = g_ops.front(), g_ops.pop_front(), has_op = true;
             open = g_open, given = g_given_mode;
             // a session the dash gave since: the old token is no longer good, so it is read again now
             if (g_given_mode && g_given_gen != conn_gen) have = false, next_session = 0, conn_gen = g_given_gen;
         }
-        ULONGLONG now = GetTickCount64();
+        uint64_t now = tick_ms();
         if (!have && now >= next_session) {
             next_session = now + 10000;
             std::string why;
@@ -347,19 +357,19 @@ DWORD WINAPI worker(LPVOID) {
                 std::string them = std::to_string(op.xuid);
                 if (op.op == NetOp::Invite) {
                     body = "{\"player\":\"" + them + "\"" + (op.text.empty() ? "" : ",\"text\":" + quoted(op.text)) + "}";
-                    status = request(conn, L"POST", "/v1/community/invites", body, &out, &err);
+                    status = request(conn, "POST", "/v1/community/invites", body, &out, &err);
                 } else if (op.op == NetOp::FriendRequest) {
                     body = "{\"player\":" + quoted(op.name.empty() ? them : op.name) + "}";
-                    status = request(conn, L"POST", "/v1/community/friends", body, &out, &err);
+                    status = request(conn, "POST", "/v1/community/friends", body, &out, &err);
                 } else if (op.op == NetOp::RemoveFriend) {
-                    status = request(conn, L"DELETE", "/v1/community/friends/" + them, "", &out, &err);
+                    status = request(conn, "DELETE", "/v1/community/friends/" + them, "", &out, &err);
                 } else if (op.op == NetOp::SendText) {
-                    status = request(conn, L"POST", "/v1/community/chat/" + them, "{\"text\":" + quoted(op.text) + "}", &out, &err);
+                    status = request(conn, "POST", "/v1/community/chat/" + them, "{\"text\":" + quoted(op.text) + "}", &out, &err);
                 } else if (op.op == NetOp::Join) {
                     body = "{\"lobby\":" + quoted(op.text) + ",\"kind\":" + quoted(op.kind) + ",\"player\":\"" + them + "\"}";
-                    status = request(conn, L"POST", "/v1/community/reservation", body, &out, &err);
+                    status = request(conn, "POST", "/v1/community/reservation", body, &out, &err);
                 } else if (op.op == NetOp::Lookup) {
-                    status = request(conn, L"GET", "/v1/community/player/" + them, "", &out, &err);
+                    status = request(conn, "GET", "/v1/community/player/" + them, "", &out, &err);
                     JVal v;
                     if (status == 200 && json_parse(out, &v)) {
                         Friend f = card(v["player"]);
@@ -369,7 +379,7 @@ DWORD WINAPI worker(LPVOID) {
                         g_others[f.xuid] = f;
                     }
                 } else if (op.op == NetOp::Achievements) {
-                    status = request(conn, L"GET", "/v1/community/player/" + them + "/achievements", "", &out, &err);
+                    status = request(conn, "GET", "/v1/community/player/" + them + "/achievements", "", &out, &err);
                     JVal v;
                     if (status == 200 && json_parse(out, &v)) {
                         AchUnlocks u;
@@ -381,17 +391,17 @@ DWORD WINAPI worker(LPVOID) {
                         g_social.ach_of = g_ach_of, g_social.version++;
                     }
                 } else if (op.op == NetOp::SetProfile) {
-                    status = request(conn, L"POST", "/v1/community/profile", "{" + quoted(op.name) + ":" + quoted(op.text) + "}", &out, &err);
+                    status = request(conn, "POST", "/v1/community/profile", "{" + quoted(op.name) + ":" + quoted(op.text) + "}", &out, &err);
                 } else if (op.op == NetOp::Accept) {
-                    status = request(conn, L"POST", "/v1/community/invites/" + std::to_string(op.id) + "/accept", "{}", &out, &err);
+                    status = request(conn, "POST", "/v1/community/invites/" + std::to_string(op.id) + "/accept", "{}", &out, &err);
                 } else if (op.op == NetOp::Decline) {
-                    status = request(conn, L"DELETE", "/v1/community/invites/" + std::to_string(op.id), "", &out, &err);
+                    status = request(conn, "DELETE", "/v1/community/invites/" + std::to_string(op.id), "", &out, &err);
                 } else if (op.op == NetOp::AcceptFriend) {
-                    status = request(conn, L"POST", "/v1/community/friends/" + std::to_string(op.xuid) + "/accept", "{}", &out, &err);
+                    status = request(conn, "POST", "/v1/community/friends/" + std::to_string(op.xuid) + "/accept", "{}", &out, &err);
                 } else if (op.op == NetOp::DeclineFriend) {
-                    status = request(conn, L"DELETE", "/v1/community/friends/" + std::to_string(op.xuid) + "/request", "", &out, &err);
+                    status = request(conn, "DELETE", "/v1/community/friends/" + std::to_string(op.xuid) + "/request", "", &out, &err);
                 } else if (op.op == NetOp::ReadChat) {
-                    status = request(conn, L"PATCH", "/v1/community/chat/" + op.name, "{\"lastId\":" + std::to_string(op.id) + "}", &out, &err);
+                    status = request(conn, "PATCH", "/v1/community/chat/" + op.name, "{\"lastId\":" + std::to_string(op.id) + "}", &out, &err);
                 }
                 r.ok = status >= 200 && status < 300;
                 if (!r.ok) r.message = refusal(status, out, err, &r.code);
@@ -423,7 +433,7 @@ DWORD WINAPI worker(LPVOID) {
             push_result(r);
         }
         if (!have) continue;
-        now = GetTickCount64();
+        now = tick_ms();
         // this player's achievements, when the Achievements mod's file changed: told until the server took them (a minute between tries)
         std::string report;
         {
@@ -432,7 +442,7 @@ DWORD WINAPI worker(LPVOID) {
         }
         if (!report.empty()) {
             std::string out, err;
-            int status = request(conn, L"POST", "/v1/community/achievements", report, &out, &err);
+            int status = request(conn, "POST", "/v1/community/achievements", report, &out, &err);
             JVal v;
             if (status >= 200 && status < 300) {
                 json_parse(out, &v);
@@ -464,7 +474,7 @@ DWORD WINAPI worker(LPVOID) {
         if (now >= next_comm) {
             next_comm = now + (open ? 5000 : 30000);
             std::string out, err;
-            int status = request(conn, L"GET", "/v1/community", "", &out, &err);
+            int status = request(conn, "GET", "/v1/community", "", &out, &err);
             JVal v;
             if (status == 200 && json_parse(out, &v)) {
                 Friend me = card(v["me"]);
@@ -514,7 +524,7 @@ DWORD WINAPI worker(LPVOID) {
                         fetched++;
                         std::string mo, me2;
                         JVal mv;
-                        if (request(conn, L"GET", "/v1/community/chat/" + t.id, "", &mo, &me2) == 200 && json_parse(mo, &mv)) {
+                        if (request(conn, "GET", "/v1/community/chat/" + t.id, "", &mo, &me2) == 200 && json_parse(mo, &mv)) {
                             bool had = tc.fetched >= 0;
                             int64_t before = tc.msgs.empty() ? 0 : tc.msgs.back().id;
                             tc.msgs.clear();
@@ -571,11 +581,11 @@ DWORD WINAPI worker(LPVOID) {
             }
             if (!to_save.empty()) save_hidden(to_save);
         }
-        now = GetTickCount64();
+        now = tick_ms();
         if (have && now >= next_inv) {
             next_inv = now + (open ? 5000 : 10000);
             std::string out, err;
-            int status = request(conn, L"GET", "/v1/community/invites", "", &out, &err);
+            int status = request(conn, "GET", "/v1/community/invites", "", &out, &err);
             JVal v;
             if (status == 200 && json_parse(out, &v)) {
                 std::vector<ReceivedInvite> list;
@@ -619,7 +629,7 @@ DWORD WINAPI worker(LPVOID) {
             auto it = pic_done.find(w.first);
             if (it != pic_done.end() && (it->second == w.second || it->second < 0)) continue;
             std::string out, err;
-            int status = request(conn, L"GET", "/v1/gamerpic/" + std::to_string(w.first) + ".png", "", &out, &err);
+            int status = request(conn, "GET", "/v1/gamerpic/" + std::to_string(w.first) + ".png", "", &out, &err);
             if (status == 0) break;  // unreachable: try on a later pass
             PicReady p;
             p.xuid = w.first;
@@ -644,19 +654,19 @@ static void link_changed() {
     g_cv.notify_all();
 }
 
-void net_start(const std::wstring& azimuth_dir, void (*log)(const char*)) {
+void net_start(const GuidePath& azimuth_dir, void (*log)(const char*)) {
     g_dir = azimuth_dir, g_log = log;
-    CloseHandle(CreateThread(nullptr, 0, worker, nullptr, 0, nullptr));
+    thread_run(worker);
     chat_link_start(azimuth_dir, log, link_changed);
 }
 
-void net_start_given(const std::wstring& dir, void (*log)(const char*)) {
+void net_start_given(const GuidePath& dir, NetHttp http, void (*log)(const char*)) {
     {
         std::lock_guard<std::mutex> l(g_mu);
         g_given_mode = true;
     }
-    g_dir = dir, g_log = log;
-    CloseHandle(CreateThread(nullptr, 0, worker, nullptr, 0, nullptr));
+    g_dir = dir, g_log = log, g_http_given = http;
+    thread_run(worker);
     chat_link_start_given(log, link_changed);
 }
 

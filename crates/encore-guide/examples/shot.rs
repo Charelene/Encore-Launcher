@@ -2,7 +2,6 @@
 //!   cargo run -p encore-guide --example shot -- <out.png> [home|friends|messages|card] [width height]
 //! The Guide opens on that page over a flat backdrop, without a session (no friends), and the window is saved after a second.
 
-#[cfg(windows)]
 fn main() {
     use encore_guide::{Config, Guide};
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -75,6 +74,3 @@ fn main() {
     )
     .expect("eframe");
 }
-
-#[cfg(not(windows))]
-fn main() {}

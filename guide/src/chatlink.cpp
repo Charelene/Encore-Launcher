@@ -1,10 +1,20 @@
-// The chat link's client (chatlink.h): one thread with one connection at a time. The socket is non-blocking with WSAEventSelect, so the
-// thread sleeps until Encore sends, the socket has room again, an action is queued or a wait runs out (WELCOME within 5 s of HELLO; an
-// opened conversation's MESSAGES holding the last incoming message that CHATS named within 5 s of its OPEN, else the next one with what
-// came).
+// The chat link's client (chatlink.h): one thread with one connection at a time. The socket is non-blocking (Windows: WSAEventSelect
+// with an event for the thread's wake; Linux: poll with a pipe for it), so the thread sleeps until Encore sends, the socket has room
+// again, an action is queued or a wait runs out (WELCOME within 5 s of HELLO; an opened conversation's MESSAGES holding the last
+// incoming message that CHATS named within 5 s of its OPEN, else the next one with what came).
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#else
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 #include "chatlink.h"
 
@@ -19,15 +29,122 @@
 #include <string>
 
 #include "chat_link_wire.h"
+#include "port.h"
 
 namespace {
 
+// ---- the system's side, one signature for both: Winsock and a Win32 event on Windows (as the game's Guide has always had them), BSD
+// sockets, poll and a pipe on Linux
+
+const unsigned FOREVER = ~0u;  // a wait without a limit (Windows' INFINITE)
+
+#ifdef _WIN32
+typedef SOCKET Sock;
+const Sock NO_SOCK = INVALID_SOCKET;
+int sock_error() { return WSAGetLastError(); }
+bool would_block(int e) { return e == WSAEWOULDBLOCK; }
+
+// a TCP socket that does not block
+Sock sock_open() {
+    Sock s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return s;
+    u_long nonblocking = 1;
+    ioctlsocket(s, FIONBIO, &nonblocking);
+    return s;
+}
+
+int sock_send(Sock s, const char* p, int n) { return send(s, p, n, 0); }
+void sock_shutdown(Sock s) { shutdown(s, SD_SEND); }
+void sock_close(Sock s) { closesocket(s); }
+
+// Connects s to a within 3 s: 0, or why not.
+int sock_connect(Sock s, const sockaddr_in& a) {
+    int err = 0;
+    if (connect(s, (const sockaddr*)&a, sizeof a) != 0) {
+        err = WSAGetLastError();
+        if (err == WSAEWOULDBLOCK) {
+            fd_set w, x;
+            FD_ZERO(&w);
+            FD_ZERO(&x);
+            FD_SET(s, &w);
+            FD_SET(s, &x);
+            timeval tv{3, 0};
+            int len = sizeof err;
+            err = 0;
+            if (select(0, nullptr, &w, &x, &tv) != 1 || !FD_ISSET(s, &w))
+                err = getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&err, &len) == 0 && err ? err : WSAETIMEDOUT;
+        }
+    }
+    return err;
+}
+
+// the thread's wake: an action was queued, the dash gave or took the link, or the game is closing
+HANDLE g_wake;
+bool wake_made() { return g_wake != nullptr; }
+void wake_make() { g_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr); }
+void wake() { SetEvent(g_wake); }
+void wake_wait(unsigned ms) { WaitForSingleObject(g_wake, ms); }
+#else
+typedef int Sock;
+const Sock NO_SOCK = -1;
+int sock_error() { return errno; }
+// (a signal that cut a call short: tried again as the socket allows)
+bool would_block(int e) { return e == EWOULDBLOCK || e == EAGAIN || e == EINTR; }
+
+// a TCP socket that does not block, and that the games Encore starts do not inherit
+Sock sock_open() { return socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP); }
+
+// MSG_NOSIGNAL: a link Encore closed is an error here, not a SIGPIPE for the whole process
+int sock_send(Sock s, const char* p, int n) { return int(send(s, p, size_t(n), MSG_NOSIGNAL)); }
+void sock_shutdown(Sock s) { shutdown(s, SHUT_WR); }
+void sock_close(Sock s) { close(s); }
+
+int sock_connect(Sock s, const sockaddr_in& a) {
+    if (connect(s, (const sockaddr*)&a, sizeof a) == 0) return 0;
+    int err = errno;
+    if (err != EINPROGRESS && err != EINTR) return err;
+    pollfd p{s, POLLOUT, 0};
+    int n;
+    do n = poll(&p, 1, 3000);
+    while (n < 0 && errno == EINTR);
+    if (n != 1) return ETIMEDOUT;
+    // a refused connection is writable too: SO_ERROR says which
+    err = 0;
+    socklen_t len = sizeof err;
+    if (getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &len) != 0) return errno;
+    return err;
+}
+
+// the thread's wake, as a pipe: a byte written wakes it, and what was written is read away when it wakes (a Win32 auto-reset event)
+int g_wake[2] = {-1, -1};
+bool g_wake_made;
+bool wake_made() { return g_wake_made; }
+void wake_make() {
+    g_wake_made = true;
+    if (pipe2(g_wake, O_CLOEXEC | O_NONBLOCK) != 0) g_wake[0] = g_wake[1] = -1;
+}
+void wake() {
+    char c = 1;
+    ssize_t n = write(g_wake[1], &c, 1);  // (a full pipe is awake already)
+    (void)n;
+}
+void wake_drain() {
+    char buf[64];
+    while (read(g_wake[0], buf, sizeof buf) > 0) {
+    }
+}
+void wake_wait(unsigned ms) {
+    pollfd p{g_wake[0], POLLIN, 0};
+    if (poll(&p, 1, ms == FOREVER ? -1 : int(ms)) > 0) wake_drain();
+}
+#endif
+
 std::mutex g_mu;  // guards everything below that the render side reads or writes
-std::wstring g_dir;
+GuidePath g_dir;
 void (*g_log)(const char*);
 void (*g_changed)();
 unsigned g_retry = 10000;
-HANDLE g_wake, g_thread;  // g_wake: an action was queued, or the game is closing
+void* g_thread;  // the link's thread (thread_start)
 bool g_stop;
 
 bool g_up, g_e2e;
@@ -72,13 +189,13 @@ uint64_t xuid_of(const std::string& chat) {
     return strtoull(chat.c_str(), nullptr, 10);
 }
 
-bool read_small(const std::wstring& path, std::string* out) {
-    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return false;
+bool read_small(const GuidePath& path, std::string* out) {
+    GuideFile* f = file_open(path);
+    if (!f) return false;
     char buf[4096];
-    DWORD got = 0;
-    bool ok = ReadFile(f, buf, sizeof buf, &got, nullptr) != 0;
-    CloseHandle(f);
+    size_t got = 0;
+    bool ok = file_read(f, buf, sizeof buf, &got);
+    file_close(f);
     if (ok) out->assign(buf, got);
     return ok;
 }
@@ -111,9 +228,8 @@ bool discover(Found* d, std::string* why) {
             return true;
         }
     }
-    std::wstring bin = g_dir + L"\\data\\bin\\";
     std::string text;
-    if (!read_small(bin + L"fh2mp-chat.txt", &text)) return *why = "no data\\bin\\fh2mp-chat.txt (the game was not started by Encore)", false;
+    if (!read_small(path_in(g_dir, "data/bin/fh2mp-chat.txt"), &text)) return *why = "no data\\bin\\fh2mp-chat.txt (the game was not started by Encore)", false;
     bool port = false, secret = false;
     size_t at = 0;
     while (at < text.size()) {
@@ -137,7 +253,7 @@ bool discover(Found* d, std::string* why) {
     if (!port || !secret) return *why = "data\\bin\\fh2mp-chat.txt holds no port= and secret= lines", false;
     std::string session;
     d->xuid = 0;
-    if (read_small(bin + L"fh2mp-session.txt", &session)) {
+    if (read_small(path_in(g_dir, "data/bin/fh2mp-session.txt"), &session)) {
         size_t x = session.find("xuid=");
         if (x != std::string::npos && (x == 0 || session[x - 1] == '\n')) d->xuid = strtoull(session.c_str() + x + 5, nullptr, 16);
     }
@@ -156,20 +272,57 @@ NetResult send_failed(uint64_t xuid, const std::string& name) {
 
 // One connection to Encore.
 struct Link {
-    SOCKET s = INVALID_SOCKET;
+    Sock s = NO_SOCK;
+#ifdef _WIN32
     WSAEVENT ev = WSA_INVALID_EVENT;
+#endif
     unsigned port = 0;
     std::string in, out;
     bool welcomed = false, bad = false;
     int bye = 0;                 // Encore's BYE reason, once it said one
-    ULONGLONG hello_by = 0;      // WELCOME by then
+    uint64_t hello_by = 0;       // WELCOME by then
     uint32_t next_request = 0;
     std::map<uint32_t, std::pair<uint64_t, std::string>> pending;  // SENDs without their SENT: the friend and their gamertag
     std::map<std::string, int64_t> opened_for;  // a conversation's last incoming id when it was last opened
     std::string waiting;         // the conversation OPEN asked for, until MESSAGES with its last incoming message come
-    ULONGLONG waiting_by = 0;
+    uint64_t waiting_by = 0;
     std::string open;            // the conversation open at Encore, "" none
 };
+
+// What wakes the link's thread for a connection: what Encore sends, room to send again, Encore closing it, and the thread's wake.
+#ifdef _WIN32
+void watch(Link& k) {
+    k.ev = WSACreateEvent();
+    WSAEventSelect(k.s, k.ev, FD_READ | FD_WRITE | FD_CLOSE);
+}
+
+void unwatch(Link& k) {
+    if (k.ev != WSA_INVALID_EVENT) WSACloseEvent(k.ev);
+}
+
+// Sleeps until the socket has news (true; closed: Encore closed the connection), or the thread is woken or ms run out (false).
+bool wait_link(Link& k, unsigned ms, bool* closed) {
+    HANDLE hs[2] = {k.ev, g_wake};
+    if (WaitForMultipleObjects(2, hs, FALSE, ms) != WAIT_OBJECT_0) return false;
+    WSANETWORKEVENTS ne{};
+    WSAEnumNetworkEvents(k.s, k.ev, &ne);
+    *closed = (ne.lNetworkEvents & FD_CLOSE) != 0;
+    return true;
+}
+#else
+void watch(Link&) {}
+void unwatch(Link&) {}
+
+// (room to send is asked for only while something waits to be sent: poll, unlike FD_WRITE, says so for as long as there is room)
+bool wait_link(Link& k, unsigned ms, bool* closed) {
+    pollfd p[2] = {{k.s, short(POLLIN | (k.out.empty() ? 0 : POLLOUT)), 0}, {g_wake[0], POLLIN, 0}};
+    if (poll(p, 2, ms == FOREVER ? -1 : int(ms)) <= 0) return false;
+    if (p[1].revents & POLLIN) wake_drain();
+    if (!p[0].revents) return false;
+    *closed = (p[0].revents & (POLLHUP | POLLERR)) != 0;
+    return true;
+}
+#endif
 
 void put(Link& k, size_t n) {
     if (n) k.out.append((const char*)g_frame, n);
@@ -192,7 +345,7 @@ void sweep(Link& k) {
         size_t n = cl_put_open(g_frame, sizeof g_frame, c.t.id.data(), c.t.id.size());
         if (!n) continue;
         put(k, n);
-        k.waiting = k.open = c.t.id, k.waiting_by = GetTickCount64() + 5000;
+        k.waiting = k.open = c.t.id, k.waiting_by = tick_ms() + 5000;
         return;
     }
     if (!k.open.empty()) put(k, cl_put_close(g_frame, sizeof g_frame)), k.open.clear();
@@ -338,20 +491,20 @@ void take_ops(Link& k) {
 // Sends what fits; false when the connection broke.
 bool flush(Link& k) {
     while (!k.out.empty()) {
-        int n = send(k.s, k.out.data(), int(std::min<size_t>(k.out.size(), 1u << 16)), 0);
+        int n = sock_send(k.s, k.out.data(), int(std::min<size_t>(k.out.size(), 1u << 16)));
         if (n > 0) {
             k.out.erase(0, size_t(n));
             continue;
         }
-        return n < 0 && WSAGetLastError() == WSAEWOULDBLOCK;  // FD_WRITE says when there is room again
+        return n < 0 && would_block(sock_error());  // wait_link says when there is room again
     }
     return true;
 }
 
 // The connection ended: the HTTP chat is in charge again; SENDs that got no SENT failed ("Connection lost").
 void finish(Link& k) {
-    if (k.s != INVALID_SOCKET) shutdown(k.s, SD_SEND), closesocket(k.s);
-    if (k.ev != WSA_INVALID_EVENT) WSACloseEvent(k.ev);
+    if (k.s != NO_SOCK) sock_shutdown(k.s), sock_close(k.s);
+    unwatch(k);
     bool was_up;
     {
         std::lock_guard<std::mutex> l(g_mu);
@@ -370,39 +523,21 @@ std::string run(const Found& d, bool* was_up) {
     Link k;
     k.port = d.port;
     char why[200];
-    k.s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (k.s == INVALID_SOCKET) return snprintf(why, sizeof why, "no socket (%d)", WSAGetLastError()), why;
-    u_long nonblocking = 1;
-    ioctlsocket(k.s, FIONBIO, &nonblocking);
+    k.s = sock_open();
+    if (k.s == NO_SOCK) return snprintf(why, sizeof why, "no socket (%d)", sock_error()), why;
     sockaddr_in a{};
-    a.sin_family = AF_INET, a.sin_port = htons(u_short(d.port)), a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    int err = 0;
-    if (connect(k.s, (const sockaddr*)&a, sizeof a) != 0) {
-        err = WSAGetLastError();
-        if (err == WSAEWOULDBLOCK) {
-            fd_set w, x;
-            FD_ZERO(&w);
-            FD_ZERO(&x);
-            FD_SET(k.s, &w);
-            FD_SET(k.s, &x);
-            timeval tv{3, 0};
-            int len = sizeof err;
-            err = 0;
-            if (select(0, nullptr, &w, &x, &tv) != 1 || !FD_ISSET(k.s, &w))
-                err = getsockopt(k.s, SOL_SOCKET, SO_ERROR, (char*)&err, &len) == 0 && err ? err : WSAETIMEDOUT;
-        }
-    }
+    a.sin_family = AF_INET, a.sin_port = htons(uint16_t(d.port)), a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int err = sock_connect(k.s, a);
     if (err) {
-        closesocket(k.s);
+        sock_close(k.s);
         return snprintf(why, sizeof why, "Encore at 127.0.0.1:%u did not take the connection (%d)", d.port, err), why;
     }
-    k.ev = WSACreateEvent();
-    WSAEventSelect(k.s, k.ev, FD_READ | FD_WRITE | FD_CLOSE);
+    watch(k);
     cl_hello h{};
-    h.version = CL_VERSION, h.pid = GetCurrentProcessId(), h.xuid = d.xuid;
+    h.version = CL_VERSION, h.pid = process_id(), h.xuid = d.xuid;
     memcpy(h.secret, d.secret, 32);
     put(k, cl_put_hello(g_frame, sizeof g_frame, &h));
-    k.hello_by = GetTickCount64() + 5000;
+    k.hello_by = tick_ms() + 5000;
     std::string ended;
     for (;;) {
         bool stop, taken;
@@ -424,18 +559,18 @@ std::string run(const Found& d, bool* was_up) {
         }
         if (k.welcomed) take_ops(k), sweep(k);
         if (!flush(k)) {
-            snprintf(why, sizeof why, "the connection to Encore broke (%d)", WSAGetLastError());
+            snprintf(why, sizeof why, "the connection to Encore broke (%d)", sock_error());
             ended = why;
             break;
         }
-        ULONGLONG now = GetTickCount64();
-        DWORD wait = INFINITE;
+        uint64_t now = tick_ms();
+        unsigned wait = FOREVER;
         if (!k.welcomed) {
             if (now >= k.hello_by) {
                 ended = "Encore did not answer HELLO within 5 s";
                 break;
             }
-            wait = DWORD(k.hello_by - now);
+            wait = unsigned(k.hello_by - now);
         } else if (!k.waiting.empty()) {
             if (now >= k.waiting_by) {
                 logf("guide: chat link: chat %s: no MESSAGES with its last incoming message %lld within 5 s of OPEN: shown as far as they came",
@@ -443,21 +578,18 @@ std::string run(const Found& d, bool* was_up) {
                 k.waiting.clear();
                 continue;
             }
-            wait = DWORD(k.waiting_by - now);
+            wait = unsigned(k.waiting_by - now);
         }
-        HANDLE hs[2] = {k.ev, g_wake};
-        if (WaitForMultipleObjects(2, hs, FALSE, wait) != WAIT_OBJECT_0) continue;
-        WSANETWORKEVENTS ne{};
-        WSAEnumNetworkEvents(k.s, k.ev, &ne);
-        bool closed = (ne.lNetworkEvents & FD_CLOSE) != 0;
+        bool closed = false;
+        if (!wait_link(k, wait, &closed)) continue;
         for (;;) {
             char buf[16384];
-            int got = recv(k.s, buf, sizeof buf, 0);
+            int got = int(recv(k.s, buf, sizeof buf, 0));
             if (got > 0) {
                 k.in.append(buf, size_t(got));
                 continue;
             }
-            if (got == 0 || WSAGetLastError() != WSAEWOULDBLOCK) closed = true;
+            if (got == 0 || !would_block(sock_error())) closed = true;
             break;
         }
         size_t at = 0;
@@ -499,12 +631,14 @@ std::string run(const Found& d, bool* was_up) {
     return ended;
 }
 
-DWORD WINAPI link_thread(LPVOID) {
+void link_main() {
+#ifdef _WIN32
     WSADATA wd;
     if (WSAStartup(MAKEWORD(2, 2), &wd) != 0) {
         logf("guide: chat link off: Winsock did not start (%d); messages over HTTP", WSAGetLastError());
-        return 0;
+        return;
     }
+#endif
     std::string said;  // the last reason there was no link (each said once)
     for (;;) {
         {
@@ -528,9 +662,8 @@ DWORD WINAPI link_thread(LPVOID) {
         }
         said = why;
         if (stop) break;
-        if (!regiven) WaitForSingleObject(g_wake, retry);
+        if (!regiven) wake_wait(retry);
     }
-    return 0;
 }
 
 }  // namespace
@@ -540,14 +673,14 @@ void chat_link_retry_ms(unsigned ms) {
     g_retry = ms;
 }
 
-void chat_link_start(const std::wstring& dir, void (*log)(const char*), void (*changed)()) {
+void chat_link_start(const GuidePath& dir, void (*log)(const char*), void (*changed)()) {
     {
         std::lock_guard<std::mutex> l(g_mu);
-        if (g_wake) return;
+        if (wake_made()) return;
         g_dir = dir, g_log = log, g_changed = changed;
-        g_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        wake_make();
     }
-    HANDLE t = CreateThread(nullptr, 0, link_thread, nullptr, 0, nullptr);
+    void* t = thread_start(link_main);
     std::lock_guard<std::mutex> l(g_mu);
     g_thread = t;
 }
@@ -555,10 +688,10 @@ void chat_link_start(const std::wstring& dir, void (*log)(const char*), void (*c
 void chat_link_start_given(void (*log)(const char*), void (*changed)()) {
     {
         std::lock_guard<std::mutex> l(g_mu);
-        if (g_wake) return;
+        if (wake_made()) return;
         g_given_mode = true;
     }
-    chat_link_start(L"", log, changed);
+    chat_link_start(GuidePath(), log, changed);
 }
 
 void chat_link_given(bool on, unsigned port, const uint8_t secret[32]) {
@@ -568,14 +701,14 @@ void chat_link_given(bool on, unsigned port, const uint8_t secret[32]) {
     g_given_on = on;
     if (on) g_given.port = port, memcpy(g_given.secret, secret, 32);
     g_given.gen++;
-    if (g_wake) SetEvent(g_wake);
+    if (wake_made()) wake();
 }
 
 void chat_link_given_player(uint64_t xuid) {
     std::lock_guard<std::mutex> l(g_mu);
     if (xuid == g_given.xuid) return;
     g_given.xuid = xuid, g_given.gen++;
-    if (g_wake) SetEvent(g_wake);
+    if (wake_made()) wake();
 }
 
 ChatLinkView chat_link_view() {
@@ -612,7 +745,7 @@ bool chat_link_send(uint64_t xuid, const std::string& name, const std::string& t
     Op o;
     o.send = true, o.xuid = xuid, o.name = name, o.chat = std::to_string(xuid), o.text = text;
     g_ops.push_back(o);
-    SetEvent(g_wake);
+    wake();
     return true;
 }
 
@@ -632,7 +765,7 @@ bool chat_link_read(const std::string& chat, int64_t max_id) {
         c.t.unread = std::min(c.t.unread, left);
     }
     g_version++;
-    SetEvent(g_wake);
+    wake();
     return true;
 }
 
@@ -645,12 +778,12 @@ bool chat_link_take_result(NetResult* out) {
 }
 
 void chat_link_bye() {
-    HANDLE t;
+    void* t;
     {
         std::lock_guard<std::mutex> l(g_mu);
         if (!g_thread || g_stop) return;
         g_stop = true, t = g_thread;
     }
-    SetEvent(g_wake);
-    WaitForSingleObject(t, 500);
+    wake();
+    thread_wait(t, 500);
 }

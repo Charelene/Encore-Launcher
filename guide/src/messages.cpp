@@ -1,12 +1,11 @@
 // Messages, as the 360 had them: one message with its options (artboard 5), Create New (artboard 3), the recipients list and the
 // compose screen (artboard 4's flow), and the on-screen keyboard (artboard 6).
-#include <windows.h>
-
 #include <algorithm>
 #include <cstdio>
 
 #include "guide.h"
 #include "one.h"
+#include "port.h"
 #include "ui.h"
 
 using namespace ui;
@@ -27,12 +26,7 @@ const char* KEY_ROWS[3][4] = {{"1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbn
 
 uint32_t upper(uint32_t c) {
     if (c == 0xdf || c == 0xff) return c;  // no single capital in these tables' range
-    if (c < 0x10000) {
-        wchar_t w = wchar_t(c);
-        CharUpperBuffW(&w, 1);
-        return w;
-    }
-    return c;
+    return c < 0x10000 ? letter_upper(c) : c;
 }
 
 const char* type_name(const MessageItem& m) {
@@ -137,18 +131,10 @@ void Guide::draw_message(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, fl
     panel_fill(dl, v.pt(x, 96), v.pt(x + 431, PAGE_B), pop);
     std::vector<std::string> lines = {"Message Received"};
     if (m.age >= 0) {
-        SYSTEMTIME st;
-        GetLocalTime(&st);
-        FILETIME ft;
-        SystemTimeToFileTime(&st, &ft);
-        ULARGE_INTEGER u;
-        u.LowPart = ft.dwLowDateTime, u.HighPart = ft.dwHighDateTime;
-        u.QuadPart -= ULONGLONG(m.age) * 10000000ULL;
-        ft.dwLowDateTime = u.LowPart, ft.dwHighDateTime = u.HighPart;
-        FileTimeToSystemTime(&ft, &st);
+        LocalTime st = local_time(m.age);
         char date[32], clock[32];
-        snprintf(date, sizeof date, "%d/%d/%d", st.wMonth, st.wDay, st.wYear);
-        snprintf(clock, sizeof clock, "%d:%02d  %s", st.wHour % 12 == 0 ? 12 : st.wHour % 12, st.wMinute, st.wHour < 12 ? "AM" : "PM");
+        snprintf(date, sizeof date, "%d/%d/%d", st.month, st.day, st.year);
+        snprintf(clock, sizeof clock, "%d:%02d  %s", st.hour % 12 == 0 ? 12 : st.hour % 12, st.minute, st.hour < 12 ? "AM" : "PM");
         lines.push_back(date), lines.push_back(clock);
         if (m.expires_in < 0) lines.push_back(ago(m.age));
     }

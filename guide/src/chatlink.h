@@ -25,7 +25,7 @@ struct ChatLinkView {
 
 // Starts the link's thread (once). dir: Azimuth's folder (the files are in its data\bin); log: one line each; changed: called from the
 // link's thread, outside its lock, after the link went up or down, so that the HTTP side reads again.
-void chat_link_start(const std::wstring& dir, void (*log)(const char*), void (*changed)());
+void chat_link_start(const GuidePath& dir, void (*log)(const char*), void (*changed)());
 // Encore's dash (dash_host.cpp): the link's thread without the discovery file; Encore's port, the secret and the player for HELLO are
 // given instead (chat_link_given, chat_link_given_player). Nothing given: no link, and nothing is tried.
 void chat_link_start_given(void (*log)(const char*), void (*changed)());

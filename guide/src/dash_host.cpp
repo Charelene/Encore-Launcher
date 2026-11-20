@@ -10,9 +10,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include "dash_host.h"
 
-#include <windows.h>
-
 #include <algorithm>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -24,13 +23,15 @@
 #include "gfx.h"
 #include "guide.h"
 #include "net.h"
+#include "port.h"
 #include "theme.h"
 
 namespace {
 
 bool g_started;
-std::wstring g_dir;
+GuidePath g_dir;
 void (*g_log)(const char*);
+GhHttp g_http;  // Encore's HTTP client, for net.cpp's worker
 Guide g_guide;
 GuideAssets g_assets;
 double g_last_frame;
@@ -56,47 +57,58 @@ void logf(const char* fmt, ...) {
 
 void net_log(const char* line) { logf("%s", line); }
 
+// seconds since the first call
 double now_s() {
-    static LARGE_INTEGER freq, start;
-    if (!freq.QuadPart) QueryPerformanceFrequency(&freq), QueryPerformanceCounter(&start);
-    LARGE_INTEGER t;
-    QueryPerformanceCounter(&t);
-    return double(t.QuadPart - start.QuadPart) / double(freq.QuadPart);
+    static const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
-std::vector<unsigned char> read_file(const std::wstring& path) {
+// a small file whole (the Guide's settings), nothing when it is not there
+std::vector<unsigned char> read_file(const GuidePath& path) {
     std::vector<unsigned char> out;
-    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return out;
-    out.resize(GetFileSize(f, nullptr));
-    DWORD got = 0;
-    if (!ReadFile(f, out.data(), DWORD(out.size()), &got, nullptr)) got = 0;
+    GuideFile* f = file_open(path);
+    if (!f) return out;
+    out.resize(size_t(file_size(f)));
+    size_t got = 0;
+    if (!file_read(f, out.data(), out.size(), &got)) got = 0;
     out.resize(got);
-    CloseHandle(f);
+    file_close(f);
     return out;
 }
 
-void write_file(const std::wstring& path, const std::string& text) {
-    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return;
-    DWORD wrote = 0;
-    WriteFile(f, text.data(), DWORD(text.size()), &wrote, nullptr);
-    CloseHandle(f);
-}
+void write_file(const GuidePath& path, const std::string& text) { file_write(path, text); }
 
 // The Guide's files, as overlay.cpp keeps them (the same names, the same contents).
-std::wstring file(const wchar_t* name) { return g_dir + L"\\data\\bin\\" + name; }
+GuidePath file(const char* name) { return path_in(g_dir, (std::string("data/bin/") + name).c_str()); }
+
+void put_bytes(void* out, const uint8_t* data, size_t len) { ((std::string*)out)->append((const char*)data, len); }
+
+// net.cpp's requests through Encore's HTTP client
+int http_given(const char* method, const std::string& base, const std::string& path, const std::string& token, const std::string& body,
+               std::string* out, std::string* err) {
+    char why[512] = "";
+    int status = g_http(method, base.c_str(), path.c_str(), token.c_str(), (const uint8_t*)body.data(), body.size(), out, put_bytes, why, sizeof why);
+    if (status <= 0) {
+        why[sizeof why - 1] = 0;
+        *err = *why ? why : "Encore's HTTP client gave no answer";
+        return 0;
+    }
+    return status;
+}
+
+// a face the host gave
+FontBytes font_of(const GhFont& f) { return FontBytes{f.data, f.data ? f.len : 0}; }
 
 // The game's Guide settings the dash's Guide shares; not the theme, which is the dash's colour (guide_host_set_theme).
 void load_settings() {
-    std::vector<unsigned char> b = read_file(file(L"fh2mp-guide-voice.txt"));
+    std::vector<unsigned char> b = read_file(file("fh2mp-guide-voice.txt"));
     std::string text(b.begin(), b.end());
     int mic = 1, chat = 1, volume = 2;
     if (sscanf(text.c_str(), "%d %d %d", &mic, &chat, &volume) != 3) mic = 1, chat = 1, volume = 2;
     g_guide.set_voice(mic != 0, chat != 0, std::clamp(volume, 0, 4));
-    b = read_file(file(L"fh2mp-guide-notify.txt"));
+    b = read_file(file("fh2mp-guide-notify.txt"));
     g_guide.set_notify(b.empty() ? 0 : b[0] - '0');
-    b = read_file(file(L"fh2mp-guide-layout.txt"));
+    b = read_file(file("fh2mp-guide-layout.txt"));
     g_guide.set_guide_style(!b.empty() && b[0] == '1' ? 1 : 0);
 }
 
@@ -135,16 +147,16 @@ void ask(const GuideRequest& r) {
         g_guide.set_voice(mic, chat, volume);
         char line[32];
         snprintf(line, sizeof line, "%d %d %d\n", mic ? 1 : 0, chat ? 1 : 0, volume);
-        write_file(file(L"fh2mp-guide-voice.txt"), line);
+        write_file(file("fh2mp-guide-voice.txt"), line);
         break;
     }
     case GuideAction::SetLayout:
-        write_file(file(L"fh2mp-guide-layout.txt"), r.id == 1 ? "1\n" : "0\n");
+        write_file(file("fh2mp-guide-layout.txt"), r.id == 1 ? "1\n" : "0\n");
         logf("guide: the Guide is laid out as %s: kept in data\\bin\\fh2mp-guide-layout.txt", r.id == 1 ? "the Xbox One's" : "the Xbox 360's");
         break;
     case GuideAction::SetNotify: {
         const char line[3] = {char('0' + int(r.id)), '\n', 0};
-        write_file(file(L"fh2mp-guide-notify.txt"), line);
+        write_file(file("fh2mp-guide-notify.txt"), line);
         break;
     }
     case GuideAction::SetTheme:
@@ -247,19 +259,27 @@ void sync_open() {
 extern "C" int guide_host_start(const GhConfig* cfg) {
     if (g_started) return 0;
     g_started = true;
-    g_dir = cfg->dir ? cfg->dir : L"";
+    g_dir = cfg->dir ? GuidePath(cfg->dir) : GuidePath();
     g_log = cfg->log;
+    g_http = cfg->http;
     if (cfg->gamertag && *cfg->gamertag) g_guide.gamertag = cfg->gamertag;
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr, io.LogFilename = nullptr;
     io.BackendRendererName = "encore-guide";
     io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
-    load_fonts(g_assets);
+    GuideFonts fonts;
+    fonts.text = font_of(cfg->text), fonts.bold = font_of(cfg->bold), fonts.one = font_of(cfg->one);
+    fonts.one_bold = font_of(cfg->one_bold), fonts.one_icons = font_of(cfg->one_icons);
+#ifdef _WIN32
+    if (!fonts.text.size) load_fonts(g_assets);  // the game's Guide's faces
+    else
+#endif
+        load_fonts_given(g_assets, fonts);
     load_settings();
     // a place held in a player's game is handed to the dash, which starts Play, rather than told to be taken by hand
     g_guide.game_joins = true;
-    net_start_given(g_dir, net_log);
+    net_start_given(g_dir, g_http ? http_given : nullptr, net_log);
     logf("guide: in Encore's dash");
     return 1;
 }

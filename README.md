@@ -21,7 +21,7 @@ Forza Motorsport 4, 5 and 6 are listed as not available.
 - `crates/encore-launcher/`: the program (`encore-launcher`): the dash, the in-game Guide's chat link (`chatlink.rs`, chat link v2 of
   `encore-core::link_wire`: the Guide's conversations and posts through Encore, so DM keys stay in Encore), and `--cli` for tests, rigs
   and support.
-- `crates/encore-guide/`: the in-game Guide in the dash (Windows): `guide/`'s C++ compiled into Encore from the same sources as
+- `crates/encore-guide/`: the in-game Guide in the dash (Windows and Linux): `guide/`'s C++ compiled into Encore from the same sources as
   FH2MPGuide.dll and hosted by `guide/src/dash_host.cpp` instead of the game's overlay; the dash paints its Dear ImGui lists with egui
   and gives it the session and the chat link (`cargo run -p encore-guide --example shot -- out.png friends` draws it on its own).
 - `crates/fh2mp-tl/`, `crates/fh2mp-mtproto/`: the chat schema's Rust types and the MTProto 2.0 client, carried from FH2MP's `client/`
@@ -58,8 +58,9 @@ The Windows installer `dist/EncoreSetup-<version>.exe` needs Inno Setup 6 (`wing
 powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
 ```
 
-On Linux (x86_64): Rust, a C compiler, pkg-config and ALSA's headers (`apt install build-essential pkg-config libasound2-dev`, or
-`dnf install gcc pkgconf alsa-lib-devel`). The AppImage `dist/Encore-<version>-x86_64.AppImage` also needs curl: the script downloads
+On Linux (x86_64): Rust, a C and C++ compiler (g++ builds the Guide; with libstdc++.a it is linked in), pkg-config and ALSA's headers
+(`apt install build-essential pkg-config libasound2-dev`, or `dnf install gcc gcc-c++ libstdc++-static pkgconf alsa-lib-devel`).
+The AppImage `dist/Encore-<version>-x86_64.AppImage` also needs curl: the script downloads
 the pinned appimagetool and AppImage runtime and checks their SHA-256 first. Build it on Ubuntu 22.04 (glibc 2.35), whose glibc is the
 oldest the AppImage then starts on; the script prints the one it needs.
 

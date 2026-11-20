@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "port.h"
+
 struct AchDef {
     const char* id;    // the key in the Achievements mod's unlock file
     const char* name;
@@ -27,7 +29,7 @@ struct AchUnlocks {
 
 // This player's unlocks, from the newest fh2-mods\Achievements\User_<id>.ini (the profile played last, as the mod picks it). Reads the
 // file when it changed since *stamp (0 at first); false when nothing changed. Without a file, out->known is false.
-bool ach_refresh(const std::wstring& azimuth_dir, uint64_t* stamp, AchUnlocks* out);
+bool ach_refresh(const GuidePath& azimuth_dir, uint64_t* stamp, AchUnlocks* out);
 // The [unlocked] section of the mod's file.
 void ach_parse(const std::string& text, AchUnlocks* out);
 // When an achievement was unlocked, as the user's short date in local time ("" when it cannot be read).

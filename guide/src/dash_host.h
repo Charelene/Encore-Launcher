@@ -10,10 +10,34 @@
 extern "C" {
 #endif
 
+// A path as the system names files: UTF-16 on Windows, bytes on Linux; NUL-terminated.
+#ifdef _WIN32
+typedef wchar_t GhPathChar;
+#else
+typedef char GhPathChar;
+#endif
+
+// One request to the server for the Guide's network worker, made by Encore's own HTTP client on the worker's thread (one at a time):
+// method ("GET", "POST", "PATCH", "DELETE"), base (the server's URL as the session names it) and path (/v1/...), the session's token
+// (sent as "Authorization: Bearer"), a JSON body (len 0: none, and no Content-Type). The answer's body goes to put(out, ...) (any number
+// of calls) whatever its status, and the status is returned; 0 when no answer came, with why in err (NUL-terminated, err_cap bytes).
+typedef int (*GhHttp)(const char* method, const char* base, const char* path, const char* token, const uint8_t* body, size_t body_len,
+                      void* out, void (*put)(void* out, const uint8_t* data, size_t len), char* err, size_t err_cap);
+
+// A face's TrueType bytes, read during guide_host_start (len 0: not given).
+typedef struct GhFont {
+    const uint8_t* data;
+    size_t len;
+} GhFont;
+
 typedef struct GhConfig {
-    const wchar_t* dir;    // the folder whose data\bin keeps the Guide's own files (theme, layout, notifications, voice, deleted messages)
-    const char* gamertag;  // the player's name until the server's profile says it
+    const GhPathChar* dir;  // the folder whose data\bin keeps the Guide's own files (theme, layout, notifications, voice, deleted messages)
+    const char* gamertag;   // the player's name until the server's profile says it
     void (*log)(const char* line);
+    GhHttp http;  // NULL: WinHTTP on Windows (as the game's Guide), no requests elsewhere
+    // The faces the Guide's words are drawn in (assets.cpp load_fonts_given). With no text face: on Windows the game's Guide's own
+    // (Segoe UI from Windows, Game Bar's for the Xbox One toast), elsewhere Dear ImGui's default.
+    GhFont text, bold, one, one_bold, one_icons;
 } GhConfig;
 
 // Textures are Encore's: the Guide hands it pixels and keeps the id it gets back (never 0). Pixels are RGBA, 8 bits each, straight

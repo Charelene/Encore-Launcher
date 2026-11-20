@@ -1,14 +1,13 @@
 // Community, the 360's tabbed screen (Party, Friends, Messages, Players; the canvas' artboards 2 and 4), and a player's profile (Gamer
 // Profile and Personal Profile, artboards 8 and 9) with the 360's option list: a fixed order per relationship, entries that do not apply
 // left out, entries that cannot work right now greyed.
-#include <windows.h>
-
 #include <algorithm>
 #include <cstdio>
 #include <ctime>
 
 #include "guide.h"
 #include "one.h"
+#include "port.h"
 #include "ui.h"
 
 using namespace ui;
@@ -62,7 +61,7 @@ std::vector<Guide::FriendRow> Guide::friend_rows() const {
     std::stable_sort(out.begin(), out.end(), [](const FriendRow& x, const FriendRow& y) {
         int rx = rank(*x.f, x.rel), ry = rank(*y.f, y.rel);
         if (rx != ry) return rx < ry;
-        return _stricmp(x.f->tag.c_str(), y.f->tag.c_str()) < 0;
+        return names_cmp(x.f->tag.c_str(), y.f->tag.c_str()) < 0;
     });
     return out;
 }
@@ -72,7 +71,7 @@ std::vector<Guide::FriendRow> Guide::friend_rows() const {
 std::vector<const Friend*> Guide::player_rows() const {
     std::vector<const Friend*> out;
     for (const Friend& f : social_.players) out.push_back(&f);
-    std::stable_sort(out.begin(), out.end(), [](const Friend* x, const Friend* y) { return _stricmp(x->tag.c_str(), y->tag.c_str()) < 0; });
+    std::stable_sort(out.begin(), out.end(), [](const Friend* x, const Friend* y) { return names_cmp(x->tag.c_str(), y->tag.c_str()) < 0; });
     return out;
 }
 
