@@ -231,8 +231,7 @@ fn xus(b: &[u8]) -> Result<Vec<String>, String> {
 impl Data {
     pub fn load(paths: Paths, files: Arc<dyn Files>) -> Result<Data, String> {
         let f = &*files;
-        let pack: &'static [u8] = Box::leak(pack::need(f, pack::TOC)?.into_boxed_slice());
-        let toc = toc::Toc::open(pack)?;
+        let toc = toc::Toc::open_owned(pack::need(f, pack::TOC)?)?;
         let bones = skeleton::parse(&pack::need(f, pack::SKELETON)?)?;
         let bind = skeleton::bind_positions(&bones);
         let random = crate::random::Generator::with_tables(pack::table(f, pack::RANDOM)?, &toc);

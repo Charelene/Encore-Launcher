@@ -24,7 +24,8 @@
 //! AvatarAssetPackLegacyV1.toc is version 1: a 0x28-byte header (no slot count, 13 slots), records of 0xF8.
 
 pub struct Toc<'a> {
-    pub d: &'a [u8],
+    /// The file: borrowed (avdump), or owned (`open_owned`: the editor keeps the pack it read).
+    pub d: std::borrow::Cow<'a, [u8]>,
     pub version: u32,
     pub count: usize,
     pub slots: usize,
@@ -39,6 +40,22 @@ pub struct Rec<'a> {
 
 fn be32(d: &[u8], o: usize) -> u32 {
     u32::from_be_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]])
+}
+
+impl Toc<'static> {
+    /// A TOC that keeps its file.
+    pub fn open_owned(d: Vec<u8>) -> Result<Toc<'static>, String> {
+        let t = Toc::open(&d)?;
+        let (version, count, slots, first, rec) = (t.version, t.count, t.slots, t.first, t.rec);
+        Ok(Toc {
+            d: std::borrow::Cow::Owned(d),
+            version,
+            count,
+            slots,
+            first,
+            rec,
+        })
+    }
 }
 
 impl<'a> Toc<'a> {
@@ -58,7 +75,7 @@ impl<'a> Toc<'a> {
             return Err(format!("{count} records do not fit in {} bytes", d.len()));
         }
         Ok(Toc {
-            d,
+            d: std::borrow::Cow::Borrowed(d),
             version,
             count,
             slots,
@@ -67,7 +84,7 @@ impl<'a> Toc<'a> {
         })
     }
 
-    pub fn rec(&self, i: usize) -> Rec<'a> {
+    pub fn rec(&self, i: usize) -> Rec<'_> {
         let o = self.first + i * self.rec;
         Rec {
             raw: &self.d[o..o + self.rec],

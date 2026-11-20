@@ -83,7 +83,7 @@ pub struct Asset<'a> {
     pub mask: u32,
 }
 
-pub fn stock<'a>(t: &toc::Toc<'a>, id: &[u8]) -> Option<Asset<'a>> {
+pub fn stock<'a>(t: &'a toc::Toc<'_>, id: &[u8]) -> Option<Asset<'a>> {
     if id.iter().all(|&b| b == 0) || id[8..16] != manifest::STOCK_TAIL {
         return None;
     }
@@ -272,7 +272,7 @@ fn apply(b: &mut Built, p: &patch::Patch) -> (usize, usize) {
 }
 
 /// The record a companion slot of a record names (+0x9C, +0xAC), as an asset.
-fn companion<'a>(t: &toc::Toc<'a>, index: usize, slot: usize) -> Option<Asset<'a>> {
+fn companion<'a>(t: &'a toc::Toc<'_>, index: usize, slot: usize) -> Option<Asset<'a>> {
     let r = t.rec(index);
     let o = 0x9c + 16 * slot;
     stock(t, &r.raw[o..o + 16])
