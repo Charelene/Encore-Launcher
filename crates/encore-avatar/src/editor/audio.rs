@@ -45,7 +45,8 @@ impl Mixer {
         Some(s)
     }
 
-    fn fill(&mut self, out: &mut [f32], channels: usize) {
+    /// The next frames into `out`: written over it, or added to what is there (`add`: a host's mixer has its own sounds in it).
+    fn fill(&mut self, out: &mut [f32], channels: usize, add: bool) {
         for frame in out.chunks_mut(channels) {
             let mut acc = [0f32; 2];
             if let Some(v) = &mut self.music {
@@ -78,8 +79,23 @@ impl Mixer {
                 None => false,
             });
             for (c, o) in frame.iter_mut().enumerate() {
-                *o = acc[c.min(1)].clamp(-1.0, 1.0);
+                let v = acc[c.min(1)] + if add { *o } else { 0.0 };
+                *o = v.clamp(-1.0, 1.0);
             }
+        }
+    }
+}
+
+/// The editor's mixer, as a host's output callback adds it in (Audio::feed).
+#[derive(Clone)]
+pub struct Feed(Arc<Mutex<Mixer>>);
+
+impl Feed {
+    /// Adds the next frames of the editor's music and sounds to `out` (interleaved, `channels` per frame, the rate the editor was
+    /// made for).
+    pub fn add(&self, out: &mut [f32], channels: usize) {
+        if let Ok(mut m) = self.0.lock() {
+            m.fill(out, channels.max(1), true);
         }
     }
 }
@@ -156,10 +172,19 @@ fn stereo_at(channels: usize, from: u32, pcm: &[f32], rate: u32) -> Vec<f32> {
 }
 
 impl Audio {
+    /// Mixed by a host into its own output at `rate` (the launcher's sound.rs), through `feed`: no stream of its own.
+    pub fn hosted(files: Arc<dyn Files>, rate: u32) -> Audio {
+        Audio::start(files, Arc::default(), rate.max(1), None)
+    }
+
+    /// What a host adds to its output: the editor's music and sounds, from its own output callback.
+    pub fn feed(&self) -> Feed {
+        Feed(self.mixer.clone())
+    }
+
     /// Opens the default output and makes the pack's sounds ready for it in the background, short effects first.
     pub fn new(files: Arc<dyn Files>) -> Audio {
         let mixer: Arc<Mutex<Mixer>> = Arc::default();
-        let sounds: Arc<Mutex<HashMap<String, Arc<Vec<f32>>>>> = Arc::default();
         let mut rate = 48000;
         let mut stream = None;
         if let Some(dev) = cpal::default_host().default_output_device() {
@@ -169,16 +194,19 @@ impl Audio {
                 let m = mixer.clone();
                 let config: cpal::StreamConfig = cfg.clone().into();
                 let s = match cfg.sample_format() {
-                    cpal::SampleFormat::F32 => {
-                        dev.build_output_stream(&config, move |out: &mut [f32], _| m.lock().unwrap().fill(out, channels), |_| {}, None)
-                    }
+                    cpal::SampleFormat::F32 => dev.build_output_stream(
+                        &config,
+                        move |out: &mut [f32], _| m.lock().unwrap().fill(out, channels, false),
+                        |_| {},
+                        None,
+                    ),
                     _ => {
                         let mut buf = Vec::new();
                         dev.build_output_stream(
                             &config,
                             move |out: &mut [i16], _| {
                                 buf.resize(out.len(), 0.0);
-                                m.lock().unwrap().fill(&mut buf, channels);
+                                m.lock().unwrap().fill(&mut buf, channels, false);
                                 for (o, v) in out.iter_mut().zip(&buf) {
                                     *o = (v * 32767.0) as i16;
                                 }
@@ -194,6 +222,12 @@ impl Audio {
                 }
             }
         }
+        Audio::start(files, mixer, rate, stream)
+    }
+
+    /// The pack's sounds made ready for `rate` on a thread of their own, short effects first.
+    fn start(files: Arc<dyn Files>, mixer: Arc<Mutex<Mixer>>, rate: u32, stream: Option<cpal::Stream>) -> Audio {
+        let sounds: Arc<Mutex<HashMap<String, Arc<Vec<f32>>>>> = Arc::default();
         let snd = sounds.clone();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stopped = stop.clone();
@@ -310,6 +344,22 @@ mod tests {
             out,
             vec![0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 0.75, 0.75, 0.5, 0.5, 0.5, 0.5]
         );
+    }
+
+    #[test]
+    fn a_feed_adds_to_what_the_host_has() {
+        let m: Arc<Mutex<Mixer>> = Arc::default();
+        m.lock().unwrap().sfx.push(Voice {
+            pcm: Arc::new(vec![0.25, -0.25, 0.25, -0.25]),
+            pos: 0,
+            gain: 1.0,
+            fade: 0.0,
+            looping: false,
+        });
+        let mut out = vec![0.5, 0.5, 0.5, 0.5, 0.5, 0.5];
+        Feed(m).add(&mut out, 2);
+        assert_eq!(&out[..2], &[0.75, 0.25], "the host's own sound stays under the editor's");
+        assert_eq!(&out[4..], &[0.5, 0.5], "nothing added once the voice has ended");
     }
 
     #[test]

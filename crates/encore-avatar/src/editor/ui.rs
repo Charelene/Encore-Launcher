@@ -1400,7 +1400,7 @@ pub struct App {
     ptr_last: Option<Pos2>,
     press_at: Option<Pos2>,
     wheel: f32,
-    pad: pad::Pad,
+    pad: PadFrom,
     pad_prev: u16,
     pad_dir: Option<(u8, f64)>,
     /// Events and controller states the tour feeds in, one batch per frame.
@@ -1505,8 +1505,16 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, data: Arc<Data>, tour: Option<std::path::PathBuf>) -> App {
-        let ctx = cc.egui_ctx.clone();
+    /// The editor on `data`, drawn with `render_state`'s GPU when there is one, its controller and sound from `pad` and `sound`.
+    pub fn new(
+        ctx: &egui::Context,
+        render_state: Option<&eframe::egui_wgpu::RenderState>,
+        data: Arc<Data>,
+        tour: Option<std::path::PathBuf>,
+        pad: PadFrom,
+        sound: SoundTo,
+    ) -> App {
+        let ctx = ctx.clone();
         // The faces are the host's (avedit's main, or the launcher's own): the editor draws in its Proportional family.
         let saved = std::fs::read(&data.paths.avatar).ok().filter(|m| m.len() == crate::manifest::SIZE);
         let have = saved.is_some();
@@ -1592,14 +1600,17 @@ impl App {
             ptr_last: None,
             press_at: None,
             wheel: 0.0,
-            pad: pad::Pad::new(),
+            pad,
             pad_prev: 0,
             pad_dir: None,
 
             inject: Default::default(),
             pad_fake: Default::default(),
             cv_last: Canvas::new(Pos2::ZERO, 1.0),
-            audio: crate::editor::audio::Audio::new(files),
+            audio: match sound {
+                SoundTo::Own => crate::editor::audio::Audio::new(files),
+                SoundTo::Host { rate } => crate::editor::audio::Audio::hosted(files, rate),
+            },
             // With an avatar: music state 1 (ApplicationIntro, then the editing tracks, 0x920ed998); without one the
             // director stays in its initial state 4, nothing, until the start screen's timer 0x458 (DAT_923125c8).
             music_want: if have {
@@ -1667,7 +1678,7 @@ impl App {
             face_acc: 0.0,
             rs_held: false,
             focus_back: Vec::new(),
-            gpu: cc.wgpu_render_state.as_ref().map(crate::editor::gpu::Gpu::new),
+            gpu: render_state.map(crate::editor::gpu::Gpu::new),
             tour: tour.map(|dir| Tour {
                 dir,
                 step: 0,
@@ -4853,7 +4864,10 @@ impl App {
             Some(s) => s,
             // A tour drives itself: real controllers stay out of it, so runs repeat.
             None if self.tour.is_some() => Default::default(),
-            None => self.pad.poll().unwrap_or_default(),
+            None => match &mut self.pad {
+                PadFrom::Own(p) => p.poll().unwrap_or_default(),
+                PadFrom::Host(s) => *s,
+            },
         };
         let edge = pad.buttons & !self.pad_prev;
         self.pad_prev = pad.buttons;
@@ -5141,6 +5155,24 @@ fn inside_band(r: [f32; 4], p: Pos2, axis: usize) -> bool {
     }
 }
 
+/// Where the editor's controller comes from: its own XInput reader (avedit), or the state its host gives it each frame (set_pad).
+pub enum PadFrom {
+    Own(pad::Pad),
+    Host(pad::State),
+}
+
+/// Where the editor's sound goes: an output stream of its own (avedit), or the host's mixer at the host's rate (App::sound).
+pub enum SoundTo {
+    Own,
+    Host { rate: u32 },
+}
+
+/// The editor has closed: after Save and Exit (`saved`), or at the end of a tour (nothing saved).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Done {
+    pub saved: bool,
+}
+
 impl eframe::App for App {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         if let Some(ev) = self.inject.pop_front() {
@@ -5149,6 +5181,27 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.frame(ui).is_some() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+}
+
+impl App {
+    /// The controller's state this frame, from a host that reads the pad itself (PadFrom::Host).
+    pub fn set_pad(&mut self, s: pad::State) {
+        if let PadFrom::Host(h) = &mut self.pad {
+            *h = s;
+        }
+    }
+
+    /// The editor's music and sounds, for a host that mixes them (SoundTo::Host).
+    pub fn sound(&self) -> crate::editor::audio::Feed {
+        self.audio.feed()
+    }
+
+    /// One frame of the editor in `ui`'s rectangle; Some once it is done (after Save and Exit, or at the end of a tour).
+    pub fn frame(&mut self, ui: &mut egui::Ui) -> Option<Done> {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         let dt = ((now - self.time) as f32).clamp(0.0, 0.1);
@@ -5351,10 +5404,8 @@ impl eframe::App for App {
                 self.exit = true;
             }
         }
-        if self.exit {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
         ctx.request_repaint();
+        self.exit.then_some(Done { saved: self.tour.is_none() })
     }
 }
 

@@ -77,7 +77,14 @@ fn main() -> ExitCode {
     };
     let app = move |cc: &eframe::CreationContext<'_>| -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
         host_fonts(&cc.egui_ctx, fonts.as_deref());
-        Ok(Box::new(ui::App::new(cc, data, tour)))
+        Ok(Box::new(ui::App::new(
+            &cc.egui_ctx,
+            cc.wgpu_render_state.as_ref(),
+            data,
+            tour,
+            ui::PadFrom::Own(encore_avatar::editor::pad::Pad::new()),
+            ui::SoundTo::Own,
+        )))
     };
     match eframe::run_native("avedit", options, Box::new(app)) {
         Ok(()) => ExitCode::SUCCESS,
