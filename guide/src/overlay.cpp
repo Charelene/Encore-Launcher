@@ -8,12 +8,15 @@
 // Other overlays (player logs 2026-11-13, ShowFPS 1.1.1): a mod that gives the game's swap chain a copy of DXGI's vtable with its own
 // Present skips the Guide's later hook on DXGI's Present, so that copy's slots are hooked too (chain_watch); the probe swap chain that
 // tells DXGI's Present is made past the later mods' CreateSwapChain* detours, and checked to be DXGI's own.
-// Opening: the pad's Guide button held for half a second (XInputGetStateEx, a reader thread) or Home in the game window. While open the
+// Opening: the pad's Guide button held for half a second (XInputGetStateEx, a reader thread) or Home in the game window. Under Wine on
+// Linux the hold is two seconds, and Start held as long opens it too (Steam keeps the Guide button in Gaming Mode, a Steam Deck has
+// none): the game does not see that Start until it is let go early, as a short press (hold_start_back). While open the
 // game gets an idle pad (Windows.Gaming.Input's IGamepad::GetCurrentReading, which Azimuth reads, is hooked) and the Guide takes the
 // keyboard's arrows, Enter, Escape, Q and E from the game window. FH2MP_NO_GUIDE=1 keeps it off. Log: the platform's log.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <psapi.h>
+#include <cstring>
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <hstring.h>
@@ -103,6 +106,28 @@ static_assert(sizeof(WgiReading) == 64, "Windows.Gaming.Input.GamepadReading");
 typedef HRESULT(STDMETHODCALLTYPE* GetReadingFn)(void*, WgiReading*);
 GetReadingFn o_get_reading;
 std::atomic<UINT32> g_hidden{0};
+// Linux (Wine): Start held toward the Guide's hold is the Guide's (pad_thread sets these from the PadReader it reads with)
+std::atomic<bool> g_start_hold{false};
+std::atomic<ULONGLONG> g_hold_ms{PadReader::GUIDE_HOLD_MS};
+
+// Linux: Start (GamepadButtons.Menu) is kept from the game while it is held; let go before the Guide's hold, the game gets it then, for
+// START_TAP_MS, as a short press (the game's pause menu); held to the end, the Guide opens and the game never sees it. On the game's own
+// reading thread, from the readings it asks for, so no frame of Start slips through before the pad thread sees it.
+constexpr UINT32 WGI_MENU = 0x1;
+constexpr ULONGLONG START_TAP_MS = 100;
+static void hold_start_back(WgiReading* r) {
+    static ULONGLONG since = 0, tap_until = 0;
+    static bool down = false;
+    ULONGLONG now = GetTickCount64();
+    if (r->buttons & WGI_MENU) {
+        if (!down) down = true, since = now;
+        r->buttons &= ~WGI_MENU;
+    } else if (down) {
+        down = false;
+        if (now - since < g_hold_ms.load()) tap_until = now + START_TAP_MS;
+    }
+    if (now < tap_until) r->buttons |= WGI_MENU;
+}
 
 HRESULT STDMETHODCALLTYPE hk_get_reading(void* self, WgiReading* r) {
     HRESULT hr = o_get_reading(self, r);
@@ -112,9 +137,12 @@ HRESULT STDMETHODCALLTYPE hk_get_reading(void* self, WgiReading* r) {
         UINT64 ts = r->timestamp;
         *r = WgiReading{};
         r->timestamp = ts;
-    } else if (UINT32 h = g_hidden.load()) {
-        g_hidden.fetch_and(r->buttons);  // released ones reach the game again
-        r->buttons &= ~h;
+    } else {
+        if (UINT32 h = g_hidden.load()) {
+            g_hidden.fetch_and(r->buttons);  // released ones reach the game again
+            r->buttons &= ~h;
+        }
+        if (g_start_hold.load()) hold_start_back(r);
     }
     return hr;
 }
@@ -174,13 +202,25 @@ DWORD WINAPI pad_thread(LPVOID) {
         logf("guide: no XInput: the pad cannot open the Guide (Home still does)");
         return 0;
     }
-    logf("guide: pad reader started (Guide button %s; hold it 0.5 s, or press Home in the game)", ex ? "seen" : "not reported by this XInput");
+    PadReader reader;
+    // Wine on Linux (Proton): the system name wine_get_host_version gives
+    {
+        typedef void(CDECL * HostFn)(const char**, const char**);
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        HostFn host = ntdll ? (HostFn)(void*)GetProcAddress(ntdll, "wine_get_host_version") : nullptr;
+        const char *sys = nullptr, *rel = nullptr;
+        if (host) host(&sys, &rel);
+        if (sys && strcmp(sys, "Linux") == 0) reader.hold_ms = PadReader::LINUX_HOLD_MS, reader.start_hold = true;
+    }
+    g_hold_ms.store(reader.hold_ms);
+    g_start_hold.store(reader.start_hold);
+    logf("guide: pad reader started (Guide button %s; hold it %.1f s%s, or press Home in the game)", ex ? "seen" : "not reported by this XInput",
+         reader.hold_ms / 1000.0, reader.start_hold ? ", or hold Start as long" : "");
     typedef HRESULT(WINAPI * RoInitFn)(int);
     if (HMODULE cb = LoadLibraryW(L"combase.dll"))
         if (auto ro_init = (RoInitFn)(void*)GetProcAddress(cb, "RoInitialize")) ro_init(1);  // RO_INIT_MULTITHREADED, for hook_wgi
     bool wgi = false;
     ULONGLONG next_wgi = 0;
-    PadReader reader;
     int slot = -1;
     ULONGLONG next_scan = 0;
     bool seen = false;
@@ -210,8 +250,11 @@ DWORD WINAPI pad_thread(LPVOID) {
                 static bool told;
                 if (!told) told = true, logf("guide: the Guide button was held, but the Guide is not drawing: %s", g_off_reason.load());
             } else if (out[i] == PadEvent::Toggle) {
-                logf("guide: the Guide button %s (held %llu ms)", reader.guide_fired ? "was held long enough: the Guide toggles" : "was tapped: the open Guide closes",
-                     (unsigned long long)(now - reader.guide_since));
+                if (reader.start_fired)
+                    logf("guide: Start was held long enough: the Guide toggles (held %llu ms)", (unsigned long long)(now - reader.start_since));
+                else
+                    logf("guide: the Guide button %s (held %llu ms)", reader.guide_fired ? "was held long enough: the Guide toggles" : "was tapped: the open Guide closes",
+                         (unsigned long long)(now - reader.guide_since));
             }
             push(out[i]);
         }

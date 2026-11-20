@@ -243,8 +243,12 @@ pub fn run(mut o: Options) -> eframe::Result {
     let dev = o.dev;
     let config = encore_core::paths::config_dir(dev);
     let settings = encore_core::settings::Settings::load(&config, Some(&encore_core::keystore::config_dir(dev)), dev);
-    // full screen as last chosen (a screenshot run keeps its window)
-    let fullscreen = o.screenshot.is_none() && settings.fullscreen;
+    // full screen as last chosen, and always in Steam's Gaming Mode (a screenshot run keeps its window)
+    let gaming = crate::window::gaming_mode();
+    let fullscreen = o.screenshot.is_none() && (settings.fullscreen || gaming);
+    if gaming {
+        tracing::info!(target: "dash", "dash.gaming_mode");
+    }
     if o.screenshot.is_none() {
         crate::desktop::install_entry(o.dev, ICON_PNG);
     }
@@ -312,6 +316,7 @@ pub fn run(mut o: Options) -> eframe::Result {
                 language,
                 windowed: fullscreen.then_some(Windowed { size, seen_full: false }),
                 window_logged: None,
+                pointer_moved: None,
             }))
         }),
     )
@@ -562,6 +567,8 @@ struct Both {
     windowed: Option<Windowed>,
     /// (full screen, the window's size while full screen) as last logged.
     window_logged: Option<(bool, Option<egui::Vec2>)>,
+    /// When the mouse last moved (Gaming Mode hides the pointer [`crate::window::POINTER_IDLE`] after it).
+    pointer_moved: Option<std::time::Instant>,
 }
 
 /// The size a window born full screen gets when it first leaves full screen, in points.
@@ -593,6 +600,23 @@ impl Both {
             let [iw, ih] = inner.map_or([0.0; 2], |s| [s.x, s.y]);
             let [mw, mh] = monitor.map_or([0.0; 2], |s| [s.x, s.y]);
             tracing::info!(target: "dash", full, width = iw, height = ih, screen_width = mw, screen_height = mh, "window.state");
+        }
+    }
+
+    /// Gaming Mode: the pointer only while the mouse (a Deck's trackpad) is in use. gamescope draws a large default pointer over a window
+    /// that shows one, and the pad, which drives the dash there, has no use for it. Called after the dash has drawn, as the dash sets its
+    /// own pointer shapes.
+    fn follow_pointer(&mut self, ctx: &egui::Context) {
+        if !crate::window::gaming_mode() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_pressed()) {
+            self.pointer_moved = Some(now);
+        }
+        match self.pointer_moved.map(|t| now.duration_since(t)) {
+            Some(d) if d < crate::window::POINTER_IDLE => ctx.request_repaint_after(crate::window::POINTER_IDLE - d),
+            _ => ctx.set_cursor_icon(egui::CursorIcon::None),
         }
     }
 
@@ -669,6 +693,7 @@ impl eframe::App for Both {
             Shell::Xb1(d) => d.ui(ui, frame),
         }
         self.follow_settings(ui.ctx());
+        self.follow_pointer(ui.ctx());
     }
 }
 
@@ -834,21 +859,24 @@ fn art_fetch(dev: bool, ctx: egui::Context) -> Option<Receiver<bool>> {
 /// The Guide's icon font, as the Guide embeds it (guide/src/assets.cpp).
 const MATERIAL_ICONS: &[u8] = include_bytes!("../../../guide/third_party/material-icons/MaterialIcons-Regular.ttf");
 
-/// Segoe UI and Segoe UI Light from Windows, the stand-ins for the 360's Xbox TC and Segoe Xbox Light. -> whether they were found.
+/// Segoe UI and Segoe UI Light, the stand-ins for the 360's Xbox TC and Segoe Xbox Light: Windows' own, elsewhere the player's or
+/// Selawik's (faces.rs). -> whether they were found.
 fn add_fonts(ctx: &egui::Context) -> bool {
-    let dir = std::env::var("WINDIR").map(|w| PathBuf::from(w).join("Fonts")).unwrap_or_default();
     let mut found = true;
     for (file, family) in [("segoeuil.ttf", "light"), ("segoeui.ttf", "regular"), ("seguisb.ttf", "semibold")] {
-        match std::fs::read(dir.join(file)) {
-            Ok(bytes) => ctx.add_font(FontInsert::new(
-                file,
-                egui::FontData::from_owned(bytes),
-                vec![InsertFontFamily {
-                    family: FontFamily::Name(family.into()),
-                    priority: egui::epaint::text::FontPriority::Highest,
-                }],
-            )),
-            Err(_) => found = false,
+        match crate::faces::face(file) {
+            Some((bytes, source)) => {
+                tracing::debug!(target: "dash", file, ?source, "dash.face");
+                ctx.add_font(FontInsert::new(
+                    file,
+                    egui::FontData::from_owned(bytes),
+                    vec![InsertFontFamily {
+                        family: FontFamily::Name(family.into()),
+                        priority: egui::epaint::text::FontPriority::Highest,
+                    }],
+                ))
+            }
+            None => found = false,
         }
     }
     // the Guide's icons (Material Icons, filled; guide/third_party/material-icons, Apache-2.0): the notification's pictures (toast.rs)
@@ -873,7 +901,7 @@ fn add_fonts(ctx: &egui::Context) -> bool {
         window::ICONS.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     // the FH2MP Guide's bold face (assets.cpp segoeuib.ttf; art.rs Face::Bold), for the keyboard's key badges
-    if let Ok(bytes) = std::fs::read(dir.join("segoeuib.ttf")) {
+    if let Some((bytes, _)) = crate::faces::face("segoeuib.ttf") {
         ctx.add_font(FontInsert::new(
             "segoeuib.ttf",
             egui::FontData::from_owned(bytes),
@@ -1631,7 +1659,8 @@ impl Dash {
             }
         }
         self.sounds.on = s.sounds && self.screenshot.is_none();
-        self.fullscreen = Some(s.fullscreen);
+        // Gaming Mode keeps the dash full screen whatever the setting says (a saved change of any setting took it out, 2026-11-20)
+        self.fullscreen = Some(s.fullscreen || crate::window::gaming_mode());
         self.gamerpic = s.gamerpic;
         self.gamertag = s.gamertag.clone();
         self.dash_style = s.dash.clone();
@@ -1888,7 +1917,8 @@ impl Dash {
                 }
             }
         });
-        if toggle_fs {
+        // in Gaming Mode the dash is the whole screen: the key leaves it so
+        if toggle_fs && !crate::window::gaming_mode() {
             let on = !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
             match encore_core::settings::Settings::edit(&encore_core::paths::config_dir(self.dev), self.dev, |s| s.fullscreen = on) {
                 Ok(_) => tracing::info!(target: "settings", setting = "fullscreen", value = on, by = "key", "settings.changed"),
@@ -2110,6 +2140,8 @@ impl eframe::App for Dash {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // a sound stream whose device went away is dropped at once, not left reporting it (sound.rs)
+        self.sounds.heal();
         if let Some(st) = &mut self.stats {
             st.frame(frame.info().cpu_usage);
             st.step += ctx.input(|i| i.stable_dt).min(0.1);

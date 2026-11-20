@@ -6,7 +6,9 @@
 //! dash is silent and says so once in the log.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use encore_core::x360::Pack;
@@ -54,6 +56,11 @@ struct Voice {
 
 pub struct Sounds {
     _stream: Option<cpal::Stream>,
+    /// The stream reported an error (its device went away: ALSA's poll() returning POLLERR, over and over, under gamescope): it is
+    /// dropped and opened again ([`Sounds::heal`]).
+    broken: Arc<AtomicBool>,
+    /// When the stream was last opened again: at most every [`REOPEN_EVERY`].
+    reopened: Option<Instant>,
     voices: Arc<Mutex<Vec<Voice>>>,
     out_rate: f32,
     loaded: HashMap<String, Arc<Wav>>,
@@ -92,11 +99,15 @@ pub fn fetch_ach_sound(dev: bool) {
 /// XB360_DASH's kMaxVoices (AudioEngine.cpp:24-28).
 const MAX_VOICES: usize = 16;
 
+/// How often a broken stream is opened again.
+const REOPEN_EVERY: Duration = Duration::from_secs(10);
+
 impl Sounds {
     /// `dev`: the dev launcher's cache holds its [`ach_dir`].
     pub fn new(pack: Option<Pack>, on: bool, dev: bool) -> Sounds {
         let voices: Arc<Mutex<Vec<Voice>>> = Arc::new(Mutex::new(Vec::new()));
-        let (stream, out_rate) = match open(voices.clone()) {
+        let broken = Arc::new(AtomicBool::new(false));
+        let (stream, out_rate) = match open(voices.clone(), broken.clone()) {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!(target: "sound", error = %e, effect = "the dash is silent", "sound.no_device");
@@ -105,6 +116,8 @@ impl Sounds {
         };
         let mut s = Sounds {
             _stream: stream,
+            broken,
+            reopened: None,
             voices,
             out_rate,
             loaded: HashMap::new(),
@@ -161,8 +174,35 @@ impl Sounds {
         w
     }
 
+    /// A stream that reported an error is dropped at once (its thread would go on reporting it), and opened again at most every
+    /// [`REOPEN_EVERY`]. Called each frame and before each sound.
+    pub fn heal(&mut self) {
+        if !self.broken.load(Ordering::Relaxed) {
+            return;
+        }
+        self._stream = None;
+        if self.reopened.is_some_and(|t| t.elapsed() < REOPEN_EVERY) {
+            return;
+        }
+        self.reopened = Some(Instant::now());
+        self.voices.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.broken.store(false, Ordering::Relaxed);
+        match open(self.voices.clone(), self.broken.clone()) {
+            Ok((stream, rate)) => {
+                self._stream = stream;
+                self.out_rate = rate;
+                tracing::info!(target: "sound", "sound.reopened");
+            }
+            Err(e) => {
+                self.broken.store(true, Ordering::Relaxed);
+                tracing::warn!(target: "sound", error = %e, then = "tried again in 10 s", "sound.reopen_failed");
+            }
+        }
+    }
+
     /// Starts `name` (`cue/slot_roll_on`, `xam/btn_Focus`, ...) over whatever is playing.
     pub fn play(&mut self, name: &str) {
+        self.heal();
         if !self.on || self._stream.is_none() {
             return;
         }
@@ -179,14 +219,20 @@ impl Sounds {
     }
 }
 
-fn open(voices: Arc<Mutex<Vec<Voice>>>) -> Result<(Option<cpal::Stream>, f32), String> {
+fn open(voices: Arc<Mutex<Vec<Voice>>>, broken: Arc<AtomicBool>) -> Result<(Option<cpal::Stream>, f32), String> {
     let dev = cpal::default_host().default_output_device().ok_or("no output device")?;
     let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
     let fmt = cfg.sample_format();
     let config: cpal::StreamConfig = cfg.into();
     let channels = config.channels as usize;
     let rate = config.sample_rate.0 as f32;
-    let err = |e: cpal::StreamError| tracing::warn!(target: "sound", error = %e, "sound.stream_error");
+    // the first error of this stream only: a lost device repeats it thousands of times a second (2026-11-20, gamescope: the log held
+    // nothing else); the dash drops the stream on its next frame (Sounds::heal)
+    let err = move |e: cpal::StreamError| {
+        if !broken.swap(true, Ordering::Relaxed) {
+            tracing::warn!(target: "sound", error = %e, effect = "the stream is closed and opened again", "sound.stream_error");
+        }
+    };
     // every voice summed into `acc` (interleaved, `channels` wide); a voice with fewer channels repeats its last one
     let mix = move |acc: &mut [f32]| {
         acc.fill(0.0);

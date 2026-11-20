@@ -77,10 +77,21 @@ int PadReader::feed(uint16_t buttons, uint8_t lt, uint8_t rt, int16_t lx, int16_
     int n = 0;
     if (buttons & padbits::Guide) {
         if (!guide_down) guide_down = true, guide_since = now_ms;
-        if (!guide_fired && now_ms - guide_since >= GUIDE_HOLD_MS) guide_fired = true, out[n++] = PadEvent::Toggle;
+        if (!guide_fired && now_ms - guide_since >= hold_ms) guide_fired = true, out[n++] = PadEvent::Toggle;
     } else {
         if (open && guide_down && !guide_fired) out[n++] = PadEvent::Toggle;  // a short press closes an open Guide
         guide_down = guide_fired = false;
+    }
+    // Start held: the Guide; let go before that: Start (start_hold)
+    bool start_tap = false;
+    if (start_hold) {
+        if (buttons & padbits::Start) {
+            if (!start_down) start_down = true, start_since = now_ms;
+            if (!start_fired && now_ms - start_since >= hold_ms) start_fired = true, out[n++] = PadEvent::Toggle;
+        } else {
+            start_tap = start_down && !start_fired;
+            start_down = start_fired = false;
+        }
     }
     bool ltd = lt >= 128, rtd = rt >= 128;
     if (open && !was_open) {
@@ -90,7 +101,8 @@ int PadReader::feed(uint16_t buttons, uint8_t lt, uint8_t rt, int16_t lx, int16_
     }
     was_open = open;
     if (open) {
-        uint16_t pressed = buttons & ~prev;
+        if (start_tap && !dir_blocked) out[n++] = PadEvent::Start;
+        uint16_t pressed = buttons & ~prev & (start_hold ? uint16_t(~padbits::Start) : uint16_t(0xffff));
         const struct { uint16_t b; PadEvent e; } map[] = {{padbits::A, PadEvent::A},   {padbits::B, PadEvent::B},   {padbits::X, PadEvent::X},
                                                           {padbits::Y, PadEvent::Y},   {padbits::Lb, PadEvent::Lb}, {padbits::Rb, PadEvent::Rb},
                                                           {padbits::L3, PadEvent::L3}, {padbits::Start, PadEvent::Start}};

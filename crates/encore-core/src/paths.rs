@@ -37,6 +37,27 @@ pub fn config_dir(dev: bool) -> PathBuf {
     }
 }
 
+/// Encore's own Proton prefix (Linux), with its data: `$XDG_DATA_HOME/encore/prefix` (`encore-dev`) for the config folder
+/// `$XDG_CONFIG_HOME/encore`. Any other config folder (`ENCORE_HOME`, a test's) keeps it inside, as `<config>/prefix`.
+pub fn own_prefix(config_dir: &Path) -> PathBuf {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let config_home = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home().join(".config"));
+        if std::env::var_os("ENCORE_HOME").is_none()
+            && config_dir.parent() == Some(config_home.as_path())
+            && let Some(name) = config_dir.file_name()
+        {
+            let data = std::env::var_os("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home().join(".local/share"));
+            return data.join(name).join("prefix");
+        }
+    }
+    config_dir.join("prefix")
+}
+
 /// The cache folder (downloads): `%LOCALAPPDATA%\Encore\cache`, `$XDG_CACHE_HOME/encore`; `<ENCORE_HOME>/cache`.
 pub fn cache_dir(dev: bool) -> PathBuf {
     if let Some(h) = std::env::var_os("ENCORE_HOME") {
@@ -141,7 +162,21 @@ mod tests {
         unsafe { std::env::set_var("ENCORE_HOME", "/tmp/encore-home") };
         assert_eq!(config_dir(false), PathBuf::from("/tmp/encore-home"));
         assert_eq!(cache_dir(true), PathBuf::from("/tmp/encore-home").join("cache"));
+        assert_eq!(own_prefix(&config_dir(false)), PathBuf::from("/tmp/encore-home").join("prefix"));
         unsafe { std::env::remove_var("ENCORE_HOME") };
         assert!(config_dir(true).to_string_lossy().to_lowercase().contains("encore-dev"));
+        // Encore's prefix is with its data, not in its settings folder (Linux); a test's own config folder keeps it inside
+        if cfg!(all(unix, not(target_os = "macos"))) {
+            for dev in [false, true] {
+                let p = own_prefix(&config_dir(dev));
+                assert!(
+                    p.ends_with(Path::new(if dev { "encore-dev" } else { "encore" }).join("prefix")),
+                    "{}",
+                    p.display()
+                );
+                assert!(!p.starts_with(config_dir(dev)), "{}", p.display());
+            }
+        }
+        assert_eq!(own_prefix(Path::new("/tmp/a-test")), PathBuf::from("/tmp/a-test/prefix"));
     }
 }

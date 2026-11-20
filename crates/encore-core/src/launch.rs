@@ -86,14 +86,14 @@ fn expand(p: &str) -> PathBuf {
     }
 }
 
-/// The newest `proton` script in the usual Steam compatibility-tool folders: the highest version number in the folder name wins, a name
-/// without a number (Experimental) above all.
+/// The Proton Encore starts the game with when the player picked none: the first of [`find_protons`], Valve's newest stable Proton when
+/// Steam has one.
 pub fn find_proton() -> Option<PathBuf> {
     find_protons().into_iter().next()
 }
 
-/// Every `proton` script in the usual Steam compatibility-tool folders, newest first (as [`find_proton`] ranks them), each once
-/// (`~/.steam/steam` is usually a link to `~/.local/share/Steam`).
+/// Every `proton` script in the usual Steam compatibility-tool folders, each once (`~/.steam/steam` is usually a link to
+/// `~/.local/share/Steam`), in the order [`preferred_first`] gives them.
 pub fn find_protons() -> Vec<PathBuf> {
     let roots = [
         "~/.steam/steam/compatibilitytools.d",
@@ -113,21 +113,32 @@ pub fn find_protons() -> Vec<PathBuf> {
             }
         }
     }
-    newest_first(found)
+    preferred_first(found)
 }
 
-/// (folder name, script) ranked by the numbers in the folder name, highest first; a name without a number (Experimental) above all.
-fn newest_first(found: Vec<(String, PathBuf)>) -> Vec<PathBuf> {
+/// (folder name, script) in the order Encore prefers them: Valve's stable Protons ("Proton 11.0"), the highest version first; then
+/// Proton Experimental; then every other (GE-Proton, a distribution's own build, Valve's betas) by the numbers in its name, highest
+/// first. Valve's stable Proton is what a Steam Deck and most players have, so the game starts there as it does for them (the user,
+/// 2026-11-20).
+fn preferred_first(found: Vec<(String, PathBuf)>) -> Vec<PathBuf> {
     let num = regex::Regex::new(r"\d+").unwrap();
-    let mut ranked: Vec<(bool, Vec<u64>, PathBuf)> = found
+    let stable = regex::Regex::new(r"^Proton \d+(\.\d+)*$").unwrap();
+    let mut ranked: Vec<(u8, std::cmp::Reverse<Vec<u64>>, PathBuf)> = found
         .into_iter()
         .map(|(name, script)| {
             let nums: Vec<u64> = num.find_iter(&name).filter_map(|m| m.as_str().parse().ok()).collect();
-            (nums.is_empty(), nums, script)
+            let class = if stable.is_match(&name) {
+                0
+            } else if name == "Proton - Experimental" {
+                1
+            } else {
+                2
+            };
+            (class, std::cmp::Reverse(nums), script)
         })
         .collect();
     ranked.sort();
-    ranked.into_iter().rev().map(|(_, _, p)| p).collect()
+    ranked.into_iter().map(|(_, _, p)| p).collect()
 }
 
 /// The `proton` script for what the player typed in Settings: the script itself or the Proton folder. "" -> None.
@@ -159,62 +170,6 @@ pub fn resolve_proton(path: &str) -> Result<Option<PathBuf>, LaunchError> {
     Ok(Some(p))
 }
 
-/// The folder a Windows path such as C:\Games\ForzaHorizon2 refers to inside a Proton prefix (compatdata/<id>).
-fn game_dir_in_prefix(prefix: &Path, win: &str) -> Option<PathBuf> {
-    let b = win.as_bytes();
-    if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' {
-        return None;
-    }
-    let drive = if b[0].eq_ignore_ascii_case(&b'c') { "drive_c" } else { "dosdevices" };
-    Some(
-        win[2..]
-            .split(['\\', '/'])
-            .filter(|s| !s.is_empty())
-            .fold(prefix.join("pfx").join(drive), |p, s| p.join(s)),
-    )
-}
-
-/// The Proton prefix (STEAM_COMPAT_DATA_PATH) that can see the game: the one Azimuth sits in, else the one holding `title`'s game folder.
-pub fn detect_prefix(folder: &Path, title: &Title) -> Option<PathBuf> {
-    let in_prefix = |p: &Path| -> Option<PathBuf> {
-        let s = std::fs::canonicalize(p)
-            .unwrap_or_else(|_| p.to_path_buf())
-            .to_string_lossy()
-            .replace('\\', "/");
-        let i = s.find("/compatdata/")?;
-        let rest = &s[i + "/compatdata/".len()..];
-        let id = rest.split('/').next()?;
-        rest[id.len()..]
-            .starts_with("/pfx/")
-            .then(|| PathBuf::from(&s[..i + "/compatdata/".len() + id.len()]))
-    };
-    if let Some(p) = in_prefix(&folder.join("x")) {
-        return Some(p);
-    }
-    let game = Ini::read(folder).map(|i| title_folder(&i, title)).unwrap_or_default();
-    if game.len() > 2 && game[..2].eq_ignore_ascii_case("Z:") {
-        let host = game[2..].replace('\\', "/");
-        if let Some(p) = in_prefix(&Path::new(&host).join("x"))
-            && p.join("pfx").is_dir()
-        {
-            return Some(p);
-        }
-    }
-    for root in crate::azimuth::steam_roots() {
-        let Ok(rd) = std::fs::read_dir(root.join("steamapps").join("compatdata")) else {
-            continue;
-        };
-        let mut pres: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-        pres.sort();
-        for pre in pres {
-            if !game.is_empty() && game_dir_in_prefix(&pre, &game).is_some_and(|d| d.is_dir()) {
-                return Some(pre);
-            }
-        }
-    }
-    None
-}
-
 /// Azimuth's caches in data/cache: its D3D12 pipeline library (read whole at start and saved whole: prod crash reports stop there "out of
 /// memory", #378) and translated shaders, in MB, for every start's log line and the crash report.
 pub fn cache_sizes(folder: &Path) -> Option<(u64, usize, u64)> {
@@ -241,24 +196,20 @@ pub(crate) fn custom(s: &Settings) -> bool {
     s.launch_mode == "custom" || (s.launch_mode == "auto" && !s.custom_command.trim().is_empty())
 }
 
-/// The prefix Proton runs the game in when the player chose none: the one that can see the game, else Encore's own `<config>/prefix`.
-pub fn default_prefix(folder: &Path, title: &Title, config_dir: &Path) -> PathBuf {
-    detect_prefix(folder, title).unwrap_or_else(|| config_dir.join("prefix"))
-}
-
-/// Proton and its prefix (STEAM_COMPAT_DATA_PATH) as [`build_command`] starts the game with them: the player's Proton, else the newest
-/// one found; the player's prefix, else [`default_prefix`]. None when the game does not start through Proton (Windows, Wine, a custom
-/// command, no Proton found).
-pub fn proton_target(s: &Settings, folder: &Path, title: &Title, config_dir: &Path) -> Result<Option<(PathBuf, PathBuf)>, LaunchError> {
+/// Proton and its prefix (STEAM_COMPAT_DATA_PATH) as [`build_command`] starts the game with them: the player's Proton, else
+/// [`find_proton`]'s; the player's prefix, else Encore's own ([`crate::paths::own_prefix`]), never another program's: a Steam shortcut's
+/// prefix goes when its shortcut goes (the user, 2026-11-20). Every prefix sees the game's folders as Z:\ paths (azimuth.rs wine_path).
+/// None when the game does not start through Proton (Windows, Wine, a custom command, no Proton found).
+pub fn proton_target(s: &Settings, config_dir: &Path) -> Result<Option<(PathBuf, PathBuf)>, LaunchError> {
     if cfg!(windows) || custom(s) || !matches!(s.launch_mode.as_str(), "auto" | "proton") {
         return Ok(None);
     }
     let Some(proton) = resolve_proton(&s.proton)?.or_else(find_proton) else {
         return Ok(None);
     };
-    // never the system Wine just because no Steam prefix was found: Proton makes its own prefix on first run
+    // never the system Wine just because there is no prefix yet: Proton makes Encore's on its first run
     let prefix = if s.prefix.is_empty() {
-        default_prefix(folder, title, config_dir)
+        crate::paths::own_prefix(config_dir)
     } else {
         expand(&s.prefix)
     };
@@ -266,14 +217,7 @@ pub fn proton_target(s: &Settings, folder: &Path, title: &Title, config_dir: &Pa
 }
 
 /// Builds the command for this platform and the player's settings. `skip_launcher`: straight into the game, not Azimuth's own window.
-pub fn build_command(
-    s: &Settings,
-    folder: &Path,
-    title: &Title,
-    extra_args: &[String],
-    skip_launcher: bool,
-    config_dir: &Path,
-) -> Result<Launch, LaunchError> {
+pub fn build_command(s: &Settings, folder: &Path, extra_args: &[String], skip_launcher: bool, config_dir: &Path) -> Result<Launch, LaunchError> {
     let exe = folder.join(EXE).to_string_lossy().into_owned();
     let mut args: Vec<String> = if skip_launcher { vec!["--skip-launcher".into()] } else { vec![] };
     args.extend(shlex::split(&s.extra_args).unwrap_or_default());
@@ -305,7 +249,7 @@ pub fn build_command(
         return Ok((argv, env, folder.to_path_buf()));
     }
     if matches!(mode, "auto" | "proton") {
-        if let Some((proton, prefix)) = proton_target(s, folder, title, config_dir)? {
+        if let Some((proton, prefix)) = proton_target(s, config_dir)? {
             let _ = std::fs::create_dir_all(&prefix);
             let steam = crate::azimuth::steam_roots()
                 .into_iter()
@@ -358,13 +302,12 @@ fn which(name: &str) -> Option<PathBuf> {
 pub fn start(
     s: &Settings,
     folder: &Path,
-    title: &Title,
     skip_launcher: bool,
     extra_env: &BTreeMap<String, String>,
     dirs: (&Path, &Path),
 ) -> Result<Child, LaunchError> {
     let (config_dir, cache_dir) = dirs;
-    let (argv, env_add, cwd) = build_command(s, folder, title, &[], skip_launcher, config_dir)?;
+    let (argv, env_add, cwd) = build_command(s, folder, &[], skip_launcher, config_dir)?;
     let mut env = host_env();
     env.extend(env_add.clone());
     env.extend(extra_env.clone());
@@ -666,37 +609,20 @@ mod win {
 mod tests {
     use super::*;
 
-    const T: Title = Title {
-        id: "1a96545b",
-        name: "Forza Horizon 2",
-        package: "Anthem",
-        exe: "forza_durango_release_final.exe",
-    };
-
     #[test]
     fn windows_starts_azimuth_itself() {
         let s = Settings {
             extra_args: "--fps 60 \"--name=a b\"".into(),
             ..Settings::default()
         };
-        let (argv, env, cwd) = build_command(&s, Path::new("S:/Az"), &T, &[], true, Path::new("S:/cfg")).unwrap();
+        let (argv, env, cwd) = build_command(&s, Path::new("S:/Az"), &[], true, Path::new("S:/cfg")).unwrap();
         if cfg!(windows) {
             assert_eq!(argv, vec!["S:/Az\\azimuth.exe", "--skip-launcher", "--fps", "60", "--name=a b"]);
             assert!(env.is_empty());
             assert_eq!(cwd, PathBuf::from("S:/Az"));
         }
-        let (argv, ..) = build_command(&s, Path::new("S:/Az"), &T, &[], false, Path::new("S:/cfg")).unwrap();
+        let (argv, ..) = build_command(&s, Path::new("S:/Az"), &[], false, Path::new("S:/cfg")).unwrap();
         assert!(!argv.contains(&"--skip-launcher".to_string()));
-    }
-
-    #[test]
-    fn prefixes_from_windows_paths() {
-        assert_eq!(
-            game_dir_in_prefix(Path::new("/p"), "C:\\Games\\FH2"),
-            Some(PathBuf::from("/p/pfx/drive_c/Games/FH2"))
-        );
-        assert_eq!(game_dir_in_prefix(Path::new("/p"), "D:/x"), Some(PathBuf::from("/p/pfx/dosdevices/x")));
-        assert_eq!(game_dir_in_prefix(Path::new("/p"), "relative"), None);
     }
 
     #[test]
@@ -740,14 +666,31 @@ mod tests {
     }
 
     #[test]
-    fn protons_rank_by_the_numbers_in_their_names_experimental_first() {
-        let found =
-            ["Proton 9.0 (Beta)", "GE-Proton10-25", "Proton - Experimental", "Proton 11.0"].map(|n| (n.to_string(), PathBuf::from(n).join("proton")));
-        let names: Vec<String> = newest_first(found.to_vec())
+    fn valves_stable_proton_comes_first_then_experimental_then_the_rest_by_number() {
+        let found = [
+            "proton-cachyos-native",
+            "Proton 9.0 (Beta)",
+            "GE-Proton10-25",
+            "Proton - Experimental",
+            "Proton 10.0",
+            "Proton 11.0",
+        ]
+        .map(|n| (n.to_string(), PathBuf::from(n).join("proton")));
+        let names: Vec<String> = preferred_first(found.to_vec())
             .iter()
             .map(|p| p.parent().unwrap().display().to_string())
             .collect();
-        assert_eq!(names, ["Proton - Experimental", "Proton 11.0", "GE-Proton10-25", "Proton 9.0 (Beta)"]);
+        assert_eq!(
+            names,
+            [
+                "Proton 11.0",
+                "Proton 10.0",
+                "Proton - Experimental",
+                "GE-Proton10-25",
+                "Proton 9.0 (Beta)",
+                "proton-cachyos-native"
+            ]
+        );
     }
 
     #[test]
@@ -767,10 +710,10 @@ mod tests {
                 ..Settings::default()
             },
         ] {
-            assert_eq!(proton_target(&s, Path::new("/az"), &T, cfg), Ok(None), "{}", s.launch_mode);
+            assert_eq!(proton_target(&s, cfg), Ok(None), "{}", s.launch_mode);
         }
         if cfg!(windows) {
-            assert_eq!(proton_target(&Settings::default(), Path::new("/az"), &T, cfg), Ok(None));
+            assert_eq!(proton_target(&Settings::default(), cfg), Ok(None));
         }
     }
 }
@@ -789,24 +732,18 @@ mod proton_tests {
         let script = d.join("GE-Proton10-25/proton");
         std::fs::write(&script, "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let t = Title {
-            id: "1a96545b",
-            name: "Forza Horizon 2",
-            package: "Anthem",
-            exe: "forza_durango_release_final.exe",
-        };
         let s = Settings {
             proton: d.join("GE-Proton10-25").display().to_string(),
             prefix: d.join("pfx-own").display().to_string(),
             ..Settings::default()
         };
         let az = d.join("az");
-        assert_eq!(proton_target(&s, &az, &t, &d), Ok(Some((script.clone(), d.join("pfx-own")))));
-        let (argv, env, _) = build_command(&s, &az, &t, &[], true, &d).unwrap();
+        assert_eq!(proton_target(&s, &d), Ok(Some((script.clone(), d.join("pfx-own")))));
+        let (argv, env, _) = build_command(&s, &az, &[], true, &d).unwrap();
         assert_eq!(argv[..2], [script.display().to_string(), "run".to_string()]);
         assert_eq!(env.get("STEAM_COMPAT_DATA_PATH"), Some(&d.join("pfx-own").display().to_string()));
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(proton_target(&s, &az, &t, &d).is_err(), "a script that cannot run is the player's to fix");
+        assert!(proton_target(&s, &d).is_err(), "a script that cannot run is the player's to fix");
         std::fs::remove_dir_all(&d).ok();
     }
 }
