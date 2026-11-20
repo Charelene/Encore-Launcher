@@ -562,6 +562,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "block_compression"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5ca8c67a97492f3c8263ce18d307053f8aa657e8ecbf191484676bb25ae5f4a"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
 name = "blocking"
 version = "1.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1477,6 +1486,21 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
+ "windows-sys 0.61.2",
+ "zip",
+]
+
+[[package]]
+name = "encore-fh2-driver"
+version = "2.1.0"
+dependencies = [
+ "block_compression",
+ "crc32fast",
+ "encore-avatar",
+ "png",
+ "serde",
+ "serde_json",
+ "sha1",
  "windows-sys 0.61.2",
  "zip",
 ]
