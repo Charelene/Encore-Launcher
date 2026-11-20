@@ -27,6 +27,15 @@ Forza Motorsport 4, 5 and 6 are listed as not available.
 - `crates/encore-avatar/`: the Xbox 360 Avatar Editor (dashboard 2.0.17559), carried from Encore-AvatarEditor with its history:
   `avdump` reads the avatar's files from a dump (and exports an avatar as a driver model's source), `avedit` is the editor, and
   `verify-scenes` and `audit` check it against the console's scenes (`AUDIT.md`).
+- `crates/encore-fh2-driver/`: the player's avatar as their Forza Horizon 2 driver, carried from FH2-AvatarDriver (its `rust/`): the
+  avatar exported from the editor's data, the Extra Options package built from the game's own driver rigs and in-car animations (Granny
+  files, BC4/BC5/BC7 textures in the Xbox One's tiling, the car list), and its install into the FH2 Azimuth folder. Save and Exit in the
+  avatar editor runs it (`encore-launcher/src/driver.rs`, `encore-fh2/src/avatar_driver.rs`). `fh2driver` and `xgcheck` are its
+  development checks against FH2-AvatarDriver's Go build and this PC's `xg.dll`; they are not shipped.
+- `avatar-driver/`: `AvatarDriver.dll` (C, a FH2 Mod Platform mod), which poses the avatar in the car, carried from FH2-AvatarDriver
+  (its `mod/`); `avatar-driver/build.sh` builds it, and `build.sh test` holds its pose code to `encore-fh2-driver`'s. Encore's release
+  builds it, the Signer signs it with Encore's exes, Setup and the zips put it beside the app (the AppImage in `usr/lib/encore/`), and Save
+  installs it with the package (`ENCORE_AVATAR_DRIVER_DLL` names another).
 - `crates/encore-stub/`: `Encore.exe` as installed on Windows: it starts the newest healthy version under `versions\<version>\`, and the
   previous one when a new version fails before its first frame. Updates go into `versions\` while Encore runs; the stub itself changes
   only with Setup.
@@ -59,6 +68,7 @@ Rust (stable, `x86_64-pc-windows-gnu` with MSYS2's mingw64 on Windows) and, for 
 ```
 cargo build --workspace
 bash guide/build.sh
+bash avatar-driver/build.sh
 bash release/ci.sh rust guide interop
 ```
 
@@ -77,10 +87,11 @@ On Linux (x86_64): Rust, a C and C++ compiler (g++ builds the Guide; with libstd
 The AppImage `dist/Encore-<version>-x86_64.AppImage` also needs curl: the script downloads
 the pinned appimagetool and AppImage runtime and checks their SHA-256 first. Build it on Ubuntu 22.04 (glibc 2.35), whose glibc is the
 oldest the AppImage then starts on; the script prints the one it needs (`GLIBC_MAX=2.35` makes a newer one fail it, as release.yml
-does). It carries the Guide: `GUIDE_DLL=<FH2MPGuide.dll>`, else `guide/build/FH2MPGuide.dll` (release.yml hands it the Windows job's).
+does). It carries the Guide: `GUIDE_DLL=<FH2MPGuide.dll>`, else `guide/build/FH2MPGuide.dll`, and AvatarDriver.dll:
+`AVATAR_DRIVER_DLL=<AvatarDriver.dll>`, else `avatar-driver/build/AvatarDriver.dll` (release.yml hands it the Windows job's of both).
 
 ```
-GUIDE_DLL=<path to FH2MPGuide.dll> bash packaging/linux/build-appimage.sh
+GUIDE_DLL=<path to FH2MPGuide.dll> AVATAR_DRIVER_DLL=<path to AvatarDriver.dll> bash packaging/linux/build-appimage.sh
 ```
 
 ## Running
@@ -88,7 +99,7 @@ GUIDE_DLL=<path to FH2MPGuide.dll> bash packaging/linux/build-appimage.sh
 ```
 encore-launcher                      the dash
 encore-launcher --dev                the dev launcher: its own settings, the test server
-encore-launcher --cli version        this build's version and the Guide it carries (nothing else: no display, network or keyring)
+encore-launcher --cli version        this build's version, the Guide and AvatarDriver.dll it carries (nothing else: no display, network or keyring)
 encore-launcher --cli status         the server's status and launcher config
 encore-launcher --cli key            where this PC's account key is, and its public half
 encore-launcher --cli chat           signs in to the chat server and lists the friends and the club
@@ -96,6 +107,7 @@ encore-launcher --cli setup          the Forza Horizon 2 setup, as a support req
 encore-launcher --cli session        every Play step up to starting the game (`--folder`, `--key-file` for a rig)
 encore-launcher --cli self-update    a newer Encore from its releases: made ready and restarted into (`--check`, `--prepare`)
 encore-launcher --cli release-key    the public key this build trusts for its updates
+encore-launcher --cli avatar-driver  the avatar on this PC made the Forza Horizon 2 driver, as Save and Exit does (`--folder`)
 encore-launcher --screenshot a.png   draws the dash once and saves it
 encore-launcher --xb1               the Xbox One-style dash (or "dash": "xb1" in settings.json)
 ```
@@ -146,6 +158,25 @@ key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-
   (`encore-fh2/src/pins.rs`, `addons.rs`, `modpage.rs`): FH2 Mod Platform by Trinculo54 (MIT), FH2 Extra Options by RokkuDayo (GPL-3.0),
   HonkHonk by suderek22 (GPL-3.0), FH2 ANNA by qiangqiang101 (MIT), Achievements by Trinculo54 (GPL-3.0), NitroSystem and Underglow by
   qiangqiang101 (MIT). Each is downloaded from its author's GitHub release (or the FH2MP mirror's copy of that file).
+- The avatar as the Forza Horizon 2 driver (`crates/encore-fh2-driver`, `avatar-driver/`) stands on: FH2 Extra Options by RokkuDayo,
+  whose Player Character option and package format (`mod.json`, `database.json`) carry the driver (its options file's layout, field
+  names and defaults were read off a copy of EO 0.6.1's `winmm.dll`: `install.rs`); the FH2 Mod Platform by Trinculo54, whose mod
+  `AvatarDriver.dll` is, built on its API header (MIT, `avatar-driver/third_party/fh2-mod-platform`); and Body Type Two
+  (FH2-BodyTypeTwo, FH3's female drivers in FH2), whose driver-load hook and animation-folder swap the DLL uses, and whose Granny reader,
+  pose tables, model, texture (`grub`, `swatch`) and material (`mtpr`) code, wristband fit and FH3 animation pack rules the crate ports.
+- block_compression by Nils Hasenbanck (MIT), a Rust port of Intel's ISPC Texture Compressor kernels (Intel, MIT): the driver's BC4, BC5
+  and BC7 textures (`encore-fh2-driver/src/texture.rs`).
+- The Go Authors' math package (BSD-3-Clause, `crates/encore-fh2-driver/third_party/go/LICENSE`; atan and sin from Stephen L. Moshier's
+  Cephes Math Library): `encore-fh2-driver/src/math.rs` carries its atan2, sin, cos, hypot, max and min, so the build matches
+  FH2-AvatarDriver's Go build bit for bit. Setup, the portable zip and the AppImage carry the licence.
+- Granny 2.9.20.1 by RAD Game Tools, the runtime inside Forza Horizon 2's exe: the crate's Oodle1 (and Oodle0) decompressor and its
+  sampling are reimplemented from the game's decompiled code (FH2MP's Ghidra export of the exe); nothing of Granny is copied.
+- Microsoft's XNA Game Studio 4.0 documentation (the `AvatarBone` enumeration): the avatar's bone names. The Xbox One's texture tiling
+  was read off the layouts and offsets of `xg.dll` (Microsoft GDK, on the maintainer's PC only, which `xgcheck` checks `durango.rs`
+  against); it has the shape of a GCN macro-tiled surface as AMD's address library (addrlib, MIT) describes it, nothing of which is copied.
+  Christer Ericson's Real-Time Collision Detection (5.1.5): the closest point on a triangle (`model.rs`). Encore-AvatarEditor's
+  `avdump driver`: the export `export.rs` ports onto encore-avatar. The driver is made from the player's own copies of Forza Horizon 2
+  and 3 and of the avatar assets on their PC; nothing of them is in this repository or a release.
 - FH2Mods (fh2mods.com, an independent fan project): Forza Horizon 2's mod registry, which Game Details > mods browses and installs
   from: its list (schema 1), each mod's download metadata and its screenshots (`encore-core/src/mods.rs`, `modpage.rs`). Every mod is
   shown with the author the registry names, and its page there is one press away.
