@@ -5,6 +5,7 @@
 //! One dash runs per channel: a later start (not `--cli`, not `--screenshot`) hands `--open` or `--quit` (or just "open") to the running one
 //! and exits; the running one comes to the front.
 //! `--dash 360|xb1|encore` opens that theme whatever the `dash` setting says (`--xb1` is `--dash xb1`, the Xbox One-style dash, xb1.rs).
+//! `--after <pid>`: a restart into an update; this start waits for that Encore to end first (selfupdate.rs restart).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -46,6 +47,7 @@ mod sounds;
 mod theme;
 mod timeline;
 mod toast;
+mod updater;
 mod window;
 mod xb1;
 mod xb1_draw;
@@ -101,6 +103,11 @@ fn main() -> ExitCode {
         return cli::run(dev, &args[i + 1..]);
     }
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
+    // a restart into an update (selfupdate::restart): the Encore it came from ends first, so this one becomes the one of its channel
+    if let Some(pid) = value("--after").and_then(|p| p.parse::<u32>().ok()) {
+        let ended = encore_core::selfupdate::wait_for_exit(pid, std::time::Duration::from_secs(30));
+        tracing::info!(target: "instance", pid, ended, version = encore_core::VERSION, "instance.after_update");
+    }
     let screenshot = value("--screenshot").map(std::path::PathBuf::from);
     // a screenshot run draws beside a running dash; every other start is the one dash of its channel
     let instance = if screenshot.is_some() {
@@ -145,6 +152,8 @@ fn main() -> ExitCode {
         carousel: value("--carousel").and_then(|n| n.parse().ok()),
         instance,
         dash: value("--dash").or_else(|| args.iter().any(|a| a == "--xb1").then(|| "xb1".to_string())),
+        // started by the window (dash::run), beside whichever dash shows
+        updater: None,
     };
     match dash::run(options) {
         Ok(()) => ExitCode::SUCCESS,

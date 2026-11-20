@@ -104,8 +104,16 @@ fn open(f: Form) -> Outcome {
 pub struct Ctx<'a> {
     pub dev: bool,
     pub strings: &'a Strings,
-    /// A newer Encore is there: the Update Encore row's value (its version, or how far its download is).
-    pub update: Option<String>,
+    /// A newer Encore is there: the Update Encore row (updater.rs).
+    pub update: Option<UpdateRow>,
+}
+
+/// The Update Encore row of Settings > System: its value (the version, or how far its download is), and whether the version is ready,
+/// when the row is Restart to Update and a press restarts into it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UpdateRow {
+    pub ready: bool,
+    pub value: String,
 }
 
 impl Ctx<'_> {
@@ -479,12 +487,9 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
             if LINUX {
                 rows.push(sub("proton", "ico_32x_systemSet.png"));
             }
-            if let Some(v) = &c.update {
-                rows.push(
-                    Row::new("update", c.tr("row-update-encore"))
-                        .icon("ico_32x_Download.png")
-                        .value(v.clone()),
-                );
+            if let Some(u) = &c.update {
+                let label = if u.ready { "row-restart-update" } else { "row-update-encore" };
+                rows.push(Row::new("update", c.tr(label)).icon("ico_32x_Download.png").value(u.value.clone()));
             }
             rows.push(
                 Row::new("version", c.tr("row-version"))
@@ -1598,10 +1603,24 @@ mod tests {
         let mut c = ctx(&strings, false);
         let s = Settings::default();
         assert!(!keys(&build(&c, &s, "system").unwrap()).contains(&"update"));
-        c.update = Some("2.0.1".into());
+        c.update = Some(UpdateRow {
+            ready: false,
+            value: "40 %".into(),
+        });
         let f = build(&c, &s, "system").unwrap();
         let i = f.rows.iter().position(|r| r.key == "update").expect("Update Encore is there");
-        assert_eq!((f.rows[i].label.as_str(), f.rows[i].value.as_deref()), ("Update Encore", Some("2.0.1")));
+        assert_eq!((f.rows[i].label.as_str(), f.rows[i].value.as_deref()), ("Update Encore", Some("40 %")));
+        // in place: the row restarts into it
+        c.update = Some(UpdateRow {
+            ready: true,
+            value: "2.1.1".into(),
+        });
+        let f = build(&c, &s, "system").unwrap();
+        let i = f.rows.iter().position(|r| r.key == "update").unwrap();
+        assert_eq!(
+            (f.rows[i].label.as_str(), f.rows[i].value.as_deref()),
+            ("Restart to Update", Some("2.1.1"))
+        );
         assert!(matches!(decide(&c, s, &f, i).0, Outcome::SelfUpdate));
     }
 

@@ -27,6 +27,11 @@ Forza Motorsport 4, 5 and 6 are listed as not available.
 - `crates/encore-avatar/`: the Xbox 360 Avatar Editor (dashboard 2.0.17559), carried from Encore-AvatarEditor with its history:
   `avdump` reads the avatar's files from a dump (and exports an avatar as a driver model's source), `avedit` is the editor, and
   `verify-scenes` and `audit` check it against the console's scenes (`AUDIT.md`).
+- `crates/encore-stub/`: `Encore.exe` as installed on Windows: it starts the newest healthy version under `versions\<version>\`, and the
+  previous one when a new version fails before its first frame. Updates go into `versions\` while Encore runs; the stub itself changes
+  only with Setup.
+- `crates/encore-version/`: version strings as every Encore product compares them (no dependencies, for the stub).
+- `crates/encore-winres/`: build helper, the Windows icon and version block of Encore's exes.
 - `crates/fh2mp-tl/`, `crates/fh2mp-mtproto/`: the chat schema's Rust types and the MTProto 2.0 client, carried from FH2MP's `client/`
   with their history. The chat itself (session, friends, presence, club chat) is `encore-core::chat`; the dash draws it.
 - `proto/fh2mp.tl`, `testdata/`: copies of FH2MP's chat schema and cross-language vectors at the commit in `proto/FH2MP_COMMIT`. FH2MP's

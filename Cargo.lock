@@ -1434,12 +1434,14 @@ dependencies = [
 
 [[package]]
 name = "encore-core"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
  "chrono",
  "ed25519-dalek",
+ "encore-stub",
+ "encore-version",
  "fh2mp-mtproto",
  "fluent-bundle",
  "fluent-syntax",
@@ -1465,7 +1467,7 @@ dependencies = [
 
 [[package]]
 name = "encore-fh2"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "chrono",
  "encore-core",
@@ -1481,7 +1483,7 @@ dependencies = [
 
 [[package]]
 name = "encore-fh3"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "encore-core",
  "regex",
@@ -1492,7 +1494,7 @@ dependencies = [
 
 [[package]]
 name = "encore-guide"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "cc",
  "eframe",
@@ -1510,19 +1512,19 @@ dependencies = [
 
 [[package]]
 name = "encore-launcher"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
  "cpal",
  "eframe",
  "egui_system_font_provider",
- "embed-resource",
  "encore-avatar",
  "encore-core",
  "encore-fh2",
  "encore-fh3",
  "encore-guide",
+ "encore-winres",
  "fh2mp-mtproto",
  "getrandom 0.4.3",
  "image",
@@ -1532,6 +1534,33 @@ dependencies = [
  "tracing",
  "windows-sys 0.61.2",
  "zip",
+]
+
+[[package]]
+name = "encore-notice"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "encore-stub"
+version = "2.1.0"
+dependencies = [
+ "encore-version",
+ "encore-winres",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "encore-version"
+version = "2.1.0"
+
+[[package]]
+name = "encore-winres"
+version = "2.1.0"
+dependencies = [
+ "embed-resource",
 ]
 
 [[package]]

@@ -1,20 +1,29 @@
-; Encore's Windows installer (Inno Setup 6). Build with packaging\windows\build.ps1, which builds the release exe and passes:
+; Encore's Windows installer (Inno Setup 6). Build with packaging\windows\build.ps1, which builds the release exes (or takes signed ones)
+; and passes:
 ;   /DAppVersion=<x.y.z>       the workspace version (Cargo.toml [workspace.package] version, = encore_core::VERSION)
-;   /DAppExe=<path>            the release encore-launcher.exe
+;   /DAppExe=<path>            encore-launcher.exe, the app
+;   /DStubExe=<path>           encore-stub.exe, the stub
+;   /DNotice=<path>            (optional) THIRD-PARTY-NOTICES.txt
 ; Output: EncoreSetup-<AppVersion>.exe
 ;
 ; Per user, no admin: {localappdata}\Programs\Encore, uninstall entry under HKCU.
 ;
-; Command line (Inno Setup's own switches): /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS for the self-update.
-; /CLOSEAPPLICATIONS lets the Restart Manager close a running Encore.exe that holds the old file; RestartApplications is off, so it is not
-; started again by the Restart Manager.
+; Layout (encore-stub): {app}\Encore.exe is the stub, which the shortcuts start; it starts the newest healthy {app}\versions\<v>\Encore.exe.
+; Setup installs its own version there; a running Encore adds newer ones itself (selfupdate.rs prepare) and restarts into them, so after
+; the first install Setup only runs again for a new stub. An install of 2.0.x (the app itself as {app}\Encore.exe) becomes this layout in
+; place: the same shortcuts now start the stub.
+;
+; Command line (Inno Setup's own switches): /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS for an update by Setup (an Encore
+; outside this layout, or 2.0.x reading FH3MP's releases). /CLOSEAPPLICATIONS lets the Restart Manager close a running Encore that holds
+; the old files; RestartApplications is off, so it is not started again by the Restart Manager.
 ; Relaunch: /RELAUNCH (this script's own switch, read in [Code] RelaunchRequested). On a silent run with /RELAUNCH, Encore.exe is started
 ; when Setup finishes (the second [Run] entry, as the original user). A silent run without it starts nothing. An interactive run offers
 ; the usual "Launch Encore" checkbox on the last page instead.
 ;
-; Uninstall removes only what Setup installed (Encore.exe, LICENSE.txt, licenses\, the shortcuts, the uninstall entry). There is no [UninstallDelete]
-; on purpose: %APPDATA%\Encore (settings, logs, chat), %LOCALAPPDATA%\Encore (the cache and the Azimuth folder with the player's saves),
-; %APPDATA%\FH2MP and the account key in the Windows Credential Manager (fh2mp-launcher / identity-v1) all stay.
+; Uninstall removes what Setup installed (the stub, LICENSE.txt, licenses\, the notices, the shortcuts, the uninstall entry) and
+; {app}\versions, which holds Setup's version and every update after it. %APPDATA%\Encore (settings, logs, chat), %LOCALAPPDATA%\Encore
+; (the cache and the Azimuth folder with the player's saves), %APPDATA%\FH2MP and the account key in the Windows Credential Manager
+; (fh2mp-launcher / identity-v1) all stay.
 ;
 ; The FH2MP Launcher (the Python launcher, FH2MP launcher/packaging/fh2mp.iss) is replaced only by a build with /DReplaceOldLauncher
 ; (build.ps1 -ReplaceOldLauncher): see RemoveOldLauncher in [Code]. Off for now: Encore ships with FH3MP and runs Forza Horizon 3 only,
@@ -25,6 +34,9 @@
 #endif
 #ifndef AppExe
   #error Pass /DAppExe=<path to encore-launcher.exe>
+#endif
+#ifndef StubExe
+  #error Pass /DStubExe=<path to encore-stub.exe>
 #endif
 ; The FH2MP Launcher's AppId, display name, exe and start menu folder, from FH2MP launcher/packaging/fh2mp.iss. Overridable only so a
 ; test build can remove a fake install instead of a real one (build.ps1 -OldAppId).
@@ -49,8 +61,8 @@ AppVersion={#AppVersion}
 AppVerName=Encore {#AppVersion}
 AppPublisher=FH2MP
 AppPublisherURL=https://forza.scuffed.af
-AppSupportURL=https://github.com/Charelene/FH3MP
-AppUpdatesURL=https://github.com/Charelene/FH3MP/releases
+AppSupportURL=https://github.com/Charelene/Encore
+AppUpdatesURL=https://github.com/Charelene/Encore/releases
 VersionInfoVersion={#NumericVersion}
 VersionInfoProductName=Encore
 VersionInfoDescription=Encore Setup
@@ -83,13 +95,26 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
+[InstallDelete]
+; Setup's own version starts fresh: what the stub noted about an earlier copy of it (encore-stub .tried, .bad) goes
+Type: files; Name: "{app}\versions\{#AppVersion}\.tried"
+Type: files; Name: "{app}\versions\{#AppVersion}\.bad"
+
 [Files]
-Source: "{#AppExe}"; DestDir: "{app}"; DestName: "Encore.exe"; Flags: ignoreversion
+Source: "{#StubExe}"; DestDir: "{app}"; DestName: "Encore.exe"; Flags: ignoreversion
+Source: "{#AppExe}"; DestDir: "{app}\versions\{#AppVersion}"; DestName: "Encore.exe"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 ; the licences of what Encore.exe carries from others: Dear ImGui (Omar Cornut, MIT), compiled in with the Guide over the dash
 ; (crates/encore-guide), and Material Icons (Google, Apache-2.0), the Guide's and the dash's icon font
 Source: "..\..\guide\third_party\imgui\LICENSE.txt"; DestDir: "{app}\licenses"; DestName: "Dear ImGui.txt"; Flags: ignoreversion
 Source: "..\..\guide\third_party\material-icons\LICENSE"; DestDir: "{app}\licenses"; DestName: "Material Icons.txt"; Flags: ignoreversion
+#ifdef Notice
+Source: "{#Notice}"; DestDir: "{app}"; DestName: "THIRD-PARTY-NOTICES.txt"; Flags: ignoreversion
+#endif
+
+[UninstallDelete]
+; every version, Setup's and the updates a running Encore added after it, with the stub's notes and log
+Type: filesandordirs; Name: "{app}\versions"
 
 [Icons]
 Name: "{autoprograms}\Encore"; Filename: "{app}\Encore.exe"

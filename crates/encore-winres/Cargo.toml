@@ -1,0 +1,11 @@
+[package]
+name = "encore-winres"
+version.workspace = true
+description = "Build helper: the Windows resources of Encore's exes (the icon and the version block Explorer and the installer read)"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# compiles the resource with windres on the GNU toolchain, rc.exe on MSVC
+embed-resource = "3"

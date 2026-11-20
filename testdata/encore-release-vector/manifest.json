@@ -1,0 +1,38 @@
+{
+ "encore": {
+  "name": "EncoreSetup-2.1.1.exe",
+  "sha256": "8ae4da34c5c94abbe93e07b40063b209ddda7c6ada0a422ef026b907ce3f73fa",
+  "size": 21,
+  "version": "2.1.1"
+ },
+ "encore-app": {
+  "files": [
+   {
+    "name": "Encore.exe",
+    "sha256": "7892e2ef067917a30d8f58a7f7dc268648f5e62a3f47a130bc105c2438098163",
+    "size": 12
+   }
+  ],
+  "name": "Encore-2.1.1-windows-x64.zip",
+  "sha256": "c6220f297a43075cea123049bdf7411b401aff81b18811a41c644899d13fcf04",
+  "size": 171,
+  "version": "2.1.1"
+ },
+ "encore-linux": {
+  "name": "Encore-2.1.1-x86_64.AppImage",
+  "sha256": "43f3fcc13aea12cee10f79577c33ff40a9d3d8e8efb4636edb921dc9e57e0fa4",
+  "size": 24,
+  "version": "2.1.1"
+ },
+ "kind": "release",
+ "notes": "",
+ "provenance": {
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "repository": "Charelene/Encore-Launcher",
+  "run": "1001",
+  "signerRun": "2002"
+ },
+ "schema": 1,
+ "tag": "v2.1.1",
+ "version": "2.1.1"
+}

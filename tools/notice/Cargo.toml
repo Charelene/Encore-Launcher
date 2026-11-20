@@ -1,0 +1,14 @@
+[package]
+name = "encore-notice"
+version = "0.1.0"
+description = "Writes THIRD-PARTY-NOTICES.txt for the crates Encore's release exes are built from (cargo metadata), with their license files"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "encore-notice"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = { workspace = true }

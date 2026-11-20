@@ -43,5 +43,4 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [build-dependencies]
-# compiles the exe's icon and version resource (build.rs) with windres on the GNU toolchain, rc.exe on MSVC
-embed-resource = "3"
+encore-winres = { workspace = true }
