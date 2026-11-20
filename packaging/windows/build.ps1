@@ -19,6 +19,11 @@
 # -OldAppId/-OldName/-OldExe replace the FH2MP Launcher's identity in the build, for testing the replacement against a fake install only.
 # -TestInstall: a Setup with an identity of its own (encore.iss TestInstall), for test installs beside a real Encore; -OutDir <dir>: the
 #   three files go there instead of dist (a test build that leaves dist as it is).
+# -Sign: Authenticode on this PC with Azure Artifact Signing through the maintainer's own az login (the certificate profile in
+#   <SigningDir>\metadata.json; signtool and Microsoft's dlib from the SDK and Trusted Signing packages unpacked there; SigningDir
+#   defaults to FH2MP's scratch\signing, or ENCORE_SIGNING_DIR): the stub, the app and FH2MPGuide.dll are signed in a copy before
+#   anything is packed or hashed, so both zips and Setup hold the signed files, then Setup itself; every one must then be Valid. For
+#   a release without the Signer (2.1.0, 2026-11-20); the Signer's own path is -Signed.
 param(
     [switch]$SkipBuild,
     [switch]$Force,
@@ -29,10 +34,34 @@ param(
     [string]$OldName,
     [string]$OldExe,
     [switch]$TestInstall,
-    [string]$OutDir
+    [string]$OutDir,
+    [switch]$Sign,
+    [string]$SigningDir = $(if ($env:ENCORE_SIGNING_DIR) { $env:ENCORE_SIGNING_DIR } else { 'S:\Forza\Projects\FH2MP\scratch\signing' })
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+if ($Sign -and $Signed) { throw '-Sign signs here, -Signed takes files the Signer signed: one or the other' }
+
+# Authenticode through Azure Artifact Signing (-Sign): one signtool run for the files, each then checked to be Valid and timestamped
+function Invoke-Sign([string[]]$files) {
+    $signtool = Get-ChildItem (Join-Path $SigningDir 'sdk\bin') -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -like '*\x64\signtool.exe' } | Sort-Object FullName | Select-Object -Last 1
+    $dlib = Join-Path $SigningDir 'ts\bin\x64\Azure.CodeSigning.Dlib.dll'
+    $metadata = Join-Path $SigningDir 'metadata.json'
+    if (-not $signtool -or -not (Test-Path $dlib) -or -not (Test-Path $metadata)) {
+        throw "no signtool, Azure.CodeSigning.Dlib.dll or metadata.json under $SigningDir (-SigningDir)"
+    }
+    # the az login the dlib signs with (AzureCliCredential)
+    $azcli = 'C:\Program Files\Microsoft SDKs\Azure\CLI2\wbin'
+    if ((Test-Path $azcli) -and ($env:PATH -notlike "*$azcli*")) { $env:PATH = "$azcli;$env:PATH" }
+    & $signtool.FullName sign /q /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib $dlib /dmdf $metadata @files
+    if ($LASTEXITCODE -ne 0) { throw "signtool failed ($LASTEXITCODE): is the az login current (az login)?" }
+    foreach ($f in $files) {
+        $s = Get-AuthenticodeSignature $f
+        if ($s.Status -ne 'Valid' -or -not $s.TimeStamperCertificate) { throw "$f is $($s.Status) after signing" }
+        Write-Host "signed: $(Split-Path $f -Leaf) by $($s.SignerCertificate.Subject)"
+    }
+}
 
 # the version: [workspace.package] version in Cargo.toml (= encore_core::VERSION)
 $version = $null
@@ -83,6 +112,17 @@ $zip = Join-Path $dist "Encore-$version-windows-x64.zip"
 $portable = Join-Path $dist "Encore-$version-windows-x64-portable.zip"
 $there = @(@($setup, $zip, $portable) | Where-Object { Test-Path $_ })
 if ($there.Count -and -not $Force) { throw "dist already has $($there -join ', '): raise the version, or pass -Force to replace them" }
+if ($Sign) {
+    # signed in a copy (cargo's own files stay as it built them), before anything is packed or hashed
+    $signedBin = Join-Path $dist ".signed-$version"
+    Remove-Item -Recurse -Force $signedBin -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force $signedBin | Out-Null
+    Copy-Item $app, $stub, $guide $signedBin
+    $app = Join-Path $signedBin 'encore-launcher.exe'
+    $stub = Join-Path $signedBin 'encore-stub.exe'
+    $guide = Join-Path $signedBin 'FH2MPGuide.dll'
+    Invoke-Sign @($stub, $app, $guide)
+}
 
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -145,4 +185,8 @@ if ($OldExe) { $defines += "/DOldExe=$OldExe" }
 if ($TestInstall) { $defines += "/DTestInstall" }
 & $iscc /Q "/O$dist" @defines (Join-Path $PSScriptRoot 'encore.iss')
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+if ($Sign) {
+    Invoke-Sign @($setup)
+    Remove-Item -Recurse -Force $signedBin
+}
 Get-Item $setup, $zip, $portable | Select-Object FullName, Length
