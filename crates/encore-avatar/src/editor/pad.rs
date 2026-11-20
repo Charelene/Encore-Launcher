@@ -81,6 +81,12 @@ pub struct Pad {
     idle: u32,
 }
 
+impl Default for Pad {
+    fn default() -> Pad {
+        Pad::new()
+    }
+}
+
 impl Pad {
     pub fn new() -> Pad {
         Pad {

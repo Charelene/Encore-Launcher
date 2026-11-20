@@ -10,7 +10,7 @@
 //!                     where a long-sleeved top (0x208) or a dress (0x800018) is worn (reading).
 //! A face entry's bytes after its id are kept when the id changes (preset 00's eyebrows carry 1.0f there).
 
-use encore_avatar::{avatar, toc};
+use crate::{avatar, toc};
 
 pub const WORN: usize = 0x160;
 pub const WORN_N: usize = 13;

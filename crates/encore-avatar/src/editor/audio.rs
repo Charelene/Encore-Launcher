@@ -2,8 +2,8 @@
 //! pack was built), made stereo at the output device's rate when the editor opens, and mixed through cpal: one music voice and any
 //! number of effects.
 
+use crate::pack::{self, Files};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use encore_avatar::pack::{self, Files};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 

@@ -2,7 +2,7 @@
 //! and celebrate when picked (the AvatarSelectButtonOverride / AvatarDummyScrollButtonOverride state machines,
 //! 0x920b0660 and 0x920b15b8). This file holds the animation side; ui.rs places and draws them.
 
-use crate::data::{blend, Clip, Data, Pose};
+use crate::editor::data::{blend, Clip, Data, Pose};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -426,7 +426,7 @@ impl Actor {
 
     /// FUN_920b0290: the yaw that faces the camera from the target, at once or eased.
     fn face(&mut self, instant: bool) {
-        self.yaw_to = crate::stage::face_camera(self.target);
+        self.yaw_to = crate::editor::stage::face_camera(self.target);
         if instant {
             self.yaw = self.yaw_to;
         }

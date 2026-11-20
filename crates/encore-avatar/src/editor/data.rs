@@ -1,9 +1,9 @@
-//! What the editor loads from the avatar pack (encore_avatar::pack, built by `xurdump avatar-pack`): the stock asset pack, XAM's
+//! What the editor loads from the avatar pack (crate::pack, built by `xurdump avatar-pack`): the stock asset pack, XAM's
 //! skeleton and random-avatar tables, and from AvatarEditor.xex its string table, colour palettes, body-size steps, picture table,
 //! scene art and its own animations.
 
-use encore_avatar::pack::{self, Files};
-use encore_avatar::{anim, skeleton, strb, toc};
+use crate::pack::{self, Files};
+use crate::{anim, skeleton, strb, toc};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -138,7 +138,7 @@ pub struct Data {
     pub steps: [Vec<f32>; 2],
     pub presets: Vec<Vec<u8>>,
     /// XAM's random avatar generator (XamAvatarGetMetadataRandom), its tables from the XAM image and the pack.
-    pub random: encore_avatar::random::Generator,
+    pub random: crate::random::Generator,
     /// The editor's own animations (MEDIA/*.MsLiveAvatarAsset) by file stem.
     pub clips: HashMap<String, Arc<Clip>>,
     /// Records another record of the same component names as its companion (+0x9C): the "(Hat)" versions of
@@ -235,14 +235,14 @@ impl Data {
         let toc = toc::Toc::open(pack)?;
         let bones = skeleton::parse(&pack::need(f, pack::SKELETON)?)?;
         let bind = skeleton::bind_positions(&bones);
-        let random = encore_avatar::random::Generator::with_tables(pack::table(f, pack::RANDOM)?, &toc);
+        let random = crate::random::Generator::with_tables(pack::table(f, pack::RANDOM)?, &toc);
         let palettes: Vec<Vec<u32>> = pack::table(f, pack::PALETTES)?;
         let pictures: BTreeMap<String, (String, bool)> = pack::table(f, pack::PICTURES)?;
         let steps: [Vec<f32>; 2] = pack::table(f, pack::STEPS)?;
         let strings = xus(&pack::need(f, &format!("{}Strings.xus", pack::MEDIA))?)?;
         let presets = (0..pack::PRESET_COUNT)
             .filter_map(|k| f.read(&format!("{}avatar_metadata{k:02}.bin", pack::PRESETS)))
-            .filter(|m| m.len() == encore_avatar::manifest::SIZE)
+            .filter(|m| m.len() == crate::manifest::SIZE)
             .collect();
         let mut clips = HashMap::new();
         for name in f.names() {
@@ -257,7 +257,7 @@ impl Data {
         }
         let companions = (0..toc.count)
             .filter_map(|i| {
-                encore_avatar::avatar::stock(&toc, &toc.rec(i).raw[0x9c..0xac])
+                crate::avatar::stock(&toc, &toc.rec(i).raw[0x9c..0xac])
                     .filter(|a| a.mask == toc.rec(i).flags())
                     .map(|a| a.index)
             })
@@ -302,7 +302,7 @@ impl Data {
 
     /// The record a record names as its companion (+0x9C).
     pub fn companion(&self, index: usize) -> Option<usize> {
-        encore_avatar::avatar::stock(&self.toc, &self.toc.rec(index).raw[0x9c..0xac]).map(|a| a.index)
+        crate::avatar::stock(&self.toc, &self.toc.rec(index).raw[0x9c..0xac]).map(|a| a.index)
     }
 
     /// An animation slot of the editor (0x920f7500 fills slots 1..66 from stock records and its own files).

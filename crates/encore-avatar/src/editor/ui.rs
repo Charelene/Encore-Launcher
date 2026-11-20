@@ -5,12 +5,12 @@
 //! colour each item page offers); which node sits under which is my reconstruction, since the editor wires
 //! them in its node classes. Item previews and the avatar are rendered by `shade`, with lights of my choosing.
 
-use crate::data::{blend, Clip, Data, Pose};
-use crate::edit;
-use crate::pad;
-use crate::work::{self, Builder, Framing, Renderer, Shot, Shots, Size};
+use crate::editor::data::{blend, Clip, Data, Pose};
+use crate::editor::edit;
+use crate::editor::pad;
+use crate::editor::work::{self, Builder, Framing, Renderer, Shot, Shots, Size};
+use crate::{avatar, shade};
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Key, Pos2, Rect, Stroke, TextureHandle, TextureId, TextureOptions, Vec2};
-use encore_avatar::{avatar, shade};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -107,7 +107,7 @@ fn side_of(cat: &'static Cat) -> Option<(u32, u32)> {
 }
 
 fn cat_of(f: u32) -> u32 {
-    crate::data::category(f)
+    crate::editor::data::category(f)
 }
 fn is_hair(f: u32) -> bool {
     cat_of(f) == 0xc
@@ -709,7 +709,7 @@ const START: [(f32, f32); 7] = [
 /// for both bodies), so that path is not copied and the lineup is left empty.
 fn new_lineup(data: &Data) -> Vec<Vec<u8>> {
     let t = &data.toc;
-    let mut rng = encore_avatar::random::os_random;
+    let mut rng = crate::random::os_random;
     let (Ok(men), Ok(women)) = (data.random.generate(t, 1, 50, &mut rng), data.random.generate(t, 2, 50, &mut rng)) else {
         return Vec::new();
     };
@@ -735,18 +735,21 @@ fn new_lineup(data: &Data) -> Vec<Vec<u8>> {
 /// The start screen's floor points (FUN_920b1fb8, FUN_920ae950): AvatarButton1..5 and the two exits converted from
 /// their elements' bottom centres; AvatarButton0 and 6 stand where AvatarButton5 and 1 cross back to (d50 = AB5 +
 /// Turn_Right_Cross_To_Back's travel, d60 = AB1 + Turn_Left_Cross_To_Back's; widescreen, so not turned).
-fn lineup_points(data: &Data) -> crate::lineup::Points {
-    let floor = |x: f32, y: f32| crate::stage::canvas_to_floor(x + 207.0 / 2.0, y + 318.76, W / H);
+fn lineup_points(data: &Data) -> crate::editor::lineup::Points {
+    let floor = |x: f32, y: f32| crate::editor::stage::canvas_to_floor(x + 207.0 / 2.0, y + 318.76, W / H);
     let mut home = [[0.0f32; 3]; 7];
     for b in 1..=5 {
         home[b] = floor(START[b].0, START[b].1);
     }
-    let delta = |name: &str| data.clips.get(name).map(|c| crate::lineup::root_delta(c)).unwrap_or([0.0; 3]);
-    let (right, left) = (delta(crate::lineup::CROSS_TO_BACK[1]), delta(crate::lineup::CROSS_TO_BACK[0]));
+    let delta = |name: &str| data.clips.get(name).map(|c| crate::editor::lineup::root_delta(c)).unwrap_or([0.0; 3]);
+    let (right, left) = (
+        delta(crate::editor::lineup::CROSS_TO_BACK[1]),
+        delta(crate::editor::lineup::CROSS_TO_BACK[0]),
+    );
     home[0] = [home[5][0] + right[0], home[5][1], home[5][2] + right[2]];
     home[6] = [home[1][0] + left[0], home[1][1], home[1][2] + left[2]];
     // enterExitPosLeft / Right: 207 x 318.76 at (-157, 146.97) and (1230, 146.97).
-    crate::lineup::Points {
+    crate::editor::lineup::Points {
         home,
         exit_left: floor(-157.0, 146.97),
         exit_right: floor(1230.0, 146.97),
@@ -1384,7 +1387,7 @@ pub struct App {
     /// The editor model's renderer (the avatar library's player, lineup::Player), the entries queued for its next
     /// list ((slot, loops), at most four: 0x920f82a8), the examine animation an item choice leaves for the way
     /// back (mgr+0x3b8) and the look animation (mgr+0x3b0) that slot 2 is on editor avatars.
-    av: crate::lineup::Player,
+    av: crate::editor::lineup::Player,
     queue: Vec<(usize, bool)>,
     pending: Option<usize>,
     look_clip: Option<Arc<Clip>>,
@@ -1404,7 +1407,7 @@ pub struct App {
     inject: std::collections::VecDeque<Vec<egui::Event>>,
     pad_fake: std::collections::VecDeque<pad::State>,
     cv_last: Canvas,
-    audio: crate::audio::Audio,
+    audio: crate::editor::audio::Audio,
     music_want: Option<(&'static str, bool)>,
     /// The fade (seconds) the wanted track starts with: the director's own where it gives one, else half a second.
     music_fade_s: f32,
@@ -1414,7 +1417,7 @@ pub struct App {
     lineup: Vec<Vec<u8>>,
     /// The lineup's live avatars (lineup.rs), their built models by lineup index (for this lineup, `stage_gen`),
     /// and the builder making them.
-    stage: Option<crate::lineup::Lineup>,
+    stage: Option<crate::editor::lineup::Lineup>,
     models: HashMap<usize, Arc<Vec<shade::Part>>>,
     models_asked: HashSet<usize>,
     stage_gen: u64,
@@ -1484,7 +1487,7 @@ pub struct App {
     look_screen: usize,
     /// The avatar's placement on the console stage (current, blending to the screen's), whether it has been
     /// set, the screen id it is for, and the shake after a stick spin.
-    place: crate::stage::Place,
+    place: crate::editor::stage::Place,
     place_set: bool,
     stage_id: u32,
     jitter_t: f32,
@@ -1498,23 +1501,21 @@ pub struct App {
     /// The focus of each screen under the top one.
     focus_back: Vec<usize>,
     tour: Option<Tour>,
-    gpu: Option<crate::gpu::Gpu>,
+    gpu: Option<crate::editor::gpu::Gpu>,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, data: Arc<Data>, tour: Option<std::path::PathBuf>) -> App {
         let ctx = cc.egui_ctx.clone();
         // The faces are the host's (avedit's main, or the launcher's own): the editor draws in its Proportional family.
-        let saved = std::fs::read(&data.paths.avatar)
-            .ok()
-            .filter(|m| m.len() == encore_avatar::manifest::SIZE);
+        let saved = std::fs::read(&data.paths.avatar).ok().filter(|m| m.len() == crate::manifest::SIZE);
         let have = saved.is_some();
         // Without an avatar the editor opens on EditorStart (0x920c2db8 pushes screen 3), whose lineup is made now;
         // the avatar being edited is not shown there until one is picked.
         let lineup = if have { Vec::new() } else { new_lineup(&data) };
         let m = saved
             .or_else(|| lineup.first().cloned())
-            .unwrap_or_else(|| vec![0; encore_avatar::manifest::SIZE]);
+            .unwrap_or_else(|| vec![0; crate::manifest::SIZE]);
         let mut look = avatar::Look::default();
         if have {
             if let Ok(s) = std::fs::read_to_string(colours_path(&data)) {
@@ -1578,7 +1579,7 @@ impl App {
             dialog_t: None,
             dialog_out: None,
             dialog_last: None,
-            av: crate::lineup::Player::new(idle, true),
+            av: crate::editor::lineup::Player::new(idle, true),
             queue: Vec::new(),
             pending: None,
             look_clip: None,
@@ -1598,7 +1599,7 @@ impl App {
             inject: Default::default(),
             pad_fake: Default::default(),
             cv_last: Canvas::new(Pos2::ZERO, 1.0),
-            audio: crate::audio::Audio::new(files),
+            audio: crate::editor::audio::Audio::new(files),
             // With an avatar: music state 1 (ApplicationIntro, then the editing tracks, 0x920ed998); without one the
             // director stays in its initial state 4, nothing, until the start screen's timer 0x458 (DAT_923125c8).
             music_want: if have {
@@ -1666,7 +1667,7 @@ impl App {
             face_acc: 0.0,
             rs_held: false,
             focus_back: Vec::new(),
-            gpu: cc.wgpu_render_state.as_ref().map(crate::gpu::Gpu::new),
+            gpu: cc.wgpu_render_state.as_ref().map(crate::editor::gpu::Gpu::new),
             tour: tour.map(|dir| Tour {
                 dir,
                 step: 0,
@@ -1685,7 +1686,7 @@ impl App {
             }),
         };
         // The look animation's nine poses (0x920ac6f8) and the clip it runs on: slot 2, record 30.
-        let looks: Vec<Arc<Clip>> = crate::data::LOOKS.iter().filter_map(|&r| app.data.record_clip(r)).collect();
+        let looks: Vec<Arc<Clip>> = crate::editor::data::LOOKS.iter().filter_map(|&r| app.data.record_clip(r)).collect();
         if looks.len() == 9 {
             app.looks = looks;
         }
@@ -1694,7 +1695,7 @@ impl App {
         // first random restart within 3 s.
         if let Some(c) = app.data.slot(1) {
             let at = app.rand(3000) as f32 * 0.001;
-            app.av = crate::lineup::Player::library(c, at);
+            app.av = crate::editor::lineup::Player::library(c, at);
         }
         app.load_outfits();
         if let Ok(s) = std::fs::read_to_string(side_path(&app.data, "seen")) {
@@ -1714,7 +1715,7 @@ impl App {
         let points = lineup_points(&self.data);
         let st = {
             let mut r = |n: u32| self.rand(n as usize) as u32;
-            crate::lineup::Lineup::new(points, &mut r)
+            crate::editor::lineup::Lineup::new(points, &mut r)
         };
         self.stage = Some(st);
         self.stage_gen += 1;
@@ -1757,7 +1758,7 @@ impl App {
         // which the editor's flags 2 make loop.
         let tail = |d: &Data| d.slot(2).map(|c| vec![(c, true)]).unwrap_or_default();
         let Some(st) = self.stage.as_mut() else { return };
-        let mut ctx = crate::lineup::Ctx {
+        let mut ctx = crate::editor::lineup::Ctx {
             data: &data,
             has_model: &has,
             rand: &mut rand,
@@ -1785,7 +1786,7 @@ impl App {
             return;
         }
         if !self.gpu.as_ref().map(|g| g.has_shadow()).unwrap_or(true) {
-            let shadow = self.data.files.read(&format!("{}AvatarShadow.png", encore_avatar::pack::MEDIA));
+            let shadow = self.data.files.read(&format!("{}AvatarShadow.png", crate::pack::MEDIA));
             if let Some(i) = shadow.and_then(|b| image::load_from_memory(&b).ok()) {
                 let i = i.to_rgba8();
                 if let Some(g) = self.gpu.as_mut() {
@@ -1794,7 +1795,7 @@ impl App {
             }
         }
         let Some(st) = self.stage.as_ref() else { return };
-        let vp = crate::stage::lineup_view_proj(W / H);
+        let vp = crate::editor::stage::lineup_view_proj(W / H);
         struct One {
             parts: Arc<Vec<shade::Part>>,
             pose: Pose,
@@ -1813,15 +1814,15 @@ impl App {
             let (Some(parts), Some(m)) = (self.models.get(&k), self.lineup.get(k)) else {
                 continue;
             };
-            let world = crate::stage::lineup_world(a.pos, a.yaw);
-            let (mvp, nrm) = crate::stage::matrices_world(&world, &vp);
-            let eye = crate::stage::to_model(&world, crate::stage::EYE);
+            let world = crate::editor::stage::lineup_world(a.pos, a.yaw);
+            let (mvp, nrm) = crate::editor::stage::matrices_world(&world, &vp);
+            let eye = crate::editor::stage::to_model(&world, crate::editor::stage::EYE);
             let r = a.root_raw();
             let lit = [a.pos[0] + r[0], a.pos[1], a.pos[2] + r[2]];
-            let ang = (lit[0] - crate::stage::EYE[0]).atan2(lit[2] - crate::stage::EYE[2]);
+            let ang = (lit[0] - crate::editor::stage::EYE[0]).atan2(lit[2] - crate::editor::stage::EYE[2]);
             let dim = ((lit[2] - 2.0) / 1.5).clamp(0.0, 1.0);
             let rr = a.root();
-            let at = [a.pos[0] + rr[0], crate::stage::LINEUP_FLOOR, a.pos[2] + rr[2]];
+            let at = [a.pos[0] + rr[0], crate::editor::stage::LINEUP_FLOOR, a.pos[2] + rr[2]];
             let (w, h) = edit::size(m);
             list.push(One {
                 parts: parts.clone(),
@@ -1835,9 +1836,9 @@ impl App {
                 face: pl.face(),
             });
         }
-        let items: Vec<crate::gpu::Item> = list
+        let items: Vec<crate::editor::gpu::Item> = list
             .iter()
-            .map(|o| crate::gpu::Item {
+            .map(|o| crate::editor::gpu::Item {
                 parts: o.parts.clone(),
                 pose: &o.pose,
                 size: &o.size,
@@ -1853,8 +1854,8 @@ impl App {
         let (w, h) = ((W * s).round() as u32, (H * s).round() as u32);
         let data = self.data.clone();
         if let Some(g) = &mut self.gpu {
-            g.draw_many(crate::gpu::MAIN, &data, &items, w, h);
-            if let Some(id) = g.texture(crate::gpu::MAIN) {
+            g.draw_many(crate::editor::gpu::MAIN, &data, &items, w, h);
+            if let Some(id) = g.texture(crate::editor::gpu::MAIN) {
                 p.image(id, cv.r(0.0, 0.0, W, H), FULL_UV, Color32::WHITE);
             }
         }
@@ -2055,9 +2056,9 @@ impl App {
                 }
                 4 => {
                     let s = if self.female() {
-                        crate::data::IDLES_F[self.rand(16)]
+                        crate::editor::data::IDLES_F[self.rand(16)]
                     } else {
-                        crate::data::IDLES_M[self.rand(16)]
+                        crate::editor::data::IDLES_M[self.rand(16)]
                     };
                     self.queue_slot(s, false);
                 }
@@ -2072,7 +2073,7 @@ impl App {
         if self.av.restart_due() {
             let r = self.rand(1 << 30) as u32;
             let next = 3.0 + self.rand(6000) as f32 * 0.001;
-            if let Some(c) = crate::lineup::library_idle(&self.data, self.female(), r) {
+            if let Some(c) = crate::editor::lineup::library_idle(&self.data, self.female(), r) {
                 self.av.restart(c, next);
             }
         }
@@ -2146,9 +2147,9 @@ impl App {
         let id = if dialog { u32::MAX } else { self.stage_screen() };
         let (_, h) = edit::size(&self.m);
         let mut target = if id == u32::MAX {
-            crate::stage::OVERLAY
+            crate::editor::stage::OVERLAY
         } else {
-            crate::stage::target(id, h)
+            crate::editor::stage::target(id, h)
         };
         // A side page's placement shows the other side (0x920c34f0 with its flag: yaw -> -yaw - 0.29).
         if self.side_flip && (0x21..=0x23).contains(&id) {
@@ -2158,7 +2159,7 @@ impl App {
             self.place = target;
             self.place_set = true;
         } else {
-            crate::stage::step(&mut self.place, &target, dt);
+            crate::editor::stage::step(&mut self.place, &target, dt);
         }
         if id != self.stage_id {
             if self.stage_id != 0 {
@@ -2371,7 +2372,7 @@ impl App {
         // scnPlaySoundBonk: glassy_thonk and bird_tweets), expression 10 for 2 s, 1.2 s turning back. The history
         // clears either way.
         let row = |i: usize| h.get(i).map(|e| e.0 / 3);
-        let (ex, ez) = (self.place[3] - crate::stage::EYE[0], self.place[5] - crate::stage::EYE[2]);
+        let (ex, ez) = (self.place[3] - crate::editor::stage::EYE[0], self.place[5] - crate::editor::stage::EYE[2]);
         let close = ex * ex + ez * ez < 3.0625;
         let main = row(b + 2) == Some(0) && dur(b + 2) > 0.5 && row(b + 1) == Some(1) && dur(b + 1) <= 0.1 && row(b) == Some(2) && dur(b) > 0.125;
         let alt = row(b + 1) == Some(0) && dur(b + 1) > 0.5 && row(b) == Some(2) && dur(b) > 0.125;
@@ -2429,10 +2430,10 @@ impl App {
     fn emote(&mut self) {
         let main = matches!(self.stack.last(), Some(Screen::Menu { .. }));
         let list: &[usize] = match (self.female(), main) {
-            (true, true) => &crate::data::EMOTES_MAIN_F,
-            (true, false) => &crate::data::EMOTES_F,
-            (false, true) => &crate::data::EMOTES_MAIN_M,
-            (false, false) => &crate::data::EMOTES_M,
+            (true, true) => &crate::editor::data::EMOTES_MAIN_F,
+            (true, false) => &crate::editor::data::EMOTES_F,
+            (false, true) => &crate::editor::data::EMOTES_MAIN_M,
+            (false, false) => &crate::editor::data::EMOTES_M,
         };
         let n = list[self.rand(list.len())];
         if self.data.slot(n).is_some() {
@@ -2489,13 +2490,13 @@ impl App {
                 .cloned()
                 .unwrap_or_else(|| (name.to_string(), false));
             let bytes = match name.strip_prefix("dash/") {
-                Some(rest) => self.data.files.read(&format!("{}{rest}", encore_avatar::pack::DASH_PICTURES)),
-                None => self.data.files.read(&format!("{}{file}", encore_avatar::pack::MEDIA)),
+                Some(rest) => self.data.files.read(&format!("{}{rest}", crate::pack::DASH_PICTURES)),
+                None => self.data.files.read(&format!("{}{file}", crate::pack::MEDIA)),
             };
             let t = bytes.and_then(|b| image::load_from_memory(&b).ok()).map(|i| {
                 let mut i = i.to_rgba8();
                 if made {
-                    crate::data::unselected_icon(&mut i);
+                    crate::editor::data::unselected_icon(&mut i);
                 }
                 let img = egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw());
                 ctx.load_texture(name, img, TextureOptions::LINEAR)
@@ -3116,7 +3117,7 @@ impl App {
     fn refresh_colour_on(&mut self) {
         let data = self.data.clone();
         let t = &data.toc;
-        let listed = |i: Option<usize>| i.filter(|&i| crate::data::listed(t.rec(i).raw));
+        let listed = |i: Option<usize>| i.filter(|&i| crate::editor::data::listed(t.rec(i).raw));
         let hair = listed(edit::worn_records(&self.m, t).into_iter().find(|&i| is_hair(t.rec(i).flags())));
         let slots = [
             (1usize, hair),
@@ -3127,7 +3128,7 @@ impl App {
         ];
         for (k, item) in slots {
             if let Some(i) = item {
-                self.colour_on[k] = crate::data::colourable(t.rec(i).raw);
+                self.colour_on[k] = crate::editor::data::colourable(t.rec(i).raw);
             }
         }
         self.colour_on[6] = edit::face(&self.m, t, 3).is_some();
@@ -3355,7 +3356,7 @@ impl App {
                 let data = self.data.clone();
                 let floating = self.stage.as_mut().filter(|st| st.pressed.is_none()).and_then(|st| {
                     let a = st.actors.iter_mut().find(|a| !a.dummy && a.k == Some(k) && a.state == 3)?;
-                    let celebrate = crate::lineup::clip(&data, crate::lineup::CELEBRATE)?;
+                    let celebrate = crate::editor::lineup::clip(&data, crate::editor::lineup::CELEBRATE)?;
                     let mut seq = vec![(celebrate, false)];
                     seq.extend(data.slot(2).map(|c| (c, true)));
                     a.player.as_mut()?.play(&seq);
@@ -3518,7 +3519,7 @@ impl App {
 /// in the avatar's tones.
 pub fn shot_for(data: &Data, m: &[u8], look: &avatar::Look, idle: &Arc<Pose>, cat: &'static Cat, index: usize) -> Shot {
     let t = &data.toc;
-    let mut m2 = vec![0u8; encore_avatar::manifest::SIZE];
+    let mut m2 = vec![0u8; crate::manifest::SIZE];
     m2[0xfc..0x120].copy_from_slice(&m[0xfc..0x120]);
     if cat.with_head {
         m2[0x0c..0xfc].copy_from_slice(&m[0x0c..0xfc]);
@@ -3566,7 +3567,7 @@ fn side_path(data: &Data, ext: &str) -> std::path::PathBuf {
 }
 
 /// The bytes an outfit keeps: the whole manifest.
-const OUTFIT_BYTES: usize = encore_avatar::manifest::SIZE;
+const OUTFIT_BYTES: usize = crate::manifest::SIZE;
 
 /// An outfit put on an avatar as 0x920da1e8 does: every worn item but hair comes off, the outfit's worn items
 /// but hair go on, the lip and eye shadow colours (tones 2 and 5) are the outfit's, and eye shadow is off when
@@ -3808,14 +3809,16 @@ impl App {
         let parts = self.built.as_ref()?.parts.clone();
         let s = cv.k * ctx.pixels_per_point();
         let (w, h) = ((W * s).round() as u32, (H * s).round() as u32);
-        let (mvp, nrm) = crate::stage::matrices_seen(&self.place, self.yaw, W / H, refl);
-        let seen_from = refl.map(|r| crate::stage::apply(r, crate::stage::EYE)).unwrap_or(crate::stage::EYE);
-        let eye = crate::stage::world_to_model(&self.place, self.yaw, seen_from);
+        let (mvp, nrm) = crate::editor::stage::matrices_seen(&self.place, self.yaw, W / H, refl);
+        let seen_from = refl
+            .map(|r| crate::editor::stage::apply(r, crate::editor::stage::EYE))
+            .unwrap_or(crate::editor::stage::EYE);
+        let eye = crate::editor::stage::world_to_model(&self.place, self.yaw, seen_from);
         // The editor never sets its models' light, so the renderer's own shines, fixed in the world; the library
         // takes it through the view it draws with (0x9214c1d8), so the reflection's view reflects it too.
         let dir = match refl {
             Some(r) => {
-                let (a, o) = (crate::stage::apply(r, shade::LIGHT_DIR), crate::stage::apply(r, [0.0; 3]));
+                let (a, o) = (crate::editor::stage::apply(r, shade::LIGHT_DIR), crate::editor::stage::apply(r, [0.0; 3]));
                 [a[0] - o[0], a[1] - o[1], a[2] - o[2]]
             }
             None => shade::LIGHT_DIR,
@@ -3827,15 +3830,15 @@ impl App {
         // The floor shadow, drawn first (0x920f7d08 with 1, for this draw and the reflection's alike): the 1 m
         // quad under the animated root as the model's world places it, turned with that world's yaw, on the floor
         // 0x920c41b0 gives off the start screen - the placement's own y (mgr+0x370).
-        let world = crate::stage::model_to_world(&self.place, self.yaw);
+        let world = crate::editor::stage::model_to_world(&self.place, self.yaw);
         let r = pose.first().map(|b| b.0).unwrap_or([0.0; 3]);
-        let mut at = crate::stage::apply(&world, [r[0], 0.0, r[2]]);
+        let mut at = crate::editor::stage::apply(&world, [r[0], 0.0, r[2]]);
         at[1] = self.place[4];
-        let shadow = shadow_mvp(&crate::stage::view_proj_seen(W / H, refl), at, self.place[1]);
+        let shadow = shadow_mvp(&crate::editor::stage::view_proj_seen(W / H, refl), at, self.place[1]);
         let data = self.data.clone();
         let face = self.avatar_face();
         let g = self.gpu.as_mut()?;
-        let item = crate::gpu::Item {
+        let item = crate::editor::gpu::Item {
             parts,
             pose: &pose,
             size: &size,
@@ -3860,7 +3863,7 @@ impl App {
             if self.built.is_none() {
                 return;
             }
-            if let Some(id) = self.render_avatar(ctx, cv, crate::gpu::MAIN, None) {
+            if let Some(id) = self.render_avatar(ctx, cv, crate::editor::gpu::MAIN, None) {
                 p.image(id, cv.r(0.0, 0.0, W, H), FULL_UV, Color32::WHITE);
             }
             return;
@@ -4014,8 +4017,8 @@ impl App {
         // and shown through that quad.
         let glass = rect(&at(-10.0, 78.0), [5.0, 0.0, 332.0, 424.0]);
         if self.mirror_shown() && self.gpu.is_some() && glass.iter().any(|q| q.x > 0.0) {
-            let r = crate::stage::reflection(STENCIL_X);
-            if let Some(id) = self.render_avatar(ctx, cv, crate::gpu::MIRROR, Some(&r)) {
+            let r = crate::editor::stage::reflection(STENCIL_X);
+            if let Some(id) = self.render_avatar(ctx, cv, crate::editor::gpu::MIRROR, Some(&r)) {
                 let mut mesh = egui::epaint::Mesh::with_texture(id);
                 for q in glass {
                     mesh.vertices.push(egui::epaint::Vertex {
@@ -4915,7 +4918,7 @@ impl App {
             let (_, h) = edit::size(&self.m);
             // In the console's world: the eye, the head 1.2 x the height factor above the avatar's root, a button
             // one unit (two on screens 0x45..0x48, which this copy does not have) past the eye at its screen offset.
-            let eye = crate::stage::EYE;
+            let eye = crate::editor::stage::EYE;
             let pl = self.place;
             let head = [pl[3], pl[4] + 1.2 * (0.9 + 0.1 * (h + 1.0)), pl[5]];
             let point = if self.look_t[0] > 0.0 {
@@ -4933,8 +4936,8 @@ impl App {
             target = [0.0, 0.0];
             if let Some(p) = point {
                 // Into the avatar's own frame (its placement and the turntable): forward +z, its +x screen right.
-                let a = crate::stage::world_to_model(&pl, self.yaw, p);
-                let o = crate::stage::world_to_model(&pl, self.yaw, head);
+                let a = crate::editor::stage::world_to_model(&pl, self.yaw, p);
+                let o = crate::editor::stage::world_to_model(&pl, self.yaw, head);
                 let (lx, ly, lz) = (a[0] - o[0], a[1] - o[1], a[2] - o[2]);
                 let yaw = lx.atan2(lz);
                 let pitch = ly.atan2(lz);
@@ -5582,7 +5585,7 @@ impl App {
             if let Some(img) = t.film_shot.lock().unwrap().take() {
                 let [w, h] = img.size;
                 let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-                let _ = std::fs::write(t.dir.join(format!("film_{:04}.png", t.film_n)), encore_avatar::png::rgba(w, h, &rgba));
+                let _ = std::fs::write(t.dir.join(format!("film_{:04}.png", t.film_n)), crate::png::rgba(w, h, &rgba));
                 t.film_n += 1;
                 t.film_asked = false;
             }
@@ -5613,7 +5616,7 @@ impl App {
             let [w, h] = img.size;
             let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
             let path = t.dir.join(format!("{name}.png"));
-            let _ = std::fs::write(&path, encore_avatar::png::rgba(w, h, &rgba));
+            let _ = std::fs::write(&path, crate::png::rgba(w, h, &rgba));
             println!("{}  {:.0} fps", path.display(), t.frames as f64 / (now - t.since));
             t.frames = 0;
             t.step += 1;

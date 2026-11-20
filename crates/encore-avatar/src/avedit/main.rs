@@ -16,17 +16,8 @@
 //!       loads everything, checks the manifest rules against the presets, renders the avatar, every item
 //!       category's previews and the presets to PNGs in <out-dir>, and prints timings.
 
-mod audio;
-mod data;
-mod edit;
-mod gpu;
-mod lineup;
-mod pad;
-mod stage;
-mod ui;
-mod work;
-
 use eframe::egui;
+use encore_avatar::editor::{data, edit, ui, work};
 use encore_avatar::pack::{Files, Folder};
 use encore_avatar::{avatar, png, shade};
 use std::path::{Path, PathBuf};

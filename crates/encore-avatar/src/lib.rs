@@ -3,6 +3,7 @@
 pub mod anim;
 pub mod avatar;
 pub mod bake;
+pub mod editor;
 pub mod manifest;
 pub mod mesh;
 pub mod pack;

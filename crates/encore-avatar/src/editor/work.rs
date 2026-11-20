@@ -1,9 +1,9 @@
 //! Work off the UI thread: building an avatar's parts from its manifest, rendering the posed avatar, and
 //! rendering item previews. Each worker serves the newest request; previews are served newest first.
 
-use crate::data::{Data, Pose};
+use crate::editor::data::{Data, Pose};
+use crate::{avatar, shade, skeleton};
 use eframe::egui;
-use encore_avatar::{avatar, shade, skeleton};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{mpsc, Arc, Condvar, Mutex};

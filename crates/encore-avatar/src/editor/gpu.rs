@@ -2,11 +2,11 @@
 //! from the bone matrices of each frame, shaded with the same math as `shade` (the avatar library's pixel
 //! shaders, see there) and drawn with 4x MSAA into a texture egui shows like any image.
 
-use crate::data::{Data, Pose};
-use crate::work::Size;
+use crate::editor::data::{Data, Pose};
+use crate::editor::work::Size;
+use crate::{shade, skeleton};
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
-use encore_avatar::{shade, skeleton};
 use std::collections::HashMap;
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
