@@ -79,8 +79,11 @@ pub struct Named {
     pub target: String,
 }
 
-/// (frame, interpolation, [(property, value)])
-pub type Key = (u32, &'static str, Vec<(String, V)>);
+/// (frame, interpolation, [(property, value)]). The interpolation is the key's curve as the dashboard reads its KEYD
+/// record: "linear", "none" (hold), "ease(in,out,scale)" (a Bezier from three signed percentages), "c<n>" for curves
+/// 3 to 9 and "c<n>(p1,p2)" for 7, 10, 11 and 12 (parameters from the VECT pool), with ".out" or ".inout" when the
+/// curve runs in that direction.
+pub type Key = (u32, String, Vec<(String, V)>);
 
 #[derive(Clone, Debug, Default)]
 pub struct Timeline {
@@ -124,7 +127,7 @@ struct Pools {
     figures: Vec<(f32, f32, usize)>,
     keyp: Vec<u32>,
     /// (frame, interpolation, first property index)
-    keyd: Vec<(u32, &'static str, u32)>,
+    keyd: Vec<(u32, String, u32)>,
     named: Vec<Named>,
     shared: Vec<Vec<Prop>>,
     compounds: Vec<Vec<Prop>>,
@@ -225,22 +228,26 @@ pub fn parse(d: &[u8], schema: &Schema) -> Result<Xur, String> {
     })?;
     each(b"KEYD", &mut |s| {
         let frame = s.packed()?;
-        let flags = s.u8()? & 0x3F;
-        let interp = match flags {
-            0x1 => "none",
-            0x2 => {
-                s.n::<3>()?;
-                "ease"
+        // As the 17559 dashboard reads it (0x9218dbf0 in AvatarEditor.xex): the curve is flags & 0x3F and the
+        // direction flags >> 6 (0 in, 1 out, 2 in-out). Curve 2 carries three signed bytes (ease in, ease out and
+        // scale, in percent), curves 7, 10, 11 and 12 a VECT index whose first two values are their parameters, the
+        // rest nothing.
+        let flags = s.u8()?;
+        let (curve, dir) = (flags & 0x3F, flags >> 6);
+        let d = ["", ".out", ".inout", ".dir3"][dir as usize];
+        let interp = match curve {
+            0 => "linear".to_string(),
+            1 => "none".to_string(),
+            2 => {
+                let e = s.n::<3>()?;
+                format!("ease({},{},{}){d}", e[0] as i8, e[1] as i8, e[2] as i8)
             }
-            0xA => {
-                s.packed()?;
-                "linear"
+            7 | 10 | 11 | 12 => {
+                let v = pools.vectors.get(s.packed()? as usize).copied().ok_or("keyframe curve vector out of range")?;
+                format!("c{curve}({},{}){d}", v[0], v[1])
             }
-            0xB => {
-                s.u8()?;
-                "linear"
-            }
-            _ => "linear",
+            3..=9 => format!("c{curve}{d}"),
+            _ => return Err(format!("keyframe curve {curve}")),
         };
         let prop = s.packed()?;
         pools.keyd.push((frame, interp, prop));
@@ -433,7 +440,7 @@ fn timeline(r: &mut R, pools: &mut Pools, schema: &Schema, parent: &Element) -> 
     let base = r.packed()? as usize;
     let mut keys = Vec::new();
     for k in 0..kn {
-        let (frame, interp, first) = *pools.keyd.get(base + k).ok_or("keyframe out of range")?;
+        let (frame, interp, first) = pools.keyd.get(base + k).cloned().ok_or("keyframe out of range")?;
         let mut vals = Vec::new();
         for (i, pd) in defs.iter().enumerate() {
             let raw = *pools.keyp.get(first as usize + i).ok_or("keyframe property out of range")? as usize;
