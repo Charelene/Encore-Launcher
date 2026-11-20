@@ -41,7 +41,7 @@ fn wanted_picture(name: &str) -> bool {
             || ["postcard_placeholder_glass.png", "hubslotshadow.png", "focus_state_white.png", "twist_glow.png"].contains(&n.as_str()))
 }
 
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
     entries.sort();
@@ -54,9 +54,9 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-type Manifest = BTreeMap<String, (u64, String)>;
+pub(crate) type Manifest = BTreeMap<String, (u64, String)>;
 
-fn put(out: &Path, manifest: &mut Manifest, rel: String, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn put(out: &Path, manifest: &mut Manifest, rel: String, bytes: &[u8]) -> Result<(), String> {
     let p = out.join(&rel);
     std::fs::write(&p, bytes).map_err(|e| format!("{}: {e}", p.display()))?;
     manifest.insert(rel, (bytes.len() as u64, crate::sha256_hex(bytes)));
@@ -255,11 +255,17 @@ fn finish(out: &Path, mut manifest: Manifest, dump: &Path) -> Result<(), String>
         made += 1;
     }
     println!("{made} crisp icon copies; left as they are (not one flat colour): {}", left.join(", "));
+    seal(out, &manifest, "Xbox 360 dashboard 2.0.17559.0")
+}
+
+/// `manifest.json` (name, size, SHA-256 of every file, sorted) and `pack.zip` (every listed file, fixed timestamps) written for a
+/// pack's files, with the hashes and sizes the launcher pins (encore_core::x360). The same files give the same bytes every time.
+pub(crate) fn seal(out: &Path, manifest: &Manifest, source: &str) -> Result<(), String> {
     let files: Vec<_> = manifest
         .iter()
         .map(|(n, (size, sha))| json!({"name": n, "size": size, "sha256": sha}))
         .collect();
-    let doc = json!({"schema": 1, "source": "Xbox 360 dashboard 2.0.17559.0", "files": files});
+    let doc = json!({"schema": 1, "source": source, "files": files});
     let text = serde_json::to_string_pretty(&doc).unwrap();
     std::fs::write(out.join("manifest.json"), &text).map_err(|e| e.to_string())?;
     let zpath = out.join("pack.zip");

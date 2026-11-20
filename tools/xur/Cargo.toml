@@ -11,6 +11,8 @@ name = "xurdump"
 path = "src/main.rs"
 
 [dependencies]
+# avatar-pack: the editor's tables cut out of XAM and AvatarEditor.xex (encore_avatar::pack)
+encore-avatar = { path = "../../crates/encore-avatar" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 regex = "1"
 serde_json = { workspace = true }

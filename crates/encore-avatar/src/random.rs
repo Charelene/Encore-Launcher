@@ -78,7 +78,8 @@ fn rand(rng: &mut dyn FnMut() -> u32, n: u32) -> u32 {
     ((rng() as u64 * n as u64) >> 32) as u32
 }
 
-/// XAM's tables, read from its image.
+/// XAM's tables, read from its image (or from the avatar pack's tables/random.json, which `pack::cut` writes from them).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Tables {
     cats: Vec<(u32, [u8; 2])>,
     height: Vec<f32>,
@@ -199,7 +200,11 @@ impl Generator {
     /// The generator's tables for a pack (0x8197ee48, 0x8197ef08): a record is given out when byte 6 has bit 0 set
     /// and bit 1 clear and its component mask is exactly one bit, 25 or under.
     pub fn new(xam_image: &[u8], t: &Toc) -> Result<Generator, String> {
-        let tables = Tables::read(xam_image)?;
+        Ok(Generator::with_tables(Tables::read(xam_image)?, t))
+    }
+
+    /// The generator over XAM's tables read before (`Tables::read`, or the avatar pack's tables/random.json).
+    pub fn with_tables(tables: Tables, t: &Toc) -> Generator {
         let n = t.count.min(2000);
         let recs = (0..n)
             .map(|i| {
@@ -217,7 +222,7 @@ impl Generator {
                 })
             })
             .collect();
-        Ok(Generator { tables, recs, used_size: n })
+        Generator { tables, recs, used_size: n }
     }
 
     /// `count` avatars for a body type mask (1 male, 2 female, 3 either), in batches of 100 as 0x8197c538 makes them.

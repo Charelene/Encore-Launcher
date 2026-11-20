@@ -5,6 +5,7 @@ pub mod avatar;
 pub mod bake;
 pub mod manifest;
 pub mod mesh;
+pub mod pack;
 pub mod patch;
 pub mod png;
 pub mod random;
