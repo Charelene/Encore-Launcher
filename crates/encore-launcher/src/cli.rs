@@ -33,6 +33,15 @@ use encore_core::{keystore, paths, realm};
 pub fn run(dev: bool, args: &[String]) -> ExitCode {
     let cmd = args.iter().find(|a| !a.starts_with("--")).map(String::as_str).unwrap_or("");
     let result = match cmd {
+        "version" => {
+            // nothing but this build: what release.yml's AppImage smoke test runs, with no display, network or keyring
+            println!("Encore {}", encore_core::VERSION);
+            match encore_fh2::shim::carried_guide() {
+                Some(p) => println!("guide {}", p.display()),
+                None => println!("guide none"),
+            }
+            Ok(())
+        }
         "status" => status(dev),
         "key" => key(dev),
         "chat" => chat(dev),
@@ -54,7 +63,7 @@ pub fn run(dev: bool, args: &[String]) -> ExitCode {
         }
         "save-copy" => crate::savecopy::cli(args),
         "crossover" => crossover(dev),
-        _ => Err("commands: status, key, chat, manifest, pins, mods, home, setup, session, fh3-manifest, fh3-setup, fh3-session, fh3-play, crossover, account-new, account-restore, account-rename, self-update, release-key".to_string()),
+        _ => Err("commands: version, status, key, chat, manifest, pins, mods, home, setup, session, fh3-manifest, fh3-setup, fh3-session, fh3-play, crossover, account-new, account-restore, account-rename, self-update, release-key".to_string()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

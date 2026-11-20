@@ -88,6 +88,7 @@ GUIDE_DLL=<path to FH2MPGuide.dll> bash packaging/linux/build-appimage.sh
 ```
 encore-launcher                      the dash
 encore-launcher --dev                the dev launcher: its own settings, the test server
+encore-launcher --cli version        this build's version and the Guide it carries (nothing else: no display, network or keyring)
 encore-launcher --cli status         the server's status and launcher config
 encore-launcher --cli key            where this PC's account key is, and its public half
 encore-launcher --cli chat           signs in to the chat server and lists the friends and the club

@@ -17,9 +17,13 @@ name: release
 #   repo/                        what Setup and the zips are packaged from: Cargo.toml, Cargo.lock, LICENSE, README.md, assets/encore.ico,
 #                                packaging/windows/ (build.ps1 -Signed builds them from signed exes) and the licences Setup installs
 #                                (guide/third_party: Dear ImGui, Material Icons, libopus)
+#
+# Run by hand (gh workflow run release.yml -R Charelene/Encore-Launcher --ref <branch>) it builds the same kit from a branch, for a
+# look at its files (gh run download <run> -R Charelene/Encore-Launcher -n kit-linux): the Signer takes only a successful tag push.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -64,7 +68,8 @@ jobs:
         shell: pwsh
         run: |
           $v = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          if ("v$v" -ne "${{ github.ref_name }}") { throw "tag ${{ github.ref_name }} is not the workspace version $v" }
+          # a run by hand builds a branch: there is no tag to match
+          if ("${{ github.ref_type }}" -eq "tag" -and "v$v" -ne "${{ github.ref_name }}") { throw "tag ${{ github.ref_name }} is not the workspace version $v" }
           "VERSION=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: build the exes
         shell: pwsh
@@ -126,5 +131,15 @@ jobs:
           rustup toolchain install stable --profile minimal
           GUIDE_DLL="$PWD/guide-dll/FH2MPGuide.dll" bash packaging/linux/build-appimage.sh
           mkdir -p kit/linux && mv dist/Encore-*-x86_64.AppImage kit/linux/
+      # the AppImage starts on this system: unpacked by its own runtime (the runner has no FUSE), `--cli version` needs no display,
+      # network or keyring; it must name this version and the Guide inside the AppImage
+      - name: the AppImage starts
+        run: |
+          image=$(ls kit/linux/Encore-*-x86_64.AppImage)
+          version=$(basename "$image" | sed -E 's/^Encore-(.*)-x86_64\.AppImage$/\1/')
+          out=$(ENCORE_HOME="$(mktemp -d)" "$image" --appimage-extract-and-run --cli version)
+          echo "$out"
+          grep -qx "Encore $version" <<<"$out" || { echo "the AppImage did not say Encore $version" >&2; exit 1; }
+          grep -q '^guide .*/lib/encore/FH2MPGuide.dll$' <<<"$out" || { echo "the AppImage does not carry the Guide" >&2; exit 1; }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: kit-linux, path: kit, if-no-files-found: error }
