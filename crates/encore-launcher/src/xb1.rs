@@ -161,6 +161,11 @@ pub struct Dash {
     strings: encore_core::i18n::Strings,
     /// None for `--screenshot`, which stays quiet.
     sounds: Option<Sounds>,
+    /// The window has no frame of its own (dash.rs opens it undecorated): its title, buttons, drag band and edges are window.rs's, as
+    /// on the 360 dash, drawn with `art` (no pack: only the Segoe flag is read) in `theme`'s colours.
+    art: crate::art::Art,
+    theme: crate::theme::Theme,
+    window: crate::window::State,
 }
 
 impl Dash {
@@ -192,6 +197,10 @@ impl Dash {
             frames: 0,
             strings,
             sounds,
+            art: crate::art::Art::new(None, fonts),
+            // the Encore theme in Xbox green: light ink for the black and dark grey screens, the hovered button in the console's green
+            theme: crate::theme::Theme::encore("xbox"),
+            window: crate::window::State::default(),
         };
         dash.play("DashLoad"); // HomePage's DashLoad, as Home first appears
         dash
@@ -289,9 +298,31 @@ impl eframe::App for Dash {
         };
         let surface = Rect::from_min_size(origin, Vec2::new(W, H) * s);
         let p = ui.painter().with_clip_rect(surface);
+        // the window's title, buttons and edges, over everything the dash draws; the dash only gets the pointer where they are not
+        let ctx = ui.ctx().clone();
+        let top = egui::Painter::new(
+            ctx.clone(),
+            egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("xb1-window")),
+            full,
+        );
+        let frame = crate::art::Surface {
+            p: top,
+            origin,
+            s,
+            art: &self.art,
+            ctx: ctx.clone(),
+        };
+        let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|_| self.screenshot.is_none());
+        let on_window = crate::window::draw(&frame, &self.theme, &ctx, full, pointer, None);
+        if self.screenshot.is_none() {
+            crate::window::act(&ctx, on_window, &mut self.window);
+        }
+        let on_dash = on_window == crate::window::Spot::Dash;
         // the pointer focuses what it moves over (only as it moves, so a still mouse does not hold the focus against the keys)
-        let hover = ui.input(|i| i.pointer.hover_pos().filter(|_| i.pointer.is_moving()));
-        let click = ui.input(|i| i.pointer.primary_clicked().then_some(i.pointer.interact_pos()).flatten());
+        let hover = ui.input(|i| i.pointer.hover_pos().filter(|_| i.pointer.is_moving())).filter(|_| on_dash);
+        let click = ui
+            .input(|i| i.pointer.primary_clicked().then_some(i.pointer.interact_pos()).flatten())
+            .filter(|_| on_dash);
         match self.screen {
             Screen::Home => {
                 if let Some(i) = TILES.iter().position(|t| hover.is_some_and(|h| v.rect(t.r).contains(h))) {
