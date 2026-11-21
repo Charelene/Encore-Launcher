@@ -8,7 +8,7 @@
 //! a ring of four quadrants pops out over a dark disc while a green burst spreads from it, a pill unrolls to its right and overshoots, the
 //! player's quadrant lights, two lines of text fade in; while it holds, what is in the ring takes turns (the Guide's emblem where the 360
 //! has its logo, then the notification's own picture); then it all goes the way it came. The hold is the timeline's loop (65 to 185) gone
-//! round once more: 359 frames, about 6 s. It is centred and stands where the Guide's toasts stand (canvas y 600 to 664).
+//! round once more: 359 frames, about 6 s. It is centred and stands under the dash's legend (canvas y 640 to 704).
 //!
 //! Ported as the Guide draws the normal tier; the lines are the notification's title and detail, the picture its icon. **[reconstruction]**
 //! A Warning lights the player's quadrant in the Guide's warning red (guide.cpp toast_color: "only a warning is red").
@@ -21,6 +21,10 @@ use eframe::egui::Pos2;
 use crate::art::{Al, Face, Rgba, Surface, r, rgb};
 use crate::guideui::{self as ui, alpha};
 use crate::theme::Guide;
+
+/// Where a toast stands on the dash's canvas (its top; 64 high). The Guide's own stand at 600 over the game; over the dash that is the
+/// row of the legend (A Select, B Back ...), which a notification must not cover, so they stand below it.
+const TOAST_Y: f32 = 640.0;
 
 /// guide.h ToastKind.
 #[allow(dead_code)] // Invite and Saving come with the launcher's social screens
@@ -258,7 +262,7 @@ impl Toasts {
 
 /// guide.cpp draw_toast, the FH2MP Guide's own toast (Trinculo54's), `t` seconds in, for the Encore theme: a square in the accent (a
 /// warning's red) with the notification's icon, and beside it a flat panel in the theme's TOAST (theme.cpp: the panel's colour) with the
-/// title in the accent over the detail in white, 17 px, the whole centred at y 600 (canvas). The square zooms in (to 1.08 over 0.3 s,
+/// title in the accent over the detail in white, 17 px, the whole centred at TOAST_Y (canvas). The square zooms in (to 1.08 over 0.3 s,
 /// back to 1 by 0.45 s); the panel unfolds from its centre (0.6 to 1.05 s) while the square slides half its width; both go the way they
 /// came (5.4 to 6.3 s). The Guide's invite picture, which slides up in the square at 2 s, has no counterpart: the dash's toasts carry an
 /// icon only.
@@ -290,7 +294,7 @@ fn draw_encore(s: &Surface, n: &Toast, t: f32, g: &Guide) {
         1.0 - seg(5.4, 5.85, 0.7, 0.0, 0.25, 1.0)
     };
     let shift = pw * 0.5 * (1.0 - unfold);
-    let (bx, by) = (640.0 - (64.0 + pw) * 0.5, 600.0);
+    let (bx, by) = (640.0 - (64.0 + pw) * 0.5, TOAST_Y);
     let kc = if n.kind == ToastKind::Warning { WARNING } else { g.accent };
     if unfold > 0.001 {
         let panel = r(bx + 64.0 + shift, by, pw - 2.0 * shift, 64.0);
@@ -338,9 +342,9 @@ fn draw_360(s: &Surface, n: &Toast, t: f32) {
     };
     let lit_col = if n.kind == ToastKind::Warning { WARNING } else { LIT };
 
-    // the 360's units on the canvas: centred, standing where the Guide's toasts do (y 600 to 664)
+    // the 360's units on the canvas: centred, standing where the dash's toasts do (TOAST_Y, 64 high)
     let (cx0, cy0, u) = (229.7f32, 374.8f32, 1.5f32);
-    let p = |x: f32, y: f32| Pos2::new(x * 1.5, 632.0 + (y - cy0) * 1.5);
+    let p = |x: f32, y: f32| Pos2::new(x * 1.5, TOAST_Y + 32.0 + (y - cy0) * 1.5);
     let oc = p(cx0, cy0);
 
     // the pill: a half circle round the ring at its left, 12-unit corners at its right end, which the timeline moves
