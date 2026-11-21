@@ -20,7 +20,7 @@ const MAX_FRAME: usize = 64 * 1024;
 
 /// The Discord application "Encore" (Discord Developer Portal): the name above the card, and the art assets the card's pictures name.
 /// An application id is public. Empty: no Rich Presence in this build.
-pub const CLIENT_ID: &str = "";
+pub const CLIENT_ID: &str = "1573534986932322344";
 
 /// One frame on the wire.
 pub fn encode(op: u32, body: &Value) -> Vec<u8> {
