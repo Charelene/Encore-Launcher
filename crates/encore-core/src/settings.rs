@@ -88,6 +88,8 @@ pub struct Settings {
     pub tcp_auto: bool,
     /// Offer to send a report when the game crashed.
     pub crash_report_ask: bool,
+    /// Show what the player is doing on their Discord profile (Discord Rich Presence, discord.rs).
+    pub discord_presence: bool,
     /// Crashes recorded before this time (epoch seconds) were already offered; 0 = not set up yet.
     pub crash_handled: f64,
     /// What the memory watch saw of the last game, for its crash report.
@@ -130,6 +132,7 @@ impl Default for Settings {
             tcp_fallback: false,
             tcp_auto: true,
             crash_report_ask: true,
+            discord_presence: true,
             crash_handled: 0.0,
             last_game_memory: Value::Object(Map::new()),
             notices_seen: BTreeMap::new(),

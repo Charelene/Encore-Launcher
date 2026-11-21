@@ -251,6 +251,7 @@ fn toggle_value(s: &Settings, key: &str) -> Option<bool> {
         "offline" => s.offline_mode,
         "tcp" => s.tcp_fallback,
         "crash-reports" => s.crash_report_ask,
+        "discord-presence" => s.discord_presence,
         "extra-options" => fh2.extra_options,
         "achievements" => fh2.achievements,
         "nitro-system" => fh2.nitro_system,
@@ -268,6 +269,7 @@ fn set_toggle(s: &mut Settings, key: &str, on: bool) -> bool {
         "offline" => s.offline_mode = on,
         "tcp" => s.tcp_fallback = on,
         "crash-reports" => s.crash_report_ask = on,
+        "discord-presence" => s.discord_presence = on,
         "extra-options" => fh2.extra_options = on,
         "achievements" => fh2.achievements = on,
         "nitro-system" => fh2.nitro_system = on,
@@ -320,6 +322,7 @@ fn toggle_label(c: &Ctx, key: &str) -> String {
         "fullscreen" => "row-fullscreen",
         "offline" => "row-offline-mode",
         "tcp" => "row-tcp",
+        "discord-presence" => "row-discord-presence",
         _ => "row-crash-reports",
     })
 }
@@ -471,6 +474,7 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
                     .value(crate::theme::preset(&s.theme).name),
                 toggle_row(c, s, "fullscreen", toggle_label(c, "fullscreen"), "ico_32x_FullScreen.png"),
                 toggle_row(c, s, "sounds", toggle_label(c, "sounds"), "ico_32x_volume.png"),
+                toggle_row(c, s, "discord-presence", toggle_label(c, "discord-presence"), "ico_32x_Friend.png"),
             ];
             if has_languages(c) {
                 rows.push(

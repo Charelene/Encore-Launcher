@@ -215,6 +215,10 @@ key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-
   `hmac` and `zeroize` (Apache-2.0 OR MIT), and dalek-cryptography's `subtle` (BSD-3-Clause) for constant-time comparisons. The
   DMs' history on the PC (`encore-core/src/dmstore.rs`) is an SQLite database (SQLite, public domain, through `rusqlite` and its bundled
   `libsqlite3-sys`, MIT) whose texts and keys are sealed with RustCrypto's `chacha20poly1305` (XChaCha20-Poly1305, Apache-2.0 OR MIT).
+- Discord's documentation of its local RPC (discord.com/developers/docs/topics/rpc) and the wire format of its reference client
+  discord-rpc (Discord, MIT, github.com/discord/discord-rpc): Encore's Rich Presence client (`encore-core/src/discord.rs`) is written
+  from them; nothing of discord-rpc is copied. Encore is not affiliated with Discord. The idea of Rich Presence built into Encore is
+  suderek22's (FH2MP issue 539).
 - The Linux kernel's input subsystem (GPL-2.0): the Linux pad reader (`pad/evdev.rs`) follows its evdev interface (`linux/input.h`,
   `linux/input-event-codes.h`, Documentation/input/gamepad.rst) and the button and axis layouts of its xpad, hid-playstation and
   hid-steam drivers (hid-steam: Rodrigo Rivas Costa and Valve Software).

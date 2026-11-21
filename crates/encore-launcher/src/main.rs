@@ -37,6 +37,7 @@ mod notices;
 #[allow(dead_code)] // the Guide's pad helpers (window placement) come with the launcher Guide
 mod pad;
 mod play;
+mod presence;
 mod progress;
 mod savecopy;
 mod screen;

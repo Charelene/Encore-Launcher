@@ -300,6 +300,7 @@ pub fn run(mut o: Options) -> eframe::Result {
                 serve_instance(server, cc.egui_ctx.clone(), play.clone());
             }
             let (last, language) = (settings.dash.clone(), settings.language.clone());
+            let presence = crate::presence::Presence::start(&language, mark_started);
             let shell = if o.dash.as_deref().unwrap_or(&settings.dash) == "xb1" {
                 let segoe = add_fonts(&cc.egui_ctx);
                 // ENCORE_XB1_SCREEN=settings[/<category>[/<page>[/<row>]]] opens on Settings (for screenshots)
@@ -326,6 +327,7 @@ pub fn run(mut o: Options) -> eframe::Result {
                 pointer_moved: None,
                 updater,
                 mark_started,
+                presence,
             }))
         }),
     )
@@ -540,7 +542,7 @@ fn build(
         xuid: settings.xuid,
         avatar_seen: None,
         pic_seen: 0,
-        flow: flow::Flow::new(),
+        flow: flow::Flow::new(settings.discord_presence),
         community: community::State::default(),
         guide: guide::start(dev, &settings, o.theme.as_deref().unwrap_or(&settings.theme)),
         dash_style: settings.dash.clone(),
@@ -590,6 +592,8 @@ struct Both {
     updater: Option<crate::updater::Updater>,
     /// The first frame is still to be drawn: then this version is proven for the stub (selfupdate::app_started).
     mark_started: bool,
+    /// Discord Rich Presence (presence.rs), fed by whichever dash is showing.
+    presence: crate::presence::Presence,
 }
 
 /// The size a window born full screen gets when it first leaves full screen, in points.
@@ -707,6 +711,11 @@ impl eframe::App for Both {
         }
         self.follow_settings(ctx);
         self.follow_window(ctx);
+        let input = match &self.shell {
+            Shell::X360(d) => d.presence(),
+            Shell::Xb1(d) => crate::presence::Input::launcher(d.settings().discord_presence),
+        };
+        self.presence.show(&input, &self.language);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -1771,6 +1780,7 @@ impl Dash {
             }
         }
         self.sounds.on = s.sounds && self.screenshot.is_none();
+        self.flow.discord = s.discord_presence;
         // Gaming Mode keeps the dash full screen whatever the setting says (a saved change of any setting took it out, 2026-11-20)
         self.fullscreen = Some(s.fullscreen || crate::window::gaming_mode());
         self.gamerpic = s.gamerpic;
