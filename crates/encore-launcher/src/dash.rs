@@ -326,6 +326,7 @@ pub fn run(mut o: Options) -> eframe::Result {
                 pointer_moved: None,
                 updater,
                 mark_started,
+                guide: None,
             }))
         }),
     )
@@ -590,6 +591,10 @@ struct Both {
     updater: Option<crate::updater::Updater>,
     /// The first frame is still to be drawn: then this version is proven for the stub (selfupdate::app_started).
     mark_started: bool,
+    /// The Guide over the dash while the Xbox One dash shows: a process starts the Guide once (encore-guide STARTED, dash_host.cpp
+    /// g_started), so the 360 dash's is kept here and handed to the next one rather than dropped with it (FH2MP #537: after 360 > Xbox
+    /// One > 360 the Guide button did nothing until Encore was started again).
+    guide: Option<guide::Host>,
 }
 
 /// The size a window born full screen gets when it first leaves full screen, in points.
@@ -667,6 +672,9 @@ impl Both {
         let settings = encore_core::settings::Settings::load(&config, Some(&encore_core::keystore::config_dir(self.dev)), self.dev);
         let strings = encore_core::i18n::Strings::new(&settings.language);
         tracing::info!(target: "dash", dash = %dash, "dash.switched");
+        if let Shell::X360(d) = &mut self.shell {
+            self.guide = d.guide.take();
+        }
         self.shell = if to_xb1 {
             let cats = crate::xb1_settings::categories();
             let open = crate::xb1_settings::find(&cats, "setting-dash").map_or("settings".into(), |(c, p, r)| format!("settings/{c}/{p}/{r}"));
@@ -686,7 +694,14 @@ impl Both {
                 dash: None,
                 updater: self.updater.clone(),
             };
-            Shell::X360(Box::new(build(ctx, o, settings, strings, self.play.clone())))
+            let colour = settings.theme.clone();
+            let mut d = build(ctx, o, settings, strings, self.play.clone());
+            // the Guide this process started, in the new dash's colour (build's own start finds it started and makes none)
+            if d.guide.is_none() {
+                d.guide = self.guide.take();
+                d.guide_colour(&colour);
+            }
+            Shell::X360(Box::new(d))
         };
         ctx.request_repaint();
     }
