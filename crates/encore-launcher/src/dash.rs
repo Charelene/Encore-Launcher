@@ -1821,6 +1821,8 @@ impl Dash {
             self.theme_override.as_deref().unwrap_or(&s.theme),
         );
         crate::avatar::set_encore(self.theme.encore);
+        // System > Server may have switched Live and PTR: the profile's texts are the other server's account's
+        crate::account::follow_server(self.dev);
         // the Guide over the dash wears the dash's colour (dash/guide.rs)
         let colour = self.theme_override.clone().unwrap_or_else(|| s.theme.clone());
         self.guide_colour(&colour);

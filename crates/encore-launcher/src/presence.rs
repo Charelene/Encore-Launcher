@@ -152,6 +152,16 @@ impl Presence {
 const SPACING: Duration = Duration::from_secs(4);
 /// How often a closed Discord is looked for again.
 const RETRY: Duration = Duration::from_secs(15);
+/// How long an unchanged card goes without being sent again over a live link. Discord closing is only seen on a write, so a card
+/// that stays the same (a player who stays in the launcher) is sent again this often: a Discord closed and opened again in between
+/// fails that write, and the retry path links to the new one and shows the card there.
+const KEEP: Duration = Duration::from_secs(60);
+
+/// Whether the thread sends now: the wanted card is not the one Discord has, or it is but has not been sent over the live link for
+/// KEEP (`since_sent`: the time since the last send).
+fn due(in_sync: bool, linked: bool, since_sent: Option<Duration>) -> bool {
+    !in_sync || (linked && since_sent.is_some_and(|d| d >= KEEP))
+}
 
 /// The thread: Discord's card follows the wanted one until the dash goes (then the card comes down with the link).
 fn run(rx: Receiver<Option<Value>>, client_id: &str) {
@@ -164,7 +174,7 @@ fn run(rx: Receiver<Option<Value>>, client_id: &str) {
     let mut sent_at: Option<Instant> = None;
     loop {
         let pending = shown.as_ref() != Some(&want);
-        match rx.recv_timeout(if pending { Duration::from_secs(1) } else { Duration::from_secs(60) }) {
+        match rx.recv_timeout(if pending { Duration::from_secs(1) } else { KEEP }) {
             Ok(c) => {
                 want = c;
                 // only the newest of a burst matters
@@ -180,10 +190,10 @@ fn run(rx: Receiver<Option<Value>>, client_id: &str) {
                 return;
             }
         }
-        if shown.as_ref() == Some(&want) {
+        let now = Instant::now();
+        if !due(shown.as_ref() == Some(&want), link.is_some(), sent_at.map(|t| now.duration_since(t))) {
             continue;
         }
-        let now = Instant::now();
         if link.is_none() {
             // no link and no card wanted: there is nothing on Discord to take down
             if want.is_none() {
@@ -233,6 +243,17 @@ mod tests {
 
     fn en() -> Strings {
         Strings::new("en-US")
+    }
+
+    /// A changed card goes at once; an unchanged one again after KEEP over a live link (a Discord closed and opened again meanwhile
+    /// fails that write and gets the card after the relink), never without a link.
+    #[test]
+    fn an_unchanged_card_is_sent_again_after_keep() {
+        assert!(due(false, false, None), "a new card");
+        assert!(!due(true, true, Some(Duration::from_secs(5))), "just sent");
+        assert!(due(true, true, Some(KEEP)), "unchanged for KEEP: sent again");
+        assert!(!due(true, false, Some(KEEP * 2)), "no link: nothing to check");
+        assert!(!due(true, true, None), "never sent");
     }
 
     #[test]
