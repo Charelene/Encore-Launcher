@@ -44,7 +44,7 @@ int rank(const Friend& f, Relation rel) {
 }
 
 std::string status_words(const Friend& f) {
-    if (f.state == Friend::Playing) return "Forza Horizon 2";
+    if (f.state == Friend::Playing) return activity::game_name(f.act_game);
     if (f.state == Friend::Online) return "Online";
     return f.last_seen >= 0 ? ago(f.last_seen, "Last online ") : "Offline";
 }

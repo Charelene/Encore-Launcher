@@ -420,7 +420,7 @@ impl Worker {
     fn api(&self) -> Result<Api, String> {
         match &self.rig {
             Some((base, _)) => Api::new(base, false),
-            None => Ok(Api::for_channel(self.dev)),
+            None => Ok(Api::current()),
         }
     }
 

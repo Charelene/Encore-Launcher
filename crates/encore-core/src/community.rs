@@ -65,6 +65,8 @@ pub struct Card {
     pub theme: String,
     /// From the achievements their Guide reported, when it did.
     pub gamerscore: Option<i64>,
+    /// What they are doing in a game, when the server knows (crate::activity; servers before issue 539 send none).
+    pub activity: Option<crate::activity::Activity>,
 }
 
 fn s(v: &Value) -> String {
@@ -134,6 +136,7 @@ impl Card {
             bio: s(&c["bio"]),
             theme: s(&c["theme"]),
             gamerscore: c["gamerscore"].as_i64(),
+            activity: crate::activity::Activity::from_json(&c["activity"]),
         }
     }
 

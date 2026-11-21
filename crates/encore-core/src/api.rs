@@ -49,6 +49,22 @@ impl AvatarOf {
 /// The public server and the test stack (different database, different accounts).
 pub const API_STABLE: &str = "https://api.forza.scuffed.af";
 pub const API_DEV: &str = "https://dev-api.forza.scuffed.af";
+
+/// The launcher is on PTR (settings `channel` "dev": the dev stack) rather than Live.
+static PTR: AtomicBool = AtomicBool::new(false);
+
+/// The launcher's server from the settings' `channel` ("dev" is PTR, anything else Live): at start and whenever System > Server changes.
+pub fn set_server(channel: &str) {
+    let ptr = channel == "dev";
+    if PTR.swap(ptr, Ordering::Relaxed) != ptr {
+        tracing::info!(target: "api", server = if ptr { "ptr" } else { "live" }, "api.server_chosen");
+    }
+}
+
+/// Whether the launcher is on PTR (`set_server`).
+pub fn on_ptr() -> bool {
+    PTR.load(Ordering::Relaxed)
+}
 /// What the server's logs have always seen from the launcher.
 pub const USER_AGENT: &str = "FH2MP-Launcher";
 /// A call slower than this is logged.
@@ -195,6 +211,12 @@ impl Api {
     /// The channel's own server: `dev` is the test stack.
     pub fn for_channel(dev: bool) -> Api {
         Api::new(if dev { API_DEV } else { API_STABLE }, false).expect("built-in server addresses are valid")
+    }
+
+    /// The server the launcher itself talks to (sign-in, account, community, news, the Guide): PTR's (the dev stack) or Live's, as
+    /// System > Server last chose (`set_server`). The games read their server from the settings themselves (`from_settings`).
+    pub fn current() -> Api {
+        Api::for_channel(on_ptr())
     }
 
     /// The server a player's settings name: `api_base` when set, else the channel's own.

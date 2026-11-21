@@ -52,6 +52,15 @@ pub fn text(s: &Surface, px: f32, x: f32, cy: f32, max_w: f32, h: Al, c: Rgba, t
     w
 }
 
+/// A page waiting for what a server will say: a faint ring with a bright arc going round it, `radius` across canvas units, centred on
+/// (`cx`, `cy`), `t` seconds into the wait.
+pub fn spinner(s: &Surface, cx: f32, cy: f32, radius: f32, t: f32, c: Rgba, op: f32) {
+    let at = eframe::egui::Pos2::new(cx, cy);
+    gui::circle(s, at, radius, gui::alpha(c, op * 0.25), 3.0);
+    let a0 = t * std::f32::consts::TAU / 1.1;
+    gui::arc_stroke(s, at, radius, a0, a0 + 1.9, 16, 3.0, gui::alpha(c, op));
+}
+
 /// A rectangle's outline `w` thick inside its edge, corners rounded by `round`.
 fn ring(s: &Surface, a: R, w: f32, round: f32, c: Rgba, op: f32) {
     let inner = r(a.x + w / 2.0, a.y + w / 2.0, a.w - w, a.h - w);

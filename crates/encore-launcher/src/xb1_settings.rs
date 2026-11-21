@@ -124,6 +124,11 @@ pub fn categories() -> Vec<Category> {
                             get: |s| s.crash_report_ask,
                             set: |s, v| s.crash_report_ask = v,
                         },
+                        Row::Check {
+                            label: "setting-discord-presence",
+                            get: |s| s.discord_presence,
+                            set: |s, v| s.discord_presence = v,
+                        },
                     ],
                     note: None,
                 },

@@ -399,6 +399,8 @@ const SKIN_RIMS: [(u32, [u8; 3]); 18] = [
 ];
 const HAIR_RIM: [u8; 3] = [140, 128, 103];
 const RIM_POWER: f32 = 1.6;
+/// The rim of clothes and accessories: our own, not read from XAM (see `build_with`).
+const OTHER_RIM: [f32; 4] = [0.42, 0.42, 0.42, 1.8];
 
 fn rim_vec(c: [u8; 3]) -> [f32; 4] {
     [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, RIM_POWER]
@@ -527,7 +529,9 @@ pub fn build_with(m: &[u8], t: &toc::Toc, cache: &mut Cache, look: &Look) -> Res
         let loader_rim = match a.mask {
             1 | 2 => Some(skin_rim(skin)),
             4 => Some(rim_vec(HAIR_RIM)),
-            _ => None,
+            // Clothes and accessories: not XAM's (its loader leaves their (0, 0, 0, 1)); a reconstruction, tuned by eye against the
+            // console's picture of a worn outfit (the user, 2026-11-20: the console's clothes and body are glossy, Encore's clothes are flat).
+            _ => Some(OTHER_RIM),
         };
         for (s, tris) in groups {
             if tris.is_empty() {

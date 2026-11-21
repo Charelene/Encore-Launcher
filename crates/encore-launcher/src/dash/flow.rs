@@ -61,10 +61,16 @@ pub struct Flow {
     crash_rx: Receiver<CrashMsg>,
     /// The dash's clock at the last frame (seconds): the box's and the toast's motion run on it.
     clock: f64,
+    /// The Discord Rich Presence setting (presence.rs).
+    pub discord: bool,
+    /// The last Play asked for offline.
+    play_offline: bool,
+    /// The game running: since when (seconds since 1970), offline or not.
+    playing: Option<(Game, i64, bool)>,
 }
 
 impl Flow {
-    pub fn new() -> Flow {
+    pub fn new(discord: bool) -> Flow {
         let (play_tx, play_rx) = channel();
         let (info_tx, info_rx) = channel();
         let (crash_tx, crash_rx) = channel();
@@ -82,6 +88,9 @@ impl Flow {
             crash_tx,
             crash_rx,
             clock: 0.0,
+            discord,
+            play_offline: false,
+            playing: None,
         }
     }
 
@@ -246,6 +255,42 @@ impl Dash {
         }
     }
 
+    /// What Discord's card says now (presence.rs): the game running and what the server says this player is doing in it, else the
+    /// avatar editor or the launcher. Before a game reports its activity (its shim, through the server), the card says what Encore
+    /// knows itself: Offline for an offline Play, Free Roaming or Road Tripping from Forza Horizon 2's lobby, else Online.
+    pub(super) fn presence(&self) -> crate::presence::Input {
+        use crate::presence::{Input, Party, Where};
+        use encore_core::activity::Activity;
+        let Some((game, since, offline)) = self.flow.playing else {
+            let mut i = Input::launcher(self.flow.discord);
+            if matches!(self.stack.last(), Some(Screen::Avatar(_))) {
+                i.at = Where::AvatarEditor;
+            }
+            return i;
+        };
+        let me = self.community.data.as_ref().map(|d| &d.me);
+        // the community server's lobbies are Forza Horizon 2's hub lobbies
+        let lobby = me.and_then(|m| m.lobby.as_ref()).filter(|_| !offline && game == Game::Fh2);
+        let activity = if offline {
+            Activity::new(game.id(), "offline", "")
+        } else {
+            me.and_then(|m| m.activity.clone())
+                .filter(|a| a.game == game.id())
+                .or_else(|| lobby.map(|l| Activity::new(game.id(), if l.kind == "roadtrip" { "roadtrip" } else { "freeroam" }, "")))
+                .unwrap_or_else(|| Activity::new(game.id(), "online", ""))
+        };
+        Input {
+            on: self.flow.discord,
+            at: Where::Playing { game, since },
+            activity: Some(activity),
+            party: lobby.map(|l| Party {
+                id: l.id.clone(),
+                size: l.players,
+                capacity: l.capacity,
+            }),
+        }
+    }
+
     /// Play: the maintenance text first when the server has one (online only), else Play's progress over the screen and Play on its
     /// thread.
     pub(super) fn begin_play(&mut self, g: Game, offline: bool, window: bool, ctx: &egui::Context) {
@@ -259,6 +304,7 @@ impl Dash {
             return;
         }
         self.flow.cancel.store(false, Ordering::Relaxed);
+        self.flow.play_offline = offline;
         let first = self.step_text(g, encore_core::steps::AZIMUTH);
         self.open(Screen::Progress(Box::new(Progress::new(g, g.name().to_string(), first))));
         play::start(
@@ -520,6 +566,7 @@ impl Dash {
                     }
                 }
                 PlayMsg::Running(g, notes) => {
+                    self.flow.playing = Some((g, crate::presence::now(), self.flow.play_offline));
                     self.close_progress();
                     for n in notes {
                         self.flow.toasts.push(ToastKind::Info, g.name(), sentence(&n), gui::I_SETTINGS);
@@ -539,6 +586,7 @@ impl Dash {
                     self.flow.raise(b);
                 }
                 PlayMsg::Ended(g, exit) => {
+                    self.flow.playing = None;
                     if let Some(x) = exit {
                         self.ended_badly(g, x);
                     }
@@ -756,7 +804,7 @@ mod tests {
 
     #[test]
     fn a_box_already_waiting_is_not_queued_twice() {
-        let mut f = Flow::new();
+        let mut f = Flow::new(true);
         let b = || {
             MessageBox::new(
                 "notice:motd",

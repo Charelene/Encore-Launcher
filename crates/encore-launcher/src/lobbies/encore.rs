@@ -90,7 +90,11 @@ impl Lobbies {
         let cy = TABS_Y + TABS_H / 2.0;
         s.fill(r(FRAME.x, TABS_Y, FRAME.w, TABS_H), g.n.panel, op);
         gui::icon_mid(s, 28.0, FRAME.x + 27.0 + 14.0, cy, gui::alpha(WHITE, op), I_FLAG);
-        let words = format!("{} ({})", self.words.title, self.count().0);
+        let words = if self.waiting() {
+            self.words.title.clone()
+        } else {
+            format!("{} ({})", self.words.title, self.count().0)
+        };
         encore::text(
             s,
             22.0,
@@ -105,7 +109,9 @@ impl Lobbies {
         // the list
         s.fill(r(FRAME.x, LIST_Y, FRAME.w, LIST_H), g.n.panel, op);
         let lines = self.lines();
-        if lines.is_empty() {
+        if self.waiting() {
+            encore::spinner(s, FRAME.x + 27.0 + 15.0, LIST_Y + ROW_H / 2.0, 12.0, self.lobbies_age, g.n.muted, op);
+        } else if lines.is_empty() {
             let why = self.lobbies_why.as_deref().unwrap_or(&self.words.no_lobbies);
             encore::text(
                 s,

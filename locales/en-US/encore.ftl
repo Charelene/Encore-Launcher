@@ -227,15 +227,8 @@ row-gamertag = Gamertag
 row-avatar = Avatar
 # The box after selecting your avatar on the social page; Yes opens the avatar editor
 avatar-open-question = This will open Avatar Editor. Continue?
-# A toast while the avatar editor's files are read (downloaded the first time)
-avatar-loading = Getting the avatar editor ready
-avatar-saved = Your avatar is saved
-# Toasts after Save and Exit: the avatar made into the Forza Horizon 2 driver (Extra Options' Player Character)
-avatar-driver-making = Making your avatar your driver
-avatar-driver-in = Your avatar is your driver
-avatar-driver-listed = Your avatar is in Extra Options' Player Character list
-avatar-driver-later = Your avatar becomes your driver at the next Play
-# $why: what went wrong, as the build or the install says it
+# Making the avatar the Forza Horizon 2 driver (Extra Options' Player Character) failed; $why: what went wrong, as the build or the
+# install says it
 avatar-driver-failed = Your avatar could not be made your driver: { $why }
 # The gamercard's texts
 row-motto = Motto
@@ -244,8 +237,8 @@ row-location = Location
 row-bio = Bio
 # Which FH2MP servers the launcher uses
 row-server = Server
-server-stable = FH2MP
-server-dev = FH2MP test servers
+server-stable = Live
+server-dev = PTR
 # A folder setting that has not been chosen yet
 value-not-set = Not set
 row-controller = Controller

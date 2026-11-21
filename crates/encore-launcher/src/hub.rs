@@ -72,13 +72,33 @@ const ME_GAMERTAG: R = r(40.0 + 48.0 + 128.0, 142.0 - 138.0 + 29.0, 331.0, 46.0)
 const ME_GAMERTAG_PT: f32 = 21.0;
 const ME_AVATAR_CENTRE: (f32, f32) = (40.0 + 48.0 - 54.0 + 334.0, 142.0 - 138.0 - 143.0 + 334.0);
 const ME_AVATAR_SIDE: f32 = 668.0 * 0.84;
-const ME_AVATAR_ASPECT: f32 = 436.0 / 730.0;
 const ME_SHADOW: (f32, f32, f32, f32) = (368.0, 360.0, 72.0, 16.0);
-/// The player's own avatar in the silhouette's place (avatar.rs body.png, work::BODY_PICTURE: 256 x 512, two metres from the feet up),
-/// drawn at the silhouette's size: AvatarSilhouette.png's figure (rows 267-607 of its 730, alpha > 40) stands 261.3 units tall with its
-/// feet at 381.0 below the block's top; a saved default-height avatar's figure fills rows 118-501 of body.png (measured 2026-11-20), so a
-/// body.png pixel is 261.3 / 383 units and row 501 goes on the silhouette's feet. Avatars taller or shorter than that one draw so.
-const ME_BODY: R = r(368.0 - 87.34, 39.15, 174.68, 349.36);
+/// How the dash draws the avatar in this slot (read from dash.xex 17559, 2026-11-20: XuiAvatar's camera, FUN_9276d698): a right-handed
+/// look-at from (-1.435, 0.89, 3.4645) to (0, 0.89, 0), 3.75 m away, with a 45 degree vertical perspective filling the control's square
+/// box, so the avatar's axis sits ys / 3.75 = 2.41421 / 3.75 of the half box per metre, and the feet (y = 0) are 0.89 m under the box's
+/// centre. The box is 668 at scale 0.84.
+const ME_VIEW_K: f32 = 2.414_213_6 / 3.75;
+/// Units per metre on the avatar's own axis (180.62), and the row of its feet in the block (355.75).
+const ME_PPM: f32 = ME_VIEW_K * ME_AVATAR_SIDE / 2.0;
+const ME_FEET_Y: f32 = ME_AVATAR_CENTRE.1 + ME_AVATAR_SIDE / 2.0 * ME_VIEW_K * 0.89;
+/// The player's own avatar: body.png (avatar.rs, work::BODY_PICTURE 256 x 512) is drawn with 245.76 pixels to the metre and the feet on
+/// row 501.76 (work::shoot, Framing::Stand, two metres over 0.96 of the height), so it goes in at the dash's own scale and on its feet.
+const ME_BODY_SCALE: f32 = ME_PPM / 245.76;
+const ME_BODY: R = r(
+    ME_AVATAR_CENTRE.0 - 128.0 * ME_BODY_SCALE,
+    ME_FEET_Y - 501.76 * ME_BODY_SCALE,
+    256.0 * ME_BODY_SCALE,
+    512.0 * ME_BODY_SCALE,
+);
+/// AvatarSilhouette.png (436 x 730, its figure rows 267-607) stands in until an avatar is saved, as tall as a default avatar (rows
+/// 118-501 of body.png, 1.558 m) would be here, on the same feet.
+const ME_SILHOUETTE_SCALE: f32 = 383.0 / 245.76 * ME_PPM / 340.0;
+const ME_SILHOUETTE: R = r(
+    ME_AVATAR_CENTRE.0 - 218.0 * ME_SILHOUETTE_SCALE,
+    ME_FEET_Y - 607.0 * ME_SILHOUETTE_SCALE,
+    436.0 * ME_SILHOUETTE_SCALE,
+    730.0 * ME_SILHOUETTE_SCALE,
+);
 const ME_SHADOW_STOPS: &[(f32, Rgba)] = &[
     (0.0, [0, 0, 0, 29]),
     (0.5, [0, 0, 0, 28]),
@@ -1026,19 +1046,13 @@ impl Hub {
         let (ox, oy) = (dx + column_x + ME_NUDGE.0, TILE_TOP + ME_NUDGE.1);
         let (sx, sy, rx, ry) = ME_SHADOW;
         s.radial(r(ox + sx - rx, oy + sy - ry, 2.0 * rx, 2.0 * ry), ME_SHADOW_STOPS, alpha);
-        let side = ME_AVATAR_SIDE;
         let at_rest = match &self.me_picture {
             Some(_) => ME_BODY.moved(ox, oy),
-            None => r(
-                ox + ME_AVATAR_CENTRE.0 - side * ME_AVATAR_ASPECT / 2.0,
-                oy + ME_AVATAR_CENTRE.1 - side / 2.0,
-                side * ME_AVATAR_ASPECT,
-                side,
-            ),
+            None => ME_SILHOUETTE.moved(ox, oy),
         };
-        // grown about the feet (the bottom of the saved picture's figure, the silhouette's feet line)
+        // grown about the feet (where the dash's camera puts them)
         let k = v[lt::I_SCALE];
-        let feet = oy + ME_BODY.y + ME_BODY.h * (501.0 / 512.0);
+        let feet = oy + ME_FEET_Y;
         let a = r(
             ox + ME_AVATAR_CENTRE.0 - (ox + ME_AVATAR_CENTRE.0 - at_rest.x) * k,
             feet - (feet - at_rest.y) * k,
@@ -1251,14 +1265,19 @@ mod tests {
     }
 
     #[test]
-    fn the_saved_avatar_stands_where_the_silhouette_stands() {
-        // the silhouette's figure: rows 267-607 of 730 in its box; the saved picture's: rows 118-501 of 512 in ME_BODY
-        let side = ME_AVATAR_SIDE;
-        let top = ME_AVATAR_CENTRE.1 - side / 2.0;
-        let (sil_head, sil_feet) = (top + 267.0 * side / 730.0, top + 607.0 * side / 730.0);
-        let (body_head, body_feet) = (ME_BODY.y + 118.0 * ME_BODY.h / 512.0, ME_BODY.y + 501.0 * ME_BODY.h / 512.0);
-        assert!((sil_feet - body_feet).abs() < 0.05, "{sil_feet} {body_feet}");
-        assert!((sil_head - body_head).abs() < 0.05, "{sil_head} {body_head}");
+    fn the_saved_avatar_stands_where_the_dash_camera_puts_its_feet() {
+        // dash.xex's XuiAvatar camera: 180.62 units to the metre on the avatar's axis, the feet at row 355.75 of the block
+        assert!((ME_PPM - 180.62).abs() < 0.01, "{ME_PPM}");
+        assert!((ME_FEET_Y - 355.75).abs() < 0.01, "{ME_FEET_Y}");
+        // body.png's feet row (501.76 of 512) and the silhouette's (607 of 730) both land on them
+        let body_feet = ME_BODY.y + 501.76 * ME_BODY.h / 512.0;
+        let sil_feet = ME_SILHOUETTE.y + 607.0 * ME_SILHOUETTE.h / 730.0;
+        assert!((body_feet - ME_FEET_Y).abs() < 0.01, "{body_feet}");
+        assert!((sil_feet - ME_FEET_Y).abs() < 0.01, "{sil_feet}");
+        // a default avatar (rows 118-501, 1.558 m) is as tall as the silhouette's figure (rows 267-607)
+        let body_figure = (501.0 - 118.0) * ME_BODY.h / 512.0;
+        let sil_figure = (607.0 - 267.0) * ME_SILHOUETTE.h / 730.0;
+        assert!((body_figure - sil_figure).abs() < 0.2, "{body_figure} {sil_figure}");
         assert!((ME_BODY.x + ME_BODY.w / 2.0 - ME_AVATAR_CENTRE.0).abs() < 0.01);
         assert!((ME_BODY.w * 2.0 - ME_BODY.h).abs() < 0.01, "body.png is 256 x 512");
     }

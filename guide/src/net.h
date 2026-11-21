@@ -16,6 +16,7 @@ struct Friend {
     enum State { Offline, Online, Playing };
     uint64_t xuid = 0;
     std::string tag, club, lobby_id, lobby_kind, lobby_status;
+    std::string act_game, act_action, act_place;  // what they are doing in a game (card `activity`), empty when the server does not say
     int lobby_players = 0, lobby_capacity = 0;
     bool lobby_private = false;               // their game is a private one (invite only): its players are a party
     uint64_t lobby_leader = 0;                // that private game's leader, 0 when the server does not say

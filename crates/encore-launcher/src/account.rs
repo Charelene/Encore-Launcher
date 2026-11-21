@@ -104,7 +104,7 @@ fn signed_in<T>(api: &mut Api, id: &Identity, f: impl Fn(&Api, &str) -> Result<T
 pub fn load_profile(dev: bool) {
     std::thread::spawn(move || {
         let Ok(Some((k, _))) = keystore::load(dev) else { return };
-        let mut api = Api::for_channel(dev);
+        let mut api = Api::current();
         let r = signed_in(&mut api, &Identity::from_key(k), |a, token| a.community(token, "/profile", "GET", None));
         match r {
             Ok(v) => *PROFILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(v),
@@ -187,10 +187,10 @@ pub fn start(job: Job, dev: bool, tx: Sender<Done>, wake: impl Fn() + Send + 'st
 /// was not reached); the name is checked again when it is sent.
 pub type NameCheck = (String, Option<Result<(), String>>);
 
-/// Asks the server about `name` on a thread (`GET /v1/gamertags/check`: valid, available, reason).
-pub fn check_name(name: String, dev: bool, tx: Sender<NameCheck>) {
+/// Asks the launcher's server (Live or PTR) about `name` on a thread (`GET /v1/gamertags/check`: valid, available, reason).
+pub fn check_name(name: String, tx: Sender<NameCheck>) {
     std::thread::spawn(move || {
-        let answer = match Api::for_channel(dev).check_name(&name) {
+        let answer = match Api::current().check_name(&name) {
             Ok(v) => Some(name_answer(&v)),
             Err(e) => {
                 tracing::info!(target: "auth", error = %e, "account.name_check_unanswered");
@@ -258,7 +258,7 @@ pub fn keep_new_key(err: &ApiError, login_after: Option<&ApiError>) -> bool {
 }
 
 pub fn work(job: Job, dev: bool) -> Done {
-    let mut api = Api::for_channel(dev);
+    let mut api = Api::current();
     match job {
         Job::Avatar { manifest, colours, body } => {
             let Ok(Some((k, _))) = keystore::load(dev) else {

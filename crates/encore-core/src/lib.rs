@@ -1,6 +1,7 @@
 //! Encore Launcher's core: everything the launcher does that is neither drawing nor about one game. The game packs (`encore-fh2`) and the
 //! window (`encore-launcher`) build on it; nothing here names a game.
 
+pub mod activity;
 pub mod api;
 pub mod azimuth;
 pub mod azimuth_install;
@@ -8,6 +9,7 @@ pub mod chat;
 pub mod community;
 pub mod crashreport;
 pub mod crossover;
+pub mod discord;
 pub mod dm;
 pub mod dmstore;
 pub mod download;

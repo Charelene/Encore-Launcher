@@ -252,6 +252,8 @@ Friend card(const JVal& c) {
     f.motto = c["motto"].str(), f.name = c["name"].str(), f.location = c["location"].str(), f.bio = c["bio"].str();
     f.has_profile = c["motto"].type == JVal::Str;
     if (c["gamerscore"].type == JVal::Num) f.gamerscore = int(c["gamerscore"].i64());
+    const JVal& act = c["activity"];
+    if (act.type == JVal::Obj) f.act_game = act["game"].str(), f.act_action = act["action"].str(), f.act_place = act["place"].str();
     f.theme = c["theme"].str();
     return f;
 }
