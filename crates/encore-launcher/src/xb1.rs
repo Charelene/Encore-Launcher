@@ -157,6 +157,8 @@ pub struct Dash {
     set: set::State,
     fonts: bool,
     screenshot: Option<PathBuf>,
+    /// The pad's events (pad.rs, as the 360 dash reads them), from the first frame on; None before it and in a screenshot run.
+    pad: Option<std::sync::mpsc::Receiver<crate::pad::PadEvent>>,
     frames: u32,
     strings: encore_core::i18n::Strings,
     /// None for `--screenshot`, which stays quiet.
@@ -194,6 +196,7 @@ impl Dash {
             set,
             fonts,
             screenshot,
+            pad: None,
             frames: 0,
             strings,
             sounds,
@@ -265,8 +268,33 @@ impl eframe::App for Dash {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // while a row is being typed into, the keys are the text box's
+        // the pad (FH2MP #537: it did nothing on this dash): its reader starts on the first frame, which knows the window's title, the
+        // one pad::in_front looks for; on Linux the reader asks pad::window_focused instead
+        if self.pad.is_none() && self.screenshot.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let wake = ctx.clone();
+            let title = ctx.input(|i| i.viewport().title.clone()).unwrap_or_else(|| "Encore".into());
+            crate::pad::start(tx, move || wake.request_repaint(), move || crate::pad::in_front(&title));
+            self.pad = Some(rx);
+        }
+        crate::pad::window_focused(ctx.input(|i| i.viewport().focused.unwrap_or(true)));
+        let pads: Vec<crate::pad::PadEvent> = self.pad.as_ref().map(|r| r.try_iter().collect()).unwrap_or_default();
+        // while a row is being typed into, the keys are the text box's (and the pad's moves are dropped)
         if !self.set.typing() {
+            use crate::pad::PadEvent as P;
+            for e in pads {
+                let nav = match e {
+                    P::Up => Nav::Up,
+                    P::Down => Nav::Down,
+                    P::Left => Nav::Left,
+                    P::Right => Nav::Right,
+                    P::A => Nav::A,
+                    P::B => Nav::B,
+                    // this dash has no Guide, shoulders or X / Y yet
+                    _ => continue,
+                };
+                self.nav(nav);
+            }
             let keys = [
                 (Key::ArrowUp, Nav::Up),
                 (Key::ArrowDown, Nav::Down),
