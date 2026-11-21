@@ -200,7 +200,9 @@ key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-
 - Microsoft's Xbox 360 dashboard (system update 2.0.17559): the 360 Guide's own sounds that the Guide's Xbox 360 theme plays
   (`guide/src/sfx.cpp`, carried from FH2MP's branch `feature/guide-360-sounds`), decoded from XMA to WAV. They are Microsoft's: never in
   this repository or a release, Play downloads them from the FH2MP mirror by their pinned SHA-256 (`encore-fh2/src/pins.rs`
-  `GUIDE_360`). Encore is not affiliated with Microsoft.
+  `GUIDE_360`). Encore is not affiliated with Microsoft. The dash's avatar stands as that dashboard's XuiAvatar control shows it: its
+  camera (eye, focus, 45 degree perspective) was read off `dash.xex` 17559 (`encore-avatar/src/shade/camera.rs`, `hub.rs`); nothing of
+  the dashboard is copied.
 - The AppImage project: appimagetool and the type 2 runtime (MIT, github.com/AppImage) build and start the Linux AppImage
   (`packaging/linux/build-appimage.sh` downloads pinned releases of both; the runtime is part of every AppImage).
 - CodeWeavers' CrossOver (and the Wine project it builds on, LGPL-2.1): what the games run in on macOS. Encore makes its bottle with
