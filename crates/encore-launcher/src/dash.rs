@@ -371,7 +371,7 @@ fn build(
     {
         let wake = ctx.clone();
         std::thread::spawn(move || {
-            let api = encore_core::api::Api::for_channel(dev);
+            let api = encore_core::api::Api::current();
             match api.home() {
                 Ok(h) => {
                     let mut news: Vec<encore_core::home::Card> =

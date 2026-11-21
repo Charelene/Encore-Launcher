@@ -204,7 +204,7 @@ impl Dash {
     pub(super) fn guide_logic(&mut self, ctx: &egui::Context) {
         {
             let Some(h) = &mut self.guide else { return };
-            let base = encore_core::api::Api::for_channel(self.dev).base().to_string();
+            let base = encore_core::api::Api::current().base().to_string();
             let session = encore_core::session::global().kept(&base).and_then(|r| {
                 let token = encore_core::session::token_of(&r);
                 let a = &r["account"];

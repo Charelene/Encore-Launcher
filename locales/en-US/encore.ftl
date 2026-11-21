@@ -244,8 +244,8 @@ row-location = Location
 row-bio = Bio
 # Which FH2MP servers the launcher uses
 row-server = Server
-server-stable = FH2MP
-server-dev = FH2MP test servers
+server-stable = Live
+server-dev = PTR
 # A folder setting that has not been chosen yet
 value-not-set = Not set
 row-controller = Controller

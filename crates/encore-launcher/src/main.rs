@@ -101,6 +101,9 @@ fn main() -> ExitCode {
     let dev = args.iter().any(|a| a == "--dev") || std::env::var("ENCORE_DEV").as_deref() == Ok("1");
     let cli = args.iter().any(|a| a == "--cli");
     encore_core::logs::start(dev, cli || cfg!(debug_assertions));
+    // System > Server: PTR (the dev stack) or Live, for everything the launcher asks a server
+    let config = encore_core::paths::config_dir(dev);
+    encore_core::api::set_server(&encore_core::settings::Settings::load(&config, None, dev).channel);
     if let Some(i) = args.iter().position(|a| a == "--cli") {
         return cli::run(dev, &args[i + 1..]);
     }

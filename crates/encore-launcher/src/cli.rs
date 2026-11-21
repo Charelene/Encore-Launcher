@@ -85,7 +85,7 @@ pub fn run(dev: bool, args: &[String]) -> ExitCode {
 fn api(dev: bool) -> Result<Api, String> {
     match std::env::var("ENCORE_API") {
         Ok(base) => Api::new(&base, dev),
-        Err(_) => Ok(Api::for_channel(dev)),
+        Err(_) => Ok(Api::current()),
     }
 }
 
