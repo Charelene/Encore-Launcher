@@ -17,6 +17,8 @@ pub const ACTIONS: &[&str] = &[
     "circuit",
     "sprint",
     "cross_country",
+    "street_race",
+    "showcase",
     "drifting",
     "head_to_head",
     "king",

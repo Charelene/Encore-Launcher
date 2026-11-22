@@ -67,6 +67,8 @@ pub struct Flow {
     play_offline: bool,
     /// The game running: since when (seconds since 1970), offline or not.
     playing: Option<(Game, i64, bool)>,
+    /// What the player is doing in the running game, as its shim reports it, and whether in an online session.
+    doing: Option<(encore_core::activity::Activity, bool)>,
 }
 
 impl Flow {
@@ -91,6 +93,7 @@ impl Flow {
             discord,
             play_offline: false,
             playing: None,
+            doing: None,
         }
     }
 
@@ -255,9 +258,11 @@ impl Dash {
         }
     }
 
-    /// What Discord's card says now (presence.rs): the game running and what the server says this player is doing in it, else the
-    /// avatar editor or the launcher. Before a game reports its activity (its shim, through the server), the card says what Encore
-    /// knows itself: Offline for an offline Play, Free Roaming or Road Tripping from Forza Horizon 2's lobby, else Online.
+    /// What Discord's card says now (presence.rs): the game running and what the player is doing in it, else the avatar editor or the
+    /// launcher. What the game's shim reports comes first (its own rich presence and the place: "Painting in Nice"); before it says
+    /// anything (its title screens, a game without a reporter), what the server says, else what Encore knows itself: Offline for an
+    /// offline Play, Free Roaming or Road Tripping from Forza Horizon 2's lobby, else Online. The lobby's "(6 of 12)" only while the
+    /// game says it is in an online session.
     pub(super) fn presence(&self) -> crate::presence::Input {
         use crate::presence::{Input, Party, Where};
         use encore_core::activity::Activity;
@@ -269,9 +274,14 @@ impl Dash {
             return i;
         };
         let me = self.community.data.as_ref().map(|d| &d.me);
+        let reported = self.flow.doing.as_ref().filter(|(a, _)| a.game == game.id());
         // the community server's lobbies are Forza Horizon 2's hub lobbies
-        let lobby = me.and_then(|m| m.lobby.as_ref()).filter(|_| !offline && game == Game::Fh2);
-        let activity = if offline {
+        let lobby = me
+            .and_then(|m| m.lobby.as_ref())
+            .filter(|_| !offline && game == Game::Fh2 && reported.is_none_or(|(_, session)| *session));
+        let activity = if let Some((a, _)) = reported {
+            a.clone()
+        } else if offline {
             Activity::new(game.id(), "offline", "")
         } else {
             me.and_then(|m| m.activity.clone())
@@ -567,6 +577,7 @@ impl Dash {
                 }
                 PlayMsg::Running(g, notes) => {
                     self.flow.playing = Some((g, crate::presence::now(), self.flow.play_offline));
+                    self.flow.doing = None;
                     self.close_progress();
                     for n in notes {
                         self.flow.toasts.push(ToastKind::Info, g.name(), sentence(&n), gui::I_SETTINGS);
@@ -575,6 +586,10 @@ impl Dash {
                 PlayMsg::Failed(g, code, message) => {
                     self.close_progress();
                     self.play_refused(g, code, message);
+                }
+                PlayMsg::Activity(g, a, session) => {
+                    tracing::info!(target: "play", game = g.id(), action = %a.action, place = %a.place, session, "play.activity");
+                    self.flow.doing = Some((a, session));
                 }
                 PlayMsg::OnlineNote(g, _) => {
                     let b = self.message(
@@ -587,6 +602,7 @@ impl Dash {
                 }
                 PlayMsg::Ended(g, exit) => {
                     self.flow.playing = None;
+                    self.flow.doing = None;
                     if let Some(x) = exit {
                         self.ended_badly(g, x);
                     }
