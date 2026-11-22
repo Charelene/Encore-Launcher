@@ -97,6 +97,7 @@ setting-extra-options = Opzioni Aggiuntive
 setting-achievements = Obbiettivi
 setting-nitro = Nitro
 setting-underglow = Underglow
+setting-lightbars = PoliceLightbars
 # Play online with the player's own car database (custom cars stay out of events, scores off the boards)
 setting-keep-car-packs = Mantieni i pacchetti aggiuntivi online
 

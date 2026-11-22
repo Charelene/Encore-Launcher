@@ -13,6 +13,7 @@ pub mod addons;
 pub mod avatar_driver;
 pub mod extra;
 pub mod gamedb;
+pub mod lightbars;
 pub mod modlayout;
 pub mod pins;
 pub mod play;

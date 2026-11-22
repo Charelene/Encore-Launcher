@@ -629,6 +629,16 @@ impl Api {
         }
     }
 
+    /// -> the same for the server's car database with an add-on's rows (`addon`: "lightbars"), or None when the server has no such copy
+    /// (`no_gamedb`, or a 404 from a server before add-on copies).
+    pub fn gamedb_addon(&self, token: &str, addon: &str) -> Result<Option<Value>, ApiError> {
+        match self.json("GET", &format!("/v1/gamedb/{addon}"), None, Some(token)) {
+            Ok(v) => Ok(Some(v)),
+            Err(e) if e.code() == "no_gamedb" || e.status() == 404 => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn gamedb_download(&self, token: &str, path: &str, limit: u64) -> Result<Vec<u8>, ApiError> {
         self.call_timeout("GET", path, None, Some(token), limit, Duration::from_secs(120))
     }

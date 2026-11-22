@@ -481,13 +481,26 @@ pub fn bin_dir(folder: &Path) -> PathBuf {
 }
 
 /// The hand-over to the shim: who signed in, how to reach the server, (gamedb) the car database put in place, relative to the Azimuth
-/// folder, (run) the id that ties this game start's logs together and (switches) the hotfix document's NO_ kill switches. Private to the
-/// user; removed when the game ends.
-pub fn write_session(folder: &Path, xuid: u64, token: &str, lsp_url: &str, gamedb: &str, run: &str, switches: &[String]) -> std::io::Result<()> {
+/// folder, (gamedb_addons) the add-ons whose rows that database has ("lightbars"), (run) the id that ties this game start's logs together
+/// and (switches) the hotfix document's NO_ kill switches. Private to the user; removed when the game ends.
+#[allow(clippy::too_many_arguments)]
+pub fn write_session(
+    folder: &Path,
+    xuid: u64,
+    token: &str,
+    lsp_url: &str,
+    gamedb: &str,
+    gamedb_addons: &str,
+    run: &str,
+    switches: &[String],
+) -> std::io::Result<()> {
     let d = bin_dir(folder);
     let mut text = format!("xuid={xuid:x}\ntoken={token}\n");
     if !gamedb.is_empty() {
         text.push_str(&format!("gamedb={gamedb}\n"));
+        if !gamedb_addons.is_empty() {
+            text.push_str(&format!("gamedb_addons={gamedb_addons}\n"));
+        }
     }
     if !run.is_empty() {
         text.push_str(&format!("run={run}\n"));
@@ -793,6 +806,7 @@ mod tests {
             "fh2.tok",
             "http://api:5080 ",
             "fh2mp/gamedb.slt",
+            "lightbars",
             "ab12cd34",
             &["NO_HONK".into(), "NO_X".into()],
         )
@@ -800,7 +814,7 @@ mod tests {
         let bin = az.join("data").join("bin");
         assert_eq!(
             std::fs::read_to_string(bin.join(SESSION_FILE)).unwrap(),
-            "xuid=90000d75b980\ntoken=fh2.tok\ngamedb=fh2mp/gamedb.slt\nrun=ab12cd34\nswitches=NO_HONK,NO_X\n"
+            "xuid=90000d75b980\ntoken=fh2.tok\ngamedb=fh2mp/gamedb.slt\ngamedb_addons=lightbars\nrun=ab12cd34\nswitches=NO_HONK,NO_X\n"
         );
         assert_eq!(std::fs::read_to_string(bin.join(LSP_FILE)).unwrap(), "http://api:5080\n");
         write_identity(&az, 0x9000_0d75_b980).unwrap();
@@ -823,7 +837,7 @@ mod tests {
         for (i, b) in secret.iter_mut().enumerate() {
             *b = (i * 7 + 0xa0) as u8;
         }
-        write_session(&az, 0x9000_0d75_b980, "fh2.tok", "http://api:5080", "", "", &[]).unwrap();
+        write_session(&az, 0x9000_0d75_b980, "fh2.tok", "http://api:5080", "", "", "", &[]).unwrap();
         write_chat_link(&az, &Discovery { port: 51234, secret }).unwrap();
         let bin = az.join("data").join("bin");
         let text = std::fs::read_to_string(bin.join(CHAT_FILE)).unwrap();

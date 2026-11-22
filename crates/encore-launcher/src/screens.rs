@@ -80,11 +80,12 @@ const AZIMUTH_KOFI: &str = "https://ko-fi.com/F1L5254Z5I";
 const GAMES: [(&str, Title); 2] = [("game-fh2", encore_fh2::TITLE), ("game-fh3", encore_fh3::TITLE)];
 
 /// The add-ons Play installs when they are missing, by row key: (pin, whether online Play needs it).
-const ADDONS: [(&str, &pins::Upstream); 4] = [
+const ADDONS: [(&str, &pins::Upstream); 5] = [
     ("extra-options", &pins::EXTRA_OPTIONS),
     ("achievements", &pins::ACHIEVEMENTS),
     ("nitro-system", &pins::NITRO_SYSTEM),
     ("underglow", &pins::UNDERGLOW),
+    ("lightbars", &pins::POLICE_LIGHTBARS),
 ];
 
 /// The Azimuth folder's ini: the game folder Azimuth has for `t`, or "".
@@ -256,6 +257,7 @@ fn toggle_value(s: &Settings, key: &str) -> Option<bool> {
         "achievements" => fh2.achievements,
         "nitro-system" => fh2.nitro_system,
         "underglow" => fh2.underglow,
+        "lightbars" => fh2.lightbars,
         _ => return None,
     })
 }
@@ -274,6 +276,7 @@ fn set_toggle(s: &mut Settings, key: &str, on: bool) -> bool {
         "achievements" => fh2.achievements = on,
         "nitro-system" => fh2.nitro_system = on,
         "underglow" => fh2.underglow = on,
+        "lightbars" => fh2.lightbars = on,
         _ => return false,
     }
     if ADDONS.iter().any(|(k, _)| *k == key) {

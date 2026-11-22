@@ -276,6 +276,29 @@ pub const UNDERGLOW: Upstream = Upstream {
 
 pub const ALL: [&Upstream; 7] = [&PLATFORM, &EXTRA_OPTIONS, &HONK_HONK, &ANNA, &ACHIEVEMENTS, &NITRO_SYSTEM, &UNDERGLOW];
 
+/// PoliceLightbars (optional, off until ticked in Settings): amber and blue roof lightbars on 31 cars. Not in ALL: its release is 639 MiB and
+/// is never read into memory (crate::lightbars installs it from the zip on disk), and it is not in the mod registry. The server's copy of its
+/// car database with the add-on's rows (/v1/gamedb/lightbars) is made from this version's DLL.
+pub const POLICE_LIGHTBARS: Upstream = Upstream {
+    key: "lightbars",
+    name: "PoliceLightbars",
+    author: "suderek22",
+    license: "MIT",
+    version: "0.2.2",
+    url: "https://github.com/suderek22/FH2_Lightbars/releases/download/v0.2.2/PoliceLightbars-v0.2.2.zip",
+    mirror: "https://forza.scuffed.af/media/forza-mirror/PoliceLightbars-v0.2.2.zip",
+    sha256: "52f7a7a05cc4be4e1de264c7686e85640d99dab052f9ec0b84f1dc9da6c8172e",
+    size: 669884803,
+    dll: "fh2-mods/PoliceLightbars.dll",
+    dll_sha256: "8c36810954b9666793fcee26a3069b50b92db6e7d29316a46a71899b372fe055",
+    files: same!("fh2-mods/PoliceLightbars.dll"),
+    file_sha256: &[(
+        "fh2-mods/PoliceLightbars.dll",
+        "8c36810954b9666793fcee26a3069b50b92db6e7d29316a46a71899b372fe055",
+    )],
+    registry: "",
+};
+
 /// The Extra Options build launchers up to 1.3.2 installed (0.4.4): only to recognise FH2MP's own earlier install.
 pub const RETIRED_EO_VERSION: &str = "0.4.4";
 pub const RETIRED_EO_DLL: &str = "c69697d015416973fdd763005bbe23d5b68f9c8acfef1165db0bbf02b8493213";
@@ -478,7 +501,7 @@ mod tests {
 
     #[test]
     fn every_pin_is_complete() {
-        for p in ALL {
+        for p in ALL.into_iter().chain([&POLICE_LIGHTBARS]) {
             assert!(p.mirror.starts_with(MIRROR_BASE) && p.url.starts_with("https://github.com/"), "{}", p.key);
             assert_eq!(
                 p.mirror.rsplit('/').next(),
