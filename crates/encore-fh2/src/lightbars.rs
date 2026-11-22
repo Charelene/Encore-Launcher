@@ -90,6 +90,54 @@ fn directory(z: &mut zip::ZipArchive<std::fs::File>) -> std::collections::HashMa
     out
 }
 
+/// Flag bit of a light in Lights.bin (the record's second u32) that FH2 makes only on the player's own car: other players' copies of a car
+/// leave such lights out [confirmed 2026-11-22 on dev from light instance counts: ALF_4C_14 with the bar has 139 records, 48 of them with
+/// this bit, and 137 instances as the own car, 91 as another player's; MER_C63AMG_12 139 / 4 / 137 / 135].
+const OWN_CAR_ONLY: u32 = 0x20000;
+
+fn le32(d: &[u8], o: usize) -> Result<u32, String> {
+    d.get(o..o + 4)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .ok_or_else(|| "cut short".to_string())
+}
+
+/// Lights.bin as RoofLights.py's take_lights reads it: 0xDEADBEEF, version 1, the attachments (u32 length, name, 2 bytes), the light records
+/// (76 bytes: u32 preset, u32 flags, u32 attachment, 16 floats), then a u32 count of 72-byte LOD entries. -> (the first record's offset, the
+/// record count), checked to fill the file.
+fn light_records(d: &[u8]) -> Result<(usize, usize), String> {
+    if le32(d, 0)? != 0xDEADBEEF || le32(d, 4)? != 1 {
+        return Err("not a version 1 car lights file".into());
+    }
+    let mut o = 12;
+    for _ in 0..le32(d, 8)? {
+        o += 4 + le32(d, o)? as usize + 2;
+    }
+    let count = le32(d, o)? as usize;
+    o += 4;
+    let end = o + 76 * count;
+    if end + 4 > d.len() || d.len() - end - 4 != 72 * le32(d, end)? as usize {
+        return Err("the light records and the LOD entries don't fill the file".into());
+    }
+    Ok((o, count))
+}
+
+/// The release's bar lights (types 0x31 and 0x32; RoofLights.py writes flags 0x20031 + bank) carry OWN_CAR_ONLY, so another player's game
+/// never makes them and that bar can't flash there. This clears the bit on those lights only; the car's own lights keep theirs.
+/// -> how many lights were changed.
+pub fn share_bar_lights(d: &mut [u8]) -> Result<usize, String> {
+    let (o, count) = light_records(d)?;
+    let mut changed = 0;
+    for i in 0..count {
+        let at = o + 76 * i + 4;
+        let flags = le32(d, at)?;
+        if matches!(flags & 0xffff, 0x31 | 0x32) && flags & OWN_CAR_ONLY != 0 {
+            d[at..at + 4].copy_from_slice(&(flags & !OWN_CAR_ONLY).to_le_bytes());
+            changed += 1;
+        }
+    }
+    Ok(changed)
+}
+
 /// One car of the pack (its zip, read from the release into `scratch`) -> its changed and new entries under `out/media/cars/<car>/`.
 fn convert_car(car: &str, pack_zip: &Path, stock: &Path, out: &Path) -> Result<usize, ShimError> {
     let open = |p: &Path| -> Result<zip::ZipArchive<std::fs::File>, ShimError> {
@@ -112,6 +160,14 @@ fn convert_car(car: &str, pack_zip: &Path, stock: &Path, out: &Path) -> Result<u
         let parts = safe_parts(&name).ok_or_else(|| err(car, format!("the entry {name} has a path that is not allowed")))?;
         let target = join(&base, &parts);
         std::fs::create_dir_all(target.parent().unwrap()).map_err(|e| err(&target.display().to_string(), e))?;
+        if name.eq_ignore_ascii_case("Lights.bin") {
+            let mut data = Vec::new();
+            f.read_to_end(&mut data).map_err(|e| err(car, e))?;
+            share_bar_lights(&mut data).map_err(|e| err(&format!("{car} Lights.bin"), e))?;
+            std::fs::write(&target, &data).map_err(|e| err(&target.display().to_string(), e))?;
+            n += 1;
+            continue;
+        }
         let mut w = std::fs::File::create(&target).map_err(|e| err(&target.display().to_string(), e))?;
         std::io::copy(&mut f, &mut w).map_err(|e| err(&target.display().to_string(), e))?;
         n += 1;
@@ -314,6 +370,41 @@ mod tests {
         w.finish().unwrap();
     }
 
+    /// A Lights.bin laid out as the game's (RoofLights.py take_lights): two attachments, one light record per flags value, no LOD entries.
+    fn lights_file(flags: &[u32]) -> Vec<u8> {
+        let mut d = Vec::new();
+        for v in [0xDEADBEEFu32, 1, 2] {
+            d.extend(v.to_le_bytes());
+        }
+        for name in [&b"game:\\media\\cars\\x\\a.modelbin"[..], b"game:\\media\\cars\\x\\lightbars\\b.modelbin"] {
+            d.extend((name.len() as u32).to_le_bytes());
+            d.extend(name);
+            d.extend([1u8, 0]);
+        }
+        d.extend((flags.len() as u32).to_le_bytes());
+        for (i, f) in flags.iter().enumerate() {
+            d.extend(14u32.to_le_bytes());
+            d.extend(f.to_le_bytes());
+            d.extend((i as u32).to_le_bytes());
+            d.extend([0u8; 64]);
+        }
+        d.extend(0u32.to_le_bytes());
+        d
+    }
+
+    /// Only the bar's two light types lose the own-car-only bit; the car's own lights with it (a headlight beam) keep it.
+    #[test]
+    fn the_bar_lights_are_made_for_every_car() {
+        let mut d = lights_file(&[0x20031, 0x20032, 0x20014, 0x10011, 0x31, 0x20]);
+        assert_eq!(share_bar_lights(&mut d), Ok(2));
+        assert_eq!(d, lights_file(&[0x31, 0x32, 0x20014, 0x10011, 0x31, 0x20]));
+        assert_eq!(share_bar_lights(&mut d), Ok(0), "nothing twice");
+        let mut short = lights_file(&[0x20031]);
+        short.pop();
+        assert!(share_bar_lights(&mut short).is_err());
+        assert!(share_bar_lights(&mut b"not lights at all".to_vec()).is_err());
+    }
+
     #[test]
     fn paths_that_leave_the_folder_are_refused() {
         assert_eq!(
@@ -341,10 +432,11 @@ mod tests {
             ],
             false,
         );
+        let lights = lights_file(&[0x20031, 0x20014]);
         zip_of(
             &pack,
             &[
-                ("Lights.bin", b"lights with the bar"),
+                ("Lights.bin", &lights),
                 ("scene/exterior/hood/hood_a.modelbin", b"hood"),
                 ("ALF_4C_14.carbin", b"carbin with two hoods"),
                 ("scene/exterior/lightbars/lightbar_amber_modern_a.modelbin", b"bar"),
@@ -354,7 +446,11 @@ mod tests {
         let n = convert_car("ALF_4C_14", &pack, &stock, &d.join("out")).unwrap();
         let car = d.join("out/media/cars/ALF_4C_14");
         assert_eq!(n, 3);
-        assert_eq!(std::fs::read(car.join("Lights.bin")).unwrap(), b"lights with the bar");
+        assert_eq!(
+            std::fs::read(car.join("Lights.bin")).unwrap(),
+            lights_file(&[0x31, 0x20014]),
+            "the bar light made for every car"
+        );
         assert_eq!(std::fs::read(car.join("ALF_4C_14.carbin")).unwrap(), b"carbin with two hoods");
         assert_eq!(
             std::fs::read(car.join("scene/exterior/lightbars/lightbar_amber_modern_a.modelbin")).unwrap(),
@@ -449,6 +545,24 @@ mod tests {
         let pkg = package_dir(&az);
         assert!(pkg.join("media/cars/ALF_4C_14/ALF_4C_14.carbin").is_file() || pkg.join("media/cars/ALF_4C_14").read_dir().unwrap().count() > 0);
         assert!(pkg.join("media/Stripped/StringTables/EN/List_PartManufacturer.str").is_file());
+        // the 4C's 44 bar lights no longer carry the own-car-only bit; its 4 own lights with it keep it
+        let mut lights = std::fs::read(pkg.join("media/cars/ALF_4C_14/Lights.bin")).unwrap();
+        assert_eq!(share_bar_lights(&mut lights), Ok(0));
+        let stock = {
+            let mut z = zip::ZipArchive::new(std::fs::File::open(mount.join("media/cars/ALF_4C_14.zip")).unwrap()).unwrap();
+            let mut v = Vec::new();
+            z.by_name("Lights.bin").unwrap().read_to_end(&mut v).unwrap();
+            v
+        };
+        let own_only = |d: &[u8]| {
+            let (o, n) = light_records(d).unwrap();
+            (0..n).filter(|i| le32(d, o + 76 * i + 4).unwrap() & OWN_CAR_ONLY != 0).count()
+        };
+        assert_eq!(
+            (own_only(&stock), own_only(&lights)),
+            (4, 4),
+            "the 4C's own-car-only lights, stock and with the bar"
+        );
         assert!(az.join("fh2mp/fh2-cars-off/PoliceLightbars").is_dir() && !az.join("fh2-cars/PoliceLightbars").exists());
         assert_eq!(online(&az, "").unwrap().0, "1");
         assert_eq!(crate::addons::online_value(&az, DLL).as_deref(), Some("1"));
