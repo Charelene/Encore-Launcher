@@ -379,8 +379,16 @@ pub fn start(
     Ok(child)
 }
 
-/// The process ids of azimuth.exe processes started from this Azimuth folder: on Windows by their image path, under Wine by the
-/// Windows-style path in their command line.
+/// The file's final path, lower case (`canonicalize`: links, junctions, subst drives, short names and the letter case resolved), None when
+/// it cannot be opened. Two spellings of one file give the same.
+#[cfg(windows)]
+fn final_path(p: &Path) -> Option<String> {
+    std::fs::canonicalize(p).ok().map(|f| f.to_string_lossy().to_lowercase())
+}
+
+/// The process ids of azimuth.exe processes started from this Azimuth folder: on Windows by their image (its path as written, or the same
+/// file under another spelling of the path: a junction, a subst drive, a short name), under Wine by the Windows-style path in their
+/// command line.
 pub fn game_processes(folder: &Path) -> Vec<u32> {
     if !folder.is_dir() {
         return vec![];
@@ -388,7 +396,7 @@ pub fn game_processes(folder: &Path) -> Vec<u32> {
     #[cfg(windows)]
     {
         let want = std::path::absolute(folder.join(EXE)).unwrap_or_default().to_string_lossy().to_lowercase();
-        win::azimuth_pids(&want)
+        win::azimuth_pids(&want, final_path(&folder.join(EXE)).as_deref())
     }
     #[cfg(unix)]
     {
@@ -570,8 +578,9 @@ mod win {
     };
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 
-    /// The ids of azimuth.exe processes whose image is `want` (lower case, absolute).
-    pub fn azimuth_pids(want: &str) -> Vec<u32> {
+    /// The ids of azimuth.exe processes whose image is `want` (lower case, absolute) or, when that path spells it another way, the same
+    /// file (`want_final`, `final_path`).
+    pub fn azimuth_pids(want: &str, want_final: Option<&str>) -> Vec<u32> {
         let mut out = Vec::new();
         // SAFETY: a process snapshot walked with a properly sized entry; every handle opened here is closed here.
         unsafe {
@@ -589,10 +598,13 @@ mod win {
                     if !h.is_null() {
                         let mut buf = [0u16; 1024];
                         let mut len = buf.len() as u32;
-                        if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0
-                            && String::from_utf16_lossy(&buf[..len as usize]).to_lowercase() == want
-                        {
-                            out.push(e.th32ProcessID);
+                        if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0 {
+                            let image = String::from_utf16_lossy(&buf[..len as usize]);
+                            if image.to_lowercase() == want
+                                || want_final.is_some_and(|w| super::final_path(std::path::Path::new(&image)).as_deref() == Some(w))
+                            {
+                                out.push(e.th32ProcessID);
+                            }
                         }
                         CloseHandle(h);
                     }
@@ -631,6 +643,36 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         assert!(game_processes(&d).is_empty());
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// A game started from the Azimuth folder is found through any spelling of that folder: a junction to it and another letter case.
+    /// Before the fix only the image path as written matched, so a game the settings name by another path counted as ended, and the
+    /// clean-up ended the session it still held (prod 2026-11-22).
+    #[cfg(windows)]
+    #[test]
+    fn the_game_is_found_through_a_junction_and_another_case() {
+        let root = std::env::temp_dir().join(format!("encore-junction-{}", std::process::id()));
+        let (real, link) = (root.join("Azimuth"), root.join("AzLink"));
+        std::fs::create_dir_all(&real).unwrap();
+        // a stand-in azimuth.exe that stays up for a while: Windows' own ping, copied under the game's name
+        let sys = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        std::fs::copy(Path::new(&sys).join("System32").join("PING.EXE"), real.join(EXE)).unwrap();
+        let made = Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&real).output().unwrap();
+        assert!(made.status.success(), "mklink /J: {}", String::from_utf8_lossy(&made.stdout));
+        let mut child = Command::new(real.join(EXE))
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let upper = PathBuf::from(real.to_string_lossy().to_uppercase());
+        let found = (game_processes(&real), game_processes(&link), game_processes(&upper));
+        child.kill().ok();
+        child.wait().ok();
+        std::fs::remove_dir(&link).ok();
+        std::fs::remove_dir_all(&root).ok();
+        assert_eq!(found.0, vec![child.id()], "by its own path");
+        assert_eq!(found.1, vec![child.id()], "through the junction");
+        assert_eq!(found.2, vec![child.id()], "in upper case");
     }
 
     #[cfg(unix)]

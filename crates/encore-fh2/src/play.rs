@@ -830,6 +830,15 @@ impl Fh2 {
             notes.insert(0, "offline mode: online features and progress sync are off".into());
             return Ok(notes);
         }
+        // Play signs in fresh, which ends the session a game of this folder still holds (its Guide, invites and requests are refused 401
+        // from then on; prod 2026-11-22, a second Play while the first game ran)
+        if let Some(pid) = launch::game_processes(&folder).first() {
+            tracing::warn!(target: "play", code = "game_running", pid, folder = %folder.display(), "play.blocked");
+            return Err(blocked(
+                "Forza Horizon 2 is already running. Close it before you start it again.",
+                "game_running",
+            ));
+        }
         let mut notes = self
             .prepare_play(!azimuth_window)
             .inspect_err(|b| tracing::warn!(target: "play", code = b.code, error = %b.message, "play.blocked"))?;

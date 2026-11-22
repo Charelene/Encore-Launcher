@@ -104,6 +104,17 @@ fn main() -> ExitCode {
     // System > Server: PTR (the dev stack) or Live, for everything the launcher asks a server
     let config = encore_core::paths::config_dir(dev);
     encore_core::api::set_server(&encore_core::settings::Settings::load(&config, None, dev).channel);
+    // a game of the Azimuth folders (Forza Horizon 2's, Forza Horizon 3's own when it has one) that this Encore did not start holds the
+    // account's session: no sign-in but Play's while it runs (encore_core::session). Read when a sign-in is due, so a folder chosen since
+    // counts.
+    encore_core::session::global().set_outside_games(move || {
+        let s = encore_core::settings::Settings::load(&config, None, dev);
+        let fh3 = s.game("fh3")["azimuth_dir"].as_str().unwrap_or_default().to_string();
+        [s.azimuth_dir.clone(), fh3]
+            .iter()
+            .filter(|f| !f.is_empty())
+            .any(|f| !encore_core::launch::game_processes(std::path::Path::new(f)).is_empty())
+    });
     if let Some(i) = args.iter().position(|a| a == "--cli") {
         return cli::run(dev, &args[i + 1..]);
     }
