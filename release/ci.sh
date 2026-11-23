@@ -55,6 +55,7 @@ lane_guide() {
     for t in memtest:memnotice-test voicetest:voice-test sfxtest:sfx-test chaintest:swapchain-test linktest:link-test; do
         run "guide $t" sh -c "bash guide/build.sh ${t%%:*} && guide/build/${t#*:}.exe"
     done
+    run "guide chaintest beside a stand-in dxgi.dll" guide/build/proxy/swapchain-test.exe
     run "avatar driver build" bash avatar-driver/build.sh
     run "avatar driver frame test" bash avatar-driver/build.sh test
 }

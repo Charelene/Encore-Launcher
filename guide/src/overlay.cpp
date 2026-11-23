@@ -7,7 +7,8 @@
 // recorded while the Guide is closed and no toast plays.
 // Other overlays (player logs 2026-11-13, ShowFPS 1.1.1): a mod that gives the game's swap chain a copy of DXGI's vtable with its own
 // Present skips the Guide's later hook on DXGI's Present, so that copy's slots are hooked too (chain_watch); the probe swap chain that
-// tells DXGI's Present is made past the later mods' CreateSwapChain* detours, and checked to be DXGI's own.
+// tells DXGI's Present is made past the later mods' CreateSwapChain* detours, and checked to be DXGI's own. A mod that hooks Present in
+// DXGI's own vtable instead (ShowFPS 1.1.1, player log 2026-11-22) gets the Guide's hook in the same slot.
 // Opening: the pad's Guide button held for half a second (XInputGetStateEx, a reader thread) or Home in the game window. Under Wine on
 // Linux the hold is two seconds, and Start held as long opens it too (Steam keeps the Guide button in Gaming Mode, a Steam Deck has
 // none): the game does not see that Start until it is let go early, as a short press (hold_start_back). While open the
@@ -1227,14 +1228,21 @@ DWORD WINAPI hook_thread(LPVOID late_factory) {
     if (!ok) {
         logf("guide: could not make the probe swap chain: no Guide");
     } else {
-        // DXGI's own vtable: the probe's, unless a mod before this one in the start order gave it a copy (then found in dxgi.dll from it)
-        HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+        // DXGI's own vtable: the probe's (also when another mod hooked some of its entries in place), unless a mod gave the probe a copy
+        // (then found in dxgi.dll from it)
+        HMODULE dxgi = chainfind::system_dxgi();
+        if (HMODULE first = GetModuleHandleW(L"dxgi.dll"); first != dxgi) {
+            char path[MAX_PATH] = "?";
+            GetModuleFileNameA(first, path, MAX_PATH);
+            logf("guide: another dxgi.dll was loaded before DXGI's own (%s): the Guide uses the one in the system folder", path);
+        }
         void** svt = *(void***)sc;
         int foreign = chainfind::first_foreign(svt, dxgi);
-        void* const* own = foreign < 0 ? svt : chainfind::find_dxgi_vtable(svt, dxgi);
+        void* const* own = chainfind::own_vtable(svt, dxgi);
         if (foreign >= 0)
-            logf(own ? "guide: the probe swap chain came back with another mod's copy of DXGI's vtable (entry %d is %s); DXGI's own was found in dxgi.dll"
-                     : "guide: the probe swap chain came back with another mod's copy of DXGI's vtable (entry %d is %s), and DXGI's own was not found: no Guide",
+            logf(own == svt ? "guide: DXGI's own swap chain vtable has another mod's hook in it (entry %d is %s): the Guide hooks that slot too"
+                 : own      ? "guide: the probe swap chain came back with another mod's copy of DXGI's vtable (entry %d is %s); DXGI's own was found in dxgi.dll"
+                            : "guide: the probe swap chain came back with another mod's copy of DXGI's vtable (entry %d is %s), and DXGI's own was not found: no Guide",
                  foreign, chainfind::where(svt[foreign]).c_str());
         if (own) {
             memcpy(g_dxgi_vt, own, sizeof g_dxgi_vt);
@@ -1247,10 +1255,14 @@ DWORD WINAPI hook_thread(LPVOID late_factory) {
                 logf("guide: DXGI keeps a swap chain's queue at %s0x%lx (read there when the game's swap chain was made before the Guide's hooks)",
                      g_queue_offsets[0] < 0 ? "-" : "+", std::labs(g_queue_offsets[0]));
             using chainfind::PRESENT, chainfind::PRESENT1, chainfind::RESIZE;
-            FH2Hook* hooks[3] = {
-                g_api->hook_function(g_mod, "guide: IDXGISwapChain::Present", g_dxgi_vt[PRESENT], (void*)hk_present, (void**)&o_present),
-                g_api->hook_function(g_mod, "guide: IDXGISwapChain1::Present1", g_dxgi_vt[PRESENT1], (void*)hk_present1, (void**)&o_present1),
-                g_api->hook_function(g_mod, "guide: IDXGISwapChain::ResizeBuffers", g_dxgi_vt[RESIZE], (void*)hk_resize, (void**)&o_resize)};
+            // DXGI's function, or the vtable slot when another mod hooked it there (the platform runs both mods' hooks on it)
+            auto hook = [&](int at, const char* name, void* detour, void** original) {
+                return chainfind::module_of(g_dxgi_vt[at]) == dxgi ? g_api->hook_function(g_mod, name, g_dxgi_vt[at], detour, original)
+                                                                   : g_api->hook_pointer(g_mod, name, const_cast<void**>(own) + at, detour, original);
+            };
+            FH2Hook* hooks[3] = {hook(PRESENT, "guide: IDXGISwapChain::Present", (void*)hk_present, (void**)&o_present),
+                                 hook(PRESENT1, "guide: IDXGISwapChain1::Present1", (void*)hk_present1, (void**)&o_present1),
+                                 hook(RESIZE, "guide: IDXGISwapChain::ResizeBuffers", (void*)hk_resize, (void**)&o_resize)};
             on = hooks[0] && hooks[2] && g_api->enable_hooks(g_mod, hooks[0]) && g_api->enable_hooks(g_mod, hooks[2]) &&
                  (!hooks[1] || g_api->enable_hooks(g_mod, hooks[1]));
             if (!on)

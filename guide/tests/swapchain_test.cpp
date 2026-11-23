@@ -2,7 +2,9 @@
 // build/swapchain-test.exe: exit code 0 = every case holds, 2 = no Direct3D 12 device on this PC (nothing tested).
 // The cases are the three runs of the player logs of 2026-11-13: a swap chain whose queue was never seen (the queue is read from it),
 // a swap chain another mod gave a copied vtable (found, and its Present hooked there), and a probe swap chain that is such a copy (DXGI's
-// own vtable found again).
+// own vtable found again); and the player log of 2026-11-22: another mod's hook on Present in DXGI's own vtable (that vtable is still
+// DXGI's own, and the Guide's hook in its slot sees the game's present). build/proxy/swapchain-test.exe runs it all again beside a
+// stand-in dxgi.dll that loads first (tests/proxy_dxgi.cpp), as another program's dxgi.dll did in a second player log of 2026-11-22.
 #include <cstdio>
 #include <cstring>
 
@@ -67,7 +69,8 @@ int main() {
         std::printf("swapchain: no Direct3D 12 device on this PC: nothing tested\n");
         return 2;
     }
-    HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+    HMODULE dxgi = chainfind::system_dxgi();
+    if (GetModuleHandleW(L"dxgi.dll") != dxgi) std::printf("swapchain: a stand-in dxgi.dll was loaded first (as in the player log of 2026-11-22)\n");
     ID3D12CommandQueue* q1 = make_queue(dev, D3D12_COMMAND_LIST_TYPE_DIRECT);
     ID3D12CommandQueue* q2 = make_queue(dev, D3D12_COMMAND_LIST_TYPE_DIRECT);
     ID3D12CommandQueue* qc = make_queue(dev, D3D12_COMMAND_LIST_TYPE_COMPUTE);
@@ -127,6 +130,8 @@ int main() {
         CHECK(chainfind::first_foreign(clone, dxgi) == chainfind::PRESENT);
         CHECK(chainfind::find_dxgi_vtable(clone, dxgi) == (void* const*)real_vt);  // run 2: DXGI's own Present found from the copy
         CHECK(chainfind::find_dxgi_vtable(clone, nullptr) == nullptr);
+        CHECK(chainfind::own_vtable(clone, dxgi) == (void* const*)real_vt);
+        CHECK(chainfind::own_vtable(clone, nullptr) == nullptr);
 
         // the Guide's hook in the copy's slot; one frame draws once although it passes two Guide hooks
         g_dxgi_present = (PresentFn)real_vt[chainfind::PRESENT];
@@ -140,6 +145,26 @@ int main() {
         game->Present(0, 0);
         CHECK(g_draws == 2);
         *(void***)game = real_vt;
+    }
+    {   // run 4 (player log 2026-11-22, ShowFPS 1.1.1): another mod's pointer hook on Present in DXGI's own vtable, so the probe's
+        // vtable is DXGI's own with a Present outside dxgi.dll; the Guide's hook goes into that slot and sees the game's present
+        CHECK(chainfind::own_vtable(real_vt, dxgi) == (void* const*)real_vt);
+        DWORD old = 0;
+        CHECK(VirtualProtect(&real_vt[chainfind::PRESENT], sizeof(void*), PAGE_READWRITE, &old));
+        void* dxgi_present = real_vt[chainfind::PRESENT];
+        real_vt[chainfind::PRESENT] = (void*)other_mod_present;
+        CHECK(chainfind::module_of(real_vt) == dxgi);
+        CHECK(chainfind::first_foreign(real_vt, dxgi) == chainfind::PRESENT);
+        CHECK(chainfind::own_vtable(real_vt, dxgi) == (void* const*)real_vt);
+        CHECK(chainfind::cloned_vtable(game, (void* const*)real_vt, real_vt) == nullptr);  // the game's swap chain is not a copy
+
+        g_guide_slot = g_other_mod = g_guide_inline = g_draws = 0;
+        g_slot_original = (PresentFn)real_vt[chainfind::PRESENT];
+        real_vt[chainfind::PRESENT] = (void*)guide_slot;
+        CHECK(SUCCEEDED(game->Present(0, 0)));
+        CHECK(g_guide_slot == 1 && g_other_mod == 1 && g_draws == 1);
+        real_vt[chainfind::PRESENT] = dxgi_present;
+        VirtualProtect(&real_vt[chainfind::PRESENT], sizeof(void*), old, &old);
     }
     {   // a nested Once is not the first; the depth comes back to 0
         chainfind::Once a;

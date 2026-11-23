@@ -4,7 +4,8 @@
 // only to the detours enabled before ShowFPS's (fh2mod.h: the most recently enabled detour runs first), so a later hook on DXGI's Present
 // never runs for that swap chain; and on a fast start Azimuth makes its swap chain before the Guide's CreateSwapChain* hooks are on, so
 // the swap chain's queue was never seen.
-//   - find_dxgi_vtable: DXGI's own swap chain vtable from a copy of it (a probe swap chain another mod copied)
+//   - own_vtable / find_dxgi_vtable: DXGI's own swap chain vtable, also when another mod hooked some of its entries in place, or from a
+//     copy of it (a probe swap chain another mod copied)
 //   - cloned_vtable: a swap chain that calls through another mod's copy of DXGI's vtable (its Present, Present1 or ResizeBuffers differ)
 //   - queue_offsets / queue_in_chain: where DXGI keeps a swap chain's queue, learnt on a swap chain made with a known queue, then read
 //     from the game's (accepted only as a DIRECT queue object on the swap chain's own device)
@@ -35,6 +36,19 @@ inline HMODULE module_of(const void* p) {
     HMODULE m = nullptr;
     if (!p || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)p, &m)) return nullptr;
     return m;
+}
+
+// DXGI's own module, by its full path in the system folder. GetModuleHandle("dxgi.dll") gives the first module of that name, which is
+// another program's dxgi.dll when one beside azimuth.exe loaded first (player log 2026-11-22: DXGI's own entries all read as foreign).
+inline HMODULE system_dxgi() {
+    wchar_t path[MAX_PATH];
+    UINT n = GetSystemDirectoryW(path, MAX_PATH - 10);
+    HMODULE m = nullptr;
+    if (n && n < MAX_PATH - 10) {
+        lstrcpyW(path + n, L"\\dxgi.dll");
+        m = GetModuleHandleW(path);
+    }
+    return m ? m : GetModuleHandleW(L"dxgi.dll");
 }
 
 // "ShowFPS.dll+0x6030", or the bare address when no module holds it.
@@ -88,6 +102,14 @@ inline void* const* find_dxgi_vtable(void* const* copy, HMODULE dxgi) {
         }
     }
     return nullptr;
+}
+
+// DXGI's own swap chain vtable for a probe swap chain that calls through `vt`: `vt` itself when its entries are all DXGI's, or when it
+// lies in dxgi.dll and another mod hooked some of its entries in place (ShowFPS 1.1.1, player log 2026-11-22: a pointer hook on
+// Present and Present1 of DXGI's own vtable); else where in dxgi.dll a copy of it came from (find_dxgi_vtable). nullptr when neither.
+inline void* const* own_vtable(void* const* vt, HMODULE dxgi) {
+    if (first_foreign(vt, dxgi) < 0 || (dxgi && module_of(vt) == dxgi)) return vt;
+    return find_dxgi_vtable(vt, dxgi);
 }
 
 // The vtable `chain` calls through when it is a copy of DXGI's (`dxgi_vt`: DXGI's entries 0..VT_SLOTS-1, at `dxgi_vt_addr`) whose
