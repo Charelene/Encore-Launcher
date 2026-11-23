@@ -1,4 +1,4 @@
-//! Play on a thread of its own: every step of the game pack's Play (reported to the dash as it goes, cancellable until the sign-in), then
+//! Play olet exit = watch(&mut f, &mut |d| clock.set(clock.get() + d), &mut |n| notes.push(n), &mut |_| {}, run); a thread of its own: every step of the game pack's Play (reported to the dash as it goes, cancellable until the sign-in), then
 //! the game, watched until it has ended (its session file kept fresh, its end written down), then the pack's clean-up, and what to tell
 //! the player about how it ended (main_window.py _tick). Also the crash report offer for whichever game crashed.
 
@@ -38,6 +38,9 @@ pub enum PlayMsg {
     Failed(Game, &'static str, String),
     /// While the game runs: the shim's note that online never started in this run (main_window.py _tick).
     OnlineNote(Game, String),
+    /// While the game runs: what the player is doing in it, as its shim reports it (a change only), and whether that is in an online
+    /// session.
+    Activity(Game, encore_core::activity::Activity, bool),
     /// The game ended and Play has cleaned up after it; how it ended, when the player should hear about it.
     Ended(Game, Option<Exit>),
 }
@@ -70,6 +73,12 @@ pub trait Session {
     fn online_note(&mut self) -> String {
         String::new()
     }
+    /// While the game runs: what the player is doing now, as the game's shim reports it; a report older than `since` (an earlier game's)
+    /// is none.
+    fn activity(&mut self, since: SystemTime) -> Option<(encore_core::activity::Activity, bool)> {
+        let _ = since;
+        None
+    }
 }
 
 impl Session for encore_fh2::play::Fh2 {
@@ -93,6 +102,10 @@ impl Session for encore_fh2::play::Fh2 {
     }
     fn online_note(&mut self) -> String {
         self.online_setup_note()
+    }
+    fn activity(&mut self, since: SystemTime) -> Option<(encore_core::activity::Activity, bool)> {
+        let r = encore_fh2::activity::read(&self.folder(), since)?;
+        Some((encore_fh2::activity::activity(&r)?, encore_fh2::activity::in_session(&r)))
     }
 }
 
@@ -134,10 +147,17 @@ pub const GONE_FOR: Duration = Duration::from_secs(20);
 /// one-second ticks), then the end written down and the pack's clean-up. `run` counts the game as running for the launcher's sign-ins
 /// (encore_core::session) until it has ended, however it ended; the clean-up already sees it ended. -> how it ended, when that is worth
 /// telling.
-pub fn watch(s: &mut dyn Session, sleep: &mut dyn FnMut(Duration), note: &mut dyn FnMut(String), run: GameRun<'_>) -> Option<Exit> {
+pub fn watch(
+    s: &mut dyn Session,
+    sleep: &mut dyn FnMut(Duration),
+    note: &mut dyn FnMut(String),
+    act: &mut dyn FnMut((encore_core::activity::Activity, bool)),
+    run: GameRun<'_>,
+) -> Option<Exit> {
     // the graphics check counts from a little before the game started (main_window.py: _launched_at - 5)
     let since = SystemTime::now() - Duration::from_secs(5);
     let (mut since_touch, mut ran) = (Duration::ZERO, Duration::ZERO);
+    let mut doing = None;
     loop {
         while s.running() {
             sleep(POLL);
@@ -150,6 +170,11 @@ pub fn watch(s: &mut dyn Session, sleep: &mut dyn FnMut(Duration), note: &mut dy
             let n = s.online_note();
             if !n.is_empty() {
                 note(n);
+            }
+            let now = s.activity(since);
+            if now.is_some() && now != doing {
+                act(now.clone().unwrap_or_default());
+                doing = now;
             }
         }
         // gone: looked at again until it has been gone for GONE_FOR; a look that finds it again watches on. The wait does not count
@@ -240,6 +265,7 @@ pub fn start(
         };
         let mut sleep = |d: Duration| std::thread::sleep(d);
         let mut note = |n: String| send(PlayMsg::OnlineNote(game, n));
+        let mut act = |(a, s): (encore_core::activity::Activity, bool)| send(PlayMsg::Activity(game, a, s));
         let r = match game {
             Game::Fh2 => crate::cli::fh2(dev, &[]).map_err(|e| ("setup", e)).and_then(|mut f| {
                 f.steps = steps;
@@ -253,7 +279,7 @@ pub fn start(
                 };
                 let notes = notes.map_err(|b| (b.code, b.message))?;
                 let run = running(&set, &send, game, notes);
-                Ok(watch(&mut f, &mut sleep, &mut note, run))
+                Ok(watch(&mut f, &mut sleep, &mut note, &mut act, run))
             }),
             Game::Fh3 => crate::cli::fh3(dev, &[]).map_err(|e| ("setup", e)).and_then(|mut f| {
                 f.steps = steps;
@@ -262,7 +288,7 @@ pub fn start(
                 }
                 let notes = f.play(window).map_err(|b| (b.code, b.message))?;
                 let run = running(&set, &send, game, notes);
-                Ok(watch(&mut f, &mut sleep, &mut note, run))
+                Ok(watch(&mut f, &mut sleep, &mut note, &mut act, run))
             }),
         };
         set(PlayState::Idle);
@@ -451,7 +477,7 @@ mod tests {
         let clock = f.clock.clone();
         let mut notes = vec![];
         let run = f.sessions.game_started();
-        let exit = watch(&mut f, &mut |d| clock.set(clock.get() + d), &mut |n| notes.push(n), run);
+        let exit = watch(&mut f, &mut |d| clock.set(clock.get() + d), &mut |n| notes.push(n), &mut |_| {}, run);
         (f, exit, notes)
     }
 

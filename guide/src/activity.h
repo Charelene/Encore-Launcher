@@ -23,6 +23,8 @@ inline constexpr Words WORDS[] = {
     {"circuit", "Circuit Racing"},
     {"sprint", "Sprinting"},
     {"cross_country", "Cross Country Racing"},
+    {"street_race", "Street Racing"},
+    {"showcase", "Racing a Showcase"},
     {"drifting", "Drifting"},
     {"head_to_head", "Racing Head to Head"},
     {"king", "Playing King"},
