@@ -123,9 +123,14 @@ pub const POLL: Duration = Duration::from_secs(2);
 pub const TOUCH_EVERY: Duration = Duration::from_secs(60);
 /// A game that ends sooner than this after Play started it closed "right away" (main_window.py _tick: 25 s).
 pub const QUICK: Duration = Duration::from_secs(25);
+/// How long the game has to be gone before it has ended. The clean-up ends the game's server session and removes its session file, so an
+/// end called too soon leaves a game that still runs with a dead token: its Guide, invites and requests are refused 401 (prod 2026-11-22,
+/// xMissVeronicax: a launcher sign-in at 22:03:10 replaced the token her game still used at 22:03:14 and 22:03:38). Azimuth starts the
+/// game in a new process after its own window, so the old one can be gone for a while before the new one is there.
+pub const GONE_FOR: Duration = Duration::from_secs(20);
 
 /// Watches the game until it has ended: the session file touched every minute, the shim's online note passed on as it comes, an end that
-/// lasts two looks (a game that restarts itself starts its new process a moment after the old one ended; main_window.py waited three
+/// lasts `GONE_FOR` (a game that restarts itself starts its new process a while after the old one ended; main_window.py waited three
 /// one-second ticks), then the end written down and the pack's clean-up. `run` counts the game as running for the launcher's sign-ins
 /// (encore_core::session) until it has ended, however it ended; the clean-up already sees it ended. -> how it ended, when that is worth
 /// telling.
@@ -147,11 +152,22 @@ pub fn watch(s: &mut dyn Session, sleep: &mut dyn FnMut(Duration), note: &mut dy
                 note(n);
             }
         }
-        sleep(POLL);
-        ran += POLL;
-        if !s.running() {
+        // gone: looked at again until it has been gone for GONE_FOR; a look that finds it again watches on. The wait does not count
+        // towards how long it ran (QUICK).
+        let mut gone = Duration::ZERO;
+        let mut back = false;
+        while gone < GONE_FOR {
+            sleep(POLL);
+            gone += POLL;
+            if s.running() {
+                back = true;
+                break;
+            }
+        }
+        if !back {
             break;
         }
+        ran += gone;
     }
     // the game has ended: a sign-in no longer ends a session it holds (Forza Horizon 2's clean-up ends that session itself)
     drop(run);
@@ -357,10 +373,12 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
-    /// A game that runs for `polls` looks (and is gone for one look at `gone_at`, as a game restarting itself is), on a fake clock.
+    /// A game that runs for `polls` looks (and is gone for `gone_looks` looks from `gone_at`, as a game restarting itself is), on a fake
+    /// clock.
     struct Fake {
         polls: u32,
         gone_at: Option<u32>,
+        gone_looks: u32,
         looked: u32,
         clock: Rc<Cell<Duration>>,
         touches: RefCell<Vec<Duration>>,
@@ -380,7 +398,8 @@ mod tests {
         fn running(&mut self) -> bool {
             self.looked += 1;
             self.flagged.push(self.sessions.game_running());
-            self.gone_at != Some(self.looked) && self.looked <= self.polls
+            let gone = self.gone_at.is_some_and(|g| (g..g + self.gone_looks).contains(&self.looked));
+            !gone && self.looked <= self.polls
         }
         fn touch(&self) {
             self.touches.borrow_mut().push(self.clock.get());
@@ -412,6 +431,7 @@ mod tests {
         Fake {
             polls,
             gone_at,
+            gone_looks: 1,
             looked: 0,
             clock: Rc::new(Cell::new(Duration::ZERO)),
             touches: RefCell::new(vec![]),
@@ -458,6 +478,33 @@ mod tests {
         let f = run(10, Some(5));
         assert!(f.looked > 10, "watched on past the restart: {} looks", f.looked);
         assert_eq!((f.exited.len(), f.after), (1, 1));
+    }
+
+    /// Azimuth's window starts the game in a new process, and the old one can be gone for longer than a look before the new one is there.
+    /// 18 s without it is not its end; the session stays the game's (prod 2026-11-22: an end called after one 2 s look ended the session
+    /// a running game held, and its Guide and invites were refused 401). Before the fix the second look without it ended it.
+    #[test]
+    fn a_game_gone_for_eighteen_seconds_is_not_over() {
+        let mut f = fake(20, Some(5));
+        f.gone_looks = 9;
+        let (f, _, _) = run_fake(f);
+        assert!(f.looked > 20, "watched on past the restart: {} looks", f.looked);
+        assert_eq!((f.exited.len(), f.after), (1, 1));
+        assert_eq!(f.flagged[..20].iter().filter(|r| !**r).count(), 0, "running for the sign-ins all along");
+    }
+
+    /// A game that is gone for good has ended once it has been gone for GONE_FOR, and the clean-up runs once.
+    #[test]
+    fn a_game_gone_for_good_ends_after_twenty_seconds() {
+        let f = run(10, None);
+        let gone_looks = f.looked - 10;
+        assert_eq!(
+            Duration::from_secs(2) * (gone_looks - 1),
+            GONE_FOR,
+            "{gone_looks} looks after the last one that found it"
+        );
+        assert_eq!((f.exited.len(), f.after), (1, 1));
+        assert_eq!(f.clock.get(), POLL * 10 + GONE_FOR);
     }
 
     /// main_window.py _tick: a game that closed within 25 s with an error code is told; one that ran longer, or ended with 0, is not.
