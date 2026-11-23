@@ -1230,7 +1230,12 @@ DWORD WINAPI hook_thread(LPVOID late_factory) {
     } else {
         // DXGI's own vtable: the probe's (also when another mod hooked some of its entries in place), unless a mod gave the probe a copy
         // (then found in dxgi.dll from it)
-        HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+        HMODULE dxgi = chainfind::system_dxgi();
+        if (HMODULE first = GetModuleHandleW(L"dxgi.dll"); first != dxgi) {
+            char path[MAX_PATH] = "?";
+            GetModuleFileNameA(first, path, MAX_PATH);
+            logf("guide: another dxgi.dll was loaded before DXGI's own (%s): the Guide uses the one in the system folder", path);
+        }
         void** svt = *(void***)sc;
         int foreign = chainfind::first_foreign(svt, dxgi);
         void* const* own = chainfind::own_vtable(svt, dxgi);

@@ -3,7 +3,8 @@
 // The cases are the three runs of the player logs of 2026-11-13: a swap chain whose queue was never seen (the queue is read from it),
 // a swap chain another mod gave a copied vtable (found, and its Present hooked there), and a probe swap chain that is such a copy (DXGI's
 // own vtable found again); and the player log of 2026-11-22: another mod's hook on Present in DXGI's own vtable (that vtable is still
-// DXGI's own, and the Guide's hook in its slot sees the game's present).
+// DXGI's own, and the Guide's hook in its slot sees the game's present). build/proxy/swapchain-test.exe runs it all again beside a
+// stand-in dxgi.dll that loads first (tests/proxy_dxgi.cpp), as another program's dxgi.dll did in a second player log of 2026-11-22.
 #include <cstdio>
 #include <cstring>
 
@@ -68,7 +69,8 @@ int main() {
         std::printf("swapchain: no Direct3D 12 device on this PC: nothing tested\n");
         return 2;
     }
-    HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+    HMODULE dxgi = chainfind::system_dxgi();
+    if (GetModuleHandleW(L"dxgi.dll") != dxgi) std::printf("swapchain: a stand-in dxgi.dll was loaded first (as in the player log of 2026-11-22)\n");
     ID3D12CommandQueue* q1 = make_queue(dev, D3D12_COMMAND_LIST_TYPE_DIRECT);
     ID3D12CommandQueue* q2 = make_queue(dev, D3D12_COMMAND_LIST_TYPE_DIRECT);
     ID3D12CommandQueue* qc = make_queue(dev, D3D12_COMMAND_LIST_TYPE_COMPUTE);
