@@ -38,6 +38,19 @@ inline HMODULE module_of(const void* p) {
     return m;
 }
 
+// DXGI's own module, by its full path in the system folder. GetModuleHandle("dxgi.dll") gives the first module of that name, which is
+// another program's dxgi.dll when one beside azimuth.exe loaded first (player log 2026-11-22: DXGI's own entries all read as foreign).
+inline HMODULE system_dxgi() {
+    wchar_t path[MAX_PATH];
+    UINT n = GetSystemDirectoryW(path, MAX_PATH - 10);
+    HMODULE m = nullptr;
+    if (n && n < MAX_PATH - 10) {
+        lstrcpyW(path + n, L"\\dxgi.dll");
+        m = GetModuleHandleW(path);
+    }
+    return m ? m : GetModuleHandleW(L"dxgi.dll");
+}
+
 // "ShowFPS.dll+0x6030", or the bare address when no module holds it.
 inline std::string where(const void* p) {
     char buf[MAX_PATH + 32];
