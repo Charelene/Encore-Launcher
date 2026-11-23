@@ -299,6 +299,29 @@ pub const POLICE_LIGHTBARS: Upstream = Upstream {
     registry: "",
 };
 
+/// QuickChat (optional, off until ticked in Settings): 16 fixed phrases in FH2 ANNA's menu, carried to the other players by FH2MP's quick chat
+/// (FH2MP 1.5.2, PR #538). Only fh2-mods/QuickChat.dll is taken from the zip: its DWrite.dll / d3dcompiler_47.dll are its own platform build,
+/// and the pinned FH2 Mod Platform stays. It loads online by default (no platform-online.txt line). Not in ALL: it is not in the mod registry.
+pub const QUICK_CHAT: Upstream = Upstream {
+    key: "quick-chat",
+    name: "QuickChat",
+    author: "Trinculo54",
+    license: "GPL-3.0",
+    version: "0.4.1",
+    url: "https://github.com/Trinculo54/QuickChat/releases/download/v0.4.1/QuickChat-v0.4.1.zip",
+    mirror: "https://forza.scuffed.af/media/forza-mirror/QuickChat-v0.4.1.zip",
+    sha256: "4c431740d4ea2614ac4296d960b62ce3c35e22372fb7bfe1a1c976831938c59b",
+    size: 3982263,
+    dll: "fh2-mods/QuickChat.dll",
+    dll_sha256: "571bd9470a8e7d337ad37bc6ae16254b25fd193cb38b63ccaf57cf07c5f13123",
+    files: same!("fh2-mods/QuickChat.dll"),
+    file_sha256: &[(
+        "fh2-mods/QuickChat.dll",
+        "571bd9470a8e7d337ad37bc6ae16254b25fd193cb38b63ccaf57cf07c5f13123",
+    )],
+    registry: "",
+};
+
 /// The Extra Options build launchers up to 1.3.2 installed (0.4.4): only to recognise FH2MP's own earlier install.
 pub const RETIRED_EO_VERSION: &str = "0.4.4";
 pub const RETIRED_EO_DLL: &str = "c69697d015416973fdd763005bbe23d5b68f9c8acfef1165db0bbf02b8493213";

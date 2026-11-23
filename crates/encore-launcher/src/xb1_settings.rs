@@ -215,6 +215,11 @@ pub fn categories() -> Vec<Category> {
                         get: |s| fh2(s).lightbars,
                         set: |s, v| set_fh2(s, |f| f.lightbars = v),
                     },
+                    Row::Check {
+                        label: "setting-quick-chat",
+                        get: |s| fh2(s).quick_chat,
+                        set: |s, v| set_fh2(s, |f| f.quick_chat = v),
+                    },
                     // (Keep my car packs is not a setting in this Encore: car packs are kept and stood in for by Play itself)
                 ],
                 note: None,

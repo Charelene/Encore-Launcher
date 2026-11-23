@@ -98,6 +98,7 @@ setting-achievements = Досягнення
 setting-nitro = Nitro
 setting-underglow = Underglow
 setting-lightbars = PoliceLightbars
+setting-quick-chat = QuickChat
 # Play online with the player's own car database (custom cars stay out of events, scores off the boards)
 setting-keep-car-packs = Не приховувати мої додатки авто в мережевих режимах
 

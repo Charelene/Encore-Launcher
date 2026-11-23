@@ -38,6 +38,8 @@ pub struct Fh2Settings {
     /// PoliceLightbars (crate::lightbars): installed when ticked; once installed it stays the player's, and Play uses the server's car
     /// database with its rows.
     pub lightbars: bool,
+    /// QuickChat (pins::QUICK_CHAT): installed when ticked; one the player has stays theirs.
+    pub quick_chat: bool,
     pub anna_bindings_moved: bool,
     /// The player's UnlockAeroTuning while an online game runs with it at 0.
     pub eo_aero_restore: String,
@@ -57,6 +59,7 @@ impl Default for Fh2Settings {
             nitro_system: false,
             underglow: false,
             lightbars: false,
+            quick_chat: false,
             anna_bindings_moved: false,
             eo_aero_restore: String::new(),
             controls_swapped: false,
@@ -493,6 +496,11 @@ impl Fh2 {
             let _ = self
                 .fetch(&pins::UNDERGLOW)
                 .and_then(|f| logged(&pins::UNDERGLOW, addons::install_underglow(&folder, &f).map_err(|e| e.0)));
+        }
+        if self.fh2.quick_chat && !addons::quick_chat_installed(&folder).0 {
+            let _ = self
+                .fetch(&pins::QUICK_CHAT)
+                .and_then(|f| logged(&pins::QUICK_CHAT, addons::install_quick_chat(&folder, &f).map_err(|e| e.0)));
         }
         if self.fh2.lightbars && !lightbars::installed(&folder) {
             let pin = &pins::POLICE_LIGHTBARS;

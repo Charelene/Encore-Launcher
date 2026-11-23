@@ -48,3 +48,24 @@ fn every_pinned_mod_installs_and_reads_back_complete() {
     assert_eq!(addons::nitro_online(&az, "").unwrap().0, "1");
     std::fs::remove_dir_all(&az).ok();
 }
+
+/// QuickChat's release zip as pinned: the download checks out and only its DLL comes out of it (its own platform DLLs stay in the zip).
+/// Runs when ENCORE_PIN_CACHE holds QuickChat-v0.4.1.zip.
+#[test]
+fn quick_chat_release_gives_its_dll_only() {
+    let Some(cache) = std::env::var_os("ENCORE_PIN_CACHE") else {
+        return;
+    };
+    let zip = PathBuf::from(cache).join(pins::QUICK_CHAT.zip_name());
+    if !zip.is_file() {
+        return;
+    }
+    let files = upstream::read_zip(&pins::QUICK_CHAT, &zip).unwrap();
+    assert_eq!(files.keys().collect::<Vec<_>>(), vec!["fh2-mods/QuickChat.dll"]);
+    let az = std::env::temp_dir().join(format!("encore-quickchat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&az);
+    std::fs::create_dir_all(&az).unwrap();
+    addons::install_quick_chat(&az, &files).unwrap();
+    assert!(addons::quick_chat_installed(&az).0);
+    std::fs::remove_dir_all(&az).ok();
+}

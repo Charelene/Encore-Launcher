@@ -157,7 +157,8 @@ key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-
 - The Forza Horizon 2 mods FH2MP pins, which Encore installs and lists on Game Details > mods with their authors and licences
   (`encore-fh2/src/pins.rs`, `addons.rs`, `modpage.rs`): FH2 Mod Platform by Trinculo54 (MIT), FH2 Extra Options by RokkuDayo (GPL-3.0),
   HonkHonk by suderek22 (GPL-3.0), FH2 ANNA by qiangqiang101 (MIT), Achievements by Trinculo54 (GPL-3.0), NitroSystem and Underglow by
-  qiangqiang101 (MIT), PoliceLightbars by suderek22 (MIT). Each is downloaded from its author's GitHub release (or the FH2MP mirror's
+  qiangqiang101 (MIT), PoliceLightbars by suderek22 (MIT), QuickChat by Trinculo54 (GPL-3.0; only its fh2-mods\QuickChat.dll is taken from
+  the zip). Each is downloaded from its author's GitHub release (or the FH2MP mirror's
   copy of that file). PoliceLightbars' car pack is installed as an FH2 Extra Options mod (`encore-fh2/src/lightbars.rs`): each car's
   files that differ from the player's own game, and the release's DLL.
 - The avatar as the Forza Horizon 2 driver (`crates/encore-fh2-driver`, `avatar-driver/`) stands on: FH2 Extra Options by RokkuDayo,
