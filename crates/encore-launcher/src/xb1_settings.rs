@@ -210,6 +210,11 @@ pub fn categories() -> Vec<Category> {
                         get: |s| fh2(s).underglow,
                         set: |s, v| set_fh2(s, |f| f.underglow = v),
                     },
+                    Row::Check {
+                        label: "setting-lightbars",
+                        get: |s| fh2(s).lightbars,
+                        set: |s, v| set_fh2(s, |f| f.lightbars = v),
+                    },
                     // (Keep my car packs is not a setting in this Encore: car packs are kept and stood in for by Play itself)
                 ],
                 note: None,

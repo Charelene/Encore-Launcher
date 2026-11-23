@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::shim::{self, Installed};
-use crate::{TITLE, TITLE_DIR, addons, avatar_driver, extra, gamedb, pins, upstream};
+use crate::{TITLE, TITLE_DIR, addons, avatar_driver, extra, gamedb, lightbars, pins, upstream};
 
 /// FH2's own settings (`games.fh2` in settings.json; the FH2MP launcher's keys).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -35,11 +35,15 @@ pub struct Fh2Settings {
     pub achievements: bool,
     pub nitro_system: bool,
     pub underglow: bool,
+    /// PoliceLightbars (crate::lightbars): installed when ticked; once installed it stays the player's, and Play uses the server's car
+    /// database with its rows.
+    pub lightbars: bool,
     pub anna_bindings_moved: bool,
     /// The player's UnlockAeroTuning while an online game runs with it at 0.
     pub eo_aero_restore: String,
     pub controls_swapped: bool,
     pub nitro_online_written: String,
+    pub lightbars_online_written: String,
     /// When a game Play started last ended (epoch seconds), for Game Details.
     pub last_played: f64,
 }
@@ -52,10 +56,12 @@ impl Default for Fh2Settings {
             achievements: true,
             nitro_system: false,
             underglow: false,
+            lightbars: false,
             anna_bindings_moved: false,
             eo_aero_restore: String::new(),
             controls_swapped: false,
             nitro_online_written: String::new(),
+            lightbars_online_written: String::new(),
             last_played: 0.0,
         }
     }
@@ -117,6 +123,8 @@ pub struct Fh2 {
     pub tunnel: Option<UdpOverTcp>,
     pub offline_run: Option<(bool, bool)>,
     pub gamedb_synced: bool,
+    /// The add-ons whose rows the synced database has ("lightbars"), for the session's gamedb_addons.
+    pub gamedb_addons: String,
     pub warnings: Vec<String>,
     /// Who hears what Play is doing, and whether the player cancelled it.
     pub steps: Steps,
@@ -147,6 +155,7 @@ impl Fh2 {
             tunnel: None,
             offline_run: None,
             gamedb_synced: false,
+            gamedb_addons: String::new(),
             warnings: vec![],
             steps: Steps::default(),
             chat_link: None,
@@ -485,6 +494,17 @@ impl Fh2 {
                 .fetch(&pins::UNDERGLOW)
                 .and_then(|f| logged(&pins::UNDERGLOW, addons::install_underglow(&folder, &f).map_err(|e| e.0)));
         }
+        if self.fh2.lightbars && !lightbars::installed(&folder) {
+            let pin = &pins::POLICE_LIGHTBARS;
+            let own = Ini::read(&folder).map(|i| title_folder(&i, &TITLE)).unwrap_or_default();
+            let mount = azimuth::game_dir(&own).join("Mount");
+            let r = upstream::fetch_zip(pin, &self.cache_dir, &mut |_, _| {}, &|| false)
+                .map_err(|e| e.to_string())
+                .and_then(|zip| logged(pin, lightbars::install(&folder, &mount, &zip).map_err(|e| e.0)));
+            if r.is_err() {
+                notes.push(format!("{} {} could not be installed: the game starts without it", pin.name, pin.version));
+            }
+        }
         if self.fh2.achievements {
             self.ensure_ach_toast();
         }
@@ -501,6 +521,12 @@ impl Fh2 {
         }
         if let Ok((written, note)) = addons::nitro_online(&folder, &self.fh2.nitro_online_written) {
             self.fh2.nitro_online_written = written;
+            if !note.is_empty() {
+                tracing::info!(target: "play", note = %note, "note");
+            }
+        }
+        if let Ok((written, note)) = lightbars::online(&folder, &self.fh2.lightbars_online_written) {
+            self.fh2.lightbars_online_written = written;
             if !note.is_empty() {
                 tracing::info!(target: "play", note = %note, "note");
             }
@@ -679,8 +705,18 @@ impl Fh2 {
         };
         self.game_env = game_port_env(&game);
         let gamedb_path = if self.gamedb_synced { gamedb::session_path() } else { String::new() };
-        shim::write_session(&folder, xuid, &self.token, &lsp, &gamedb_path, &logs::run(), &self.hotfix.switches)
-            .map_err(|e| blocked(e.to_string(), "session"))?;
+        let addons = if self.gamedb_synced { self.gamedb_addons.as_str() } else { "" };
+        shim::write_session(
+            &folder,
+            xuid,
+            &self.token,
+            &lsp,
+            &gamedb_path,
+            addons,
+            &logs::run(),
+            &self.hotfix.switches,
+        )
+        .map_err(|e| blocked(e.to_string(), "session"))?;
         // the Guide's way to Encore's chat link; without it the Guide keeps its own chat, so a file that cannot be written does not stop Play
         match &self.chat_link {
             Some(l) => {
@@ -724,11 +760,34 @@ impl Fh2 {
         let folder = self.folder();
         let api = self.api()?;
         self.gamedb_synced = false;
-        let Some(m) = api
-            .gamedb(&self.token)
-            .map_err(|e| blocked(format!("Couldn't get the car database: {}", friendly(&e)), "gamedb"))?
-        else {
-            return Ok(None);
+        self.gamedb_addons.clear();
+        // PoliceLightbars installed: the server's database with its rows, so a car with a lightbar fitted loads (the game server shows the bar
+        // only to players who have it too). A server without that copy gets the plain one, as before the add-on.
+        let mut lightbars_note = "";
+        let addon = if lightbars::installed(&folder) {
+            match api.gamedb_addon(&self.token, lightbars::ADDON) {
+                Ok(Some(m)) => Some(m),
+                Ok(None) => {
+                    lightbars_note = "this server has no car database for PoliceLightbars: online the lightbars aren't shown and a car with one fitted may not load";
+                    None
+                }
+                Err(e) => return Err(blocked(format!("Couldn't get the car database: {}", friendly(&e)), "gamedb")),
+            }
+        } else {
+            None
+        };
+        let m = match addon {
+            Some(m) => {
+                self.gamedb_addons = lightbars::ADDON.into();
+                m
+            }
+            None => match api
+                .gamedb(&self.token)
+                .map_err(|e| blocked(format!("Couldn't get the car database: {}", friendly(&e)), "gamedb"))?
+            {
+                Some(m) => m,
+                None => return Ok(None),
+            },
         };
         let on = gamedb::ensure_media_overrides(&folder).map_err(|e| blocked(e.0, "gamedb"))?;
         let synced = gamedb::sync(&api, &self.token, &m, &folder).map_err(|e| blocked(e.0, "gamedb"))?;
@@ -748,10 +807,14 @@ impl Fh2 {
                 }
             }
         }
-        let n: Vec<&str> = [if on { "turned on Extra Options media overrides" } else { "" }, synced.as_str()]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect();
+        let n: Vec<&str> = [
+            if on { "turned on Extra Options media overrides" } else { "" },
+            synced.as_str(),
+            lightbars_note,
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect();
         Ok((!n.is_empty()).then(|| n.join(", ")))
     }
 

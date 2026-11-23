@@ -54,6 +54,19 @@ pub fn extract(pin: &Upstream, data: &[u8]) -> Result<Files, UpstreamError> {
 /// Downloads `pin` into the cache (`cache`) and extracts it. The mirror is tried first; an unreachable, moved or different file there moves
 /// on to the author's release.
 pub fn fetch(pin: &Upstream, cache: &Path, progress: &mut dyn FnMut(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<Files, UpstreamError> {
+    let path = fetch_zip(pin, cache, progress, cancelled)?;
+    let data = std::fs::read(&path).map_err(|e| UpstreamError::Download(e.to_string()))?;
+    extract(pin, &data)
+}
+
+/// Downloads `pin` into the cache (`cache`) as fetch does, without reading it in: the zip's path, already checked against the pin's size
+/// and SHA-256 (for a release too large to hold in memory, PoliceLightbars').
+pub fn fetch_zip(
+    pin: &Upstream,
+    cache: &Path,
+    progress: &mut dyn FnMut(u64, u64),
+    cancelled: &dyn Fn() -> bool,
+) -> Result<std::path::PathBuf, UpstreamError> {
     for url in [pin.mirror, pin.url] {
         if !(url.starts_with("https://github.com/") || url.starts_with(MIRROR_BASE)) {
             return Err(UpstreamError::NotPinned(format!(
@@ -70,10 +83,7 @@ pub fn fetch(pin: &Upstream, cache: &Path, progress: &mut dyn FnMut(u64, u64), c
     let mut last = None;
     for url in [pin.mirror, pin.url] {
         match download::fetch(url, &entry, cache, progress, cancelled) {
-            Ok(path) => {
-                let data = std::fs::read(&path).map_err(|e| UpstreamError::Download(e.to_string()))?;
-                return extract(pin, &data);
-            }
+            Ok(path) => return Ok(path),
             Err(DownloadError::Cancelled) => return Err(UpstreamError::Cancelled),
             Err(e) => {
                 tracing::warn!(target: "upstream", pin = pin.key, url, error = %e, "upstream.source_failed");

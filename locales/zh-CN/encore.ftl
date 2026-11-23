@@ -97,6 +97,7 @@ setting-extra-options = Extra Options 设置
 setting-achievements = 成就
 setting-nitro = 氮气
 setting-underglow = 底盘霓虹灯
+setting-lightbars = PoliceLightbars
 # Play online with the player's own car database (custom cars stay out of events, scores off the boards)
 setting-keep-car-packs = 保持我的模组车包在线
 
