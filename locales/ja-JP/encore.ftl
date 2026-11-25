@@ -99,6 +99,7 @@ setting-nitro = ニトロ
 setting-underglow = アンダーネオン
 setting-lightbars = PoliceLightbars
 setting-quick-chat = QuickChat
+setting-licence-plates = LicencePlates
 # Play online with the player's own car database (custom cars stay out of events, scores off the boards)
 setting-keep-car-packs = 外部カーパックをオンラインで使用
 

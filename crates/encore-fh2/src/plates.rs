@@ -1,14 +1,6 @@
-//! LicencePlates (Philipp55112/fh2-licence-plate 1.0.0, made by Philipp55112; its README: "Please do not reupload without credit"): HORIZON
-//! licence plates on 335 stock cars, an in-game plate editor in the garage, plate lamps, plates that fall off in crashes. Required for FH2MP:
-//! each player's plate goes to the other players (FH2MP's mod state channel), who draw it on that player's car with the mod's own generator.
-//!
-//! The release is one FH2 Extra Options mod, `LicencePlates/` (its `mod.json`, `media/` and `plugins/PlateLight.dll`, which Extra Options
-//! loads), so it is put in `mods/Forza Horizon 2/LicencePlates` as it is. The player's `plugins/PlateLight.ini` holds their plate (the
-//! editor saves it there) and their lamp settings: it is kept when the package is installed again. The mod's cars are carbin patches
-//! (`<car>.carbin.json`); Extra Options applies them over the winning complete carbin in `loadorder.txt` order, and a later complete carbin
-//! replaces earlier patches (its docs/CARBIN.md). PoliceLightbars' package carries complete carbins of 31 cars that also have plates, so
-//! LicencePlates stays after it in the list. Another copy of the mod (another folder with `plugins/PlateLight.dll`: an older test build, a
-//! hand install under another name) would hook the game twice and is moved to `fh2mp/mods-off`.
+//! LicencePlates by Philipp55112 (github.com/Philipp55112/fh2-licence-plate), optional. Installed unchanged as the Extra Options mod
+//! `mods/Forza Horizon 2/LicencePlates`, keeping the player's `plugins/PlateLight.ini` (their plate). Listed after PoliceLightbars:
+//! its complete carbins would replace the plates' carbin patches. Other copies of the plugin go to `fh2mp/mods-off`.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

@@ -99,6 +99,7 @@ setting-nitro = Nitro
 setting-underglow = Luces de Neon
 setting-lightbars = PoliceLightbars
 setting-quick-chat = QuickChat
+setting-licence-plates = LicencePlates
 # Play online with the player's own car database (custom cars stay out of events, scores off the boards)
 setting-keep-car-packs = Mantener mis paquetes de autos en linea
 
