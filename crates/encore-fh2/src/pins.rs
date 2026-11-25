@@ -322,6 +322,33 @@ pub const QUICK_CHAT: Upstream = Upstream {
     registry: "",
 };
 
+/// LicencePlates (required): HORIZON plates with each player's own text, made by Philipp55112 (no licence file; its README asks not to reupload
+/// it without credit). Not in ALL: its release is 116 MiB and is never read into memory (crate::plates installs it from the zip on disk), and it
+/// is not in the mod registry. FH2MP's shim calls the generator inside this build's plugin to draw other players' plates, so the plugin's
+/// hash is the one the shim checks too (shim/src/plates.inc).
+pub const LICENCE_PLATES: Upstream = Upstream {
+    key: "licencePlates",
+    name: "LicencePlates",
+    author: "Philipp55112",
+    license: "no licence file",
+    version: "1.0.0",
+    url: "https://github.com/Philipp55112/fh2-licence-plate/releases/download/v1.0.0/LicencePlates_1.0.0.zip",
+    mirror: "https://forza.scuffed.af/media/forza-mirror/LicencePlates_1.0.0.zip",
+    sha256: "06838b99c8ac0373bfc6fd1bc07c647299e0e70cd7a2e7dab7260eb7e02ce09a",
+    size: 121478371,
+    dll: "LicencePlates/plugins/PlateLight.dll",
+    dll_sha256: "d7083b2b4c0b93bffec8f664506f78b6d95bfa8055976db2639a3bf42c391086",
+    files: &[(
+        "LicencePlates/plugins/PlateLight.dll",
+        "mods/Forza Horizon 2/LicencePlates/plugins/PlateLight.dll",
+    )],
+    file_sha256: &[(
+        "mods/Forza Horizon 2/LicencePlates/plugins/PlateLight.dll",
+        "d7083b2b4c0b93bffec8f664506f78b6d95bfa8055976db2639a3bf42c391086",
+    )],
+    registry: "",
+};
+
 /// The Extra Options build launchers up to 1.3.2 installed (0.4.4): only to recognise FH2MP's own earlier install.
 pub const RETIRED_EO_VERSION: &str = "0.4.4";
 pub const RETIRED_EO_DLL: &str = "c69697d015416973fdd763005bbe23d5b68f9c8acfef1165db0bbf02b8493213";
@@ -524,7 +551,7 @@ mod tests {
 
     #[test]
     fn every_pin_is_complete() {
-        for p in ALL.into_iter().chain([&POLICE_LIGHTBARS]) {
+        for p in ALL.into_iter().chain([&POLICE_LIGHTBARS, &LICENCE_PLATES]) {
             assert!(p.mirror.starts_with(MIRROR_BASE) && p.url.starts_with("https://github.com/"), "{}", p.key);
             assert_eq!(
                 p.mirror.rsplit('/').next(),
