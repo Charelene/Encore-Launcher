@@ -9,6 +9,8 @@ name: ci
 #                    the Guide's headers against FH2MP's at proto/FH2MP_COMMIT
 #   interop          proto/ and testdata/ against FH2MP's at proto/FH2MP_COMMIT, the Rust chat client against the Go test server
 # Each lane is its own job, so a failure names its lane on the pull request. The toolchains are the ones release.yml builds with.
+# Build caches (rust-cache) are saved by pushes to main and release-* only: GitHub lets a pull request read its base's and main's
+# caches but not another pull request's, so every pull request starts from the last merge instead of from nothing.
 on:
   pull_request:
   push:
@@ -23,9 +25,11 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+# no debug info in CI builds: the tests need none, and it slows every link and bloats the caches
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   rust-windows:
@@ -45,7 +49,7 @@ jobs:
           rustup toolchain install 1.99.1-x86_64-pc-windows-gnu --profile minimal --component rustfmt,clippy
           rustup default 1.99.1-x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { shared-key: windows-gnu }
+        with: { shared-key: windows-gnu, save-if: "${{ github.event_name != 'pull_request' }}" }
       - name: fmt, clippy and tests
         shell: bash
         run: |
@@ -69,11 +73,10 @@ jobs:
           rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
           rustup default 1.99.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { shared-key: linux }
+        with: { shared-key: linux, save-if: "${{ github.event_name != 'pull_request' }}" }
+      # the launcher is compiled by clippy --all-targets and cargo test here; release.yml builds the AppImage
       - name: fmt, clippy and tests
         run: bash release/ci.sh rust
-      - name: build the launcher
-        run: cargo build --locked -p encore-launcher
 
   guide:
     name: guide
@@ -95,7 +98,7 @@ jobs:
           rustup default 1.99.1-x86_64-pc-windows-gnu
       # AvatarDriver.dll's frame test runs encore-fh2-driver (cargo) for its vectors
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { shared-key: windows-gnu-guide }
+        with: { shared-key: windows-gnu-guide, save-if: "${{ github.event_name != 'pull_request' }}" }
       # Git Bash with MSYS2's mingw64 on PATH, as release.yml's checks job and the maintainer's PC
       - name: guide lane
         shell: bash
@@ -125,7 +128,7 @@ jobs:
           rustup toolchain install 1.99.1-x86_64-pc-windows-gnu --profile minimal
           rustup default 1.99.1-x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { shared-key: windows-gnu-interop }
+        with: { shared-key: windows-gnu-interop, save-if: "${{ github.event_name != 'pull_request' }}" }
       - name: interop lane
         shell: bash
         env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP" }
