@@ -9,6 +9,7 @@ name: ci
 #                    the Guide's headers against FH2MP's at proto/FH2MP_COMMIT
 #   interop          proto/ and testdata/ against FH2MP's at proto/FH2MP_COMMIT, the Rust chat client against the Go test server
 # Each lane is its own job, so a failure names its lane on the pull request. The toolchains are the ones release.yml builds with.
+# Every job has a timeout a few minutes above its cold run (a warm run is 3 to 5 minutes), so a hung test fails fast.
 # Build caches (rust-cache) are saved by pushes to main and release-* only: GitHub lets a pull request read its base's and main's
 # caches but not another pull request's, so every pull request starts from the last merge instead of from nothing.
 on:
@@ -35,7 +36,7 @@ jobs:
   rust-windows:
     name: rust (windows)
     runs-on: windows-2022
-    timeout-minutes: 75
+    timeout-minutes: 20
     steps:
       # the runner's Git turns LF into CRLF by default; signed manifests and test vectors must stay as committed
       - name: keep line endings
@@ -49,7 +50,7 @@ jobs:
           rustup toolchain install 1.99.1-x86_64-pc-windows-gnu --profile minimal --component rustfmt,clippy
           rustup default 1.99.1-x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { shared-key: windows-gnu, save-if: "${{ github.event_name != 'pull_request' }}" }
+        with: { shared-key: windows-gnu, cache-directories: ~/.cargo/registry/index, save-if: "${{ github.event_name != 'pull_request' }}" }
       - name: fmt, clippy and tests
         shell: bash
         run: |
@@ -64,24 +65,26 @@ jobs:
   rust-linux:
     name: rust (linux)
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: toolchains
         run: |
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y libasound2-dev pkg-config
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y libasound2-dev pkg-config mold
           rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
           rustup default 1.99.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { shared-key: linux, save-if: "${{ github.event_name != 'pull_request' }}" }
+        with: { shared-key: linux, cache-directories: ~/.cargo/registry/index, save-if: "${{ github.event_name != 'pull_request' }}" }
       # the launcher is compiled by clippy --all-targets and cargo test here; release.yml builds the AppImage
+      # mold links the test binaries several times faster than ld (the AppImage in release.yml still links with ld)
       - name: fmt, clippy and tests
+        env: { RUSTFLAGS: "-C link-arg=-fuse-ld=mold" }
         run: bash release/ci.sh rust
 
   guide:
     name: guide
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - name: keep line endings
         run: git config --global core.autocrlf false
@@ -98,7 +101,7 @@ jobs:
           rustup default 1.99.1-x86_64-pc-windows-gnu
       # AvatarDriver.dll's frame test runs encore-fh2-driver (cargo) for its vectors
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { shared-key: windows-gnu-guide, save-if: "${{ github.event_name != 'pull_request' }}" }
+        with: { shared-key: windows-gnu-guide, cache-directories: ~/.cargo/registry/index, save-if: "${{ github.event_name != 'pull_request' }}" }
       # Git Bash with MSYS2's mingw64 on PATH, as release.yml's checks job and the maintainer's PC
       - name: guide lane
         shell: bash
@@ -112,7 +115,7 @@ jobs:
   interop:
     name: interop
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 15
     steps:
       - name: keep line endings
         run: git config --global core.autocrlf false
@@ -128,7 +131,7 @@ jobs:
           rustup toolchain install 1.99.1-x86_64-pc-windows-gnu --profile minimal
           rustup default 1.99.1-x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { shared-key: windows-gnu-interop, save-if: "${{ github.event_name != 'pull_request' }}" }
+        with: { shared-key: windows-gnu-interop, cache-directories: ~/.cargo/registry/index, save-if: "${{ github.event_name != 'pull_request' }}" }
       - name: interop lane
         shell: bash
         env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP" }
