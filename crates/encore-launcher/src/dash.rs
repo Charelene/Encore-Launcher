@@ -83,6 +83,8 @@ struct Dash {
     feed_rx: Receiver<crate::feed::Sources>,
     /// What the servers last said for Home (feed.rs): its carousel and its News.
     feed: crate::feed::Sources,
+    /// The items Home > News listed when it opened: its rows read these, whatever a refresh brought since.
+    news_shown: Vec<encore_core::home::Card>,
     /// Home's carousel: what is current (feed::spots); empty until the feed came, when the carousel shows the installed games.
     spots: Vec<crate::feed::Spot>,
     /// Every post the server gave, for Home > News and the social page.
@@ -504,6 +506,7 @@ fn build(
         details_rx: drx,
         feed_rx: nrx,
         feed: crate::feed::Sources::default(),
+        news_shown: Vec::new(),
         spots: Vec::new(),
         news: Vec::new(),
         clock: None,
@@ -1263,7 +1266,9 @@ impl Dash {
                     strings: &self.strings,
                     update: self.update_row.clone(),
                 };
-                let f = screens::news_form(&c, &self.news_items(), screens::unix_now());
+                let items = self.news_items();
+                let f = screens::news_form(&c, &items, screens::unix_now());
+                self.news_shown = items;
                 self.open(Screen::Form(Box::new(f)));
             }
             // Friends and Messages are the Guide's (dash/guide.rs); where there is no Guide yet, nothing opens
@@ -1286,7 +1291,10 @@ impl Dash {
                     self.open(Screen::Form(Box::new(f)));
                 }
             }
-            None if self.hub.news_item(it).is_some() => self.read(self.hub.news_item(it).unwrap_or_default()),
+            None if self.hub.news_item(it).is_some() => {
+                let it = self.news_items().into_iter().nth(self.hub.news_item(it).unwrap_or_default());
+                self.read(it);
+            }
             // the avatar on the social page: the editor after a Yes (the user's wording, 2026-11-20)
             None if matches!(it, Item::Me(_)) => {
                 let b = self.message(
@@ -1351,9 +1359,9 @@ impl Dash {
         }
     }
 
-    /// News item `i` in the reader.
-    fn read(&mut self, i: usize) {
-        let Some(it) = self.news_items().into_iter().nth(i) else { return };
+    /// A news item in the reader.
+    fn read(&mut self, it: Option<encore_core::home::Card>) {
+        let Some(it) = it else { return };
         let c = screens::Ctx {
             dev: self.dev,
             strings: &self.strings,
@@ -2619,7 +2627,8 @@ impl eframe::App for Dash {
                 }
                 screens::Outcome::Link(url) => crate::notices::open_link(&url),
                 screens::Outcome::InstallAzimuth(zip) => self.install_azimuth(zip, ctx),
-                screens::Outcome::Read(i) => self.read(i),
+                // a Home > News row: the item it listed when the list opened
+                screens::Outcome::Read(i) => self.read(self.news_shown.get(i).cloned()),
                 screens::Outcome::SaveCopy(a) => self.ask_copy(a),
                 screens::Outcome::Nothing => {}
             }
