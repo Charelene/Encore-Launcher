@@ -28,7 +28,8 @@ pub(super) struct Host {
     picture: Option<(u32, u32)>,
     /// The Guide theme it wears (a key of the Guide's) and how it is laid out: the dash's Theme and Color (encore_core::guide_look).
     theme: String,
-    layout: encore_guide::Layout,
+    /// None: to be given again (a choice on the Guide may have left it out of step with what was last given).
+    layout: Option<encore_guide::Layout>,
 }
 
 /// The Guide's layout for the dash's Theme (`360`, `xb1`, `encore`).
@@ -82,7 +83,7 @@ pub(super) fn start(dev: bool, s: &encore_core::settings::Settings, dash: &str, 
         link: None,
         picture: None,
         theme,
-        layout,
+        layout: Some(layout),
     })
 }
 
@@ -163,8 +164,8 @@ impl Dash {
     pub(super) fn guide_look(&mut self, dash: &str, colour: &str) {
         if let Some(h) = &mut self.guide {
             let (theme, layout) = (encore_core::guide_look::theme(dash, colour), layout_of(dash));
-            if layout != h.layout {
-                h.layout = layout;
+            if h.layout != Some(layout) {
+                h.layout = Some(layout);
                 h.guide.set_layout(layout);
             }
             if theme != h.theme {
@@ -176,6 +177,12 @@ impl Dash {
 
     /// A look chosen on the Guide (its Theme page, or Settings > System) is the dash's setting: saved, then worn by both.
     fn guide_chose(&mut self, what: &str, f: impl FnOnce(&mut encore_core::settings::Settings)) {
+        // the Guide has already put on what was chosen, which may not be what the dash's settings map to (Xbox over the dash's Xbox 360
+        // Theme is its light `xbox360`): give both again
+        if let Some(h) = &mut self.guide {
+            h.theme.clear();
+            h.layout = None;
+        }
         match encore_core::settings::Settings::edit(&encore_core::paths::config_dir(self.dev), self.dev, f) {
             Ok(s) => tracing::info!(target: "settings", setting = what, dash = %s.dash, theme = %s.theme, by = "guide", "settings.changed"),
             Err(e) => tracing::warn!(target: "settings", error = %e, "settings.not_saved"),
