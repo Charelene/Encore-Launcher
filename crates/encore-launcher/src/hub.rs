@@ -55,6 +55,11 @@ const GAMERPIC: R = r(1158.1, 37.5, 32.6, 32.6);
 const PANEL: R = r(411.0, 180.0, 639.0, 397.2);
 /// The caption band's height (skin.xur HubSlotContainer `_descPromo` `fade`).
 const BAND_H: f32 = 33.0;
+/// The flag naming the shown item's game (the home redesign, 2026-11-26): 26 high, 14 below the panel's top, its name in 12 pt 10 in.
+const BADGE_TOP: f32 = 14.0;
+const BADGE_H: f32 = 26.0;
+const BADGE_PT: f32 = 12.0;
+const BADGE_PAD: f32 = 10.0;
 /// The two-line caption's band (`_descHero` `fade`, 57 high at y 93 of its 150-high grid placed at 42 of the 192 slot).
 const HERO_BAND_H: f32 = 57.0;
 /// The Encore theme's panel fade instead of the band (canvas A1: `linear-gradient(180deg, transparent 62%, rgba(0,0,0,0.62))`).
@@ -290,7 +295,7 @@ pub struct Hub {
     pub sounds: Vec<String>,
     /// An item whose press finished: the dash acts on it.
     pub activated: Option<Item>,
-    /// The panels' carousels by page (Home: the installed games; games: every title), filled by the dash.
+    /// The panels' carousels by page (Home: what is current, feed.rs, or the installed games until the servers said anything; games: every title), filled by the dash.
     pub carousels: HashMap<usize, Carousel>,
     /// The news on the social page: (what the row says, the item's index in Home > News).
     pub news: Vec<(String, usize)>,
@@ -792,7 +797,7 @@ impl Hub {
         tr: &dyn Fn(&str) -> String,
         gamertag: &str,
         gamerpic: u32,
-        panel: &dyn Fn(usize) -> [String; 2],
+        panel: &dyn Fn(usize) -> [String; 3],
         layer: (f32, f32),
     ) {
         // the hub arriving (XB360_DASH: everything fades up, the pages rise into place; timeline::Intro)
@@ -961,7 +966,7 @@ impl Hub {
     /// movement a tile's focus gives a tile, its shadow falling on the column beside it.
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
-    fn panel(&self, s: &Surface, th: &Theme, rest: R, lines: &[String; 2], v: [f32; 7], receivers: &[R], car: Option<&Carousel>, alpha: f32) {
+    fn panel(&self, s: &Surface, th: &Theme, rest: R, lines: &[String; 3], v: [f32; 7], receivers: &[R], car: Option<&Carousel>, alpha: f32) {
         let k = 1.0 + (v[lt::I_SCALE] - 1.0) * PANEL_POP;
         let box_ = rest.scaled(k, k);
         livetile::shadow(s, box_, receivers, v[lt::I_SHADOW], alpha);
@@ -1002,6 +1007,23 @@ impl Hub {
             s.gradient(box_, ENCORE_FADE, -90.0, alpha);
         } else {
             s.fill(r(box_.x, box_.y + box_.h - band * k, box_.w, band * k), [0, 0, 0, 145], alpha);
+        }
+        // the game the shown item is from: a flag in the panel's top-left corner, a tile's colour under the game's name
+        if !lines[2].is_empty() {
+            let w = s.measure(&lines[2], BADGE_PT * k, Face::Regular) + 2.0 * BADGE_PAD * k;
+            let flag = r(box_.x, box_.y + BADGE_TOP * k, w, BADGE_H * k);
+            s.gradient(flag, th.tile_rest, -90.0, alpha * 0.92);
+            s.text(
+                &lines[2],
+                r(flag.x + BADGE_PAD * k, flag.y, w, flag.h),
+                BADGE_PT * k,
+                Face::Regular,
+                th.ink,
+                [0; 4],
+                Al::Start,
+                Al::Center,
+                alpha,
+            );
         }
         s.gradient(box_, th.panel_focus, -45.0, alpha * livetile::lit(v, true));
         if let Some(c) = car.filter(|c| c.items.len() > 1) {
