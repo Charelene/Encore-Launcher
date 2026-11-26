@@ -67,9 +67,7 @@ pub fn fetch_zip(
     progress: &mut dyn FnMut(u64, u64),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<std::path::PathBuf, UpstreamError> {
-    // a pin without a mirror ("") is fetched from its author's release only
-    let sources: Vec<&str> = [pin.mirror, pin.url].into_iter().filter(|u| !u.is_empty()).collect();
-    for url in sources.iter().copied() {
+    for url in [pin.mirror, pin.url] {
         if !(url.starts_with("https://github.com/") || url.starts_with(MIRROR_BASE)) {
             return Err(UpstreamError::NotPinned(format!(
                 "refusing to download {} from anywhere but GitHub or the FH2MP mirror",
@@ -83,7 +81,7 @@ pub fn fetch_zip(
         size: pin.size,
     };
     let mut last = None;
-    for url in sources {
+    for url in [pin.mirror, pin.url] {
         match download::fetch(url, &entry, cache, progress, cancelled) {
             Ok(path) => return Ok(path),
             Err(DownloadError::Cancelled) => return Err(UpstreamError::Cancelled),

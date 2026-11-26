@@ -14,7 +14,7 @@ pub struct Upstream {
     pub version: &'static str,
     /// The author's release asset.
     pub url: &'static str,
-    /// FH2MP's copy (tried first); "" when there is none and only the author's release is used.
+    /// FH2MP's copy (tried first).
     pub mirror: &'static str,
     pub sha256: &'static str,
     pub size: u64,
@@ -322,7 +322,10 @@ pub const QUICK_CHAT: Upstream = Upstream {
     registry: "",
 };
 
-/// LicencePlates by Philipp55112 (optional, not in first setup, no mirror). Not in ALL: crate::plates installs it from disk.
+/// LicencePlates (required): HORIZON plates with each player's own text, made by Philipp55112 (no licence file; its README asks not to reupload
+/// it without credit). Not in ALL: its release is 116 MiB and is never read into memory (crate::plates installs it from the zip on disk), and it
+/// is not in the mod registry. FH2MP's shim calls the generator inside this build's plugin to draw other players' plates, so the plugin's
+/// hash is the one the shim checks too (shim/src/plates.inc).
 pub const LICENCE_PLATES: Upstream = Upstream {
     key: "licencePlates",
     name: "LicencePlates",
@@ -330,7 +333,7 @@ pub const LICENCE_PLATES: Upstream = Upstream {
     license: "no licence file",
     version: "1.0.0",
     url: "https://github.com/Philipp55112/fh2-licence-plate/releases/download/v1.0.0/LicencePlates_1.0.0.zip",
-    mirror: "",
+    mirror: "https://forza.scuffed.af/media/forza-mirror/LicencePlates_1.0.0.zip",
     sha256: "06838b99c8ac0373bfc6fd1bc07c647299e0e70cd7a2e7dab7260eb7e02ce09a",
     size: 121478371,
     dll: "LicencePlates/plugins/PlateLight.dll",
@@ -549,18 +552,13 @@ mod tests {
     #[test]
     fn every_pin_is_complete() {
         for p in ALL.into_iter().chain([&POLICE_LIGHTBARS, &LICENCE_PLATES]) {
-            assert!(p.url.starts_with("https://github.com/"), "{}", p.key);
-            if p.key == LICENCE_PLATES.key {
-                assert!(p.mirror.is_empty(), "LicencePlates has no mirror");
-            } else {
-                assert!(p.mirror.starts_with(MIRROR_BASE), "{}", p.key);
-                assert_eq!(
-                    p.mirror.rsplit('/').next(),
-                    Some(p.zip_name()),
-                    "{}: mirror and release name differ",
-                    p.key
-                );
-            }
+            assert!(p.mirror.starts_with(MIRROR_BASE) && p.url.starts_with("https://github.com/"), "{}", p.key);
+            assert_eq!(
+                p.mirror.rsplit('/').next(),
+                Some(p.zip_name()),
+                "{}: mirror and release name differ",
+                p.key
+            );
             for h in std::iter::once(p.sha256)
                 .chain(std::iter::once(p.dll_sha256))
                 .chain(p.file_sha256.iter().map(|(_, h)| *h))

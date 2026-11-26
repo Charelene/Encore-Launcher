@@ -256,7 +256,13 @@ impl Optional {
 }
 
 /// The add-ons FH2MP needs for online play: shown, kept at their pins.
-const REQUIRED: [&Upstream; 4] = [&pins::PLATFORM, &pins::EXTRA_OPTIONS, &pins::HONK_HONK, &pins::ANNA];
+const REQUIRED: [&Upstream; 5] = [
+    &pins::PLATFORM,
+    &pins::EXTRA_OPTIONS,
+    &pins::HONK_HONK,
+    &pins::ANNA,
+    &pins::LICENCE_PLATES,
+];
 
 #[derive(Clone, Debug)]
 enum Of {

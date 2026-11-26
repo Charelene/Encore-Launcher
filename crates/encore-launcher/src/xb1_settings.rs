@@ -220,11 +220,6 @@ pub fn categories() -> Vec<Category> {
                         get: |s| fh2(s).quick_chat,
                         set: |s, v| set_fh2(s, |f| f.quick_chat = v),
                     },
-                    Row::Check {
-                        label: "setting-licence-plates",
-                        get: |s| fh2(s).licence_plates,
-                        set: |s, v| set_fh2(s, |f| f.licence_plates = v),
-                    },
                     // (Keep my car packs is not a setting in this Encore: car packs are kept and stood in for by Play itself)
                 ],
                 note: None,
