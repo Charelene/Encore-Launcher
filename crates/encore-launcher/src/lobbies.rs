@@ -249,7 +249,7 @@ impl Lobbies {
 
     pub fn tick(&mut self, dt: f32) -> bool {
         self.lobbies_age += dt;
-        let moving = self.hud.tick(dt) || self.opened_t < OPEN_SECONDS;
+        let moving = self.hud.tick(dt) || self.opened_t < OPEN_SECONDS || self.waiting();
         self.opened_t = (self.opened_t + dt).min(OPEN_SECONDS);
         if let Some(t) = &mut self.closing_t {
             *t += dt;
@@ -394,6 +394,10 @@ impl Lobbies {
 
     fn draw_list(&self, s: &Surface, th: &Theme, a: f32) {
         let rooms = self.rooms();
+        if self.waiting() {
+            crate::encore::spinner(s, LIST.x + 27.0 + 15.0, LIST.y + ROW_H / 2.0, 15.0, self.lobbies_age, row_ink(th), a);
+            return;
+        }
         if rooms.is_empty() {
             s.text(
                 self.lobbies_why.as_deref().unwrap_or(&self.words.no_lobbies),

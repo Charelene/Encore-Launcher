@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::shim::{self, Installed};
-use crate::{TITLE, TITLE_DIR, addons, avatar_driver, extra, gamedb, pins, upstream};
+use crate::{TITLE, TITLE_DIR, addons, avatar_driver, extra, gamedb, lightbars, pins, upstream};
 
 /// FH2's own settings (`games.fh2` in settings.json; the FH2MP launcher's keys).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -35,11 +35,17 @@ pub struct Fh2Settings {
     pub achievements: bool,
     pub nitro_system: bool,
     pub underglow: bool,
+    /// PoliceLightbars (crate::lightbars): installed when ticked; once installed it stays the player's, and Play uses the server's car
+    /// database with its rows.
+    pub lightbars: bool,
+    /// QuickChat (pins::QUICK_CHAT): installed when ticked; one the player has stays theirs.
+    pub quick_chat: bool,
     pub anna_bindings_moved: bool,
     /// The player's UnlockAeroTuning while an online game runs with it at 0.
     pub eo_aero_restore: String,
     pub controls_swapped: bool,
     pub nitro_online_written: String,
+    pub lightbars_online_written: String,
     /// When a game Play started last ended (epoch seconds), for Game Details.
     pub last_played: f64,
 }
@@ -52,10 +58,13 @@ impl Default for Fh2Settings {
             achievements: true,
             nitro_system: false,
             underglow: false,
+            lightbars: false,
+            quick_chat: false,
             anna_bindings_moved: false,
             eo_aero_restore: String::new(),
             controls_swapped: false,
             nitro_online_written: String::new(),
+            lightbars_online_written: String::new(),
             last_played: 0.0,
         }
     }
@@ -117,6 +126,8 @@ pub struct Fh2 {
     pub tunnel: Option<UdpOverTcp>,
     pub offline_run: Option<(bool, bool)>,
     pub gamedb_synced: bool,
+    /// The add-ons whose rows the synced database has ("lightbars"), for the session's gamedb_addons.
+    pub gamedb_addons: String,
     pub warnings: Vec<String>,
     /// Who hears what Play is doing, and whether the player cancelled it.
     pub steps: Steps,
@@ -147,6 +158,7 @@ impl Fh2 {
             tunnel: None,
             offline_run: None,
             gamedb_synced: false,
+            gamedb_addons: String::new(),
             warnings: vec![],
             steps: Steps::default(),
             chat_link: None,
@@ -485,6 +497,22 @@ impl Fh2 {
                 .fetch(&pins::UNDERGLOW)
                 .and_then(|f| logged(&pins::UNDERGLOW, addons::install_underglow(&folder, &f).map_err(|e| e.0)));
         }
+        if self.fh2.quick_chat && !addons::quick_chat_installed(&folder).0 {
+            let _ = self
+                .fetch(&pins::QUICK_CHAT)
+                .and_then(|f| logged(&pins::QUICK_CHAT, addons::install_quick_chat(&folder, &f).map_err(|e| e.0)));
+        }
+        if self.fh2.lightbars && !lightbars::installed(&folder) {
+            let pin = &pins::POLICE_LIGHTBARS;
+            let own = Ini::read(&folder).map(|i| title_folder(&i, &TITLE)).unwrap_or_default();
+            let mount = azimuth::game_dir(&own).join("Mount");
+            let r = upstream::fetch_zip(pin, &self.cache_dir, &mut |_, _| {}, &|| false)
+                .map_err(|e| e.to_string())
+                .and_then(|zip| logged(pin, lightbars::install(&folder, &mount, &zip).map_err(|e| e.0)));
+            if r.is_err() {
+                notes.push(format!("{} {} could not be installed: the game starts without it", pin.name, pin.version));
+            }
+        }
         if self.fh2.achievements {
             self.ensure_ach_toast();
         }
@@ -501,6 +529,12 @@ impl Fh2 {
         }
         if let Ok((written, note)) = addons::nitro_online(&folder, &self.fh2.nitro_online_written) {
             self.fh2.nitro_online_written = written;
+            if !note.is_empty() {
+                tracing::info!(target: "play", note = %note, "note");
+            }
+        }
+        if let Ok((written, note)) = lightbars::online(&folder, &self.fh2.lightbars_online_written) {
+            self.fh2.lightbars_online_written = written;
             if !note.is_empty() {
                 tracing::info!(target: "play", note = %note, "note");
             }
@@ -679,8 +713,18 @@ impl Fh2 {
         };
         self.game_env = game_port_env(&game);
         let gamedb_path = if self.gamedb_synced { gamedb::session_path() } else { String::new() };
-        shim::write_session(&folder, xuid, &self.token, &lsp, &gamedb_path, &logs::run(), &self.hotfix.switches)
-            .map_err(|e| blocked(e.to_string(), "session"))?;
+        let addons = if self.gamedb_synced { self.gamedb_addons.as_str() } else { "" };
+        shim::write_session(
+            &folder,
+            xuid,
+            &self.token,
+            &lsp,
+            &gamedb_path,
+            addons,
+            &logs::run(),
+            &self.hotfix.switches,
+        )
+        .map_err(|e| blocked(e.to_string(), "session"))?;
         // the Guide's way to Encore's chat link; without it the Guide keeps its own chat, so a file that cannot be written does not stop Play
         match &self.chat_link {
             Some(l) => {
@@ -712,47 +756,73 @@ impl Fh2 {
         Ok(notes.into_iter().filter(|n| !n.is_empty()).collect())
     }
 
-    /// Every start: car packs are always kept. A player with a package that changes the game's database keeps their own database and the
-    /// packs in it (the server's is only downloaded beside it, for the parts list and the stand-ins); everyone else gets the server's
-    /// database put in place. -> a note.
+    /// Every start: the server's car database is put in place, also for a player with Extra Options packages that change the database (car
+    /// packs, packs of parts). Extra Options merges those onto the database the game opens (FH2 Extra Options 0.6.1 by RokkuDayo,
+    /// shared/addons.c merge_database_impl: a clone of the game's connection, each package applied, the game's connection swapped), so
+    /// they play on the server's database, as they did with the FH2MP launcher. Until Encore 2.1.4 such a player kept their own database:
+    /// the shim then put back the database another mod had left in mediaoverride (or the platform's build stayed there), and Extra Options
+    /// skips a package whose policy.id_conflicts is "error" on any id that database already has, with every package that depends on it
+    /// (ZS Extra Tyres Common and ZS FH3/FM5/FM6 Extra Upgrades, FH2MP Discord reports of 2026-11-20). Their custom cars still go to the
+    /// server as stand-in candidates. -> a note.
     fn car_database(&mut self) -> Result<Option<String>, Blocked> {
         let folder = self.folder();
         let api = self.api()?;
         self.gamedb_synced = false;
-        if gamedb::has_database_packs(&folder) {
-            let mut note =
-                "your own car packs are kept: custom cars stay out of online events and Road Trip, scores stay off the leaderboards".to_string();
-            let r = (|| -> Result<(), String> {
-                let Some(m) = api.gamedb(&self.token).map_err(|e| e.to_string())? else {
-                    return Ok(());
-                };
-                gamedb::sync(&api, &self.token, &m, &folder).map_err(|e| e.0)?;
-                gamedb::write_base_parts(&folder).map_err(|e| e.0)?;
-                let standins = gamedb::custom_standins(&folder).map_err(|e| e.0)?;
-                if !standins.is_empty() {
-                    api.put_standins(&self.token, &standins).map_err(|e| e.to_string())?;
+        self.gamedb_addons.clear();
+        // PoliceLightbars installed: the server's database with its rows, so a car with a lightbar fitted loads (the game server shows the bar
+        // only to players who have it too). A server without that copy gets the plain one, as before the add-on.
+        let mut lightbars_note = "";
+        let addon = if lightbars::installed(&folder) {
+            match api.gamedb_addon(&self.token, lightbars::ADDON) {
+                Ok(Some(m)) => Some(m),
+                Ok(None) => {
+                    lightbars_note = "this server has no car database for PoliceLightbars: online the lightbars aren't shown and a car with one fitted may not load";
+                    None
                 }
-                Ok(())
-            })();
-            if let Err(e) = r {
-                tracing::warn!(target: "gamedb", error = %e, "gamedb.base_parts_failed");
-                note += ", couldn't refresh the list of the game's parts: car pack parts may show their own PI in event car select";
+                Err(e) => return Err(blocked(format!("Couldn't get the car database: {}", friendly(&e)), "gamedb")),
             }
-            return Ok(Some(note));
-        }
-        let Some(m) = api
-            .gamedb(&self.token)
-            .map_err(|e| blocked(format!("Couldn't get the car database: {}", friendly(&e)), "gamedb"))?
-        else {
-            return Ok(None);
+        } else {
+            None
+        };
+        let m = match addon {
+            Some(m) => {
+                self.gamedb_addons = lightbars::ADDON.into();
+                m
+            }
+            None => match api
+                .gamedb(&self.token)
+                .map_err(|e| blocked(format!("Couldn't get the car database: {}", friendly(&e)), "gamedb"))?
+            {
+                Some(m) => m,
+                None => return Ok(None),
+            },
         };
         let on = gamedb::ensure_media_overrides(&folder).map_err(|e| blocked(e.0, "gamedb"))?;
         let synced = gamedb::sync(&api, &self.token, &m, &folder).map_err(|e| blocked(e.0, "gamedb"))?;
         self.gamedb_synced = true;
-        let n: Vec<&str> = [if on { "turned on Extra Options media overrides" } else { "" }, synced.as_str()]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect();
+        if gamedb::has_database_packs(&folder) {
+            let sent = gamedb::custom_standins(&folder).map_err(|e| e.0).and_then(|s| {
+                if s.is_empty() {
+                    Ok(0)
+                } else {
+                    api.put_standins(&self.token, &s).map(|_| s.split(',').count()).map_err(|e| e.to_string())
+                }
+            });
+            match sent {
+                Ok(cars) => tracing::info!(target: "gamedb", cars, "gamedb.standins_sent"),
+                Err(e) => {
+                    tracing::warn!(target: "gamedb", error = %e, effect = "the others see the server's fixed stand-in for those cars", "gamedb.standins_failed")
+                }
+            }
+        }
+        let n: Vec<&str> = [
+            if on { "turned on Extra Options media overrides" } else { "" },
+            synced.as_str(),
+            lightbars_note,
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect();
         Ok((!n.is_empty()).then(|| n.join(", ")))
     }
 
@@ -829,6 +899,15 @@ impl Fh2 {
             let mut notes = self.play_offline(azimuth_window)?;
             notes.insert(0, "offline mode: online features and progress sync are off".into());
             return Ok(notes);
+        }
+        // Play signs in fresh, which ends the session a game of this folder still holds (its Guide, invites and requests are refused 401
+        // from then on; prod 2026-11-22, a second Play while the first game ran)
+        if let Some(pid) = launch::game_processes(&folder).first() {
+            tracing::warn!(target: "play", code = "game_running", pid, folder = %folder.display(), "play.blocked");
+            return Err(blocked(
+                "Forza Horizon 2 is already running. Close it before you start it again.",
+                "game_running",
+            ));
         }
         let mut notes = self
             .prepare_play(!azimuth_window)
@@ -1257,16 +1336,7 @@ impl Fh2 {
             "Play writes it".into(),
             None,
         ));
-        out.push(l(
-            "Car database",
-            if gamedb::has_database_packs(&self.folder()) {
-                "your own car packs kept: custom cars stay out of online events".into()
-            } else {
-                "the server's, put in place at Play".into()
-            },
-            "-".into(),
-            None,
-        ));
+        out.push(l("Car database", "the server's, put in place at Play".into(), "-".into(), None));
         out.push(l(
             "Connection",
             if self.settings.tcp_fallback {
@@ -1499,6 +1569,131 @@ mod tests {
         assert_eq!(e.code, "cancelled");
         assert!(seen.lock().unwrap().is_empty());
         assert!(f.settings.azimuth_dir.is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A one-thread HTTP server on 127.0.0.1 for the calls of Play's car database step: GET /v1/gamedb (the description), GET
+    /// /v1/gamedb/blob (the xz bytes), PUT /v1/me/standins. -> (its base URL, the "METHOD path" lines it answered).
+    fn gamedb_server(blob: Vec<u8>, describe: Value) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut s) = conn else { return };
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let head_end = loop {
+                    let Ok(n) = s.read(&mut buf) else { break None };
+                    if n == 0 {
+                        break None;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(i) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break Some(i + 4);
+                    }
+                };
+                let Some(head_end) = head_end else { continue };
+                let head = String::from_utf8_lossy(&raw[..head_end]).to_string();
+                let length = head
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                    })
+                    .unwrap_or(0);
+                while raw.len() < head_end + length {
+                    let Ok(n) = s.read(&mut buf) else { break };
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                let mut words = head.split_whitespace();
+                let line = format!("{} {}", words.next().unwrap_or(""), words.next().unwrap_or(""));
+                let (status, kind, body): (&str, &str, Vec<u8>) = match line.as_str() {
+                    "GET /v1/gamedb" => ("200 OK", "application/json", describe.to_string().into_bytes()),
+                    "GET /v1/gamedb/blob" => ("200 OK", "application/octet-stream", blob.clone()),
+                    "PUT /v1/me/standins" => ("200 OK", "application/json", b"{}".to_vec()),
+                    _ => ("404 Not Found", "application/json", b"{\"error\":\"not_found\"}".to_vec()),
+                };
+                log.lock().unwrap().push(line);
+                let _ = s.write_all(
+                    format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+                let _ = s.write_all(&body);
+            }
+        });
+        (base, seen)
+    }
+
+    /// FH2MP Discord, 2026-11-20 (ZS Extra Tyres Common, ZS FH3/FM5/FM6 Extra Upgrades): a player with an Extra Options package that
+    /// changes the database plays on the server's database, put in place by the shim (the session names it), and Extra Options merges the
+    /// package onto it; the package's own cars still go to the server as stand-in candidates. Encore 2.1.4 kept the player's own database
+    /// instead (no gamedb= in the session), on which those packages were skipped.
+    #[test]
+    fn a_player_with_extra_options_database_packs_plays_on_the_servers_database() {
+        let d = tmp("eo-packs");
+        let az = d.join("az");
+        let pack = az.join(crate::extra::EXTRA_MODS_DIR).join("ZS Port Pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(
+            pack.join("mod.json"),
+            br#"{"format_version":1,"id":"zs-port-pack","database":"database.json","dependencies":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pack.join("database.json"),
+            br#"{"format_version":2,"tables":{"Data_Car":{"key":["Id"],"insert":[{"Id":2728,"ClassID":3,"PerformanceIndex":0.6}]},
+                "Data_Car_Buckets":{"key":["CarId"],"insert":[{"CarId":2728,"CarBucket":4}]}}}"#,
+        )
+        .unwrap();
+        std::fs::write(az.join(crate::extra::EXTRA_INI), b"[Files]\r\nEnableMediaOverrides=1\r\n").unwrap();
+        assert!(gamedb::has_database_packs(&az));
+
+        // the server's database: two stock cars, one of the pack car's category
+        let db_path = d.join("server.slt");
+        let con = rusqlite::Connection::open(&db_path).unwrap();
+        con.execute_batch(
+            "CREATE TABLE Data_Car (Id INTEGER PRIMARY KEY, ClassID INT, PerformanceIndex REAL);
+             INSERT INTO Data_Car VALUES (100, 3, 0.58), (101, 5, 0.9);
+             CREATE TABLE Data_Car_Buckets (CarId INT, CarBucket INT);
+             INSERT INTO Data_Car_Buckets VALUES (100, 4), (101, 4);",
+        )
+        .unwrap();
+        drop(con);
+        let raw = std::fs::read(&db_path).unwrap();
+        let mut xz = Vec::new();
+        lzma_rs::xz_compress(&mut std::io::BufReader::new(&raw[..]), &mut xz).unwrap();
+        let describe = json!({"sha256": encore_core::download::sha256_bytes(&raw), "size": raw.len(), "path": "/v1/gamedb/blob"});
+        let (base, seen) = gamedb_server(xz, describe);
+
+        let settings = Settings {
+            azimuth_dir: az.display().to_string(),
+            api_base: base,
+            ..Settings::default()
+        };
+        let mut f = Fh2::new(settings, false, d.clone(), d.clone());
+        f.token = "t".into();
+        f.car_database().unwrap();
+
+        assert!(
+            f.gamedb_synced,
+            "the session names the server's database, so the shim puts it in mediaoverride"
+        );
+        assert_eq!(std::fs::read(az.join(gamedb::DATA_DIR).join(gamedb::LOCAL)).unwrap(), raw);
+        assert!(
+            seen.lock().unwrap().iter().any(|l| l == "PUT /v1/me/standins"),
+            "{:?}",
+            seen.lock().unwrap()
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -124,6 +124,11 @@ pub fn categories() -> Vec<Category> {
                             get: |s| s.crash_report_ask,
                             set: |s, v| s.crash_report_ask = v,
                         },
+                        Row::Check {
+                            label: "setting-discord-presence",
+                            get: |s| s.discord_presence,
+                            set: |s, v| s.discord_presence = v,
+                        },
                     ],
                     note: None,
                 },
@@ -204,6 +209,16 @@ pub fn categories() -> Vec<Category> {
                         label: "setting-underglow",
                         get: |s| fh2(s).underglow,
                         set: |s, v| set_fh2(s, |f| f.underglow = v),
+                    },
+                    Row::Check {
+                        label: "setting-lightbars",
+                        get: |s| fh2(s).lightbars,
+                        set: |s, v| set_fh2(s, |f| f.lightbars = v),
+                    },
+                    Row::Check {
+                        label: "setting-quick-chat",
+                        get: |s| fh2(s).quick_chat,
+                        set: |s, v| set_fh2(s, |f| f.quick_chat = v),
                     },
                     // (Keep my car packs is not a setting in this Encore: car packs are kept and stood in for by Play itself)
                 ],

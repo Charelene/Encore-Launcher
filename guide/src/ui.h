@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "activity.h"
 #include "guide.h"
 
 namespace ui {
@@ -402,7 +403,10 @@ inline float wrapped(ImDrawList* dl, const GuideAssets& a, const View& v, float 
 
 inline bool same_game(const Friend& f, const Friend& me) { return !me.lobby_id.empty() && f.lobby_id == me.lobby_id; }
 
+// What they are doing: the activity line their game reports (activity.h), else their lobby's status or kind.
 inline std::string lobby_words(const Friend& f) {
+    std::string act = activity::line(f.act_action, f.act_place);
+    if (!act.empty()) return act;
     if (!f.lobby_status.empty()) return f.lobby_status;
     if (f.lobby_kind == "freeroam") return "Free Roam";
     if (f.lobby_kind == "roadtrip") return "Road Trip";

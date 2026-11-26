@@ -113,7 +113,9 @@ struct Dash {
     pic_rx: Option<Receiver<crate::account::Done>>,
     pic_seen: u32,
     /// The avatar editor's pack and data being read for it (avatar.rs): the editor opens when they are there.
-    avatar_rx: Option<Receiver<Result<crate::avatar::Loaded, String>>>,
+    avatar_rx: Option<Receiver<crate::avatar::Msg>>,
+    /// The editor's splash while its load runs, for a loading screen opened again (after B) before that load is done.
+    avatar_splash: Option<encore_avatar::editor::ui::Splash>,
     /// A saved avatar's upload to the account (avatar.rs).
     avatar_up: Option<Receiver<crate::account::Done>>,
     /// The account the dash is for (settings), whose saved avatar the social page draws.
@@ -300,6 +302,7 @@ pub fn run(mut o: Options) -> eframe::Result {
                 serve_instance(server, cc.egui_ctx.clone(), play.clone());
             }
             let (last, language) = (settings.dash.clone(), settings.language.clone());
+            let presence = crate::presence::Presence::start(&language, mark_started);
             let shell = if o.dash.as_deref().unwrap_or(&settings.dash) == "xb1" {
                 let segoe = add_fonts(&cc.egui_ctx);
                 // ENCORE_XB1_SCREEN=settings[/<category>[/<page>[/<row>]]] opens on Settings (for screenshots)
@@ -327,6 +330,7 @@ pub fn run(mut o: Options) -> eframe::Result {
                 updater,
                 mark_started,
                 guide: None,
+                presence,
             }))
         }),
     )
@@ -370,7 +374,7 @@ fn build(
     {
         let wake = ctx.clone();
         std::thread::spawn(move || {
-            let api = encore_core::api::Api::for_channel(dev);
+            let api = encore_core::api::Api::current();
             match api.home() {
                 Ok(h) => {
                     let mut news: Vec<encore_core::home::Card> =
@@ -409,6 +413,7 @@ fn build(
     let wake = ctx.clone();
     crate::pad::start(ptx, move || wake.request_repaint(), move || crate::pad::in_front(title));
     let theme = Theme::of(o.dash.as_deref().unwrap_or(&settings.dash), o.theme.as_deref().unwrap_or(&settings.theme));
+    crate::avatar::set_encore(theme.encore);
     let mut hub = Hub::new(crate::hub::pages(dev));
     if let Some(p) = o.page.filter(|p| *p < hub.pages.len()) {
         hub.start_at(Item::Tile(p, 0));
@@ -457,11 +462,20 @@ fn build(
             None
         } else if id == "gamerpic" {
             Some(Screen::Form(Box::new(screens::gamerpic_grid(&c, &settings))))
+        } else if id == "avatar-loading" {
+            // the editor's loading screen: its splash, from the pack's first files
+            let splash = crate::avatar::splash(ctx, dev).map_err(|e| tracing::warn!(target: "avatar", error = %e, "avatar.no_splash"));
+            Some(Screen::Avatar(Box::new(crate::avatar::Avatar::loading(splash.ok()))))
         } else if id == "avatar-editor" {
             // the pack from ENCORE_AVATAR_DIR or the cache, read here: a screenshot waits for nothing else
             match crate::avatar::load(dev, settings.xuid) {
                 // made before the dash's own sound: for the rate its output will run at (sound::output_rate)
-                Ok(l) => Some(Screen::Avatar(Box::new(crate::avatar::Avatar::new(ctx, l, crate::sound::output_rate())))),
+                Ok(l) => Some(Screen::Avatar(Box::new(crate::avatar::Avatar::new(
+                    ctx,
+                    l,
+                    crate::sound::output_rate(),
+                    &settings.gamertag,
+                )))),
                 Err(e) => {
                     tracing::warn!(target: "avatar", error = %e, "avatar.not_loaded");
                     None
@@ -537,11 +551,12 @@ fn build(
         copier: Default::default(),
         pic_rx: None,
         avatar_rx: None,
+        avatar_splash: None,
         avatar_up: None,
         xuid: settings.xuid,
         avatar_seen: None,
         pic_seen: 0,
-        flow: flow::Flow::new(),
+        flow: flow::Flow::new(settings.discord_presence),
         community: community::State::default(),
         guide: guide::start(dev, &settings, o.theme.as_deref().unwrap_or(&settings.theme)),
         dash_style: settings.dash.clone(),
@@ -595,6 +610,8 @@ struct Both {
     /// g_started), so the 360 dash's is kept here and handed to the next one rather than dropped with it (FH2MP #537: after 360 > Xbox
     /// One > 360 the Guide button did nothing until Encore was started again).
     guide: Option<guide::Host>,
+    /// Discord Rich Presence (presence.rs), fed by whichever dash is showing.
+    presence: crate::presence::Presence,
 }
 
 /// The size a window born full screen gets when it first leaves full screen, in points.
@@ -722,6 +739,11 @@ impl eframe::App for Both {
         }
         self.follow_settings(ctx);
         self.follow_window(ctx);
+        let input = match &self.shell {
+            Shell::X360(d) => d.presence(),
+            Shell::Xb1(d) => crate::presence::Input::launcher(d.settings().discord_presence),
+        };
+        self.presence.show(&input, &self.language);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -908,6 +930,10 @@ fn add_fonts(ctx: &egui::Context) -> bool {
         match crate::faces::face(file) {
             Some((bytes, source)) => {
                 tracing::debug!(target: "dash", file, ?source, "dash.face");
+                // the avatar editor's words are in Segoe UI Semibold too (the console's face, as avedit has it)
+                if family == "semibold" {
+                    encore_avatar::editor::ui::set_face(FontFamily::Name(family.into()));
+                }
                 ctx.add_font(FontInsert::new(
                     file,
                     egui::FontData::from_owned(bytes),
@@ -1520,25 +1546,36 @@ impl Dash {
         self.pic_rx = Some(rx);
     }
 
-    /// The picture's upload came back, and the picture changed (here or from the server at start): its texture is read again.
-    /// Settings > Profile > Avatar: the editor's pack and data read on a thread (the pack fetched from the mirror the first time), the
-    /// editor opened when they are there (avatar_results).
+    /// Settings > Profile > Avatar, or the social page's avatar: the editor's loading screen at once (avatar.rs), while a thread gets
+    /// the splash's pictures and then reads the editor's pack and data (the pack fetched from the mirror the first time); the editor
+    /// takes the screen's place when they are there (avatar_results). B on the loading screen goes back, and a load under way then
+    /// finishes for nothing; opened again before it has, the screen waits for that load.
     fn avatar_open(&mut self, ctx: &egui::Context) {
+        if matches!(self.stack.last(), Some(Screen::Avatar(_))) {
+            return;
+        }
+        // as the editor itself comes in: no screen change of the dash's
+        let splash = self.avatar_splash.as_ref().map(|s| s.fresh());
+        self.stack.push(Screen::Avatar(Box::new(crate::avatar::Avatar::loading(splash))));
+        self.fade = None;
         if self.avatar_rx.is_some() {
             return;
         }
         let (tx, rx) = channel();
         let (dev, wake) = (self.dev, ctx.clone());
         std::thread::spawn(move || {
+            match crate::avatar::splash(&wake, dev) {
+                Ok(s) => {
+                    let _ = tx.send(crate::avatar::Msg::Splash(s));
+                    wake.request_repaint();
+                }
+                Err(e) => tracing::warn!(target: "avatar", error = %e, "avatar.no_splash"),
+            }
             let xuid = screens::settings_of(dev).xuid;
-            let _ = tx.send(crate::avatar::load(dev, xuid));
+            let _ = tx.send(crate::avatar::Msg::Loaded(crate::avatar::load(dev, xuid)));
             wake.request_repaint();
         });
         self.avatar_rx = Some(rx);
-        let title = self.strings.tr("avatar-loading");
-        self.flow
-            .toasts
-            .push(crate::toast::ToastKind::Info, title, "", crate::guideui::I_SETTINGS);
     }
 
     fn avatar_results(&mut self, ctx: &egui::Context) {
@@ -1554,14 +1591,9 @@ impl Dash {
                 self.art.forget(p);
             }
         }
+        // the save's work ran under the editor's Saving screen, which says it is done by closing: only a failure is said
         match self.avatar_up.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            Some(crate::account::Done::AvatarSet) => {
-                self.avatar_up = None;
-                let title = self.strings.tr("avatar-saved");
-                self.flow
-                    .toasts
-                    .push(crate::toast::ToastKind::Info, title, "", crate::guideui::I_SETTINGS);
-            }
+            Some(crate::account::Done::AvatarSet) => self.avatar_up = None,
             Some(crate::account::Done::Failed(why)) => {
                 self.avatar_up = None;
                 let b = self.message("avatar-not-saved", self.strings.tr("row-avatar"), why, &["button-ok"]);
@@ -1570,54 +1602,65 @@ impl Dash {
             _ => {}
         }
         for msg in crate::driver::heard() {
-            use crate::driver::Msg;
-            use crate::toast::ToastKind;
-            use encore_fh2::avatar_driver::Outcome;
-            let (kind, id) = match msg {
-                Msg::Making => (ToastKind::Saving, "avatar-driver-making"),
-                Msg::Done(Outcome::Selected(_)) => (ToastKind::Info, "avatar-driver-in"),
-                Msg::Done(Outcome::Listed(_)) => (ToastKind::Info, "avatar-driver-listed"),
-                Msg::Done(Outcome::Kept) => (ToastKind::Info, "avatar-driver-later"),
-                Msg::Failed(why) => {
-                    let text = self
-                        .strings
-                        .tr_args("avatar-driver-failed", &[("why", encore_core::i18n::FluentValue::from(why))]);
-                    let b = self.message("avatar-driver-failed", self.strings.tr("row-avatar"), text, &["button-ok"]);
-                    self.flow.raise(b);
-                    continue;
-                }
-            };
-            let title = self.strings.tr(id);
-            self.flow.toasts.push(kind, title, "", crate::guideui::I_SETTINGS);
-        }
-        let Some(r) = self.avatar_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
-            return;
-        };
-        self.avatar_rx = None;
-        match r {
-            Ok(l) => {
-                let a = crate::avatar::Avatar::new(ctx, l, self.sounds.rate());
-                // the editor has its own way in (its music and the start screen's intro): no screen change of the dash's
-                self.stack.push(Screen::Avatar(Box::new(a)));
-                self.fade = None;
-            }
-            Err(why) => {
-                tracing::warn!(target: "avatar", error = %why, "avatar.not_loaded");
-                let b = self.message("avatar-failed", self.strings.tr("row-avatar"), why, &["button-ok"]);
+            if let crate::driver::Msg::Failed(why) = msg {
+                let text = self
+                    .strings
+                    .tr_args("avatar-driver-failed", &[("why", encore_core::i18n::FluentValue::from(why))]);
+                let b = self.message("avatar-driver-failed", self.strings.tr("row-avatar"), text, &["button-ok"]);
                 self.flow.raise(b);
+            }
+        }
+        let said: Vec<crate::avatar::Msg> = self.avatar_rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        for msg in said {
+            let waiting = matches!(self.stack.last(), Some(Screen::Avatar(a)) if a.is_loading());
+            match msg {
+                crate::avatar::Msg::Splash(s) => {
+                    if let Some(Screen::Avatar(a)) = self.stack.last_mut() {
+                        a.set_splash(s.clone());
+                    }
+                    self.avatar_splash = Some(s);
+                }
+                crate::avatar::Msg::Loaded(r) => {
+                    self.avatar_rx = None;
+                    self.avatar_splash = None;
+                    match r {
+                        // the editor has its own way in (its music and the start screen's intro): in the loading screen's place
+                        Ok(l) if waiting => {
+                            if let Some(Screen::Avatar(a)) = self.stack.last_mut() {
+                                a.open(ctx, l, self.sounds.rate(), &self.gamertag);
+                            }
+                        }
+                        Ok(_) => tracing::info!(target: "avatar", "avatar.loaded_after_back"),
+                        Err(why) => {
+                            tracing::warn!(target: "avatar", error = %why, "avatar.not_loaded");
+                            if waiting {
+                                self.stack.pop();
+                                self.fade = None;
+                                let b = self.message("avatar-failed", self.strings.tr("row-avatar"), why, &["button-ok"]);
+                                self.flow.raise(b);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
-    /// The editor closed (Save and Exit): its screen goes, and a saved avatar's pictures are made, it is uploaded and made the FH2 driver.
-    fn avatar_closed(&mut self, ctx: &egui::Context, done: encore_avatar::editor::ui::Done) {
-        if let Some(Screen::Avatar(a)) = self.stack.last() {
-            if done.saved {
-                let (tx, rx) = channel();
-                let wake = ctx.clone();
-                a.saved(self.dev, tx, move || wake.request_repaint());
-                self.avatar_up = Some(rx);
-            }
+    /// Save and Exit wrote the avatar and the editor's Saving screen is up: under it the avatar's pictures are made, it is uploaded and
+    /// made the FH2 driver, and the editor closes when that is done (avatar.rs).
+    fn avatar_save(&mut self, ctx: &egui::Context) {
+        let dev = self.dev;
+        if let Some(Screen::Avatar(a)) = self.stack.last_mut() {
+            let (tx, rx) = channel();
+            let wake = ctx.clone();
+            a.save(dev, tx, move || wake.request_repaint());
+            self.avatar_up = Some(rx);
+        }
+    }
+
+    /// The editor closed (after Save and Exit's work): its screen goes.
+    fn avatar_closed(&mut self, done: encore_avatar::editor::ui::Done) {
+        if matches!(self.stack.last(), Some(Screen::Avatar(_))) {
             self.stack.pop();
             self.fade = None;
             tracing::info!(target: "avatar", saved = done.saved, "avatar.closed");
@@ -1777,6 +1820,9 @@ impl Dash {
             self.dash_override.as_deref().unwrap_or(&s.dash),
             self.theme_override.as_deref().unwrap_or(&s.theme),
         );
+        crate::avatar::set_encore(self.theme.encore);
+        // System > Server may have switched Live and PTR: the profile's texts are the other server's account's
+        crate::account::follow_server(self.dev);
         // the Guide over the dash wears the dash's colour (dash/guide.rs)
         let colour = self.theme_override.clone().unwrap_or_else(|| s.theme.clone());
         self.guide_colour(&colour);
@@ -1786,6 +1832,7 @@ impl Dash {
             }
         }
         self.sounds.on = s.sounds && self.screenshot.is_none();
+        self.flow.discord = s.discord_presence;
         // Gaming Mode keeps the dash full screen whatever the setting says (a saved change of any setting took it out, 2026-11-20)
         self.fullscreen = Some(s.fullscreen || crate::window::gaming_mode());
         self.gamerpic = s.gamerpic;
@@ -1964,8 +2011,9 @@ impl Dash {
         }
         // a message box over everything takes the pad, the keys and the mouse (dash/flow.rs)
         let boxed = self.flow.box_up();
-        // the avatar editor reads the pad (pad::raw), the keys and the mouse itself, and B is its own (Save and Exit at its top menu)
-        if !boxed && matches!(self.stack.last(), Some(Screen::Avatar(_))) {
+        // the avatar editor reads the pad (pad::raw), the keys and the mouse itself, and B is its own (Save and Exit at its top menu);
+        // its loading screen is the dash's, where B goes back
+        if !boxed && matches!(self.stack.last(), Some(Screen::Avatar(a)) if !a.is_loading()) {
             return;
         }
         // the on-screen keyboard takes the physical one: what is typed or pasted goes into its line, Backspace deletes, Enter is Done,
@@ -2545,10 +2593,13 @@ impl eframe::App for Dash {
         // Guide and the window's buttons over it; it takes no input while the Guide or a box is up (avatar.rs), nor in a screenshot run,
         // so the pointer or a pad on the desk cannot move it and runs repeat (as avedit's tours ignore real controllers)
         let input = !self.guide_is_open() && !self.flow.box_up() && self.screenshot.is_none();
-        let avatar_done = match self.stack.last_mut() {
-            Some(Screen::Avatar(a)) => a.frame(ui, full, input),
-            _ => None,
+        let (avatar_done, avatar_saved) = match self.stack.last_mut() {
+            Some(Screen::Avatar(a)) => (a.frame(ui, full, input), a.take_saved()),
+            _ => (None, false),
         };
+        if avatar_saved {
+            self.avatar_save(&ctx);
+        }
         let avatar = matches!(self.stack.last(), Some(Screen::Avatar(_)));
         let (hit, on_window) = {
             let s = Surface {
@@ -2641,7 +2692,7 @@ impl eframe::App for Dash {
             window::act(&ctx, on_window, &mut self.window);
         }
         if let Some(done) = avatar_done {
-            self.avatar_closed(&ctx, done);
+            self.avatar_closed(done);
         }
         self.input(&ctx, pointer, hit, clicked && on_window == window::Spot::Dash);
     }

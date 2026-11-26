@@ -538,6 +538,19 @@ struct Canvas {
     a: f32,
 }
 
+/// The face the editor's words are drawn in: the host's own family (the launcher's Segoe UI Semibold, the stand-in for the console's
+/// face), else egui's Proportional.
+static FACE: std::sync::OnceLock<FontFamily> = std::sync::OnceLock::new();
+
+/// The host's face for the editor's words (the first call counts).
+pub fn set_face(family: FontFamily) {
+    let _ = FACE.set(family);
+}
+
+fn face() -> FontFamily {
+    FACE.get().cloned().unwrap_or(FontFamily::Proportional)
+}
+
 /// scnMain's centre on the canvas: (192.76 + 0.88 * 1016.45 / 2, 67 + 0.88 * 720 / 2).
 const MAIN_CX: f32 = 640.0;
 const MAIN_CY: f32 = 383.8;
@@ -1445,6 +1458,16 @@ pub struct App {
     trans: Option<(Trans, f64)>,
     leaving: Option<Screen>,
     exiting: Option<f64>,
+    /// The player's gamertag, the top menu's header (empty: none).
+    gamertag: String,
+    /// A host's own picture under every screen in place of background.jpg and the aura (set_backdrop).
+    backdrop: Option<TextureHandle>,
+    /// The Saving screen's outro has played out (or waited long enough).
+    outro_over: bool,
+    /// Save and Exit wrote the avatar this frame, for the host (take_saved).
+    saved_now: bool,
+    /// The host's work on the save is under way: the Saving screen stays (hold_exit).
+    hold: bool,
     /// Right stick look (smoothed, -1..1) and the nine look poses.
     gaze: [f32; 2],
     looks: Vec<Arc<Clip>>,
@@ -1507,6 +1530,17 @@ pub struct App {
 }
 
 impl App {
+    /// The player's gamertag, which the top menu shows above its tiles.
+    pub fn set_gamertag(&mut self, name: &str) {
+        self.gamertag = name.to_string();
+    }
+
+    /// A host's own picture (any format the image crate reads) under every screen in place of the dashboard's background.jpg and
+    /// its aura (the Encore theme's backdrop, not the 360's); a picture that does not read leaves the 360's.
+    pub fn set_backdrop(&mut self, ctx: &egui::Context, bytes: &[u8]) {
+        self.backdrop = backdrop_texture(ctx, bytes);
+    }
+
     /// The editor on `data`, drawn with `render_state`'s GPU when there is one, its controller and sound from `pad` and `sound`.
     pub fn new(
         ctx: &egui::Context,
@@ -1643,6 +1677,11 @@ impl App {
             trans: None,
             leaving: None,
             exiting: None,
+            gamertag: String::new(),
+            backdrop: None,
+            outro_over: false,
+            saved_now: false,
+            hold: false,
             gaze: [0.0; 2],
             looks: Vec::new(),
             accel: 1.0,
@@ -2998,6 +3037,7 @@ impl App {
                 // no editor code queues the run-off slots 59..66 for the editor's models (only the start screen's
                 // buttons do, through 0x920f82a8).
                 self.exiting = Some(self.time);
+                self.saved_now = true;
                 self.dialog = Some(Dialog::Saving(self.time));
                 self.editing_music = false;
                 self.start_music = false;
@@ -3685,12 +3725,139 @@ fn inside(r: [f32; 4], p: Pos2) -> bool {
     p.x >= r[0] && p.x < r[0] + r[2] && p.y >= r[1] && p.y < r[1] + r[3]
 }
 
+/// A picture turned by `angle` (radians, clockwise on screen) about its centre.
+fn tex_rot(p: &egui::Painter, cv: Canvas, id: TextureId, r: [f32; 4], angle: f32, tint: Color32) {
+    let rect = cv.rr(r);
+    let c = rect.center();
+    let (s, co) = angle.sin_cos();
+    let rot = |q: Pos2| {
+        let d = q - c;
+        c + Vec2::new(d.x * co - d.y * s, d.x * s + d.y * co)
+    };
+    let mut mesh = egui::epaint::Mesh::with_texture(id);
+    mesh.add_rect_with_uv(rect, FULL_UV, cv.t(tint));
+    for v in &mut mesh.vertices {
+        v.pos = rot(v.pos);
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
+/// EditorSkin's Spinner (the dashboard's Loading_Large, whose sharedres loadingRing.png is the same file as outerRing.png) at `r`, `f`
+/// frames (30 a second) after it appeared: `ring` turning a quarter every 13 frames clockwise, over a 10 % black copy one unit (`unit`
+/// on the canvas) lower. Its ringGroup fades and grows from 0, 0.9 to 1, 1 by frame 39 on key 0's curve, 10 outward with p = 3.
+fn draw_spinner(p: &egui::Painter, cv: Canvas, ring: TextureId, r: [f32; 4], unit: f32, f: f32) {
+    let fade = Curve {
+        kind: 10,
+        dir: 1,
+        p1: 3.0,
+        p2: 0.0,
+    }
+    .at(f / 39.0);
+    let r = grow(r, 0.9 + 0.1 * fade);
+    let angle = (f / 13.0) * std::f32::consts::FRAC_PI_2;
+    tex_rot(
+        p,
+        cv,
+        ring,
+        [r[0], r[1] + unit, r[2], r[3]],
+        angle,
+        Color32::from_black_alpha((25.5 * fade) as u8),
+    );
+    tex_rot(p, cv, ring, r, angle, Color32::from_white_alpha((255.0 * fade) as u8));
+}
+
+/// The pack's files the splash is drawn from, which a host fetches ahead of the rest of the pack.
+pub const SPLASH_FILES: [&str; 2] = ["media/background.jpg", "media/outerRing.png"];
+
+/// EditorSplash.xur, the editor's loading screen: 0x920c1f30 loads it into EditorBG's mainSceneParent while the editor has nothing to
+/// show yet, where EditorStart or EditorMain go once it has. The scene is blank but for the Spinner control, 100 x 100 at (590, 310)
+/// with its 72 x 72 visual centred in it (Anchor 48), over EditorBG's aura: (604, 324), where the dashboard's own DashLoading.xur puts
+/// its 72 x 72 Loading_Large over the aura too. A host draws it while the editor's pack is fetched and read; it needs only
+/// background.jpg and outerRing.png (SPLASH_FILES).
+#[derive(Clone)]
+pub struct Splash {
+    background: TextureHandle,
+    ring: TextureHandle,
+    /// Whether the dashboard's aura is drawn over the background (not over a host's own backdrop).
+    aura: bool,
+    t0: Option<f64>,
+}
+
+/// A host's backdrop is drawn darkened (the user, 2026-11-20: the Encore theme's picture was too bright behind the tiles and the avatar).
+const BACKDROP_TINT: Color32 = Color32::from_gray(95);
+
+fn backdrop_texture(ctx: &egui::Context, bytes: &[u8]) -> Option<TextureHandle> {
+    let i = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let img = egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw());
+    Some(ctx.load_texture("editor-backdrop", img, TextureOptions::LINEAR))
+}
+
+impl Splash {
+    /// The same loading screen over a host's own backdrop (App::set_backdrop's) in place of background.jpg and the aura; a picture that
+    /// does not read leaves it as it was.
+    pub fn with_backdrop(mut self, ctx: &egui::Context, bytes: &[u8]) -> Splash {
+        if let Some(t) = backdrop_texture(ctx, bytes) {
+            self.background = t;
+            self.aura = false;
+        }
+        self
+    }
+
+    /// The splash from SPLASH_FILES' bytes, in that order (on any thread); None when one does not read as a picture.
+    pub fn new(ctx: &egui::Context, background: &[u8], ring: &[u8]) -> Option<Splash> {
+        let tex = |name: &str, b: &[u8]| {
+            let i = image::load_from_memory(b).ok()?.to_rgba8();
+            let img = egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw());
+            Some(ctx.load_texture(name, img, TextureOptions::LINEAR))
+        };
+        Some(Splash {
+            background: tex("splash-background", background)?,
+            ring: tex("splash-ring", ring)?,
+            aura: true,
+            t0: None,
+        })
+    }
+
+    /// The same pictures with the Spinner's fade-in to play again.
+    pub fn fresh(&self) -> Splash {
+        Splash { t0: None, ..self.clone() }
+    }
+
+    /// One frame over `ui`'s rectangle, laid out as the editor's own frames are (App::frame).
+    pub fn frame(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let now = ctx.input(|i| i.time);
+        let t0 = *self.t0.get_or_insert(now);
+        let win = ui.max_rect();
+        let k = (win.width() / W).min(win.height() / H);
+        let cv = Canvas::new(win.center() - Vec2::new(W * k / 2.0, H * k / 2.0), k);
+        let p = ui.painter().clone();
+        let kk = (win.width() / W).max(win.height() / H);
+        p.image(
+            self.background.id(),
+            Rect::from_center_size(win.center(), Vec2::new(W * kk, H * kk)),
+            FULL_UV,
+            if self.aura { Color32::WHITE } else { BACKDROP_TINT },
+        );
+        if self.aura {
+            draw_aura(&p, cv, win);
+        }
+        draw_spinner(&p, cv, self.ring.id(), [604.0, 324.0, 72.0, 72.0], 1.0, ((now - t0) * 30.0) as f32);
+        ctx.request_repaint();
+    }
+}
+
+/// What a host draws before the splash's pictures are on this PC: EditorBG's scnFade, 15, 15, 15 over the whole window.
+pub fn splash_blank(ui: &mut egui::Ui) {
+    ui.painter().rect_filled(ui.max_rect(), 0.0, Color32::from_rgb(15, 15, 15));
+}
+
 impl App {
     /// Text with the skin's drop shadow: 15,15,15 at 128/255, one unit down and right - the styles give
     /// category_header, DialogText, GridTopLevel and the legend 128, and only category_page_number 196.
     #[allow(clippy::too_many_arguments)]
     fn text(&self, p: &egui::Painter, cv: Canvas, at: [f32; 2], s: &str, px: f32, anchor: Align2, col: Color32) {
-        let f = FontId::new(px * cv.k, FontFamily::Proportional);
+        let f = FontId::new(px * cv.k, face());
         let pos = cv.p(at[0], at[1]);
         p.text(
             pos + Vec2::splat(cv.k * cv.s),
@@ -3702,14 +3869,9 @@ impl App {
         p.text(pos, anchor, s, f, cv.t(col));
     }
 
-    /// Word-wrapped text, each line centred in `r`, from its top.
-    fn text_box(&self, p: &egui::Painter, cv: Canvas, r: [f32; 4], s: &str, px: f32, col: Color32) {
-        self.text_box_at(p, cv, r, s, px, col, false);
-    }
-
     /// Word-wrapped text, each line at the box's left (DialogTextLeftAlign).
     fn text_box_left(&self, p: &egui::Painter, cv: Canvas, r: [f32; 4], s: &str, px: f32, col: Color32) {
-        let f = FontId::new(px * cv.k, FontFamily::Proportional);
+        let f = FontId::new(px * cv.k, face());
         let width = |t: &str| p.layout_no_wrap(t.to_string(), f.clone(), col).size().x / cv.k;
         let mut y = r[1];
         for para in s.split('\n') {
@@ -3736,7 +3898,7 @@ impl App {
     /// Word-wrapped text, each line centred in `r`; with `centre` the lines sit in the middle of its height.
     #[allow(clippy::too_many_arguments)]
     fn text_box_at(&self, p: &egui::Painter, cv: Canvas, r: [f32; 4], s: &str, px: f32, col: Color32, centre: bool) {
-        let f = FontId::new(px * cv.k, FontFamily::Proportional);
+        let f = FontId::new(px * cv.k, face());
         let width = |t: &str| p.layout_no_wrap(t.to_string(), f.clone(), col).size().x / cv.k;
         let mut lines: Vec<String> = Vec::new();
         for para in s.split('\n') {
@@ -3780,25 +3942,6 @@ impl App {
             });
         }
         mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
-        p.add(egui::Shape::mesh(mesh));
-    }
-
-    /// A picture turned by `angle` (radians, clockwise on screen) about its centre.
-    #[allow(clippy::too_many_arguments)]
-    fn img_rot(&mut self, ctx: &egui::Context, p: &egui::Painter, cv: Canvas, name: &str, r: [f32; 4], angle: f32, tint: Color32) {
-        let Some(id) = self.image(ctx, name) else { return };
-        let rect = cv.rr(r);
-        let c = rect.center();
-        let (s, co) = angle.sin_cos();
-        let rot = |q: Pos2| {
-            let d = q - c;
-            c + Vec2::new(d.x * co - d.y * s, d.x * s + d.y * co)
-        };
-        let mut mesh = egui::epaint::Mesh::with_texture(id);
-        mesh.add_rect_with_uv(rect, FULL_UV, cv.t(tint));
-        for v in &mut mesh.vertices {
-            v.pos = rot(v.pos);
-        }
         p.add(egui::Shape::mesh(mesh));
     }
 
@@ -3898,6 +4041,10 @@ impl App {
         }
         if menu.title != NONE {
             self.header(p, cv, main_r(284.69, -26.0, 695.31, 61.93), self.data.s(menu.title));
+        } else if !self.gamertag.is_empty() {
+            // The top menu's header is the player's gamertag.
+            let name = self.gamertag.clone();
+            self.header(p, cv, main_r(284.69, -26.0, 695.31, 61.93), &name);
         }
         let f = (self.time - self.focus_t) as f32 * 30.0;
         let mut tiles = Vec::new();
@@ -3970,9 +4117,11 @@ impl App {
                 self.img(ctx, p, cv, &name, rr, alpha(se));
             }
             let k8 = rr[2] / 170.0;
-            let lr = [rr[0] + (9.17 + dx) * k8, rr[1] + 165.0 * k8, 151.67 * k8, 80.0 * k8];
-            // GridTopLevel's label is 17 point; k8 already carries scnMain's 0.88 and the tile's pop.
-            self.text_box(p, cv, lr, self.data.s(label), 17.0 * k8 * cv.s, TEXT);
+            // The label sits in the band under the picture (the picture is the top two thirds of the tile, 168.5 of 252.733), centred
+            // in it both ways, as the console has it.
+            let lr = [rr[0] + (9.17 + dx) * k8, rr[1] + 168.5 * k8, 151.67 * k8, 84.2 * k8];
+            // GridTopLevel's label is 17 point, drawn at 96 dpi (4/3); k8 already carries scnMain's 0.88 and the tile's pop.
+            self.text_box_at(p, cv, lr, self.data.s(label), 17.0 * (4.0 / 3.0) * k8 * cv.s, TEXT, true);
         }
     }
 
@@ -4101,9 +4250,24 @@ impl App {
         if matches!(self.stack.last(), Some(Screen::NewAvatar { .. })) {
             return ([0.0; 4], [0.0; 4]);
         }
-        let bar = main_r(344.0, 569.76, 328.0, 72.0);
+        // GridMain.xur (the menus' grid) has its own RotateHandleContainer, 300 x 60 at (4.333, 577.667) scaled 0.8 about its centre, at
+        // the left under the avatar; the 480 x 70 handle scene is centred in it (as it is in the others' 1018 x 63), so the bar lands at
+        // (22.333, 573.699) at 0.8. The other grids' container spans the whole scene and the bar is at its middle.
+        let (bar, l, r) = if matches!(self.stack.last(), Some(Screen::Menu { .. })) {
+            let (s, x, y) = (0.8, 22.333, 573.699);
+            (
+                main_r(x, y, 328.0 * s, 72.0 * s),
+                main_r(x + 10.0 * s, y + 13.24 * s, 44.0 * s, 44.0 * s),
+                main_r(x + 274.0 * s, y + 13.24 * s, 44.0 * s, 44.0 * s),
+            )
+        } else {
+            (
+                main_r(344.0, 569.76, 328.0, 72.0),
+                main_r(354.0, 583.0, 44.0, 44.0),
+                main_r(618.0, 583.0, 44.0, 44.0),
+            )
+        };
         self.img(ctx, p, cv, "rotate_bar.png", bar, Color32::WHITE);
-        let (l, r) = (main_r(354.0, 583.0, 44.0, 44.0), main_r(618.0, 583.0, 44.0, 44.0));
         self.img(ctx, p, cv, "legend_LT.png", l, Color32::WHITE);
         self.img(ctx, p, cv, "legend_RT.png", r, Color32::WHITE);
         let (lt, rt) = (
@@ -4339,7 +4503,7 @@ impl App {
         }
         // The item name beside it (EditorSkin's ToolTipLeft / ToolTipRight).
         if let Some((name, r, right_column)) = tip {
-            let f = FontId::new(cv.tp(18.0) * cv.k, FontFamily::Proportional);
+            let f = FontId::new(cv.tp(18.0) * cv.k, face());
             let tw = p.layout_no_wrap(name.clone(), f, TEXT).size().x / cv.k;
             let (w, h) = (tw + 20.0, 38.0);
             let x = if right_column { r[0] - w - 6.0 } else { r[0] + r[2] + 6.0 };
@@ -4524,7 +4688,7 @@ impl App {
         // The row is packed glyph, label, gap and centred on the canvas (the row itself is 96 .. 1184). The
         // scene's four buttons are square 32 x 32 glyphs with the label at 30; the shoulder glyphs are wider,
         // so their label starts past the glyph instead.
-        let f = FontId::new(PX * cv.k, FontFamily::Proportional);
+        let f = FontId::new(PX * cv.k, face());
         let glyph_w = |app: &mut App, ctx: &egui::Context, glyph: &str| -> f32 {
             let _ = app.image(ctx, glyph);
             app.images
@@ -4653,9 +4817,7 @@ impl App {
         if let Some(t) = title {
             self.header(p, cv, main_r(142.84, -26.0, 695.31, 61.93), &t);
         }
-        // Progress.xur (its scene sits at -17, -85): a small box, the text, and the Spinner (outerRing.png turning a
-        // quarter every 13 frames clockwise, over a 10 % black copy one unit lower). EditorSkin's Spinner fades and
-        // grows its ringGroup from 0, 0.9 to 1, 1 by frame 39 on key 0's curve, 10 outward with p = 3 (`c10(3,0).out`).
+        // Progress.xur (its scene sits at -17, -85): a small box, the text, and the Spinner.
         if let Kind::Progress(t0) = kind {
             let (ox, oy) = (-17.0, -85.0);
             p.rect_filled(
@@ -4664,27 +4826,10 @@ impl App {
                 cv.t(Color32::from_rgba_unmultiplied(15, 15, 15, 77)),
             );
             self.text_box_at(p, cv, main_r(350.0 + ox, 278.5 + oy, 316.0, 79.0), &msg, cv.tp(18.0), TEXT, true);
-            let f = ((self.time - t0) * 30.0) as f32;
-            let fade = Curve {
-                kind: 10,
-                dir: 1,
-                p1: 3.0,
-                p2: 0.0,
+            if let Some(ring) = self.image(ctx, "outerRing.png") {
+                let f = ((self.time - t0) * 30.0) as f32;
+                draw_spinner(p, cv, ring, main_r(472.0 + ox, 360.0 + oy, 72.0, 72.0), 0.88, f);
             }
-            .at(f / 39.0);
-            let s = 0.9 + 0.1 * fade;
-            let angle = (f / 13.0) * std::f32::consts::FRAC_PI_2;
-            let r = grow(main_r(472.0 + ox, 360.0 + oy, 72.0, 72.0), s);
-            self.img_rot(
-                ctx,
-                p,
-                cv,
-                "outerRing.png",
-                [r[0], r[1] + 0.88, r[2], r[3]],
-                angle,
-                Color32::from_black_alpha((25.5 * fade) as u8),
-            );
-            self.img_rot(ctx, p, cv, "outerRing.png", r, angle, Color32::from_white_alpha((255.0 * fade) as u8));
             return;
         }
         let strip = main_r(179.0, 440.794, 658.0, 138.0);
@@ -5216,6 +5361,17 @@ impl App {
         self.input_on = on;
     }
 
+    /// Whether Save and Exit wrote the avatar since the last call: the Saving screen is up, and a host starts its own work on the save
+    /// (avatar() is what was saved).
+    pub fn take_saved(&mut self) -> bool {
+        std::mem::take(&mut self.saved_now)
+    }
+
+    /// While on, the Saving screen stays after its outro and the editor does not close: a host's work on the save is under way.
+    pub fn hold_exit(&mut self, on: bool) {
+        self.hold = on;
+    }
+
     /// The editor's music and sounds, for a host that mixes them (SoundTo::Host).
     pub fn sound(&self) -> crate::editor::audio::Feed {
         self.audio.feed()
@@ -5243,16 +5399,27 @@ impl App {
         self.cv_last = cv;
         let p = ui.painter().clone();
         p.rect_filled(win, 0.0, Color32::from_rgb(110, 170, 60));
-        if let Some(bg) = self.image(&ctx, "background.jpg") {
+        if let Some(own) = &self.backdrop {
+            // the host's backdrop alone: the aura's grey floor would wash it out
             let kk = (win.width() / W).max(win.height() / H);
             p.image(
-                bg,
+                own.id(),
                 Rect::from_center_size(win.center(), Vec2::new(W * kk, H * kk)),
                 FULL_UV,
-                Color32::WHITE,
+                BACKDROP_TINT,
             );
+        } else {
+            if let Some(bg) = self.image(&ctx, "background.jpg") {
+                let kk = (win.width() / W).max(win.height() / H);
+                p.image(
+                    bg,
+                    Rect::from_center_size(win.center(), Vec2::new(W * kk, H * kk)),
+                    FULL_UV,
+                    Color32::WHITE,
+                );
+            }
+            draw_aura(&p, cv, win);
         }
-        draw_aura(&p, cv, win);
         self.hits.clear();
         self.draw_mirror(&ctx, &p, cv);
         self.draw_avatar(&ctx, &p, cv);
@@ -5423,7 +5590,9 @@ impl App {
         }
         if let Some(t0) = self.exiting {
             let waited = self.time - t0;
-            if ended || waited > 15.0 || (self.music_want.is_some() && waited > 3.0) {
+            self.outro_over |= ended || waited > 15.0 || (self.music_want.is_some() && waited > 3.0);
+            // a host's work on the save keeps the Saving screen up until it is done (hold_exit)
+            if self.outro_over && !self.hold {
                 self.exit = true;
             }
         }

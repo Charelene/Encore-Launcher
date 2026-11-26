@@ -157,7 +157,10 @@ key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-
 - The Forza Horizon 2 mods FH2MP pins, which Encore installs and lists on Game Details > mods with their authors and licences
   (`encore-fh2/src/pins.rs`, `addons.rs`, `modpage.rs`): FH2 Mod Platform by Trinculo54 (MIT), FH2 Extra Options by RokkuDayo (GPL-3.0),
   HonkHonk by suderek22 (GPL-3.0), FH2 ANNA by qiangqiang101 (MIT), Achievements by Trinculo54 (GPL-3.0), NitroSystem and Underglow by
-  qiangqiang101 (MIT). Each is downloaded from its author's GitHub release (or the FH2MP mirror's copy of that file).
+  qiangqiang101 (MIT), PoliceLightbars by suderek22 (MIT), QuickChat by Trinculo54 (GPL-3.0; only its fh2-mods\QuickChat.dll is taken from
+  the zip). Each is downloaded from its author's GitHub release (or the FH2MP mirror's
+  copy of that file). PoliceLightbars' car pack is installed as an FH2 Extra Options mod (`encore-fh2/src/lightbars.rs`): each car's
+  files that differ from the player's own game, and the release's DLL.
 - The avatar as the Forza Horizon 2 driver (`crates/encore-fh2-driver`, `avatar-driver/`) stands on: FH2 Extra Options by RokkuDayo,
   whose Player Character option and package format (`mod.json`, `database.json`) carry the driver (its options file's layout, field
   names and defaults were read off a copy of EO 0.6.1's `winmm.dll`: `install.rs`); the FH2 Mod Platform by Trinculo54, whose mod
@@ -200,7 +203,9 @@ key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-
 - Microsoft's Xbox 360 dashboard (system update 2.0.17559): the 360 Guide's own sounds that the Guide's Xbox 360 theme plays
   (`guide/src/sfx.cpp`, carried from FH2MP's branch `feature/guide-360-sounds`), decoded from XMA to WAV. They are Microsoft's: never in
   this repository or a release, Play downloads them from the FH2MP mirror by their pinned SHA-256 (`encore-fh2/src/pins.rs`
-  `GUIDE_360`). Encore is not affiliated with Microsoft.
+  `GUIDE_360`). Encore is not affiliated with Microsoft. The dash's avatar stands as that dashboard's XuiAvatar control shows it: its
+  camera (eye, focus, 45 degree perspective) was read off `dash.xex` 17559 (`encore-avatar/src/shade/camera.rs`, `hub.rs`); nothing of
+  the dashboard is copied.
 - The AppImage project: appimagetool and the type 2 runtime (MIT, github.com/AppImage) build and start the Linux AppImage
   (`packaging/linux/build-appimage.sh` downloads pinned releases of both; the runtime is part of every AppImage).
 - CodeWeavers' CrossOver (and the Wine project it builds on, LGPL-2.1): what the games run in on macOS. Encore makes its bottle with
@@ -215,6 +220,10 @@ key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-
   `hmac` and `zeroize` (Apache-2.0 OR MIT), and dalek-cryptography's `subtle` (BSD-3-Clause) for constant-time comparisons. The
   DMs' history on the PC (`encore-core/src/dmstore.rs`) is an SQLite database (SQLite, public domain, through `rusqlite` and its bundled
   `libsqlite3-sys`, MIT) whose texts and keys are sealed with RustCrypto's `chacha20poly1305` (XChaCha20-Poly1305, Apache-2.0 OR MIT).
+- Discord's documentation of its local RPC (discord.com/developers/docs/topics/rpc) and the wire format of its reference client
+  discord-rpc (Discord, MIT, github.com/discord/discord-rpc): Encore's Rich Presence client (`encore-core/src/discord.rs`) is written
+  from them; nothing of discord-rpc is copied. Encore is not affiliated with Discord. The idea of Rich Presence built into Encore is
+  suderek22's (FH2MP issue 539).
 - The Linux kernel's input subsystem (GPL-2.0): the Linux pad reader (`pad/evdev.rs`) follows its evdev interface (`linux/input.h`,
   `linux/input-event-codes.h`, Documentation/input/gamepad.rst) and the button and axis layouts of its xpad, hid-playstation and
   hid-steam drivers (hid-steam: Rodrigo Rivas Costa and Valve Software).

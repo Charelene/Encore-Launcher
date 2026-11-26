@@ -162,7 +162,7 @@ void Guide::draw_message(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, fl
     player_pic(dl, a, a.pic(m.from.xuid), m.from.xuid, v.pt(cx, cy0 + bar), v.pt(cx + pic, cy0 + bar + pic), pop);
     const Friend* live = find(m.from.xuid);
     const Friend& from = live ? *live : m.from;
-    std::string zone = from.state == Friend::Playing ? (lobby_words(from).empty() ? "Forza Horizon 2" : lobby_words(from)) : from.state == Friend::Online ? "Online" : "Offline";
+    std::string zone = from.state == Friend::Playing ? (lobby_words(from).empty() ? activity::game_name(from.act_game) : lobby_words(from)) : from.state == Friend::Online ? "Online" : "Offline";
     std::string facts[3][2] = {{"Club", from.club.empty() ? "-" : from.club}, {"Level", from.level > 0 ? std::to_string(from.level) : "-"}, {"Zone", zone}};
     for (int i = 0; i < 3; i++) {
         float fy = cy0 + bar + uu(18.0f * i + 9.9f);

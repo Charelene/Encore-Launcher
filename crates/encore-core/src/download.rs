@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-/// The largest single download (the launcher's own packages are ~80 MB).
-pub const MAX_ASSET: u64 = 400 * 1024 * 1024;
+/// The largest single download (the launcher's own packages are ~80 MB; PoliceLightbars 0.2.2's release zip is 639 MiB).
+pub const MAX_ASSET: u64 = 1024 * 1024 * 1024;
 
 /// What to fetch: the file name it gets, its exact size and SHA-256 (hex).
 #[derive(Clone, Debug, PartialEq)]

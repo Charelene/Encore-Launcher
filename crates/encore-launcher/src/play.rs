@@ -1,4 +1,4 @@
-//! Play on a thread of its own: every step of the game pack's Play (reported to the dash as it goes, cancellable until the sign-in), then
+//! Play olet exit = watch(&mut f, &mut |d| clock.set(clock.get() + d), &mut |n| notes.push(n), &mut |_| {}, run); a thread of its own: every step of the game pack's Play (reported to the dash as it goes, cancellable until the sign-in), then
 //! the game, watched until it has ended (its session file kept fresh, its end written down), then the pack's clean-up, and what to tell
 //! the player about how it ended (main_window.py _tick). Also the crash report offer for whichever game crashed.
 
@@ -38,6 +38,9 @@ pub enum PlayMsg {
     Failed(Game, &'static str, String),
     /// While the game runs: the shim's note that online never started in this run (main_window.py _tick).
     OnlineNote(Game, String),
+    /// While the game runs: what the player is doing in it, as its shim reports it (a change only), and whether that is in an online
+    /// session.
+    Activity(Game, encore_core::activity::Activity, bool),
     /// The game ended and Play has cleaned up after it; how it ended, when the player should hear about it.
     Ended(Game, Option<Exit>),
 }
@@ -70,6 +73,12 @@ pub trait Session {
     fn online_note(&mut self) -> String {
         String::new()
     }
+    /// While the game runs: what the player is doing now, as the game's shim reports it; a report older than `since` (an earlier game's)
+    /// is none.
+    fn activity(&mut self, since: SystemTime) -> Option<(encore_core::activity::Activity, bool)> {
+        let _ = since;
+        None
+    }
 }
 
 impl Session for encore_fh2::play::Fh2 {
@@ -93,6 +102,10 @@ impl Session for encore_fh2::play::Fh2 {
     }
     fn online_note(&mut self) -> String {
         self.online_setup_note()
+    }
+    fn activity(&mut self, since: SystemTime) -> Option<(encore_core::activity::Activity, bool)> {
+        let r = encore_fh2::activity::read(&self.folder(), since)?;
+        Some((encore_fh2::activity::activity(&r)?, encore_fh2::activity::in_session(&r)))
     }
 }
 
@@ -123,16 +136,28 @@ pub const POLL: Duration = Duration::from_secs(2);
 pub const TOUCH_EVERY: Duration = Duration::from_secs(60);
 /// A game that ends sooner than this after Play started it closed "right away" (main_window.py _tick: 25 s).
 pub const QUICK: Duration = Duration::from_secs(25);
+/// How long the game has to be gone before it has ended. The clean-up ends the game's server session and removes its session file, so an
+/// end called too soon leaves a game that still runs with a dead token: its Guide, invites and requests are refused 401 (prod 2026-11-22,
+/// xMissVeronicax: a launcher sign-in at 22:03:10 replaced the token her game still used at 22:03:14 and 22:03:38). Azimuth starts the
+/// game in a new process after its own window, so the old one can be gone for a while before the new one is there.
+pub const GONE_FOR: Duration = Duration::from_secs(20);
 
 /// Watches the game until it has ended: the session file touched every minute, the shim's online note passed on as it comes, an end that
-/// lasts two looks (a game that restarts itself starts its new process a moment after the old one ended; main_window.py waited three
+/// lasts `GONE_FOR` (a game that restarts itself starts its new process a while after the old one ended; main_window.py waited three
 /// one-second ticks), then the end written down and the pack's clean-up. `run` counts the game as running for the launcher's sign-ins
 /// (encore_core::session) until it has ended, however it ended; the clean-up already sees it ended. -> how it ended, when that is worth
 /// telling.
-pub fn watch(s: &mut dyn Session, sleep: &mut dyn FnMut(Duration), note: &mut dyn FnMut(String), run: GameRun<'_>) -> Option<Exit> {
+pub fn watch(
+    s: &mut dyn Session,
+    sleep: &mut dyn FnMut(Duration),
+    note: &mut dyn FnMut(String),
+    act: &mut dyn FnMut((encore_core::activity::Activity, bool)),
+    run: GameRun<'_>,
+) -> Option<Exit> {
     // the graphics check counts from a little before the game started (main_window.py: _launched_at - 5)
     let since = SystemTime::now() - Duration::from_secs(5);
     let (mut since_touch, mut ran) = (Duration::ZERO, Duration::ZERO);
+    let mut doing = None;
     loop {
         while s.running() {
             sleep(POLL);
@@ -146,12 +171,28 @@ pub fn watch(s: &mut dyn Session, sleep: &mut dyn FnMut(Duration), note: &mut dy
             if !n.is_empty() {
                 note(n);
             }
+            let now = s.activity(since);
+            if now.is_some() && now != doing {
+                act(now.clone().unwrap_or_default());
+                doing = now;
+            }
         }
-        sleep(POLL);
-        ran += POLL;
-        if !s.running() {
+        // gone: looked at again until it has been gone for GONE_FOR; a look that finds it again watches on. The wait does not count
+        // towards how long it ran (QUICK).
+        let mut gone = Duration::ZERO;
+        let mut back = false;
+        while gone < GONE_FOR {
+            sleep(POLL);
+            gone += POLL;
+            if s.running() {
+                back = true;
+                break;
+            }
+        }
+        if !back {
             break;
         }
+        ran += gone;
     }
     // the game has ended: a sign-in no longer ends a session it holds (Forza Horizon 2's clean-up ends that session itself)
     drop(run);
@@ -224,6 +265,7 @@ pub fn start(
         };
         let mut sleep = |d: Duration| std::thread::sleep(d);
         let mut note = |n: String| send(PlayMsg::OnlineNote(game, n));
+        let mut act = |(a, s): (encore_core::activity::Activity, bool)| send(PlayMsg::Activity(game, a, s));
         let r = match game {
             Game::Fh2 => crate::cli::fh2(dev, &[]).map_err(|e| ("setup", e)).and_then(|mut f| {
                 f.steps = steps;
@@ -237,7 +279,7 @@ pub fn start(
                 };
                 let notes = notes.map_err(|b| (b.code, b.message))?;
                 let run = running(&set, &send, game, notes);
-                Ok(watch(&mut f, &mut sleep, &mut note, run))
+                Ok(watch(&mut f, &mut sleep, &mut note, &mut act, run))
             }),
             Game::Fh3 => crate::cli::fh3(dev, &[]).map_err(|e| ("setup", e)).and_then(|mut f| {
                 f.steps = steps;
@@ -246,7 +288,7 @@ pub fn start(
                 }
                 let notes = f.play(window).map_err(|b| (b.code, b.message))?;
                 let run = running(&set, &send, game, notes);
-                Ok(watch(&mut f, &mut sleep, &mut note, run))
+                Ok(watch(&mut f, &mut sleep, &mut note, &mut act, run))
             }),
         };
         set(PlayState::Idle);
@@ -357,10 +399,12 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
-    /// A game that runs for `polls` looks (and is gone for one look at `gone_at`, as a game restarting itself is), on a fake clock.
+    /// A game that runs for `polls` looks (and is gone for `gone_looks` looks from `gone_at`, as a game restarting itself is), on a fake
+    /// clock.
     struct Fake {
         polls: u32,
         gone_at: Option<u32>,
+        gone_looks: u32,
         looked: u32,
         clock: Rc<Cell<Duration>>,
         touches: RefCell<Vec<Duration>>,
@@ -380,7 +424,8 @@ mod tests {
         fn running(&mut self) -> bool {
             self.looked += 1;
             self.flagged.push(self.sessions.game_running());
-            self.gone_at != Some(self.looked) && self.looked <= self.polls
+            let gone = self.gone_at.is_some_and(|g| (g..g + self.gone_looks).contains(&self.looked));
+            !gone && self.looked <= self.polls
         }
         fn touch(&self) {
             self.touches.borrow_mut().push(self.clock.get());
@@ -412,6 +457,7 @@ mod tests {
         Fake {
             polls,
             gone_at,
+            gone_looks: 1,
             looked: 0,
             clock: Rc::new(Cell::new(Duration::ZERO)),
             touches: RefCell::new(vec![]),
@@ -431,7 +477,7 @@ mod tests {
         let clock = f.clock.clone();
         let mut notes = vec![];
         let run = f.sessions.game_started();
-        let exit = watch(&mut f, &mut |d| clock.set(clock.get() + d), &mut |n| notes.push(n), run);
+        let exit = watch(&mut f, &mut |d| clock.set(clock.get() + d), &mut |n| notes.push(n), &mut |_| {}, run);
         (f, exit, notes)
     }
 
@@ -458,6 +504,33 @@ mod tests {
         let f = run(10, Some(5));
         assert!(f.looked > 10, "watched on past the restart: {} looks", f.looked);
         assert_eq!((f.exited.len(), f.after), (1, 1));
+    }
+
+    /// Azimuth's window starts the game in a new process, and the old one can be gone for longer than a look before the new one is there.
+    /// 18 s without it is not its end; the session stays the game's (prod 2026-11-22: an end called after one 2 s look ended the session
+    /// a running game held, and its Guide and invites were refused 401). Before the fix the second look without it ended it.
+    #[test]
+    fn a_game_gone_for_eighteen_seconds_is_not_over() {
+        let mut f = fake(20, Some(5));
+        f.gone_looks = 9;
+        let (f, _, _) = run_fake(f);
+        assert!(f.looked > 20, "watched on past the restart: {} looks", f.looked);
+        assert_eq!((f.exited.len(), f.after), (1, 1));
+        assert_eq!(f.flagged[..20].iter().filter(|r| !**r).count(), 0, "running for the sign-ins all along");
+    }
+
+    /// A game that is gone for good has ended once it has been gone for GONE_FOR, and the clean-up runs once.
+    #[test]
+    fn a_game_gone_for_good_ends_after_twenty_seconds() {
+        let f = run(10, None);
+        let gone_looks = f.looked - 10;
+        assert_eq!(
+            Duration::from_secs(2) * (gone_looks - 1),
+            GONE_FOR,
+            "{gone_looks} looks after the last one that found it"
+        );
+        assert_eq!((f.exited.len(), f.after), (1, 1));
+        assert_eq!(f.clock.get(), POLL * 10 + GONE_FOR);
     }
 
     /// main_window.py _tick: a game that closed within 25 s with an error code is told; one that ran longer, or ended with 0, is not.

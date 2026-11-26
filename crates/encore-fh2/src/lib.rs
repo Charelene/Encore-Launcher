@@ -9,10 +9,12 @@ pub const AZIMUTH_TITLE: &str = "1a96545b";
 pub const PACKAGE: &str = "Anthem";
 
 pub mod achievements;
+pub mod activity;
 pub mod addons;
 pub mod avatar_driver;
 pub mod extra;
 pub mod gamedb;
+pub mod lightbars;
 pub mod modlayout;
 pub mod pins;
 pub mod play;

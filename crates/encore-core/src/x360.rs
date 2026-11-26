@@ -112,6 +112,44 @@ impl Pinned {
         Pack::fetch(self, cache, progress, cancelled)
     }
 
+    /// A few of its files ahead of the rest (a loading screen drawn from the pack while the rest comes): from the folder `env` names
+    /// when it is set, else from the cache, each fetched from the mirror on its own where it is missing or changed (the manifest
+    /// first) and checked against the manifest.
+    pub fn first(&self, env: &str, cache: &Path, names: &[&str], cancelled: &dyn Fn() -> bool) -> Result<Vec<PathBuf>, PackError> {
+        if let Some(d) = std::env::var_os(env) {
+            let d = PathBuf::from(d);
+            return names
+                .iter()
+                .map(|n| {
+                    let p = d.join(n);
+                    p.is_file().then_some(p).ok_or_else(|| PackError(format!("{n} is not in {}", self.what)))
+                })
+                .collect();
+        }
+        let dir = self.dir(cache);
+        let base = self.url();
+        let m = Entry {
+            name: "manifest.json".into(),
+            sha256: self.sha256.into(),
+            size: self.size,
+        };
+        let mpath = fetch_one(self.what, &base, "manifest.json", &m, &dir, &mut |_, _| {}, cancelled)?;
+        let files = parse_manifest(&std::fs::read(&mpath).map_err(|e| PackError(e.to_string()))?)?;
+        names
+            .iter()
+            .map(|name| {
+                let (size, sha) = files.get(*name).ok_or_else(|| PackError(format!("{} lists no {name}", self.what)))?;
+                let (sub, leaf) = name.rsplit_once('/').unwrap_or(("", name));
+                let e = Entry {
+                    name: leaf.to_string(),
+                    sha256: sha.clone(),
+                    size: *size,
+                };
+                fetch_one(self.what, &base, name, &e, &dir.join(sub), &mut |_, _| {}, cancelled)
+            })
+            .collect()
+    }
+
     pub fn url(&self) -> String {
         format!("{}{}/{}/", crate::azimuth_install::MIRROR_BASE, self.mirror, self.sha256)
     }
@@ -379,6 +417,43 @@ mod tests {
         let err = Pack::open_as(&dir, Some(&ART)).unwrap_err();
         assert!(err.0.starts_with("the game art is not the one"), "{err}");
         assert_eq!((ART.cache, ART.mirror, DASH.sha256), ("art", "encore-art", MANIFEST_SHA256));
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// A pack's first files come on their own: with the manifest and those files in the cache and the rest of the pack missing, they
+    /// are taken as they are (nothing fetched); a file the manifest does not list is refused.
+    #[test]
+    fn a_packs_first_files_come_without_the_rest() {
+        let cache = std::env::temp_dir().join(format!("encore-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        let m = format!(
+            r#"{{"files":[{{"name":"media/ring.png","size":4,"sha256":"{}"}},{{"name":"media/big.bin","size":9,"sha256":"{}"}}]}}"#,
+            sha256_bytes(b"PNG!"),
+            sha256_bytes(b"not here!")
+        );
+        let sha: &'static str = Box::leak(sha256_bytes(m.as_bytes()).into_boxed_str());
+        let pin = Pinned {
+            mirror: "encore-avatar",
+            cache: "avatar",
+            sha256: sha,
+            size: m.len() as u64,
+            what: "the test pack",
+            archive: None,
+        };
+        let dir = pin.dir(&cache);
+        std::fs::create_dir_all(dir.join("media")).unwrap();
+        std::fs::write(dir.join("manifest.json"), &m).unwrap();
+        std::fs::write(dir.join("media/ring.png"), b"PNG!").unwrap();
+        let unset = "ENCORE_TEST_NO_SUCH_PACK_DIR";
+        assert_eq!(
+            pin.first(unset, &cache, &["media/ring.png"], &|| false).unwrap(),
+            vec![dir.join("media/ring.png")]
+        );
+        assert!(Pack::open_as(&dir, Some(&pin)).is_err(), "the rest of the pack is still missing");
+        assert_eq!(
+            pin.first(unset, &cache, &["media/other.png"], &|| false).unwrap_err().0,
+            "the test pack lists no media/other.png"
+        );
         let _ = std::fs::remove_dir_all(&cache);
     }
 

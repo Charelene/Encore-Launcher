@@ -73,24 +73,41 @@ pub const PROFILE_FIELDS: [(&str, &str, usize); 4] = [
     ("bio", "row-bio", 500),
 ];
 
-/// The profile's texts as last read from or written to the server (`load_profile`), for Settings > Profile.
-static PROFILE: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+/// The profile's texts as last read from or written to a server (`load_profile`), for Settings > Profile, with that server's address:
+/// Live and PTR have accounts of their own, so one server's texts are never shown or sent on the other (a load still running for the
+/// server switched away from lands under its own address).
+static PROFILE: std::sync::Mutex<Option<(String, Value)>> = std::sync::Mutex::new(None);
 
-/// One of the profile's texts, as last read ("" before the first read).
+/// One of the profile's texts on the launcher's server (Api::current), as last read ("" before the first read there).
 pub fn cached(field: &str) -> String {
+    cached_on(Api::current().base(), field)
+}
+
+fn cached_on(base: &str, field: &str) -> String {
     PROFILE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
-        .and_then(|p| p[field].as_str())
+        .filter(|(b, _)| b == base)
+        .and_then(|(_, p)| p[field].as_str())
         .unwrap_or("")
         .to_string()
 }
 
-fn set_cached(field: &str, text: &str) {
+/// The profile read from `base`.
+fn set_profile(base: &str, v: Value) {
+    *PROFILE.lock().unwrap_or_else(|e| e.into_inner()) = Some((base.to_string(), v));
+}
+
+/// One text written to `base`: kept with that server's others, or alone when the cache held another server's.
+fn set_cached(base: &str, field: &str, text: &str) {
     let mut p = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
-    let v = p.get_or_insert_with(|| serde_json::json!({}));
-    v[field] = Value::String(text.to_string());
+    if p.as_ref().is_none_or(|(b, _)| b != base) {
+        *p = Some((base.to_string(), serde_json::json!({})));
+    }
+    if let Some((_, v)) = p.as_mut() {
+        v[field] = Value::String(text.to_string());
+    }
 }
 
 /// `f` with the account's session token (`api`, the token): the launcher's shared session (encore_core::session), so that nothing here
@@ -100,19 +117,35 @@ fn signed_in<T>(api: &mut Api, id: &Identity, f: impl Fn(&Api, &str) -> Result<T
     session::global().with_token(api, id, &client(), f)
 }
 
-/// Reads the profile's texts on a thread (signed in, then GET /v1/community/profile).
+/// The server the profile was last loaded from ("" before the first load, which waits for the account key: Dash::key_logic).
+static LOADED_FOR: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// After the settings changed: the profile loaded again when System > Server switched to the other server since the last load.
+pub fn follow_server(dev: bool) {
+    let base = Api::current().base().to_string();
+    let last = LOADED_FOR.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if !last.is_empty() && last != base {
+        tracing::info!(target: "auth", from = %last, to = %base, "account.profile_reload");
+        load_profile(dev);
+    }
+}
+
+/// Reads the profile's texts on a thread (signed in, then GET /v1/community/profile) from the launcher's server.
 pub fn load_profile(dev: bool) {
+    let api = Api::current();
+    *LOADED_FOR.lock().unwrap_or_else(|e| e.into_inner()) = api.base().to_string();
     std::thread::spawn(move || {
         let Ok(Some((k, _))) = keystore::load(dev) else { return };
-        let mut api = Api::for_channel(dev);
+        let mut api = api;
         let r = signed_in(&mut api, &Identity::from_key(k), |a, token| a.community(token, "/profile", "GET", None));
         match r {
-            Ok(v) => *PROFILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(v),
+            Ok(v) => set_profile(api.base(), v),
             Err(e) => tracing::warn!(target: "auth", error = %e, "account.profile_unread"),
         }
         // the picture the others see (GET /v1/gamerpic/<xuid>.png, none when the account has not set one)
         let xuid = Settings::load(&paths::config_dir(dev), None, dev).xuid;
-        if xuid != 0 {
+        // not when the player switched servers meanwhile: the picture is that server's account's
+        if xuid != 0 && api.base() == Api::current().base() {
             match api.gamerpic(xuid) {
                 Ok(png) if png.starts_with(b"\x89PNG") => keep_own_picture(Some(&png)),
                 Ok(_) => {}
@@ -187,10 +220,10 @@ pub fn start(job: Job, dev: bool, tx: Sender<Done>, wake: impl Fn() + Send + 'st
 /// was not reached); the name is checked again when it is sent.
 pub type NameCheck = (String, Option<Result<(), String>>);
 
-/// Asks the server about `name` on a thread (`GET /v1/gamertags/check`: valid, available, reason).
-pub fn check_name(name: String, dev: bool, tx: Sender<NameCheck>) {
+/// Asks the launcher's server (Live or PTR) about `name` on a thread (`GET /v1/gamertags/check`: valid, available, reason).
+pub fn check_name(name: String, tx: Sender<NameCheck>) {
     std::thread::spawn(move || {
-        let answer = match Api::for_channel(dev).check_name(&name) {
+        let answer = match Api::current().check_name(&name) {
             Ok(v) => Some(name_answer(&v)),
             Err(e) => {
                 tracing::info!(target: "auth", error = %e, "account.name_check_unanswered");
@@ -258,7 +291,7 @@ pub fn keep_new_key(err: &ApiError, login_after: Option<&ApiError>) -> bool {
 }
 
 pub fn work(job: Job, dev: bool) -> Done {
-    let mut api = Api::for_channel(dev);
+    let mut api = Api::current();
     match job {
         Job::Avatar { manifest, colours, body } => {
             let Ok(Some((k, _))) = keystore::load(dev) else {
@@ -297,7 +330,7 @@ pub fn work(job: Job, dev: bool) -> Done {
                 a.community(token, "/profile", "POST", Some(&body))
             }) {
                 Ok(_) => {
-                    set_cached(field, &text);
+                    set_cached(api.base(), field, &text);
                     Done::ProfileSet { field, text }
                 }
                 Err(e) => Done::Failed(friendly(&e)),
@@ -431,6 +464,21 @@ mod tests {
             keep_new_key(&refused("key_exists"), Some(&refused("banned"))),
             "registered before, refused now: keep it"
         );
+    }
+
+    /// Live and PTR have accounts of their own: the texts read from one are never the other's, and a text written to the other starts
+    /// that server's cache afresh.
+    #[test]
+    fn one_servers_profile_is_never_shown_on_the_other() {
+        let (live, ptr) = (encore_core::api::API_STABLE, encore_core::api::API_DEV);
+        set_profile(live, serde_json::json!({"motto": "live motto", "bio": "live bio"}));
+        assert_eq!(cached_on(live, "motto"), "live motto");
+        assert_eq!(cached_on(ptr, "motto"), "", "PTR shows nothing of Live's profile");
+        set_cached(ptr, "motto", "ptr motto");
+        assert_eq!((cached_on(ptr, "motto"), cached_on(ptr, "bio")), ("ptr motto".into(), String::new()));
+        assert_eq!(cached_on(live, "motto"), "", "the cache is PTR's now");
+        set_cached(ptr, "bio", "ptr bio");
+        assert_eq!(cached_on(ptr, "motto"), "ptr motto", "a second text keeps the first");
     }
 
     /// GET /v1/gamertags/check answers {valid, available, reason} (native/internal/lsp/launcher.go).

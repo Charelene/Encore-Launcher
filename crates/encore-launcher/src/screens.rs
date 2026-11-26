@@ -80,11 +80,13 @@ const AZIMUTH_KOFI: &str = "https://ko-fi.com/F1L5254Z5I";
 const GAMES: [(&str, Title); 2] = [("game-fh2", encore_fh2::TITLE), ("game-fh3", encore_fh3::TITLE)];
 
 /// The add-ons Play installs when they are missing, by row key: (pin, whether online Play needs it).
-const ADDONS: [(&str, &pins::Upstream); 4] = [
+const ADDONS: [(&str, &pins::Upstream); 6] = [
     ("extra-options", &pins::EXTRA_OPTIONS),
     ("achievements", &pins::ACHIEVEMENTS),
     ("nitro-system", &pins::NITRO_SYSTEM),
     ("underglow", &pins::UNDERGLOW),
+    ("lightbars", &pins::POLICE_LIGHTBARS),
+    ("quick-chat", &pins::QUICK_CHAT),
 ];
 
 /// The Azimuth folder's ini: the game folder Azimuth has for `t`, or "".
@@ -251,10 +253,13 @@ fn toggle_value(s: &Settings, key: &str) -> Option<bool> {
         "offline" => s.offline_mode,
         "tcp" => s.tcp_fallback,
         "crash-reports" => s.crash_report_ask,
+        "discord-presence" => s.discord_presence,
         "extra-options" => fh2.extra_options,
         "achievements" => fh2.achievements,
         "nitro-system" => fh2.nitro_system,
         "underglow" => fh2.underglow,
+        "lightbars" => fh2.lightbars,
+        "quick-chat" => fh2.quick_chat,
         _ => return None,
     })
 }
@@ -268,10 +273,13 @@ fn set_toggle(s: &mut Settings, key: &str, on: bool) -> bool {
         "offline" => s.offline_mode = on,
         "tcp" => s.tcp_fallback = on,
         "crash-reports" => s.crash_report_ask = on,
+        "discord-presence" => s.discord_presence = on,
         "extra-options" => fh2.extra_options = on,
         "achievements" => fh2.achievements = on,
         "nitro-system" => fh2.nitro_system = on,
         "underglow" => fh2.underglow = on,
+        "lightbars" => fh2.lightbars = on,
+        "quick-chat" => fh2.quick_chat = on,
         _ => return false,
     }
     if ADDONS.iter().any(|(k, _)| *k == key) {
@@ -320,6 +328,7 @@ fn toggle_label(c: &Ctx, key: &str) -> String {
         "fullscreen" => "row-fullscreen",
         "offline" => "row-offline-mode",
         "tcp" => "row-tcp",
+        "discord-presence" => "row-discord-presence",
         _ => "row-crash-reports",
     })
 }
@@ -471,6 +480,7 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
                     .value(crate::theme::preset(&s.theme).name),
                 toggle_row(c, s, "fullscreen", toggle_label(c, "fullscreen"), "ico_32x_FullScreen.png"),
                 toggle_row(c, s, "sounds", toggle_label(c, "sounds"), "ico_32x_volume.png"),
+                toggle_row(c, s, "discord-presence", toggle_label(c, "discord-presence"), "ico_32x_Friend.png"),
             ];
             if has_languages(c) {
                 rows.push(
@@ -497,14 +507,12 @@ pub fn build(c: &Ctx, s: &Settings, tile: &str) -> Option<Form> {
                     .value(encore_core::version().to_string())
                     .enabled(false),
             );
-            // the test servers are the developer's (the old launcher showed the channel in its dev build only)
-            if c.dev {
-                rows.push(
-                    Row::new("channel", c.tr("row-server"))
-                        .icon("ico_32x_network.png")
-                        .value(server_name(c, &s.channel)),
-                );
-            }
+            // Live or PTR (the dev stack): the launcher's server and the games' (channel "dev": api::set_server, Api::from_settings)
+            rows.push(
+                Row::new("channel", c.tr("row-server"))
+                    .icon("ico_32x_network.png")
+                    .value(server_name(c, &s.channel)),
+            );
             rows
         }
         "folders" => {
@@ -926,7 +934,10 @@ fn decide(c: &Ctx, s: Settings, form: &Form, row: usize) -> (Outcome, Option<Set
             "type" => s.theme = crate::theme::typed(&s.theme, r.key == "plastic"),
             "color" => s.theme = crate::theme::colored(&s.theme, &r.key),
             "language" => s.language = r.key.clone(),
-            "channel" => s.channel = r.key.clone(),
+            "channel" => {
+                s.channel = r.key.clone();
+                encore_core::api::set_server(&s.channel);
+            }
             "launch_mode" => s.launch_mode = r.key.clone(),
             // a Proton of the player's: the games start with it (mode "proton" also passes over a custom launch command); Automatic:
             // the newest found
@@ -1397,11 +1408,11 @@ mod tests {
             assert_eq!(rows("preferences"), ["theme", "type", "color", "fullscreen", "sounds"]);
         }
         let system: &[&str] = if LINUX {
-            &["open:folders", "open:storage", "open:proton", "version"]
+            &["open:folders", "open:storage", "open:proton", "version", "channel"]
         } else {
-            &["open:folders", "open:storage", "version"]
+            &["open:folders", "open:storage", "version", "channel"]
         };
-        assert_eq!(rows("system"), system, "no test servers for a player");
+        assert_eq!(rows("system"), system, "Server (Live or PTR) for every player");
         assert_eq!(rows("proton"), ["run-with", "proton", "prefix", "command"]);
         assert_eq!(rows("folders"), ["open:azimuth", "game-fh2", "game-fh3"]);
         assert_eq!(rows("azimuth"), ["azimuth", "azimuth-download", "azimuth-zip", "support-azimuth"]);
@@ -1410,12 +1421,32 @@ mod tests {
         for gone in ["fh2", "sounds", "servers", "controller", "game-folders"] {
             assert!(build(&player, &s, gone).is_none(), "{gone} is no screen of its own any more");
         }
-        let dev = ctx(&strings, true);
+    }
+
+    /// System > Server: Live or PTR; PTR is the dev channel, and the launcher's own server follows the choice at once.
+    #[test]
+    fn the_server_row_picks_live_or_ptr_and_the_launcher_follows() {
+        let strings = Strings::new("en-US");
+        let c = ctx(&strings, false);
+        let s = Settings::default();
+        let system = build(&c, &s, "system").unwrap();
+        let row = system.rows.iter().position(|r| r.key == "channel").expect("a Server row");
         assert_eq!(
-            keys(&build(&dev, &s, "system").unwrap()).last(),
-            Some(&"channel"),
-            "the test servers: developer builds only"
+            (system.rows[row].label.as_str(), system.rows[row].value.as_deref().unwrap_or("")),
+            ("Server", "Live")
         );
+        let Outcome::Open(pick) = decide(&c, s.clone(), &system, row).0 else {
+            panic!("Server opens its choices")
+        };
+        let names: Vec<&str> = pick.rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(names, ["Live", "PTR"]);
+        let (_, saved) = decide(&c, s.clone(), &pick, 1);
+        assert_eq!(saved.expect("saved").channel, "dev");
+        assert!(encore_core::api::on_ptr());
+        assert_eq!(encore_core::api::Api::current().base(), encore_core::api::API_DEV);
+        let (_, saved) = decide(&c, s, &pick, 0);
+        assert_eq!(saved.expect("saved").channel, "stable");
+        assert!(!encore_core::api::on_ptr());
     }
 
     #[test]

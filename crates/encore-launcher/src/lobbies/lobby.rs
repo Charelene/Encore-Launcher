@@ -114,6 +114,11 @@ impl Lobbies {
         self.game
     }
 
+    /// The server has not answered yet: no lobbies read, and no reason why not. An empty list then is not "No lobbies open".
+    pub(super) fn waiting(&self) -> bool {
+        self.lobbies.is_none() && self.lobbies_why.is_none()
+    }
+
     pub(super) fn rooms(&self) -> Vec<Room> {
         self.lobbies.as_ref().map(|l| l.rooms.clone()).unwrap_or_default()
     }

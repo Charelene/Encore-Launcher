@@ -6,8 +6,9 @@
 //! 401 `invalid_token` from then on). So a sign-in from anywhere but Play would knock a running game offline. The rule:
 //!
 //! - Play signs in fresh (`Ask::Fresh`), before its game starts; its answer is kept for every later call.
-//! - Every other call takes the kept answer (`Ask::Shared`). With none kept it signs in only while no game of this launcher runs; while one
-//!   runs it is refused (`GAME_RUNNING`, in the old launcher's words).
+//! - Every other call takes the kept answer (`Ask::Shared`). With none kept it signs in only while no game runs, one this launcher started
+//!   or one of its Azimuth folders it did not (`set_outside_games`); while one runs it is refused (`GAME_RUNNING`, in the old launcher's
+//!   words).
 //! - A call refused as signed out (`after_refusal`) takes the kept answer when that is newer than the token that failed (Play signed in
 //!   since). Else it signs in again only when that token expired (`token_expired`) and no game runs. Any other refusal is the answer: a
 //!   revoked token may belong to another launcher using this account, and signing in here would revoke that one in turn.
@@ -16,7 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -60,14 +61,18 @@ pub fn token_of(reply: &Value) -> &str {
 /// call that comes meanwhile waits for that answer and takes it.
 type Slot = Arc<Mutex<Option<Value>>>;
 
+/// Whether a game of this PC's Azimuth folders runs that this process did not start (`set_outside_games`).
+type OutsideGames = Box<dyn Fn() -> bool + Send + Sync>;
+
 fn hold(slot: &Slot) -> MutexGuard<'_, Option<Value>> {
     slot.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The sessions of this process (`global`), and whether a game it started runs.
+/// The sessions of this process (`global`), whether a game it started runs, and how to see a game it did not start (`set_outside_games`).
 pub struct Sessions {
     slots: Mutex<BTreeMap<(String, String), Slot>>,
     games: AtomicUsize,
+    outside: OnceLock<OutsideGames>,
 }
 
 static GLOBAL: Sessions = Sessions::new();
@@ -100,6 +105,7 @@ impl Sessions {
         Sessions {
             slots: Mutex::new(BTreeMap::new()),
             games: AtomicUsize::new(0),
+            outside: OnceLock::new(),
         }
     }
 
@@ -121,6 +127,17 @@ impl Sessions {
 
     pub fn game_running(&self) -> bool {
         self.games.load(Ordering::SeqCst) > 0
+    }
+
+    /// How to see a game this process did not start: one Encore started before this one was (re)started, or its own after the watch
+    /// gave it up. A sign-in then would end the session that game holds, so it is withheld as for a game started here. Set once, at start.
+    pub fn set_outside_games(&self, f: impl Fn() -> bool + Send + Sync + 'static) {
+        let _ = self.outside.set(Box::new(f));
+    }
+
+    /// A game runs whose session a sign-in would end: one this process started, or one `set_outside_games` sees.
+    fn any_game_running(&self) -> bool {
+        self.game_running() || self.outside.get().is_some_and(|f| f())
     }
 
     /// The sign-in kept for `base` (any key), as `login` answered it, without signing in: the dash's Guide takes its token from here,
@@ -189,9 +206,9 @@ impl Sessions {
     }
 
     fn may_sign_in(&self, why: &str) -> Result<(), ApiError> {
-        if self.game_running() {
+        if self.any_game_running() {
             if let Some(rep) = crate::logs::every(Duration::from_secs(60), "auth.sign_in_withheld") {
-                tracing::info!(target: "auth", why, repeated = (rep > 0).then_some(rep), "auth.sign_in_withheld");
+                tracing::info!(target: "auth", why, started_here = self.game_running(), repeated = (rep > 0).then_some(rep), "auth.sign_in_withheld");
             }
             return Err(refused_game_running());
         }
@@ -400,6 +417,34 @@ mod tests {
         assert!(!s.game_running());
         assert_eq!(token(s.login(&mut srv.api(), &me(), CLIENT, Ask::Shared)), "fh2.session-0001");
         assert_eq!(srv.logins(), 1);
+    }
+
+    /// A game this process did not start (an Encore restarted while its game ran, or a game whose end the watch called too soon) holds
+    /// the account's session too: nothing but Play signs in while one runs, and once it has ended the friends sign in again. Before the fix
+    /// a restarted Encore's first friends refresh signed in and the running game's Guide and invites were refused 401 from then on
+    /// (prod 2026-11-22: auth.session_replaced with the old token in use 79 s before).
+    #[test]
+    fn nothing_but_play_signs_in_while_a_game_this_process_did_not_start_runs() {
+        let srv = server(ok());
+        let s = Sessions::new();
+        let outside = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let seen = outside.clone();
+        s.set_outside_games(move || seen.load(Ordering::SeqCst));
+        assert!(!s.game_running(), "not one this process started");
+        assert_eq!(s.login(&mut srv.api(), &me(), CLIENT, Ask::Shared).unwrap_err().code(), GAME_RUNNING);
+        assert!(srv.seen().is_empty(), "the server was not asked");
+        assert_eq!(
+            token(s.login(&mut srv.api(), &me(), CLIENT, Ask::Fresh)),
+            "fh2.session-0001",
+            "Play still signs in"
+        );
+        outside.store(false, Ordering::SeqCst);
+        s.end(&srv.api(), "fh2.session-0001");
+        assert_eq!(
+            token(s.login(&mut srv.api(), &me(), CLIENT, Ask::Shared)),
+            "fh2.session-0002",
+            "the game has ended"
+        );
     }
 
     /// The bug this module fixes: a friends refresh holding the token Play has since replaced is refused (`invalid_token`, the server's

@@ -20,6 +20,9 @@
 
 use std::sync::Arc;
 
+mod camera;
+pub use camera::{render_camera, Camera};
+
 #[derive(Clone)]
 pub struct Tex {
     pub w: usize,

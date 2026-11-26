@@ -1040,7 +1040,7 @@ impl Flow {
                 self.check_in = None;
                 let name = self.kb().map(|k| k.text().trim().to_string()).unwrap_or_default();
                 if !name.is_empty() {
-                    account::check_name(name, self.dev, self.check_tx.clone());
+                    account::check_name(name, self.check_tx.clone());
                 }
             }
         }

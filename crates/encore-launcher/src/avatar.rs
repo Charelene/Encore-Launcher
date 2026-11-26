@@ -1,9 +1,11 @@
-//! The avatar editor as a screen (Screen::Avatar): encore_avatar's editor over the whole window. Its pack is the avatar pack on the
+//! The avatar editor as a screen (Screen::Avatar): encore_avatar's editor over the whole window, its own loading screen (EditorSplash)
+//! from the moment it is opened until the editor is read. Its pack is the avatar pack on the
 //! FH2MP mirror (encore_core::x360::AVATAR; `ENCORE_AVATAR_DIR` for a folder on this PC), fetched the first time it opens. The avatar
 //! is kept in `<config>/avatar/<xuid>/`: avatar.bin (the 1000-byte manifest) and its .colours, .outfits and .seen. The dash gives the
 //! editor the window, the pad as it reads (pad::raw) and its sound out (sound.rs). The Guide still opens over it, and the editor takes
-//! no input while it is open. Save and Exit closes the screen, renders the avatar's pictures into its folder (body.png, head.png) and
-//! uploads the avatar to the account (PUT /v1/me/avatar) when there is one on this PC, then makes it the Forza Horizon 2 driver (driver.rs).
+//! no input while it is open. Under Save and Exit's Saving screen the avatar's pictures are rendered into its folder (body.png,
+//! head.png), the avatar is uploaded to the account (PUT /v1/me/avatar) when there is one on this PC and made the Forza Horizon 2
+//! driver (driver.rs); the screen closes once that is done.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -13,7 +15,7 @@ use std::sync::{Arc, OnceLock};
 use eframe::egui;
 use encore_avatar::editor::data::{Data, Paths};
 use encore_avatar::editor::pad::State;
-use encore_avatar::editor::ui::{App, Done, PadFrom, SoundTo};
+use encore_avatar::editor::ui::{App, Done, PadFrom, SPLASH_FILES, SoundTo, Splash, splash_blank};
 use encore_avatar::editor::work;
 use encore_avatar::pack::Files;
 use encore_core::x360::{AVATAR, AVATAR_DIR_ENV, Pack};
@@ -103,40 +105,124 @@ pub fn load(dev: bool, xuid: u64) -> Result<Loaded, String> {
     Ok(Loaded(Arc::new(Data::load(paths, files)?)))
 }
 
+/// The Encore theme's backdrop under the editor and its loading screen, in place of the 360's green aura (the user's picture, 2026-11-20).
+const ENCORE_BACKDROP: &[u8] = include_bytes!("../../../assets/avatar-encore-backdrop.webp");
+
+/// Whether the Encore theme is on: the dash sets it with its theme, and the editor and its splash take the backdrop when it is.
+static ENCORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_encore(on: bool) {
+    ENCORE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn encore() -> bool {
+    ENCORE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The editor's splash (EditorSplash) from the avatar pack's background.jpg and outerRing.png, fetched on their own ahead of the rest
+/// of the pack when they are not on this PC yet (Pinned::first): a first open draws its loading screen while the 65 MB come.
+pub fn splash(ctx: &egui::Context, dev: bool) -> Result<Splash, String> {
+    let paths = AVATAR
+        .first(AVATAR_DIR_ENV, &encore_core::paths::cache_dir(dev), &SPLASH_FILES, &|| false)
+        .map_err(|e| e.to_string())?;
+    let read = |p: &PathBuf| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
+    let splash = Splash::new(ctx, &read(&paths[0])?, &read(&paths[1])?).ok_or_else(|| "the splash's pictures do not read".to_string())?;
+    Ok(if encore() { splash.with_backdrop(ctx, ENCORE_BACKDROP) } else { splash })
+}
+
+/// What the editor's loading thread says: the splash once its pictures are here, then what `load` read.
+pub enum Msg {
+    Splash(Splash),
+    Loaded(Result<Loaded, String>),
+}
+
+/// The avatar editor screen: its loading screen (the splash) from the moment it is opened, then the editor itself.
 pub struct Avatar {
-    app: App,
+    /// None while the editor's pack is fetched and read.
+    app: Option<App>,
+    /// What is drawn until then: None before the splash's pictures are here.
+    splash: Option<Splash>,
+    /// The work on a save (`save`), which the editor's Saving screen stays up for.
+    job: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Avatar {
+    /// The screen before the editor is there: its splash, or its blank until the splash's pictures are here.
+    pub fn loading(splash: Option<Splash>) -> Avatar {
+        Avatar {
+            app: None,
+            splash,
+            job: None,
+        }
+    }
+
     /// The editor on what `load` read, its sound made ready for the dash's output at `rate` and added to it.
-    pub fn new(ctx: &egui::Context, loaded: Loaded, rate: u32) -> Avatar {
-        let app = App::new(ctx, RENDER.get(), loaded.0, None, PadFrom::Host(State::default()), SoundTo::Host { rate });
+    pub fn new(ctx: &egui::Context, loaded: Loaded, rate: u32, gamertag: &str) -> Avatar {
+        let mut a = Avatar::loading(None);
+        a.open(ctx, loaded, rate, gamertag);
+        a
+    }
+
+    /// Still the loading screen: the editor is not there yet.
+    pub fn is_loading(&self) -> bool {
+        self.app.is_none()
+    }
+
+    /// The splash's pictures came: the loading screen draws them from now on (one it already has stays, its ring not faded in again).
+    pub fn set_splash(&mut self, s: Splash) {
+        if self.app.is_none() && self.splash.is_none() {
+            self.splash = Some(s);
+        }
+    }
+
+    /// The editor in place of the loading screen, on what `load` read; its sound made ready for the dash's output at `rate` and added to it.
+    pub fn open(&mut self, ctx: &egui::Context, loaded: Loaded, rate: u32, gamertag: &str) {
+        let mut app = App::new(ctx, RENDER.get(), loaded.0, None, PadFrom::Host(State::default()), SoundTo::Host { rate });
+        app.set_gamertag(gamertag);
+        if encore() {
+            app.set_backdrop(ctx, ENCORE_BACKDROP);
+        }
         crate::sound::add(Some(app.sound()));
-        Avatar { app }
+        self.app = Some(app);
+        self.splash = None;
     }
 
-    /// One frame of the editor over `rect` (the whole window); `input`: whether it takes the pad, the keys and the mouse (not while the
-    /// Guide is open). Some once it has closed.
+    /// One frame over `rect` (the whole window): the loading screen, or the editor; `input`: whether the editor takes the pad, the keys
+    /// and the mouse (not while the Guide is open). Some once the editor has closed.
     pub fn frame(&mut self, ui: &mut egui::Ui, rect: egui::Rect, input: bool) -> Option<Done> {
-        self.app.set_input(input);
-        self.app.set_pad(if input { pad_state(crate::pad::raw()) } else { State::default() });
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        self.app.frame(&mut child)
+        let Some(app) = &mut self.app else {
+            match &mut self.splash {
+                Some(s) => s.frame(&mut child),
+                None => splash_blank(&mut child),
+            }
+            return None;
+        };
+        app.set_input(input);
+        app.set_pad(if input { pad_state(crate::pad::raw()) } else { State::default() });
+        app.hold_exit(self.job.as_ref().is_some_and(|j| !j.is_finished()));
+        app.frame(&mut child)
     }
 
-    /// After Save and Exit, on a thread: the avatar's pictures (work::portraits) written beside it as body.png and head.png, then the
-    /// avatar uploaded to the account with its colour lines as the editor wrote them and the body picture (the upload's result to `tx`;
-    /// no upload without an account key on this PC), then the avatar made the Forza Horizon 2 driver (driver.rs; its word to
-    /// driver::heard).
-    pub fn saved(&self, dev: bool, tx: Sender<crate::account::Done>, wake: impl Fn() + Send + 'static) {
+    /// Whether Save and Exit wrote the avatar since the last call (the editor's Saving screen is up): time for `save`.
+    pub fn take_saved(&mut self) -> bool {
+        self.app.as_mut().is_some_and(App::take_saved)
+    }
+
+    /// Save and Exit wrote the avatar: on a thread, under the editor's Saving screen (which stays up until this is done), its pictures
+    /// (work::portraits) written beside it as body.png and head.png, then the avatar uploaded to the account with its colour lines as
+    /// the editor wrote them and the body picture (the upload's result to `tx`; no upload without an account key on this PC), then the
+    /// avatar made the Forza Horizon 2 driver (driver.rs; its word to driver::heard).
+    pub fn save(&mut self, dev: bool, tx: Sender<crate::account::Done>, wake: impl Fn() + Send + 'static) {
+        let Some(app) = &self.app else { return };
         let driver = crate::driver::sender();
-        let (m, look) = self.app.avatar();
-        let data = self.app.data();
+        let (m, look) = app.avatar();
+        let data = app.data();
         let avatar = data.paths.avatar.clone();
         let Some(dir) = avatar.parent().map(PathBuf::from) else {
             return;
         };
-        std::thread::spawn(move || {
+        self.job = Some(std::thread::spawn(move || {
             let (body, head) = work::portraits(&data, &m, &look);
             let (bw, bh) = work::BODY_PICTURE;
             let hs = work::HEAD_PICTURE;
@@ -165,7 +251,8 @@ impl Avatar {
                 let _ = driver.send(msg);
                 wake();
             });
-        });
+            wake();
+        }));
     }
 }
 

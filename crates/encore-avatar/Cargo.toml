@@ -30,7 +30,7 @@ path = "tools/audit.rs"
 [dependencies]
 lzxd = "0.2.7"
 eframe = { workspace = true }
-image = { workspace = true }
+image = { workspace = true, features = ["webp"] }
 cpal = { workspace = true }
 # the avatar pack's tables (pack.rs)
 serde = { workspace = true }

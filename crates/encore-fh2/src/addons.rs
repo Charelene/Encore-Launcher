@@ -8,7 +8,7 @@ use std::path::Path;
 use encore_core::download::sha256_file;
 use encore_core::paths::atomic_write;
 
-use crate::pins::{ACHIEVEMENTS, ANNA, HONK_HONK, NITRO_SYSTEM, UNDERGLOW};
+use crate::pins::{ACHIEVEMENTS, ANNA, HONK_HONK, NITRO_SYSTEM, QUICK_CHAT, UNDERGLOW};
 use crate::shim::{Did, MODS_DIR, ShimError, keep_copy};
 use crate::upstream::Files;
 
@@ -27,6 +27,7 @@ pub const NITRO_INI: &str = "fh2-mods/FnFNitro.ini";
 /// NitroSystem 2.0.0 and newer export this off switch, which the shim pulls outside Free Roam lobbies.
 pub const NITRO_SWITCH_EXPORT: &[u8] = b"FnFNitro_SetBlocked\x00";
 pub const UNDERGLOW_DLL: &str = "Underglow.dll";
+pub const QUICK_CHAT_DLL: &str = "QuickChat.dll";
 /// The MODS tab's "Load when playing online": lines of `<dll>\t<value>`, `#` comments.
 pub const ONLINE_LIST: &str = "platform-online.txt";
 const ONLINE_HEADER: &str =
@@ -253,6 +254,32 @@ pub fn install_underglow(folder: &Path, files: &Files) -> Result<Did, ShimError>
     )])
 }
 
+pub fn quick_chat_installed(folder: &Path) -> (bool, String) {
+    (
+        folder.join(MODS_DIR).join(QUICK_CHAT_DLL).is_file(),
+        mods_txt_version(folder, QUICK_CHAT_DLL),
+    )
+}
+
+/// Where there is no QuickChat.dll; one the player has stays. Only the DLL: the zip's DWrite.dll and d3dcompiler_47.dll are its own platform
+/// build, and the pinned FH2 Mod Platform stays in place.
+pub fn install_quick_chat(folder: &Path, files: &Files) -> Result<Did, ShimError> {
+    let data = files
+        .get(&format!("{MODS_DIR}/{QUICK_CHAT_DLL}"))
+        .ok_or_else(|| ShimError("the QuickChat release has no QuickChat.dll".into()))?;
+    if quick_chat_installed(folder).0 {
+        return Ok(vec![]);
+    }
+    let target = folder.join(MODS_DIR).join(QUICK_CHAT_DLL);
+    let fail = |e| err("QuickChat", e);
+    std::fs::create_dir_all(target.parent().unwrap()).map_err(fail)?;
+    atomic_write(&target, data, 0o755, true).map_err(fail)?;
+    Ok(vec![format!(
+        "installed QuickChat {} (Trinculo54, GPL-3.0) from its GitHub release",
+        QUICK_CHAT.version
+    )])
+}
+
 /// `dll`'s value in platform-online.txt, None when it has no line.
 pub fn online_value(folder: &Path, dll: &str) -> Option<String> {
     let t = std::fs::read_to_string(folder.join(MODS_DIR).join(ONLINE_LIST)).ok()?;
@@ -412,6 +439,26 @@ mod tests {
         assert_eq!(std::fs::read(az.join(HONK_INI)).unwrap(), b"mine");
         assert_eq!(std::fs::read(az.join("fh2-mods/HonkHonk.dll.before-fh2mp-setup")).unwrap(), b"MZ fork");
         assert!(install_honk(&az, &files).unwrap().is_empty(), "nothing twice");
+        std::fs::remove_dir_all(&az).ok();
+    }
+
+    #[test]
+    fn quick_chat_installs_only_its_dll_and_keeps_the_players() {
+        let az = tmp("quickchat");
+        let mut files = Files::new();
+        files.insert(format!("{MODS_DIR}/{QUICK_CHAT_DLL}"), b"MZ quickchat".to_vec());
+        let did = install_quick_chat(&az, &files).unwrap();
+        assert!(did[0].starts_with("installed QuickChat 0.4.1 (Trinculo54, GPL-3.0)"), "{did:?}");
+        assert_eq!(std::fs::read(az.join(MODS_DIR).join(QUICK_CHAT_DLL)).unwrap(), b"MZ quickchat");
+        assert!(
+            !az.join("DWrite.dll").exists() && !az.join("d3dcompiler_47.dll").exists(),
+            "the pinned platform stays"
+        );
+        assert!(quick_chat_installed(&az).0);
+        std::fs::write(az.join(MODS_DIR).join(QUICK_CHAT_DLL), b"MZ mine").unwrap();
+        assert!(install_quick_chat(&az, &files).unwrap().is_empty(), "the player's own build stays");
+        assert_eq!(std::fs::read(az.join(MODS_DIR).join(QUICK_CHAT_DLL)).unwrap(), b"MZ mine");
+        assert!(install_quick_chat(&az, &Files::new()).is_err(), "a release without the DLL");
         std::fs::remove_dir_all(&az).ok();
     }
 }

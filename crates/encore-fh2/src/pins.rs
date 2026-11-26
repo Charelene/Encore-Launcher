@@ -276,6 +276,52 @@ pub const UNDERGLOW: Upstream = Upstream {
 
 pub const ALL: [&Upstream; 7] = [&PLATFORM, &EXTRA_OPTIONS, &HONK_HONK, &ANNA, &ACHIEVEMENTS, &NITRO_SYSTEM, &UNDERGLOW];
 
+/// PoliceLightbars (optional, off until ticked in Settings): amber and blue roof lightbars on 31 cars. Not in ALL: its release is 639 MiB and
+/// is never read into memory (crate::lightbars installs it from the zip on disk), and it is not in the mod registry. The server's copy of its
+/// car database with the add-on's rows (/v1/gamedb/lightbars) is made from this version's DLL.
+pub const POLICE_LIGHTBARS: Upstream = Upstream {
+    key: "lightbars",
+    name: "PoliceLightbars",
+    author: "suderek22",
+    license: "MIT",
+    version: "0.2.2",
+    url: "https://github.com/suderek22/FH2_Lightbars/releases/download/v0.2.2/PoliceLightbars-v0.2.2.zip",
+    mirror: "https://forza.scuffed.af/media/forza-mirror/PoliceLightbars-v0.2.2.zip",
+    sha256: "52f7a7a05cc4be4e1de264c7686e85640d99dab052f9ec0b84f1dc9da6c8172e",
+    size: 669884803,
+    dll: "fh2-mods/PoliceLightbars.dll",
+    dll_sha256: "8c36810954b9666793fcee26a3069b50b92db6e7d29316a46a71899b372fe055",
+    files: same!("fh2-mods/PoliceLightbars.dll"),
+    file_sha256: &[(
+        "fh2-mods/PoliceLightbars.dll",
+        "8c36810954b9666793fcee26a3069b50b92db6e7d29316a46a71899b372fe055",
+    )],
+    registry: "",
+};
+
+/// QuickChat (optional, off until ticked in Settings): 16 fixed phrases in FH2 ANNA's menu, carried to the other players by FH2MP's quick chat
+/// (FH2MP 1.5.2, PR #538). Only fh2-mods/QuickChat.dll is taken from the zip: its DWrite.dll / d3dcompiler_47.dll are its own platform build,
+/// and the pinned FH2 Mod Platform stays. It loads online by default (no platform-online.txt line). Not in ALL: it is not in the mod registry.
+pub const QUICK_CHAT: Upstream = Upstream {
+    key: "quick-chat",
+    name: "QuickChat",
+    author: "Trinculo54",
+    license: "GPL-3.0",
+    version: "0.4.1",
+    url: "https://github.com/Trinculo54/QuickChat/releases/download/v0.4.1/QuickChat-v0.4.1.zip",
+    mirror: "https://forza.scuffed.af/media/forza-mirror/QuickChat-v0.4.1.zip",
+    sha256: "4c431740d4ea2614ac4296d960b62ce3c35e22372fb7bfe1a1c976831938c59b",
+    size: 3982263,
+    dll: "fh2-mods/QuickChat.dll",
+    dll_sha256: "571bd9470a8e7d337ad37bc6ae16254b25fd193cb38b63ccaf57cf07c5f13123",
+    files: same!("fh2-mods/QuickChat.dll"),
+    file_sha256: &[(
+        "fh2-mods/QuickChat.dll",
+        "571bd9470a8e7d337ad37bc6ae16254b25fd193cb38b63ccaf57cf07c5f13123",
+    )],
+    registry: "",
+};
+
 /// The Extra Options build launchers up to 1.3.2 installed (0.4.4): only to recognise FH2MP's own earlier install.
 pub const RETIRED_EO_VERSION: &str = "0.4.4";
 pub const RETIRED_EO_DLL: &str = "c69697d015416973fdd763005bbe23d5b68f9c8acfef1165db0bbf02b8493213";
@@ -478,7 +524,7 @@ mod tests {
 
     #[test]
     fn every_pin_is_complete() {
-        for p in ALL {
+        for p in ALL.into_iter().chain([&POLICE_LIGHTBARS]) {
             assert!(p.mirror.starts_with(MIRROR_BASE) && p.url.starts_with("https://github.com/"), "{}", p.key);
             assert_eq!(
                 p.mirror.rsplit('/').next(),
