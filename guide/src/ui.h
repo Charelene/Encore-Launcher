@@ -45,7 +45,7 @@ inline bool KEY_DISCS = false;
 // The Guide's size against the canvas and the centre it is drawn around (canvas units): at the canvas' size, 4.5 higher, which puts a
 // page's first row (canvas y 96) on the 360's (its y 61). A page: its left edge and width (the 360's 138 to 712), its rows' top, its foot
 // (the 360's 411), and where its legend starts (the first disc's left edge and the legend's centre line: the 360's 154.6 and 425).
-// The Encore look (ENCORE: every theme but Xbox 360, in the 360 layout) is the design canvas' own (encore_look.cpp): the Guide at 0.84 of
+// The Encore look (ENCORE: the Encore layout, in any theme) is the design canvas' own (encore_look.cpp): the Guide at 0.84 of
 // the canvas around y 330, so a toast at the canvas' y 600 shows under it. theme_apply sets these.
 inline float GUIDE_K = 1.0f, GUIDE_CY = 355.5f;
 inline bool ENCORE = false;

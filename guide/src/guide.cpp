@@ -513,7 +513,7 @@ void Guide::box_done(int tag, int button, std::vector<GuideRequest>& out, double
 // ---- the Xbox 360 theme's sounds (FH2MP b3e32d1, the FH2MP Guide's; carried over with Encore's fourth blade and pages)
 
 void Guide::sound(Sfx s) {
-    if (theme_current() == "xbox360" && guide_style_ != 1) sounds_.push_back(s);
+    if (theme_current() == "xbox360" && guide_style_ == 0) sounds_.push_back(s);
 }
 
 std::vector<Sfx> Guide::take_sounds() {
@@ -1197,7 +1197,7 @@ void Guide::draw_toast(ImDrawList* dl, const GuideAssets& a, float s, ImVec2 ori
 
 // ---- the Encore look: the design canvas' own Guide (encore_look.cpp has its pages)
 
-// The Encore look's frame (every theme but Xbox 360, in the 360 layout): the design canvas' own blades and pages at 0.84 of the canvas
+// The Encore look's frame (the Encore layout, in any theme): the design canvas' own blades and pages at 0.84 of the canvas
 // (GUIDE_K), each page on its own panel, the message box a card over the page, as Encore drew them before the 360's geometry came in.
 void Guide::draw_encore(ImDrawList* dl, const GuideAssets& a, float w, float h, ImVec2 origin, float s, double now) {
     float k = ease_guide(std::clamp(float((now - opened_) / 0.26), 0.0f, 1.0f));

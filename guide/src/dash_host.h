@@ -72,8 +72,9 @@ typedef struct GhFrame {
 // What the Guide asks of the dash: Resume, the game's row on the Guide's first blade (the Guide has closed); JoinGame, a place held in
 // a player's game (an accepted invite or Join Session In Progress: the dash starts Play); Sound, a toast's sound (tier: 0 a toast,
 // 1 a rare achievement, 2 the mythic one).
-// Theme: a theme chosen on the Guide's Theme page (name: its key), which is the dash's colour.
-enum { GH_RESUME = 1, GH_JOIN_GAME = 2, GH_SOUND = 3, GH_THEME = 4 };
+// Theme: a theme chosen on the Guide's Theme page (name: its key), which is the dash's colour. Layout: a layout chosen on the Guide's
+// Settings > System (tier: 0 Xbox 360, 1 Xbox One, 2 Encore), which is the dash's Theme.
+enum { GH_RESUME = 1, GH_JOIN_GAME = 2, GH_SOUND = 3, GH_THEME = 4, GH_LAYOUT = 5 };
 typedef struct GhCommand {
     int kind;
     int tier;
@@ -92,6 +93,9 @@ void guide_host_set_session(int on, const char* server, uint64_t xuid, const cha
 void guide_host_set_chat_link(int on, unsigned port, const uint8_t* secret);
 // The Guide's theme (a theme.cpp key): the dash's colour, which the Guide over the dash wears whatever the game's Guide has chosen.
 void guide_host_set_theme(const char* key);
+// How the Guide is laid out (0 the Xbox 360's blades, 1 the Xbox One's panel, 2 the Encore look): the dash's Theme, which the Guide over
+// the dash follows whatever the game's Guide has chosen.
+void guide_host_set_layout(int layout);
 // The player's own picture as a PNG (len 0: none); made a texture at the next frame.
 void guide_host_set_gamerpic(const uint8_t* png, size_t len);
 // PadEvent (guide.h): 0 Toggle .. 14 Start. While closed only Toggle opens it.

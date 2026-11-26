@@ -207,12 +207,13 @@ public:
     // Xbox 360's notification, 2 the Xbox One's toast. A change comes back as SetNotify (id: the style).
     void set_notify(int style) { ach_style_ = style == 1 || style == 2 ? style : 0; }
     int ach_style() const { return ach_style_; }
-    // How the Guide itself is laid out (Settings > System): 0 the Xbox 360's blades, 1 the Xbox One's panel (one.h). The theme's
-    // surfaces follow it. A change comes back as SetLayout (id: the layout).
+    // How the Guide itself is laid out (Settings > System): 0 the Xbox 360's blades, 1 the Xbox One's panel (one.h), 2 the Encore look
+    // (encore_look.cpp). The theme's surfaces follow it. A change comes back as SetLayout (id: the layout).
     void set_guide_style(int style) {
-        guide_style_ = style == 1 ? 1 : 0, theme_layout(guide_style_);
+        guide_style_ = style == 1 || style == 2 ? style : 0, theme_layout(guide_style_);
         messages_.clamp(1 + int(messages().size()), msg_rows());  // the layouts show different numbers of messages
     }
+    int guide_style() const { return guide_style_; }
     void open_choices(int which, double now);  // 0 Settings > Notifications, 1 Settings > System
     // Settings > Theme, opened on the theme in use (theme_page.cpp).
     void open_theme(double now);
@@ -514,7 +515,7 @@ private:
                     bool focused, bool greyed, int check, float op) const;
     void draw_toast(ImDrawList* dl, const GuideAssets& a, float s, ImVec2 origin, double now);
     void draw_ach_toast(ImDrawList* dl, const GuideAssets& a, float s, ImVec2 origin, double now);
-    // the Encore look (every theme but Xbox 360 in the 360 layout): the canvas' own frame and pages (guide.cpp, encore_look.cpp)
+    // the Encore look (the Encore layout, in any theme): the canvas' own frame and pages (guide.cpp, encore_look.cpp)
     void draw_encore(ImDrawList* dl, const GuideAssets& a, float w, float h, ImVec2 origin, float s, double now);
     void draw_header_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, float left, float width,
                             const char* title, float title_op);

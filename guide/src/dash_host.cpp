@@ -6,7 +6,9 @@
 // What only a game has is not here: the swap chain and Direct3D 12, the pad and window hooks, the game's system UI (keyboard, people
 // picker, gamercard), handing a session to the game's own matchmaking, voice, the memory notice, achievement toasts and the report of
 // achievements to the server (the game's Guide does those). The Guide's files are the game's: data\bin under the folder given (Azimuth's),
-// so a theme, layout or notification style chosen in either Guide is the other's too.
+// so a notification style or the voice settings chosen in either Guide are the other's too. Its look is the dash's: the layout and the
+// theme are the dash's Theme and Color (guide_host_set_layout, guide_host_set_theme), a choice of either on this Guide goes to the dash
+// as a command, and the dash writes the game's Guide's files from its settings.
 #define WIN32_LEAN_AND_MEAN
 #include "dash_host.h"
 
@@ -99,7 +101,8 @@ int http_given(const char* method, const std::string& base, const std::string& p
 // a face the host gave
 FontBytes font_of(const GhFont& f) { return FontBytes{f.data, f.data ? f.len : 0}; }
 
-// The game's Guide settings the dash's Guide shares; not the theme, which is the dash's colour (guide_host_set_theme).
+// The game's Guide settings the dash's Guide shares; not the theme and the layout, which are the dash's (guide_host_set_theme,
+// guide_host_set_layout).
 void load_settings() {
     std::vector<unsigned char> b = read_file(file("fh2mp-guide-voice.txt"));
     std::string text(b.begin(), b.end());
@@ -108,8 +111,6 @@ void load_settings() {
     g_guide.set_voice(mic != 0, chat != 0, std::clamp(volume, 0, 4));
     b = read_file(file("fh2mp-guide-notify.txt"));
     g_guide.set_notify(b.empty() ? 0 : b[0] - '0');
-    b = read_file(file("fh2mp-guide-layout.txt"));
-    g_guide.set_guide_style(!b.empty() && b[0] == '1' ? 1 : 0);
 }
 
 void command(int kind, const GuideRequest* r, int tier) {
@@ -151,8 +152,9 @@ void ask(const GuideRequest& r) {
         break;
     }
     case GuideAction::SetLayout:
-        write_file(file("fh2mp-guide-layout.txt"), r.id == 1 ? "1\n" : "0\n");
-        logf("guide: the Guide is laid out as %s: kept in data\\bin\\fh2mp-guide-layout.txt", r.id == 1 ? "the Xbox One's" : "the Xbox 360's");
+        // the dash's Theme: the dash keeps it, and writes the game's Guide's file from it
+        command(GH_LAYOUT, nullptr, int(r.id));
+        logf("guide: the Guide is laid out as %s: the dash's Theme", r.id == 1 ? "the Xbox One's" : r.id == 2 ? "Encore's" : "the Xbox 360's");
         break;
     case GuideAction::SetNotify: {
         const char line[3] = {char('0' + int(r.id)), '\n', 0};
@@ -160,8 +162,8 @@ void ask(const GuideRequest& r) {
         break;
     }
     case GuideAction::SetTheme:
-        // the dash's colour: the dash keeps it (its Preferences' Type and Color), and the player's profile has it as the game's Guide
-        // puts it there; the game's own theme file is the game's Guide's
+        // the dash's colour: the dash keeps it (its Preferences' Type and Color) and writes the game's Guide's file from it, and the
+        // player's profile has it as the game's Guide puts it there
         command(GH_THEME, &r, 0);
         net_set_profile("theme", r.name);
         logf("guide: theme set to %s: the dash's colour and the player's profile", theme_name(r.name).c_str());
@@ -298,6 +300,13 @@ extern "C" void guide_host_set_theme(const char* key) {
     if (!key || !*key || key == theme_current()) return;
     theme_apply(key);
     logf("guide: theme %s, the dash's colour", theme_name(theme_current()).c_str());
+}
+
+extern "C" void guide_host_set_layout(int layout) {
+    layout = layout == 1 || layout == 2 ? layout : 0;
+    if (layout == g_guide.guide_style()) return;
+    g_guide.set_guide_style(layout);
+    logf("guide: laid out as %s, the dash's Theme", layout == 1 ? "the Xbox One's" : layout == 2 ? "Encore's" : "the Xbox 360's");
 }
 
 extern "C" void guide_host_set_gamerpic(const uint8_t* png, size_t len) {

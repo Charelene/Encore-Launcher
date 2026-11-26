@@ -595,20 +595,22 @@ void save_notify(int style) {
     CloseHandle(f);
 }
 
-// How the Guide is laid out: data\bin\fh2mp-guide-layout.txt, one number (0 the Xbox 360's blades, 1 the Xbox One's panel). Without
-// the file: 0.
+// How the Guide is laid out: data\bin\fh2mp-guide-layout.txt, one number (0 the Xbox 360's blades, 1 the Xbox One's panel, 2 the Encore
+// look). Without the file: 0. Encore writes it (and the theme's file) from the dash's Theme and Color before a game starts, so the
+// Guide in the game looks as the dash does.
 std::wstring layout_file() { return std::wstring(g_api->azimuth_dir) + L"\\data\\bin\\fh2mp-guide-layout.txt"; }
 
 void load_layout() {
     std::vector<unsigned char> b = read_file(layout_file());
-    g_guide.set_guide_style(!b.empty() && b[0] == '1' ? 1 : 0);
+    g_guide.set_guide_style(b.empty() ? 0 : b[0] - '0');
 }
 
 void save_layout(int layout) {
     HANDLE f = CreateFileW(layout_file().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return;
     DWORD wrote = 0;
-    WriteFile(f, layout == 1 ? "1\n" : "0\n", 2, &wrote, nullptr);
+    const char line[2] = {char('0' + (layout == 1 || layout == 2 ? layout : 0)), '\n'};
+    WriteFile(f, line, 2, &wrote, nullptr);
     CloseHandle(f);
 }
 
@@ -889,7 +891,7 @@ void ask(const GuideRequest& r) {
     }
     case GuideAction::SetLayout:
         save_layout(int(r.id));
-        logf("guide: the Guide is laid out as %s: kept in data\\bin\\fh2mp-guide-layout.txt", r.id == 1 ? "the Xbox One's" : "the Xbox 360's");
+        logf("guide: the Guide is laid out as %s: kept in data\\bin\\fh2mp-guide-layout.txt", r.id == 1 ? "the Xbox One's" : r.id == 2 ? "Encore's" : "the Xbox 360's");
         break;
     case GuideAction::SetNotify:
         save_notify(int(r.id));
