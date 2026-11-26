@@ -217,7 +217,14 @@ void Guide::handle_lobby(PadEvent e, std::vector<GuideRequest>& out, double now)
         if (lobby_tab_ == 1) {
             if (lobby_players_.row < 0 || lobby_players_.row >= players) break;
             prof_ = room->members[lobby_players_.row];
-            if (const Friend* f = find(prof_.xuid)) prof_ = *f;
+            if (const Friend* f = find(prof_.xuid)) {
+                prof_ = *f;
+            } else if (prof_.xuid) {
+                // not someone the friend list has (the FH3MP server names its players only): the server is asked for their card
+                GuideRequest r;
+                r.action = GuideAction::Lookup, r.xuid = prof_.xuid;
+                out.push_back(r);
+            }
             prof_tab_ = 0, prof_at_ = -10, prof_row_[0] = prof_row_[1] = -1;
             push(Page::Profile, now);
             break;
