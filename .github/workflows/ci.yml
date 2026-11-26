@@ -9,7 +9,8 @@ name: ci
 #                    the Guide's headers against FH2MP's at proto/FH2MP_COMMIT
 #   interop          proto/ and testdata/ against FH2MP's at proto/FH2MP_COMMIT, the Rust chat client against the Go test server
 # Each lane is its own job, so a failure names its lane on the pull request. The toolchains are the ones release.yml builds with.
-# Every job has a timeout a few minutes above its cold run (a warm run is 3 to 5 minutes), so a hung test fails fast.
+# Every job times out at 10 minutes (a warm run is 3 to 5), so a hung test fails fast; a build from no cache can take longer and is
+# then run again once main has saved its cache.
 # Build caches (rust-cache) are saved by pushes to main and release-* only: GitHub lets a pull request read its base's and main's
 # caches but not another pull request's, so every pull request starts from the last merge instead of from nothing.
 on:
@@ -36,7 +37,7 @@ jobs:
   rust-windows:
     name: rust (windows)
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       # the runner's Git turns LF into CRLF by default; signed manifests and test vectors must stay as committed
       - name: keep line endings
@@ -65,7 +66,7 @@ jobs:
   rust-linux:
     name: rust (linux)
     runs-on: ubuntu-22.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: toolchains
@@ -82,7 +83,7 @@ jobs:
   guide:
     name: guide
     runs-on: windows-2022
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - name: keep line endings
         run: git config --global core.autocrlf false
@@ -113,7 +114,7 @@ jobs:
   interop:
     name: interop
     runs-on: windows-2022
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - name: keep line endings
         run: git config --global core.autocrlf false
