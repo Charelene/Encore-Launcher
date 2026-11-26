@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Card {
     pub kind: String,
+    /// The game it is from, as its name is shown ("Forza Horizon 2"); "" when it is about no one game (Azimuth's devlog).
+    pub game: String,
     pub tag: String,
     pub title: String,
     pub text: String,
