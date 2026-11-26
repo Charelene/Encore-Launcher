@@ -73,11 +73,12 @@ fn main() {
             let painter = ctx.layer_painter(egui::LayerId::background());
             self.guide.paint(&ctx, &painter, rect);
             self.frames += 1;
-            if self.frames >= 10 && self.frames % 8 == 0 {
-                if let Some(p) = self.pads.pop_front() {
-                    self.guide.pad(p);
-                    self.last_pad = self.frames;
-                }
+            if self.frames >= 10
+                && self.frames.is_multiple_of(8)
+                && let Some(p) = self.pads.pop_front()
+            {
+                self.guide.pad(p);
+                self.last_pad = self.frames;
             }
             if self.frames >= 60 && self.pads.is_empty() && self.frames >= self.last_pad + 40 && !self.shot {
                 self.shot = true;
