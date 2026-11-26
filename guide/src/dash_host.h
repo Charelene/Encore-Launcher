@@ -73,7 +73,10 @@ typedef struct GhFrame {
 // a player's game (an accepted invite or Join Session In Progress: the dash starts Play); Sound, a toast's sound (tier: 0 a toast,
 // 1 a rare achievement, 2 the mythic one).
 // Theme: a theme chosen on the Guide's Theme page (name: its key), which is the dash's colour.
-enum { GH_RESUME = 1, GH_JOIN_GAME = 2, GH_SOUND = 3, GH_THEME = 4 };
+// JoinGame's tier is the game the seat is in (0 Forza Horizon 2, 1 Forza Horizon 3). Lobby: a seat in Forza Horizon 3's lobbies,
+// which the dash asks of the FH3MP server (tier 0: hold one, in the lobby session names or, with session empty, a new lobby of kind_of;
+// 1: let it go), answering with guide_host_fh3_lobby_done.
+enum { GH_RESUME = 1, GH_JOIN_GAME = 2, GH_SOUND = 3, GH_THEME = 4, GH_LOBBY = 5 };
 typedef struct GhCommand {
     int kind;
     int tier;
@@ -100,6 +103,15 @@ void guide_host_char(uint32_t codepoint);
 void guide_host_toggle(void);
 // Opens on Community's tab (CommunityTab: 0 Party, 1 Friends, 2 Messages, 3 Players).
 void guide_host_open_community(int tab);
+// Opens on Lobbies (the dash's Lobbies tiles), on a game's tab: 0 Forza Horizon 2, 1 Forza Horizon 3.
+void guide_host_open_lobbies(int game);
+// Forza Horizon 3's lobbies as the FH3MP server listed them (its /fh3mp/v1/lobbies JSON), or why they could not be read (json NULL):
+// the Lobbies page then has a tab per game.
+void guide_host_set_fh3_lobbies(const char* json, const char* error);
+// Forza Horizon 3's tab is on screen: the dash reads its lobbies while it is.
+int guide_host_wants_fh3_lobbies(void);
+// The end of a GH_LOBBY command: ok, or the server's words; cancel, it was a seat let go; new_lobby, the seat held is in a new lobby.
+void guide_host_fh3_lobby_done(int ok, const char* message, int cancel, int new_lobby);
 // Opens on a player's card alone (B closes the Guide); someone the friend list does not have is asked of the server.
 void guide_host_open_profile(uint64_t xuid);
 int guide_host_is_open(void);

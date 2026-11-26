@@ -23,6 +23,7 @@ const SOURCES: &[&str] = &[
     "voice_page.cpp",
     "notify_page.cpp",
     "community.cpp",
+    "lobbies.cpp",
     "messages.cpp",
     "achievements.cpp",
     "assets.cpp",

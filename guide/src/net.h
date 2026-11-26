@@ -54,6 +54,37 @@ struct TextMessage {
     bool unread = false;
 };
 
+// One of Forza Horizon 2's online lobbies as the server lists them for launchers (/v1/community/lobbies: FH2MP lsp/community.go lobbies):
+// its kind ("freeroam" or "roadtrip"), what it is doing in the game server's words, a Road Trip's event of 4, how full it is (players,
+// seats held for launchers, both against the capacity) and its players' cards. pending: this player's own new lobby, the row the server
+// adds for a seat held for a new lobby.
+struct LobbyRoom {
+    std::string id, kind, status;
+    std::string map;  // Forza Horizon 3's: "mainland", "blizzard", "hotwheels" (the FH3MP server's lobbies, which Encore's dash gives)
+    int event = 0, events = 0, players = 0, held = 0, occupied = 0, capacity = 0;
+    bool pending = false;
+    std::vector<Friend> members;
+    bool full() const { return capacity > 0 && occupied >= capacity; }
+};
+
+// The seat this player holds (for five minutes): in a lobby, or for a new lobby of a kind (no session to join then).
+struct LobbyHold {
+    std::string id, kind;
+    bool new_lobby = false;
+    int64_t expires_at = 0;  // server time, seconds since 1970
+};
+
+// One game's lobbies as last read: loaded once the server answered (else error says why not), the seat held, the server's clock at
+// that answer and the Guide's (tick_ms) when it came, for the held seat's countdown.
+struct LobbySet {
+    std::vector<LobbyRoom> rooms;
+    bool loaded = false, has_hold = false;
+    std::string error;
+    LobbyHold hold;
+    int64_t time = 0;
+    uint64_t tick = 0;
+};
+
 struct Social {
     bool session = false;  // a session file was found
     bool loaded = false;   // the server answered at least once
@@ -68,13 +99,14 @@ struct Social {
     std::vector<Friend> others;      // players looked up by xuid (the game asked for their gamercard)
     std::vector<Friend> players;     // the players in this player's game right now, without this player (the Players tab)
     std::map<uint64_t, AchUnlocks> ach_of;  // other players' achievements as the server gave them (Compare Games)
+    LobbySet lobbies;  // Forza Horizon 2's, read while the Lobbies page is open (net_watch_lobbies)
     uint64_t version = 0;  // goes up with every change
 };
 
 // Actions (Invite .. Join) and what the worker noticed on its own (Received: a game invite; GotRequest: a friend request; GotText: a
 // message; Online: a friend came online), or Encore told over the chat link (chatlink.h: GotText, GotPost: a club post, NewPc: a friend
 // on a new PC).
-enum class NetOp { Invite, Accept, Decline, FriendRequest, AcceptFriend, DeclineFriend, RemoveFriend, SendText, ReadChat, Join, SetProfile, Lookup, Achievements, Received, GotRequest, GotText, Online, GotPost, NewPc };
+enum class NetOp { Invite, Accept, Decline, FriendRequest, AcceptFriend, DeclineFriend, RemoveFriend, SendText, ReadChat, Join, SetProfile, Lookup, Achievements, Received, GotRequest, GotText, Online, GotPost, NewPc, Hold, CancelHold };
 
 // What came of an action, or what arrived.
 struct NetResult {
@@ -83,7 +115,8 @@ struct NetResult {
     std::string message;  // the server's words when it refused, or ours when it could not be reached
     std::string code;     // the server's error code ("player_not_found", "lobby_gone", ...), empty when it gave none
     std::string kind;     // Accept and Join: the kind of the lobby the seat is held in ("freeroam", "roadtrip")
-    std::string scid, tmpl, session;  // Accept and Join: the lobby's session in the session directory (what the game joins)
+    std::string scid, tmpl, session;  // Accept, Join and Hold: the lobby's session in the session directory (what the game joins)
+    bool new_lobby = false;           // Hold: the seat is for a new lobby (no session to join: the game's own search makes it)
     uint64_t xuid = 0;    // the other player
     std::string name;
     int64_t id = 0;
@@ -127,6 +160,13 @@ void net_send_text(uint64_t xuid, const std::string& name, const std::string& te
 void net_read_chat(const std::string& chat, int64_t last_id);
 void net_hide_text(int64_t id);  // a message deleted in the Message Center: the chat keeps it, the Guide stops listing it
 void net_join(uint64_t xuid, const std::string& name, const std::string& lobby, const std::string& kind);
+// The Lobbies page is open (or not): the lobbies are read with every refresh while it is, and at once when it opens.
+void net_watch_lobbies(bool on);
+// A seat held in a lobby (lobby: its id) or for a new lobby of a kind (lobby empty, kind "freeroam" or "roadtrip"); the seat let go.
+void net_hold(const std::string& lobby, const std::string& kind);
+void net_cancel_hold();
+// A lobby list's JSON (the FH2MP server's /v1/community/lobbies, or the FH3MP server's lobbies as Encore's dash gives them) into out.
+bool lobbies_parse(const std::string& body, LobbySet* out);
 void net_set_profile(const std::string& field, const std::string& text);
 // The share of FH2MP's players who have an achievement, as the server last said (its answer to this player's achievements report), when it
 // is rare: under the server's line (Xbox Live's: 10%) with enough players for a share to mean something. -1: not rare, or not known yet.
