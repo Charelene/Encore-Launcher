@@ -3,7 +3,8 @@ name: ci
 # The checks of release/ci.sh on every pull request (into main, a release-* branch, or another pull request's branch), and on every push
 # to main and release-* branches, so a change shows its checks on the pull request before it merges (until now they ran only inside
 # release.yml, on a tag, after the merge).
-#   rust (windows)   cargo fmt, clippy -D warnings and the workspace's tests on x86_64-pc-windows-gnu, then the launcher and stub exes
+#   rust (windows)   cargo fmt, clippy -D warnings and the workspace's tests on x86_64-pc-windows-gnu, in one compile that also builds
+#                    the launcher and stub exes (release/ci.sh lane_rust)
 #   rust (linux)     the same lane on Ubuntu 22.04, the system the AppImage is built on
 #   guide            the Guide (guide/build.sh, MSYS2 mingw64 g++ and libopus) and its tests, AvatarDriver.dll and its frame test,
 #                    the Guide's headers against FH2MP's at proto/FH2MP_COMMIT
@@ -11,12 +12,16 @@ name: ci
 # Each lane is its own job, so a failure names its lane on the pull request. The toolchains are the ones release.yml builds with.
 # Every job times out at 10 minutes (a warm run is 3 to 5), so a hung test fails fast; a build from no cache can take longer and is
 # then run again once main has saved its cache.
-# Build caches (rust-cache) are saved by pushes to main and release-* only: GitHub lets a pull request read its base's and main's
-# caches but not another pull request's, so every pull request starts from the last merge instead of from nothing.
+# Build caches (rust-cache; interop's also with Go's modules, toolchain and build cache) are saved by pushes
+# to main only, one per job: GitHub lets every branch and pull request read main's caches, and it drops the least recently used caches
+# once a repository holds 10 GB, which copies for every release branch (and earlier, every pull request) reached, so builds started
+# from nothing. Changes to documentation alone start no run.
 on:
   pull_request:
+    paths-ignore: ["**.md", "LICENSE", "crowdin.yml"]
   push:
     branches: [main, "release-*"]
+    paths-ignore: ["**.md", "LICENSE", "crowdin.yml"]
   workflow_dispatch:
 
 permissions:
@@ -52,17 +57,18 @@ jobs:
           rustup toolchain install 1.99.1-x86_64-pc-windows-gnu --profile minimal --component rustfmt,clippy
           rustup default 1.99.1-x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { shared-key: windows-gnu, cache-directories: ~/.cargo/registry/index, save-if: "${{ github.event_name != 'pull_request' }}" }
-      - name: fmt, clippy and tests
+        with: { shared-key: windows-gnu, save-if: "${{ github.ref == 'refs/heads/main' }}" }
+      # what the cache holds is enough offline; only crates it lacks are downloaded. The cargo runs below are offline: cargo would
+      # otherwise ask crates.io about every dependency first (22 s on Windows)
+      - name: dependencies
         shell: bash
+        run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+      - name: fmt, clippy, the exes and the tests
+        shell: bash
+        env: { CARGO_NET_OFFLINE: "true" }
         run: |
           export PATH="/c/msys64/mingw64/bin:$PATH"
           bash release/ci.sh rust
-      - name: build the launcher and the stub
-        shell: bash
-        run: |
-          export PATH="/c/msys64/mingw64/bin:$PATH"
-          cargo build --locked -p encore-launcher -p encore-stub
 
   rust-linux:
     name: rust (linux)
@@ -77,9 +83,13 @@ jobs:
           rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
           rustup default 1.99.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { shared-key: linux, cache-directories: ~/.cargo/registry/index, save-if: "${{ github.event_name != 'pull_request' }}" }
-      # the launcher is compiled by clippy --all-targets and cargo test here; release.yml builds the AppImage
+        with: { shared-key: linux, save-if: "${{ github.ref == 'refs/heads/main' }}" }
+      # what the cache holds is enough offline; only crates it lacks are downloaded. The cargo runs below are offline
+      - name: dependencies
+        run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+      # release.yml builds the AppImage
       - name: fmt, clippy and tests
+        env: { CARGO_NET_OFFLINE: "true" }
         run: bash release/ci.sh rust
 
   guide:
@@ -103,11 +113,16 @@ jobs:
           rustup default 1.99.1-x86_64-pc-windows-gnu
       # AvatarDriver.dll's frame test runs encore-fh2-driver (cargo) for its vectors
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { shared-key: windows-gnu-guide, cache-directories: ~/.cargo/registry/index, save-if: "${{ github.event_name != 'pull_request' }}" }
+        with: { shared-key: windows-gnu-guide, save-if: "${{ github.ref == 'refs/heads/main' }}" }
+      # what the cache holds is enough offline; only crates it lacks are downloaded. The cargo runs below are offline: cargo would
+      # otherwise ask crates.io about every dependency first (22 s on Windows)
+      - name: dependencies
+        shell: bash
+        run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
       # Git Bash with MSYS2's mingw64 on PATH, as release.yml's checks job and the maintainer's PC
       - name: guide lane
         shell: bash
-        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP" }
+        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP", CARGO_NET_OFFLINE: "true" }
         run: |
           export PATH="/c/msys64/mingw64/bin:$PATH"
           bash release/ci.sh guide
@@ -134,10 +149,21 @@ jobs:
           rustup toolchain install 1.99.1-x86_64-pc-windows-gnu --profile minimal
           rustup default 1.99.1-x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { shared-key: windows-gnu-interop, cache-directories: ~/.cargo/registry/index, save-if: "${{ github.event_name != 'pull_request' }}" }
+        with:
+          shared-key: windows-gnu-interop
+          save-if: "${{ github.ref == 'refs/heads/main' }}"
+          # Go's modules (with the Go toolchain FH2MP's go.mod asks for) and build cache: about a minute of every run otherwise
+          cache-directories: |
+            ${{ runner.temp }}/gomod
+            ${{ runner.temp }}/gocache
+      # what the cache holds is enough offline; only crates it lacks are downloaded. The cargo runs below are offline: cargo would
+      # otherwise ask crates.io about every dependency first (22 s on Windows)
+      - name: dependencies
+        shell: bash
+        run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
       - name: interop lane
         shell: bash
-        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP" }
+        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP", CARGO_NET_OFFLINE: "true", GOMODCACHE: "${{ runner.temp }}/gomod", GOCACHE: "${{ runner.temp }}/gocache" }
         run: |
           export PATH="/c/msys64/mingw64/bin:$PATH"
           go version
