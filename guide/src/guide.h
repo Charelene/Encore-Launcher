@@ -171,6 +171,9 @@ public:
     // The game itself joins a session it is handed (join.cpp found the game's code): an accepted invite then needs no words. When false
     // the seat is held and a message box tells the player to go online by hand.
     bool game_joins = false;
+    // The Guide runs over Encore's dash, not in the game: a seat held in a lobby is taken by starting the game (PlayGame), not by
+    // handing a running game the session.
+    bool over_dash = false;
 
     void toggle(double now);
     // The game's own Invite Friends: the Guide opens on a game invite's recipients; sending it closes the Guide again.
@@ -194,6 +197,9 @@ public:
     bool take_game_people(std::vector<uint64_t>* chosen);
     // One pad or key event while open; what the overlay must ask of the server.
     std::vector<GuideRequest> handle(PadEvent e, double now);
+    // The mouse over the frame last drawn (x, y in its pixels): moved, it focuses the row under it; a left click presses what is under it
+    // (a legend's button, a row: focused and chosen, a blade's tab); the wheel moves the focus up (wheel > 0) or down a row a notch.
+    std::vector<GuideRequest> pointer(float x, float y, bool moved, bool click, int wheel, double now);
     // The keyboard screen is up: typed characters go to type_char ('\b' backspace, '\r' done).
     bool typing() const { return open && page() == Page::Keyboard && !box_.on; }
     std::vector<GuideRequest> type_char(uint32_t cp, double now);

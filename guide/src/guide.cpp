@@ -142,7 +142,7 @@ void Guide::Tween::go(float v, double now, float s) {
 float Guide::Tween::value(double now) const {
     if (secs <= 0) return to;
     float t = float((now - start) / secs);
-    return from + (to - from) * ease_guide(std::clamp(t, 0.0f, 1.0f));
+    return from + (to - from) * ease_look(std::clamp(t, 0.0f, 1.0f));
 }
 
 void Guide::ListFocus::clamp(int n, int visible) {
@@ -513,7 +513,8 @@ void Guide::box_done(int tag, int button, std::vector<GuideRequest>& out, double
 // ---- the Xbox 360 theme's sounds (FH2MP b3e32d1, the FH2MP Guide's; carried over with Encore's fourth blade and pages)
 
 void Guide::sound(Sfx s) {
-    if (theme_current() == "xbox360" && guide_style_ != 1) sounds_.push_back(s);
+    // the Xbox 360 theme's, and the Encore look's (its own 360 Guide's sounds: the user, 2026-11-26, "no guide entry sound")
+    if ((theme_current() == "xbox360" || ENCORE) && guide_style_ != 1) sounds_.push_back(s);
 }
 
 std::vector<Sfx> Guide::take_sounds() {
@@ -597,6 +598,56 @@ std::vector<GuideRequest> Guide::handle(PadEvent e, double now) {
     UiSnap was = snap();
     std::vector<GuideRequest> out = handle_event(e, now);
     sounds_for(e, was, !out.empty());
+    return out;
+}
+
+// The mouse, as the canvas has it (a row under the pointer takes the focus, a click chooses it, a blade's tab opens the blade, the
+// legend's buttons press theirs), over what the last frame drew (ui::HITS); only a message box's own while it is up.
+std::vector<GuideRequest> Guide::pointer(float x, float y, bool moved, bool click, int wheel, double now) {
+    std::vector<GuideRequest> out;
+    auto press = [&](PadEvent e) {
+        std::vector<GuideRequest> r = handle(e, now);
+        out.insert(out.end(), r.begin(), r.end());
+    };
+    for (; wheel > 0 && open; wheel--) press(PadEvent::Up);
+    for (; wheel < 0 && open; wheel++) press(PadEvent::Down);
+    if (!open || (!moved && !click)) return out;
+    const Hit* h = nullptr;
+    for (size_t i = HITS.size(); i-- > (box_.on ? HITS_BOX : 0);) {
+        const Hit& c = HITS[i];
+        if (x >= c.p0.x && x < c.p1.x && y >= c.p0.y && y < c.p1.y) {
+            h = &c;
+            break;
+        }
+    }
+    if (!h) return out;
+    const Hit t = *h;  // handle() may change what the next frame draws, not this
+    switch (t.kind) {
+    case Hit::Pad:
+        if (click) press(PadEvent(t.a));
+        break;
+    case Hit::Row:
+        for (int n = t.a; n < 0 && open; n++) press(PadEvent::Up);
+        for (int n = t.a; n > 0 && open; n--) press(PadEvent::Down);
+        if (click && open) press(PadEvent::A);
+        break;
+    case Hit::Tab:
+        if (click && page() == Page::Home && !box_.on && t.a != blade_) {
+            UiSnap was = snap();
+            switch_to(t.a, now);
+            sounds_for(t.a > blade_ ? PadEvent::Rb : PadEvent::Lb, was, false);
+        }
+        break;
+    case Hit::BladeRow:
+        if (page() != Page::Home || box_.on || t.a != blade_) break;
+        if (focus_[t.a] != t.b) {
+            UiSnap was = snap();
+            focus_[t.a] = t.b, bar_[t.a].go(float(t.b), now, 0.14f);
+            sounds_for(PadEvent::Down, was, false);
+        }
+        if (click) press(PadEvent::A);
+        break;
+    }
     return out;
 }
 
@@ -770,7 +821,7 @@ void Guide::switch_to(int b, double now) {
     if (b == blade_ || b < 0 || b >= BLADES) return;
     switch_dir_ = b > blade_ ? 1 : -1;
     blade_ = b, switched_ = now;
-    for (int i = 0; i < BLADES; i++) width_[i].go(i == b ? 1.0f : 0.0f, now, 0.3f);
+    for (int i = 0; i < BLADES; i++) width_[i].go(i == b ? 1.0f : 0.0f, now, look_secs(0.3f));
 }
 
 // ---- what the server's answers turn into: the 360's toasts (things that happened) and message boxes (things that could not)
@@ -904,14 +955,14 @@ void Guide::toast_sound() {
     if (!ach_sound_) ach_sound_ = int(AchTier::Normal) + 1;
 }
 
-bool Guide::busy(double now) const { return open || now - toast_at_ < 6.4 || !toasts_.empty() || ach_toast_showing(now) || !ach_toasts_.empty(); }
+bool Guide::busy(double now) const { return open || (ENCORE && now - closed_ < ENC_CLOSE) || now - toast_at_ < 6.4 || !toasts_.empty() || ach_toast_showing(now) || !ach_toasts_.empty(); }
 
 // ---- drawing
 
 void Guide::page_motion(double now, float op, float* slide, float* pop, float* title_op) const {
-    float pe = page_at_ > 0 ? ease_guide(std::clamp(float((now - page_at_) / 0.26), 0.0f, 1.0f)) : 1;
+    float pe = page_at_ > 0 ? ease_look(std::clamp(float((now - page_at_) / look_secs(0.26f)), 0.0f, 1.0f)) : 1;
     *slide = (1 - pe) * 110 * page_dir_, *pop = op * pe;
-    *title_op = page_at_ > 0 ? ease_guide(std::clamp(float((now - page_at_) / 0.16), 0.0f, 1.0f)) : 1;
+    *title_op = page_at_ > 0 ? ease_look(std::clamp(float((now - page_at_) / look_secs(0.16f)), 0.0f, 1.0f)) : 1;
 }
 
 bool Guide::draw(ImDrawList* dl, const GuideAssets& a, float w, float h, double now) {
@@ -919,7 +970,8 @@ bool Guide::draw(ImDrawList* dl, const GuideAssets& a, float w, float h, double 
     // under 320 x 180 the smallest text (11 units) would round to 0 px, which Dear ImGui asserts on (font_px_ok in ui.h)
     if (s < 0.25f) return busy(now);
     ImVec2 origin(w * 0.5f - 640 * s, h * 0.5f - 360 * s);
-    if (open && ENCORE) {
+    HITS.clear(), HITS_BOX = 0;
+    if (ENCORE && (open || now - closed_ < ENC_CLOSE)) {
         draw_encore(dl, a, w, h, origin, s, now);
     } else if (open) {
         float k = ease_guide(std::clamp(float((now - opened_) / 0.26), 0.0f, 1.0f));
@@ -1112,6 +1164,7 @@ void Guide::draw_home(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float
 // and the box's own legend under it. What the Guide was showing is not drawn while it is up (draw fades it out).
 void Guide::draw_box(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float w, float h, double now) {
     (void)w, (void)h;
+    HITS_BOX = HITS.size();
     if (guide_style_ == 1) return draw_box_one(dl, a, origin, s, now);
     float k = ease_guide(std::clamp(float((now - box_.at) / 0.2), 0.0f, 1.0f));
     View v{origin, s, 0.96f + 0.04f * k};
@@ -1200,9 +1253,12 @@ void Guide::draw_toast(ImDrawList* dl, const GuideAssets& a, float s, ImVec2 ori
 // The Encore look's frame (every theme but Xbox 360, in the 360 layout): the design canvas' own blades and pages at 0.84 of the canvas
 // (GUIDE_K), each page on its own panel, the message box a card over the page, as Encore drew them before the 360's geometry came in.
 void Guide::draw_encore(ImDrawList* dl, const GuideAssets& a, float w, float h, ImVec2 origin, float s, double now) {
-    float k = ease_guide(std::clamp(float((now - opened_) / 0.26), 0.0f, 1.0f));
+    // opening: it grows from 0.92 and fades in; closing: it shrinks back and fades out (ENC_CLOSE)
+    float k = open ? ease_look(std::clamp(float((now - opened_) / look_secs(0.26f)), 0.0f, 1.0f))
+                   : 1 - ease_look(std::clamp(float((now - closed_) / ENC_CLOSE), 0.0f, 1.0f));
     float zoom = 0.92f + 0.08f * k, op = k;
-    dl->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), IM_COL32(0, 0, 0, int(153 * op)));
+    // the canvas' dim over the game; over the dash none (the user, 2026-11-26): the dash stays as it is around the Guide
+    if (!over_dash) dl->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), IM_COL32(0, 0, 0, int(153 * op)));
     switch (page()) {
     case Page::Home: draw_home_encore(dl, a, origin, s, zoom, op, now); break;
     case Page::Community: draw_community_encore(dl, a, origin, s, zoom, op, now); break;
@@ -1268,6 +1324,7 @@ void Guide::draw_home_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin
         float bh = on ? 500 : 452, top = 96 + (500 - bh) / 2, lw = on ? 96.0f : 64.0f;
         ImVec2 l0 = v.pt(x, top), l1 = v.pt(x + std::min(lw, bw), top + bh);
         dl->AddRectFilled(l0, l1, alpha(on ? RAISED : TAB, pop));
+        hit(Hit::Tab, l0, v.pt(x + (on ? std::min(lw, bw) : bw), top + bh), bi);  // a folded blade is its tab all across
         // canvas: 26 units, vertical-rl, centred across the tab, 24 from its top
         const char* name = bi == 1 ? gamertag.c_str() : BLADE[bi];
         vertical_text(dl, tf, a.text_m, v.sz(26), (l0.x + l1.x) * 0.5f, l0.y + v.sz(24), alpha(on ? WHITE : TAB_TEXT, pop), name);
@@ -1286,14 +1343,15 @@ void Guide::draw_home_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin
             for (int i = 0; i < int(rows.size()); i++) {
                 const Opt& r = rows[i];
                 float slide = 0, rop = 1;
-                if (on && since < 0.7f) {
-                    float d = std::clamp((since - 0.04f - 0.028f * i) / 0.32f, 0.0f, 1.0f);
-                    float e = ease_guide(d);
+                if (on && since < look_secs(0.7f)) {
+                    float d = std::clamp((since - look_secs(0.04f + 0.028f * i)) / look_secs(0.32f), 0.0f, 1.0f);
+                    float e = ease_look(d);
                     slide = (1 - e) * 150 * switch_dir_, rop = e;
                 }
                 float y = top + i * 66;
                 bool hi = barred && i == focus_[bi];
                 ImVec2 r0 = v.pt(x + lw + slide, y), r1 = v.pt(x + lw + 736 + slide, y + 66);
+                if (on && r.enabled) hit(Hit::BladeRow, v.pt(x + lw, y), v.pt(x + bw, y + 66), bi, i);
                 if (!hi) dl->AddLine(ImVec2(r0.x, r1.y - v.sz(0.5f)), ImVec2(r1.x, r1.y - v.sz(0.5f)), alpha(LINE, pop * rop), v.sz(1));
                 float cy = (r0.y + r1.y) * 0.5f;
                 ImU32 fg = alpha(!r.enabled ? DISABLED : hi ? INK : WHITE, pop * rop);  // canvas: the ink on the accent
@@ -1316,6 +1374,7 @@ void Guide::draw_home_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin
 
 // The 360's message box over the page: a heading, the text, the buttons one under another (56-unit rows as the canvas' option lists).
 void Guide::draw_box_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float w, float h, double now) {
+    HITS_BOX = HITS.size();
     float k = ease_guide(std::clamp(float((now - box_.at) / 0.2), 0.0f, 1.0f));
     View v{origin, s, 0.96f + 0.04f * k};
     dl->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), IM_COL32(0, 0, 0, int(140 * k)));

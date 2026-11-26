@@ -139,6 +139,7 @@ unsafe extern "C" {
     fn guide_host_toggle();
     fn guide_host_open_community(tab: c_int);
     fn guide_host_open_profile(xuid: u64);
+    fn guide_host_pointer(x: f32, y: f32, moved: c_int, click: c_int, wheel: c_int);
     fn guide_host_is_open() -> c_int;
     fn guide_host_typing() -> c_int;
     fn guide_host_busy() -> c_int;
@@ -228,6 +229,25 @@ pub enum Tone {
     Mythic,
 }
 
+/// The dash's file (its sound pack's, as the dash's own HUD and Guide screens play them) for the Guide's sound `sfx` (sfx.h's Sfx: HudOpen,
+/// HudClose, BladeOpen, BladeSwitch1..4, Focus, InactiveFocus, Select, InactiveSelect, Back, TabSwitch, KeyFocus, KeySelect, Notify).
+/// BladeOpen goes with HudOpen and Notify with a toast's own sound, so neither has one here.
+fn guide_sound(sfx: c_int) -> Option<&'static str> {
+    Some(match sfx {
+        0 => "xam/HUD_open",
+        1 => "xam/HUD_close",
+        3..=6 | 12 => "xam/tab_Switch",
+        7 => "xam/btn_focusG",
+        8 => "xam/btn_InactiveFocus",
+        9 => "xam/btn_selectG",
+        10 => "xam/btn_InactiveSelect",
+        11 => "xam/btn_backG",
+        13 => "xam/vk_Focus",
+        14 => "xam/vk_Select",
+        _ => return None,
+    })
+}
+
 /// What the Guide asks of the dash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DashCommand {
@@ -245,6 +265,9 @@ pub enum DashCommand {
     },
     /// A toast started: its sound.
     Sound(Tone),
+    /// The Guide's own sound (opening, closing, a blade, a row's focus, a choice, back): the dash's pack's file of it (`xam/HUD_open`,
+    /// as the dash's own HUD plays them), in the Xbox 360 theme and the Encore look.
+    GuideSound(&'static str),
     /// A theme was chosen on the Guide's Theme page (its key, theme.cpp): the dash's colour.
     Theme(String),
 }
@@ -495,6 +518,15 @@ impl Guide {
         unsafe { guide_host_open_profile(xuid) };
     }
 
+    /// The mouse over the Guide, at `pos` in the dash's points (the window's, as `paint`'s `rect` has them): `moved` focuses the row
+    /// under it, `click` (the left button) presses what is under it, `wheel` notches (up > 0) move the focus. Only while it is open.
+    pub fn pointer(&mut self, ctx: &Context, rect: Rect, pos: Pos2, moved: bool, click: bool, wheel: i32) {
+        let ppp = ctx.pixels_per_point();
+        let p = (pos - rect.min) * ppp;
+        // SAFETY: plain call
+        unsafe { guide_host_pointer(p.x, p.y, c_int::from(moved), c_int::from(click), wheel) };
+    }
+
     pub fn is_open(&self) -> bool {
         // SAFETY: plain call
         unsafe { guide_host_is_open() != 0 }
@@ -530,6 +562,10 @@ impl Guide {
                     kind: text(&c.kind_of),
                     session: text(&c.session),
                     scid: text(&c.scid),
+                },
+                GH_SOUND if c.tier >= 10 => match guide_sound(c.tier - 10) {
+                    Some(name) => DashCommand::GuideSound(name),
+                    None => continue,
                 },
                 GH_SOUND => DashCommand::Sound(match c.tier {
                     1 => Tone::Rare,
