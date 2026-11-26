@@ -472,6 +472,8 @@ private:
     // The right half of a profile screen (artboards 8 and 9): the player's card, and under it the gamer or the personal pane.
     void profile_side(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float x, float top, const Friend& p, bool personal,
                       float pop, float fade) const;
+    void profile_side_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float x, float top, const Friend& p, bool personal,
+                      float pop, float fade) const;
     void send_draft(std::vector<GuideRequest>& out, double now);
     void end_flow(double now);
     void delete_message(const MessageItem& m, std::vector<GuideRequest>& out, double now);

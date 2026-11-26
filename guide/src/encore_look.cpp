@@ -204,7 +204,7 @@ void Guide::draw_community_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 o
                 dl->AddRectFilled(v.pt(cxs + 9, y + 4.5f), v.pt(cxs + 69, y + 64.5f), alpha(foc ? DARK : RAISED, cop));
                 ImVec2 ip = v.pt(cxs + 39, y + 34.5f), lp = v.pt(cxs + 78, y + 34.5f);
                 icon_mid(dl, a, v.sz(36), ip.x, ip.y, alpha(WHITE, cop), I_PERSON_ADD);
-                text_mid(dl, a.text, a.text_m, v.sz(22), lp.x, lp.y, alpha(WHITE, cop), "Add Friend");
+                text_mid(dl, a.text, a.text_m, v.sz(22), lp.x, lp.y, alpha(foc ? INK : WHITE, cop), "Add Friend");
                 continue;
             }
             const FriendRow& r = friends[i - 1];
@@ -223,11 +223,11 @@ void Guide::draw_community_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 o
             if (!foc) dl->AddLine(v.pt(cxs, y + 55.5f), v.pt(cxs + W, y + 55.5f), alpha(LINE, cop), v.sz(1));
             ImVec2 np = v.pt(cxs + 27, cy);
             if (i == 0) {
-                text_mid(dl, a.text, a.text_m, v.sz(24), np.x, np.y, alpha(WHITE, cop), "Create New");
+                text_mid(dl, a.text, a.text_m, v.sz(24), np.x, np.y, alpha(foc ? INK : WHITE, cop), "Create New");
                 continue;
             }
             const MessageItem& m = msgs[i - 1];
-            ImU32 fg = foc || m.unread ? WHITE : MUTED;
+            ImU32 fg = foc ? INK : m.unread ? WHITE : MUTED;  // the ink on the accent bar
             text_fit(dl, a.text, a.text_m, v.sz(24), np.x, np.y, v.sz(380), alpha(fg, cop), m.from.tag);
             ImVec2 ip = v.pt(cxs + 431 + 18, cy);
             icon_mid(dl, a, v.sz(30), ip.x, ip.y, alpha(fg, cop), kind_icon(m));
@@ -336,7 +336,7 @@ void Guide::draw_profile_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 ori
     dl->PopClipRect();
 
     float fade = pop * std::clamp(float((now - prof_at_) / 0.16), 0.0f, 1.0f);  // the pane fades when the tab changes
-    profile_side(dl, a, origin, s, zoom, x, 152, p, prof_tab_ == 1, pop, fade);
+    profile_side_encore(dl, a, origin, s, zoom, x, 152, p, prof_tab_ == 1, pop, fade);
     dl->PopClipRect();
     const Hint hints[] = {{"A", "Select", RING_A}, {"B", "Back", RING_B}, {"LB", nullptr, MUTED3}, {"RB", "Switch", MUTED3}};
     enc_hint_bar(dl, a, v, L + 27, 617, hints, 4, op);
@@ -358,7 +358,7 @@ void Guide::draw_edit_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin
     enc_option_list(dl, a, v, x, 100, 431, 50, 23, 30, edit_options(), edit_row_, edit_bar_.value(now), pop);
     Friend me = social_.me;
     if (me.tag.empty()) me.tag = gamertag;
-    profile_side(dl, a, origin, s, zoom, x, 96, me, true, pop, pop);
+    profile_side_encore(dl, a, origin, s, zoom, x, 96, me, true, pop, pop);
     dl->PopClipRect();
     const Hint hints[] = {{"A", "Select", RING_A}, {"B", "Back", RING_B}};
     enc_hint_bar(dl, a, v, L + 27, 617, hints, 2, op);
@@ -869,7 +869,7 @@ void Guide::draw_theme_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origi
     // the player's own card, in the theme in focus
     Friend me = social_.me;
     if (me.tag.empty()) me.tag = gamertag;
-    profile_side(dl, a, origin, s, zoom, x, 152, me, false, pop, pop);
+    profile_side_encore(dl, a, origin, s, zoom, x, 152, me, false, pop, pop);
     dl->PopClipRect();
     const Hint hints[] = {{"A", "Select", RING_A}, {"B", "Back", RING_B}, {"LB", nullptr, MUTED3}, {"RB", "Switch", MUTED3}};
     enc_hint_bar(dl, a, v, L + 27, 617, hints, 4, op);
@@ -911,4 +911,94 @@ void Guide::draw_voice_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origi
     dl->PopClipRect();
     const Hint hints[] = {{"A", "Select", RING_A}, {"B", "Back", RING_B}};
     enc_hint_bar(dl, a, v, L + 27, 617, hints, 2, op);
+}
+
+// ---- community.cpp
+// The right half of a profile screen, from y top down to the panel's foot: the card (name and level on the accent, the picture, the
+// facts) and under it the gamer pane (what they play, their presence) or the personal pane (Motto, Name, Location, Bio).
+void Guide::profile_side_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float x, float top, const Friend& p, bool personal,
+                         float pop, float fade) const {
+    View v{origin, s, zoom};
+    ImFont* bf = a.text_bold ? a.text_bold : a.text;
+    bool me = p.xuid && p.xuid == social_.me.xuid;
+    float cx = x + 431 + 14, cw = 431 - 28, cy0 = top + 14;
+    dl->AddRectFilled(v.pt(cx, cy0), v.pt(cx + cw, cy0 + 46 + 112), alpha(RAISED, pop));
+    // the title bar in the card owner's theme (the player's own: the one in use, which the Theme screen previews)
+    const ThemeDef& own = theme_preset(p.theme);
+    ImU32 bar_col = me ? ACCENT : own.accent, ink = me ? INK : own.ink;
+    dl->AddRectFilled(v.pt(cx, cy0), v.pt(cx + cw, cy0 + 46), alpha(bar_col, pop));
+    float name_w = cw - 16 - 14;
+    if (p.level > 0) {
+        std::string lv = std::to_string(p.level);
+        float lw = bf->CalcTextSizeA(32, FLT_MAX, 0, lv.c_str()).x, tw = bf->CalcTextSizeA(13, FLT_MAX, 0, "LVL").x;
+        ImVec2 lp = v.pt(cx + cw - 14, cy0 + 23), tp = v.pt(cx + cw - 14 - lw - 12, cy0 + 23);
+        text_mid(dl, bf, a.bold_m, v.sz(32), lp.x, lp.y, alpha(ink, pop), lv.c_str(), true);
+        text_mid(dl, bf, a.bold_m, v.sz(13), tp.x, tp.y, alpha(ink, pop * 0.85f), "LVL", true);
+        name_w -= lw + 12 + tw + 12;
+    }
+    ImVec2 np = v.pt(cx + 16, cy0 + 23);
+    text_fit(dl, bf, a.bold_m, v.sz(25), np.x, np.y, v.sz(name_w), alpha(ink, pop), p.tag);
+    player_pic(dl, a, me ? a.gamerpic : a.pic(p.xuid), p.xuid, v.pt(cx, cy0 + 46), v.pt(cx + 112, cy0 + 46 + 112), pop);
+    std::vector<std::pair<std::string, std::string>> facts = {{"Club", p.club.empty() ? "-" : p.club}};
+    // Gamerscore, as on the 360's gamercard: this player's from the Achievements mod's file, another player's from the server
+    int score = me && ach_.known ? ach_.gamerscore() : p.gamerscore;
+    if (score >= 0) facts.push_back({"Gamerscore", std::to_string(score)});
+    if (!p.name.empty() && !personal) facts.push_back({"Name", p.name});
+    float fh = 28.0f * facts.size() + 4.0f * (facts.size() - 1), fy = cy0 + 46 + (112 - fh) / 2 + 14;
+    for (size_t i = 0; i < facts.size(); i++) {
+        ImVec2 l = v.pt(cx + 112 + 16, fy + i * 32), r = v.pt(cx + cw - 16, fy + i * 32);
+        text_mid(dl, a.text, a.text_m, v.sz(21), l.x, l.y, alpha(WHITE, pop), facts[i].first.c_str());
+        float lw = a.text->CalcTextSizeA(21, FLT_MAX, 0, facts[i].first.c_str()).x;
+        std::string val = facts[i].second;
+        float vw = a.text->CalcTextSizeA(21, FLT_MAX, 0, val.c_str()).x, room = cw - 112 - 32 - lw - 12;
+        if (vw <= room) text_mid(dl, a.text, a.text_m, v.sz(21), r.x, r.y, alpha(WHITE, pop), val.c_str(), true);
+        else text_fit(dl, a.text, a.text_m, v.sz(21), l.x + v.sz(lw + 12), l.y, v.sz(room), alpha(WHITE, pop), val);
+    }
+
+    float py = cy0 + 46 + 112 + 14, pb = 607 - 14;
+    dl->AddRectFilled(v.pt(cx, py), v.pt(cx + cw, pb), alpha(PANE, pop));
+    dl->PushClipRect(v.pt(cx, py), v.pt(cx + cw, pb), true);
+    float ix = cx + 20, iw = cw - 40;
+    if (p.tag.empty()) {
+        // a player the server is still being asked about: nothing is claimed about them yet
+    } else if (!personal) {
+        float y = py + 16;
+        if (!p.location.empty()) {
+            ImVec2 lp = v.pt(ix, y + 14);
+            text_fit(dl, a.text, a.text_m, v.sz(22), lp.x, lp.y, v.sz(iw), alpha(WHITE, fade), p.location);
+            y += 28 + 16;
+        }
+        if (p.state == Friend::Playing) {
+            // what they are playing: the accent circle, the game, where in it
+            ImVec2 c = v.pt(ix + 26, y + 26);
+            dl->AddCircleFilled(c, v.sz(26), alpha(ACCENT, fade), 48);
+            icon_mid(dl, a, v.sz(30), c.x, c.y, alpha(WHITE, fade), I_CAR);
+            std::string where = !me && same_game(p, social_.me) ? "In Your Game" : lobby_words(p);
+            ImVec2 g0 = v.pt(ix + 52 + 14, where.empty() ? y + 26 : y + 14), g1 = v.pt(ix + 52 + 14, y + 39);
+            text_fit(dl, a.text, a.text_m, v.sz(21), g0.x, g0.y, v.sz(iw - 66), alpha(WHITE, fade), "Forza Horizon 2");
+            if (!where.empty()) text_fit(dl, a.text, a.text_m, v.sz(17), g1.x, g1.y, v.sz(iw - 66), alpha(MUTED, fade), where);
+        }
+        // presence, at the pane's foot
+        bool on = p.state != Friend::Offline || me;
+        std::string pres = on ? "Online" : p.last_seen >= 0 ? ago(p.last_seen, "Last online ") : "Offline";
+        std::string waiting = me ? "" : waiting_words(p, relation(p.xuid));
+        if (!waiting.empty()) pres += " \xC2\xB7 " + waiting;
+        ImVec2 ip = v.pt(ix + 12, pb - 16 - 13), tp = v.pt(ix + 32, pb - 16 - 13);
+        icon_mid(dl, a, v.sz(24), ip.x, ip.y, alpha(on ? BRIGHT : OFFLINE, fade), I_PERSON);
+        text_fit(dl, a.text, a.text_m, v.sz(22), tp.x, tp.y, v.sz(iw - 32), alpha(WHITE, fade), pres);
+    } else {
+        // a 15-unit label over 19-unit text; the 360's words when there is none
+        const std::string* vals[4] = {&p.motto, &p.name, &p.location, &p.bio};
+        const char* none[4] = {"(No motto)", "(No name)", "(No location)", "(No bio)"};
+        float y = py + 14;
+        for (int i = 0; i < 4; i++) {
+            ImVec2 lp = v.pt(ix, y + 10);
+            text_mid(dl, a.text, a.text_m, v.sz(15), lp.x, lp.y, alpha(MUTED, fade), FIELD_NAME[i]);
+            y += 20;
+            bool has = !vals[i]->empty();
+            y += wrapped(dl, a, v, 19, 1.25f, ix, y, iw, alpha(has ? WHITE : MUTED2, fade), has ? *vals[i] : none[i]);
+            y += 8;
+        }
+    }
+    dl->PopClipRect();
 }
