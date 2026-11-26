@@ -118,6 +118,7 @@ pub fn game_running(_azimuth: &Path) -> bool {
     false
 }
 
+#[cfg(windows)]
 fn canon(p: &Path) -> String {
     std::fs::canonicalize(p)
         .unwrap_or_else(|_| p.to_path_buf())
