@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::shim::{self, Installed};
-use crate::{TITLE, TITLE_DIR, addons, avatar_driver, extra, gamedb, lightbars, pins, plates, upstream};
+use crate::{TITLE, TITLE_DIR, addons, avatar_driver, extra, gamedb, lightbars, pins, upstream};
 
 /// FH2's own settings (`games.fh2` in settings.json; the FH2MP launcher's keys).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -475,13 +475,6 @@ impl Fh2 {
                 .and_then(|f| logged(&pins::ANNA, addons::install_anna(&folder, &f).map_err(|e| e.0)))
                 .map_err(|e| fail(&format!("FH2 ANNA {}", pins::ANNA.version), &e, "anna"))?;
         }
-        if !plates::installed(&folder) {
-            let pin = &pins::LICENCE_PLATES;
-            upstream::fetch_zip(pin, &self.cache_dir, &mut |_, _| {}, &|| false)
-                .map_err(|e| e.to_string())
-                .and_then(|zip| logged(pin, plates::install(&folder, &zip).map_err(|e| e.0)))
-                .map_err(|e| fail(&format!("{} {}", pin.name, pin.version), &e, "licence_plates"))?;
-        }
         if !self.fh2.anna_bindings_moved
             && let Ok((found, _)) = extra::anna_bindings(&folder)
             && found
@@ -519,12 +512,6 @@ impl Fh2 {
             if r.is_err() {
                 notes.push(format!("{} {} could not be installed: the game starts without it", pin.name, pin.version));
             }
-        }
-        // after PoliceLightbars, whichever came first: its complete carbins would replace the plates' patches on its 31 cars
-        match plates::load_order(&folder) {
-            Ok(true) => tracing::info!(target: "play", package = plates::PACKAGE, "mods.load_order_fixed"),
-            Ok(false) => {}
-            Err(e) => tracing::warn!(target: "play", error = %e.0, "mods.load_order_failed"),
         }
         if self.fh2.achievements {
             self.ensure_ach_toast();
