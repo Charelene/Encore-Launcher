@@ -121,9 +121,10 @@ void theme_apply(const std::string& key) {
     KEY_DISCS = x360;
     RING_A = x360 ? IM_COL32(91, 169, 41, 255) : IM_COL32(0x5f, 0xd1, 0x1c, 255), RING_B = x360 ? IM_COL32(183, 51, 51, 255) : IM_COL32(0xff, 0x4a, 0x4f, 255);
     RING_X = x360 ? IM_COL32(35, 105, 160, 255) : IM_COL32(0x3c, 0x8c, 0xff, 255), RING_Y = x360 ? IM_COL32(227, 148, 2, 255) : IM_COL32(0xff, 0xb4, 0x1f, 255);
-
-
-
+    // the Encore look: the canvas' own blades and pages in every theme but Xbox 360 (which keeps the 360 Guide's geometry) and the Xbox
+    // One layout (its own panel)
+    ENCORE = g_layout != 1 && std::string(t.key) != "xbox360";
+    GUIDE_K = ENCORE ? 0.84f : 1.0f, GUIDE_CY = ENCORE ? 330.0f : 355.5f;
     g_current = plastic ? std::string(t.key) + "-plastic" : t.key;
 }
 

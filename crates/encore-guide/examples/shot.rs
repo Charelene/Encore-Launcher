@@ -1,6 +1,8 @@
 //! A picture of the dash's Guide on its own, through eframe and wgpu as the dash draws it:
 //!   cargo run -p encore-guide --example shot -- <out.png> [home|friends|messages|card] [width height]
 //! The Guide opens on that page over a flat backdrop, without a session (no friends), and the window is saved after a second.
+//! GUIDE_PADS presses pad buttons after it opens, one every few frames (a comma list: up, down, left, right, a, b, x, y, lb, rb), and
+//! GUIDE_THEME names the theme it wears (a theme.cpp key: xbox, xbox360, fh2mp, red-plastic, ...).
 
 fn main() {
     use encore_guide::{Config, Guide};
@@ -16,14 +18,39 @@ fn main() {
         log: |l| eprintln!("{l}"),
     })
     .expect("one Guide");
+    if let Ok(theme) = std::env::var("GUIDE_THEME") {
+        guide.set_theme(&theme);
+    }
     match page.as_str() {
         "home" => guide.toggle(),
         "messages" => guide.open_messages(),
         "card" => guide.open_profile(0x0009_0000_0000_0d01),
         _ => guide.open_friends(),
     }
+    let pads: std::collections::VecDeque<encore_guide::Pad> = std::env::var("GUIDE_PADS")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|p| {
+            use encore_guide::Pad;
+            Some(match p.trim() {
+                "up" => Pad::Up,
+                "down" => Pad::Down,
+                "left" => Pad::Left,
+                "right" => Pad::Right,
+                "a" => Pad::A,
+                "b" => Pad::B,
+                "x" => Pad::X,
+                "y" => Pad::Y,
+                "lb" => Pad::Lb,
+                "rb" => Pad::Rb,
+                _ => return None,
+            })
+        })
+        .collect();
     struct Shot {
         guide: Guide,
+        pads: std::collections::VecDeque<encore_guide::Pad>,
+        last_pad: u32,
         out: std::path::PathBuf,
         frames: u32,
         shot: bool,
@@ -38,7 +65,13 @@ fn main() {
             let painter = ctx.layer_painter(egui::LayerId::background());
             self.guide.paint(&ctx, &painter, rect);
             self.frames += 1;
-            if self.frames >= 60 && !self.shot {
+            if self.frames >= 10 && self.frames % 8 == 0 {
+                if let Some(p) = self.pads.pop_front() {
+                    self.guide.pad(p);
+                    self.last_pad = self.frames;
+                }
+            }
+            if self.frames >= 60 && self.pads.is_empty() && self.frames >= self.last_pad + 40 && !self.shot {
                 self.shot = true;
                 let (out, c) = (self.out.clone(), ctx.clone());
                 ctx.request_screenshot(move |img| {
@@ -66,6 +99,8 @@ fn main() {
         Box::new(move |_| {
             Ok(Box::new(Shot {
                 guide,
+                pads,
+                last_pad: 0,
                 out,
                 frames: 0,
                 shot: false,
