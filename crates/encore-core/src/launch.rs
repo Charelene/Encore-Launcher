@@ -609,6 +609,8 @@ mod win {
 mod tests {
     use super::*;
 
+    // Windows only: off Windows the default mode needs a Proton installed on the machine the tests run on
+    #[cfg(windows)]
     #[test]
     fn windows_starts_azimuth_itself() {
         let s = Settings {
@@ -616,11 +618,9 @@ mod tests {
             ..Settings::default()
         };
         let (argv, env, cwd) = build_command(&s, Path::new("S:/Az"), &[], true, Path::new("S:/cfg")).unwrap();
-        if cfg!(windows) {
-            assert_eq!(argv, vec!["S:/Az\\azimuth.exe", "--skip-launcher", "--fps", "60", "--name=a b"]);
-            assert!(env.is_empty());
-            assert_eq!(cwd, PathBuf::from("S:/Az"));
-        }
+        assert_eq!(argv, vec!["S:/Az\\azimuth.exe", "--skip-launcher", "--fps", "60", "--name=a b"]);
+        assert!(env.is_empty());
+        assert_eq!(cwd, PathBuf::from("S:/Az"));
         let (argv, ..) = build_command(&s, Path::new("S:/Az"), &[], false, Path::new("S:/cfg")).unwrap();
         assert!(!argv.contains(&"--skip-launcher".to_string()));
     }
