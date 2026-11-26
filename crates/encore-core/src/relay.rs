@@ -236,6 +236,11 @@ mod tests {
             assert_eq!(&b[..n], format!("re:{name}").as_bytes());
             assert_eq!(from, listen, "the answer must come from the address the game dialled");
         }
+        // the relay counts a datagram once its send returns, which can be after the server's answer has reached the game
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while relay.stats.to_server.load(Ordering::Relaxed) < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(relay.stats.to_server.load(Ordering::Relaxed), 2);
         relay.stop();
     }
