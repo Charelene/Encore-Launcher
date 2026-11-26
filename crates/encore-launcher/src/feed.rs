@@ -362,7 +362,8 @@ fn read_pick(api: &encore_core::api::Api, dir: &Path, page: &str) -> Option<Feat
 /// One read of everything. `last`: the previous read, whose releases stay when GitHub is not asked this time.
 pub fn read(dev: bool, with_releases: bool, last: &Sources) -> Sources {
     let dir = encore_core::paths::cache_dir(dev).join("news");
-    let fh2 = encore_core::api::Api::for_channel(dev);
+    // the server System > Server chose (PTR or Live), as the rest of the launcher reads
+    let fh2 = encore_core::api::Api::current();
     let mut s = Sources::default();
     match fh2.home() {
         Ok(h) => s.home[0] = Some(h),
