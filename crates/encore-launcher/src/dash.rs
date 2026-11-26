@@ -1176,6 +1176,18 @@ impl Dash {
         self.begin_play(g, false, false, ctx);
     }
 
+    /// Whether the carousel picture `name` (`file:<path>`, `art:<name>`) is on this PC.
+    fn picture_here(&self, name: &str) -> bool {
+        if let Some(path) = name.strip_prefix("file:") {
+            return std::path::Path::new(path).is_file();
+        }
+        let Some(art) = name.strip_prefix("art:") else { return false };
+        self.art
+            .art_dir
+            .as_ref()
+            .is_some_and(|d| ["webp", "png", "jpg"].iter().any(|e| d.join(format!("{art}.{e}")).is_file()))
+    }
+
     /// The item Home's carousel shows, once the feed has come.
     fn home_spot(&self) -> Option<&crate::feed::Spot> {
         let i = self.hub.carousels.get(&0).map_or(0, |c| c.shown());
@@ -1223,7 +1235,7 @@ impl Dash {
                     .join(" · ")
             };
             let badge = s.game.map(|g| g.name().to_string()).unwrap_or_else(|| "Azimuth".into());
-            return [one_line(&c.title, 60), one_line(&line, 90), badge];
+            return [one_line(&c.title, 56), one_line(&line, 64), badge];
         }
         let g = self.home_game();
         [g.name().to_string(), self.caption_second_line(g), String::new()]
@@ -1352,7 +1364,9 @@ impl Dash {
             .collect();
         self.hub.set_news(rows);
         // Home's carousel follows: what is current now
-        let spots = crate::feed::spots(&self.feed, &self.home_notices(), screens::unix_now());
+        let mut spots = crate::feed::spots(&self.feed, &self.home_notices(), screens::unix_now());
+        // only what has its picture here: a post's cached picture, a game's splash in the art folder
+        spots.retain(|s| self.picture_here(&s.picture));
         if spots != self.spots {
             self.spots = spots;
             self.fill_carousels();

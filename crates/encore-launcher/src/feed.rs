@@ -246,6 +246,8 @@ pub fn spots(src: &Sources, notices: &[Card], now: f64) -> Vec<Spot> {
         news(src, now)
             .into_iter()
             .filter(|c| c.at.is_some_and(|t| now - t <= FRESH && t <= now + DAY))
+            // a post shows its own picture or its game's splash: one with neither (Azimuth's devlog) stays in News
+            .filter(|c| !c.image.is_empty() || game_of(c).is_some())
             .take(NEWS_ON_HOME)
             .map(|c| spot(game_of(&c), c)),
     );
@@ -290,6 +292,8 @@ pub fn spots(src: &Sources, notices: &[Card], now: f64) -> Vec<Spot> {
             out.extend(src.cards(g, now).into_iter().filter(|c| c.kind == "record").map(|c| spot(Some(g), c)));
         }
     }
+    // an item with no picture of its own and no game to show the splash of (Azimuth's devlog) is not shown: the carousel is pictures
+    out.retain(|s| !s.picture.is_empty());
     out.truncate(MAX_SPOTS);
     out
 }
@@ -524,23 +528,25 @@ mod tests {
             what,
             [
                 ("notice", "FH2MP"),
-                ("news", "New"),
                 ("news", "Server move"),
                 ("news", "FH2MP v1.5.2 (hotfix)"),
                 ("livery", "Modern Rally"),
                 // two of the month's three events, by the day; FH3's rotation has ended
+                ("rivals", s[4].card.title.as_str()),
                 ("rivals", s[5].card.title.as_str()),
-                ("rivals", s[6].card.title.as_str()),
                 ("record", "Wolf"),
             ]
         );
         assert!(s.iter().all(|x| !x.card.title.contains("Old")), "a month-old post stays in News only");
-        assert!(s[5..7].iter().all(|x| x.game == Some(Game::Fh2) && x.picture == "art:splash-fh2"));
-        assert_ne!(s[5].card.title, s[6].card.title);
-        assert_eq!(s[4].picture, "file:/cache/news/abc", "the livery shows its own picture");
-        assert_eq!(s[1].game, None, "Azimuth's devlog is every game's");
+        assert!(s[4..6].iter().all(|x| x.game == Some(Game::Fh2) && x.picture == "art:splash-fh2"));
+        assert_ne!(s[4].card.title, s[5].card.title);
+        assert_eq!(s[3].picture, "file:/cache/news/abc", "the livery shows its own picture");
+        assert!(
+            s.iter().all(|x| !x.picture.is_empty()),
+            "every item has a picture: Azimuth's devlog stays in News"
+        );
         assert_eq!(s[0].game, Some(Game::Fh2));
-        assert_eq!(s[4].card.text, "V3NUS · Mitsubishi Galant VR-4");
+        assert_eq!(s[3].card.text, "V3NUS · Mitsubishi Galant VR-4");
         assert!(s.len() <= MAX_SPOTS);
     }
 
