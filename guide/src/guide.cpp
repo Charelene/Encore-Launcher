@@ -329,7 +329,9 @@ void Guide::open_community(int tab, double now) {
 
 void Guide::open_lobbies(double now, int game) {
     if (!open) toggle(now);
-    stack_ = {Page::Home, Page::Lobbies}, page_at_ = -10, box_.on = false, flow_base_ = -1;
+    // over the dash the page is the Guide's only one, as a gamercard opened by the game is: B closes the Guide, back to the dash
+    stack_ = over_dash ? std::vector<Page>{Page::Lobbies} : std::vector<Page>{Page::Home, Page::Lobbies};
+    page_at_ = -10, box_.on = false, flow_base_ = -1;
     lobby_game_ = fh3_given && game == 1 ? 1 : 0, lobby_game_at_ = -10;
     lobbies_.row = lobbies_.top = 0, lobbies_.bar.set(0);
     entered(Page::Lobbies, now);
