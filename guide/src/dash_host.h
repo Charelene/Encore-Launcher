@@ -71,7 +71,7 @@ typedef struct GhFrame {
 
 // What the Guide asks of the dash: Resume, the game's row on the Guide's first blade (the Guide has closed); JoinGame, a place held in
 // a player's game (an accepted invite or Join Session In Progress: the dash starts Play); Sound, a toast's sound (tier: 0 a toast,
-// 1 a rare achievement, 2 the mythic one).
+// 1 a rare achievement, 2 the mythic one) or the Guide's own (tier: 10 + its Sfx, sfx.h: opening, closing, a blade, focus, select, back).
 // Theme: a theme chosen on the Guide's Theme page (name: its key), which is the dash's colour. Layout: a layout chosen on the Guide's
 // Settings > System (tier: 0 Xbox 360, 1 Xbox One, 2 Encore), which is the dash's Theme.
 enum { GH_RESUME = 1, GH_JOIN_GAME = 2, GH_SOUND = 3, GH_THEME = 4, GH_LAYOUT = 5 };
@@ -106,6 +106,8 @@ void guide_host_toggle(void);
 void guide_host_open_community(int tab);
 // Opens on a player's card alone (B closes the Guide); someone the friend list does not have is asked of the server.
 void guide_host_open_profile(uint64_t xuid);
+// The mouse over the frame last drawn (x, y: its pixels): moved, a left click, the wheel's notches (up > 0). Only while open.
+void guide_host_pointer(float x, float y, int moved, int click, int wheel);
 int guide_host_is_open(void);
 int guide_host_typing(void);
 // Something is on screen or about to be (the Guide, a toast).

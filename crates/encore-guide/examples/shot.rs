@@ -4,6 +4,7 @@
 //! GUIDE_PADS presses pad buttons after it opens, one every few frames (a comma list: up, down, left, right, a, b, x, y, lb, rb), and
 //! GUIDE_THEME names the theme it wears (a theme.cpp key: xbox, xbox360, fh2mp, red-plastic, ...) and GUIDE_LAYOUT its layout (360, xb1,
 //! encore: the dash's Theme; 360 without it).
+//! GUIDE_AFTER: how many frames after the last pad the picture is taken (40), at about 60 frames a second.
 
 fn main() {
     use encore_guide::{Config, Guide};
@@ -59,6 +60,7 @@ fn main() {
         guide: Guide,
         pads: std::collections::VecDeque<encore_guide::Pad>,
         last_pad: u32,
+        after: u32,
         out: std::path::PathBuf,
         frames: u32,
         shot: bool,
@@ -73,6 +75,8 @@ fn main() {
             let painter = ctx.layer_painter(egui::LayerId::background());
             self.guide.paint(&ctx, &painter, rect);
             self.frames += 1;
+            // about 60 frames a second, as a screen shows them, so GUIDE_AFTER (frames after the last pad) catches an animation
+            std::thread::sleep(std::time::Duration::from_millis(16));
             if self.frames >= 10
                 && self.frames.is_multiple_of(8)
                 && let Some(p) = self.pads.pop_front()
@@ -80,7 +84,7 @@ fn main() {
                 self.guide.pad(p);
                 self.last_pad = self.frames;
             }
-            if self.frames >= 60 && self.pads.is_empty() && self.frames >= self.last_pad + 40 && !self.shot {
+            if self.frames >= 60 && self.pads.is_empty() && self.frames >= self.last_pad + self.after && !self.shot {
                 self.shot = true;
                 let (out, c) = (self.out.clone(), ctx.clone());
                 ctx.request_screenshot(move |img| {
@@ -110,6 +114,7 @@ fn main() {
                 guide,
                 pads,
                 last_pad: 0,
+                after: std::env::var("GUIDE_AFTER").ok().and_then(|v| v.parse().ok()).unwrap_or(40),
                 out,
                 frames: 0,
                 shot: false,
