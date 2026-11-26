@@ -21,8 +21,8 @@ pub(super) enum Open {
     Messages,
     /// A player's card (a lobby's player), as the 360's gamer card was the Guide's.
     Profile(u64),
-    /// Lobbies, a tab per game, on the selected game's (the Lobbies tiles).
-    Lobbies,
+    /// Lobbies, a tab per game, on this game's (the Lobbies tiles).
+    Lobbies(crate::details::Game),
 }
 
 pub(super) struct Host {
@@ -193,7 +193,7 @@ impl Dash {
                 Open::Friends => h.guide.open_friends(),
                 Open::Messages => h.guide.open_messages(),
                 Open::Profile(x) => h.guide.open_profile(x),
-                Open::Lobbies => h.guide.open_lobbies(self.selected == crate::details::Game::Fh3),
+                Open::Lobbies(g) => h.guide.open_lobbies(g == crate::details::Game::Fh3),
             }
             tracing::info!(target: "guide", what = ?what, "guide.opened_by_dash");
             return true;
