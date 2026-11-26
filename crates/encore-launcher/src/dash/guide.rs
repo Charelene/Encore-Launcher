@@ -5,7 +5,10 @@
 //! (encore_core::session, so it never signs in itself) and talks over the chat link the dash serves, except while a game Encore started
 //! runs, whose own Guide has the link then.
 //!
-//! On every platform: the launcher has no Friends, Messages or players' cards of its own; Lobbies is its only social screen.
+//! On every platform: the launcher has no Friends, Messages, Lobbies or players' cards of its own: the Lobbies tiles open the Guide on its
+//! Lobbies page (guide/src/lobbies.cpp), a tab per game. Forza Horizon 2's are the Guide's own to read (the FH2MP server); Forza Horizon
+//! 3's the dash reads from the FH3MP server (socialnet.rs) while their tab is on screen and hands to the Guide, and holds and lets go
+//! their seats when the Guide asks. The dash's own Lobbies screen (lobbies.rs) stays only for where the Guide did not start.
 
 use super::Dash;
 use crate::pad::PadEvent;
@@ -18,6 +21,8 @@ pub(super) enum Open {
     Messages,
     /// A player's card (a lobby's player), as the 360's gamer card was the Guide's.
     Profile(u64),
+    /// Lobbies, a tab per game, on the selected game's (the Lobbies tiles).
+    Lobbies,
 }
 
 pub(super) struct Host {
@@ -181,13 +186,14 @@ impl Dash {
         }
     }
 
-    /// Opens the Guide on Friends, Messages or a player's card. -> false when the Guide did not start.
+    /// Opens the Guide on Friends, Messages, Lobbies or a player's card. -> false when the Guide did not start.
     pub(super) fn guide_open(&mut self, what: Open) -> bool {
         if let Some(h) = &mut self.guide {
             match what {
                 Open::Friends => h.guide.open_friends(),
                 Open::Messages => h.guide.open_messages(),
                 Open::Profile(x) => h.guide.open_profile(x),
+                Open::Lobbies => h.guide.open_lobbies(self.selected == crate::details::Game::Fh3),
             }
             tracing::info!(target: "guide", what = ?what, "guide.opened_by_dash");
             return true;
@@ -269,13 +275,41 @@ impl Dash {
                 let png = own.or_else(|| self.art.picture_bytes(&crate::art::stock_picture(self.gamerpic)));
                 h.guide.set_gamerpic(png.as_deref());
             }
+            // Forza Horizon 3's lobbies are read while their tab is on screen (and the community more often, as the Lobbies screen has it)
+            let fh3 = h.guide.wants_fh3_lobbies();
+            if fh3 != self.community.guide_fh3 {
+                self.community.guide_fh3 = fh3;
+                let screen = self.stack.iter().any(|s| matches!(s, crate::screen::Screen::Lobbies(_)));
+                if let (Some(net), false) = (&self.community.net, screen) {
+                    net.send(crate::socialnet::Cmd::Open(fh3));
+                    net.send(crate::socialnet::Cmd::WatchLobbies(fh3.then_some(crate::details::Game::Fh3)));
+                }
+            }
             let commands = h.guide.take_commands();
             for c in commands {
                 match c {
                     encore_guide::DashCommand::Resume => {}
-                    encore_guide::DashCommand::JoinGame { gamertag, kind, .. } => {
-                        tracing::info!(target: "guide", host = %gamertag, kind = %kind, "guide.join_game");
-                        self.start_play_from_lobby(crate::details::Game::Fh2, ctx);
+                    encore_guide::DashCommand::JoinGame { fh3, gamertag, kind, .. } => {
+                        tracing::info!(target: "guide", host = %gamertag, kind = %kind, fh3, "guide.join_game");
+                        let g = if fh3 { crate::details::Game::Fh3 } else { crate::details::Game::Fh2 };
+                        self.start_play_from_lobby(g, ctx);
+                    }
+                    // a seat in Forza Horizon 3's lobbies: the FH3MP server's, which the dash talks to; its answer goes back to the Guide
+                    encore_guide::DashCommand::Fh3Lobby(ask) => {
+                        use crate::socialnet::Cmd;
+                        let fh3 = crate::details::Game::Fh3;
+                        let (cmd, mark) = match ask {
+                            encore_guide::Fh3LobbyAsk::Hold(id) => (Cmd::HoldLobby(fh3, id), (false, false)),
+                            encore_guide::Fh3LobbyAsk::HoldNew(kind) => (Cmd::HoldNew(fh3, kind), (false, true)),
+                            encore_guide::Fh3LobbyAsk::Cancel => (Cmd::CancelHold(fh3), (true, false)),
+                        };
+                        match &self.community.net {
+                            Some(net) => {
+                                self.community.guide_ask = Some(mark);
+                                net.send(cmd);
+                            }
+                            None => self.guide_fh3_done(Err("Can't reach the server."), mark.0, mark.1),
+                        }
                     }
                     // a theme chosen on the Guide's Theme page is the dash's colour (Preferences > Type and Color)
                     encore_guide::DashCommand::Theme(key) => {
@@ -299,6 +333,45 @@ impl Dash {
             }
         }
     }
+}
+
+impl Dash {
+    /// Forza Horizon 3's lobbies as the FH3MP server listed them, or why they could not be read, for the Guide's Lobbies.
+    pub(super) fn guide_fh3_lobbies(&mut self, l: Result<&encore_core::lobbies::Lobbies, &str>) {
+        if let Some(h) = &mut self.guide {
+            match l {
+                Ok(l) => h.guide.set_fh3_lobbies(Ok(&lobbies_json(l))),
+                Err(why) => h.guide.set_fh3_lobbies(Err(why)),
+            }
+        }
+    }
+
+    /// The answer to a seat of Forza Horizon 3's the Guide asked for.
+    pub(super) fn guide_fh3_done(&mut self, r: Result<(), &str>, cancel: bool, new_lobby: bool) {
+        if let Some(h) = &mut self.guide {
+            h.guide.fh3_lobby_done(r, cancel, new_lobby);
+        }
+    }
+}
+
+/// The lobbies in the FH3MP server's own JSON (`/fh3mp/v1/lobbies`), which the Guide reads as it reads the FH2MP server's.
+fn lobbies_json(l: &encore_core::lobbies::Lobbies) -> String {
+    let rooms: Vec<serde_json::Value> = l
+        .rooms
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "id": r.id, "kind": r.kind, "map": r.map, "status": r.status, "event": r.event, "events": r.events,
+                "players": r.players, "held": r.held, "occupied": r.occupied, "capacity": r.capacity, "pending": r.pending,
+                "members": r.members.iter().map(|m| serde_json::json!({"xuid": m.xuid.to_string(), "gamertag": m.gamertag})).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let hold = l.hold.as_ref().map_or(
+        serde_json::Value::Null,
+        |h| serde_json::json!({"id": h.id, "kind": h.kind, "map": h.map, "new": h.new, "expiresAt": h.expires_at}),
+    );
+    serde_json::json!({"lobbies": rooms, "reservation": hold, "time": l.time}).to_string()
 }
 
 /// The Guide over everything the dash drew (its boxes and notifications too), as the game's Guide is over the game: every frame, open

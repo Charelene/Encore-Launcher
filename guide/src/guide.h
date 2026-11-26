@@ -121,7 +121,7 @@ enum class ToastKind { Invite, Info, Saving, Warning };
 
 enum class GuideAction {
     None, Resume, Invite, AcceptInvite, DeclineInvite, FriendRequest, AcceptFriend, DeclineFriend, RemoveFriend, SendText, ReadChat,
-    HideText, Join, SetProfile, JoinGame, Lookup, Achievements, SetTheme, SetVoice, SetNotify, SetLayout
+    HideText, Join, SetProfile, JoinGame, Lookup, Achievements, SetTheme, SetVoice, SetNotify, SetLayout, HoldLobby, CancelHold
 };
 
 // What the overlay must ask of the server after an event.
@@ -130,8 +130,8 @@ struct GuideRequest {
     uint64_t xuid = 0;
     int64_t id = 0;
     std::string name;  // the other player (the chat's id for ReadChat; the gamertag asked for, for FriendRequest; the field for SetProfile)
-    std::string text;  // Invite, SendText, SetProfile: the words; Join: the lobby's id
-    std::string kind;  // Join: the lobby's kind; JoinGame: the session's template
+    std::string text;  // Invite, SendText, SetProfile: the words; Join, HoldLobby: the lobby's id (HoldLobby: empty for a new lobby)
+    std::string kind;  // Join: the lobby's kind; JoinGame: the session's template; HoldLobby: a new lobby's kind
     std::string scid;  // JoinGame: the session's service configuration (text holds the session's name, name whose game it is)
 };
 
@@ -157,12 +157,14 @@ struct Opt {
     uint32_t icon = 0;
 };
 
-enum class Page { Home, Community, Profile, EditProfile, Message, CreateNew, Recipients, Compose, Keyboard, Achievements, Compare, AchDetail, Theme, Voice, Notifications };
+enum class Page { Home, Community, Profile, EditProfile, Message, CreateNew, Recipients, Compose, Keyboard, Achievements, Compare, AchDetail, Theme, Voice, Notifications,
+                  Lobbies, Lobby };
 enum CommunityTab { TabParty = 0, TabFriends = 1, TabMessages = 2, TabPlayers = 3 };
 // What a message box was shown for: just to tell (OK), or the question before a written message is dropped.
 // BoxThenClose: told from a closed Guide (the game's own Invite Friends), so OK closes it again.
 // BoxExitSession: the 360's question before a join takes the player out of the game they are in.
-enum BoxTag { BoxInfo = 0, BoxDiscard = 1, BoxThenClose = 2, BoxExitSession = 3 };
+// BoxNewLobby: Y on the Lobbies page, the kind of a new lobby (Online Free Roam, Online Road Trip, Cancel).
+enum BoxTag { BoxInfo = 0, BoxDiscard = 1, BoxThenClose = 2, BoxExitSession = 3, BoxNewLobby = 4 };
 
 class Guide {
 public:
@@ -171,6 +173,9 @@ public:
     // The game itself joins a session it is handed (join.cpp found the game's code): an accepted invite then needs no words. When false
     // the seat is held and a message box tells the player to go online by hand.
     bool game_joins = false;
+    // The Guide runs over Encore's dash, not in the game: a seat held in a lobby is taken by starting the game (PlayGame), not by
+    // handing a running game the session.
+    bool over_dash = false;
 
     void toggle(double now);
     // The game's own Invite Friends: the Guide opens on a game invite's recipients; sending it closes the Guide again.
@@ -180,6 +185,17 @@ public:
     void open_invite(double now);
     // Opens straight on Community's tab (the preview tool).
     void open_community(int tab, double now);
+    // Opens straight on Lobbies (lobbies.cpp), as Encore's dash's Lobbies tiles do, on a game's tab (0 Forza Horizon 2, 1 Forza Horizon 3).
+    void open_lobbies(double now, int game = 0);
+    // The Lobbies page or a lobby is on screen: the lobbies are read while it is (net_watch_lobbies).
+    bool lobbies_open() const { return open && (page() == Page::Lobbies || page() == Page::Lobby); }
+    // Forza Horizon 3's lobbies, which the host reads and gives (Encore's dash, from the FH3MP server). With fh3_given the Lobbies page
+    // has a tab per game; the Guide's own worker reads only Forza Horizon 2's. A seat held or let go there is asked of the host
+    // (HoldLobby and CancelHold with id 1) and its answer given back by fh3_hold_done.
+    bool fh3_given = false;
+    LobbySet fh3_lobbies;
+    bool wants_fh3_lobbies() const { return fh3_given && lobbies_open() && lobby_game_ == 1; }
+    void fh3_hold_done(bool ok, const std::string& message, bool cancel, bool new_lobby, double now);
     // The game asked the Xbox system UI for a player's gamercard: the Guide opens on that player's profile alone (B closes the Guide).
     void open_profile_for_game(uint64_t xuid, double now);
     // The game asked for the system keyboard: the Guide opens on its keyboard alone, with the game's title, description and text.
@@ -349,6 +365,29 @@ private:
     int ach_style_ = 0, notify_row_ = 0, guide_style_ = 0, choice_page_ = 0;
     Tween notify_bar_;
     ListFocus party_;
+    // Lobbies (lobbies.cpp): the list's focus; the lobby open (its id), its tab (0 the lobby's options, 1 its players) and focus in each
+    ListFocus lobbies_;
+    int lobby_game_ = 0;  // the game's tab: 0 Forza Horizon 2, 1 Forza Horizon 3 (fh3_given)
+    double lobby_game_at_ = -10;
+    const LobbySet& lobby_set() const { return lobby_game_ == 1 ? fh3_lobbies : social_.lobbies; }
+    std::string lobby_id_;
+    int lobby_tab_ = 0, lobby_dir_ = 1, lobby_row_[2] = {0, 0};
+    double lobby_at_ = -10;
+    Tween lobby_bar_;
+    ListFocus lobby_players_;
+    bool holding_ = false;  // a seat is being held or let go: the options wait for the server
+    const LobbyRoom* lobby_now() const;  // the lobby open, as the server last listed it (null: gone)
+    std::vector<Opt> lobby_options() const;
+    std::vector<std::string> lobby_lines(const LobbyRoom& r) const;  // mode, what it is doing, how full (or the held seat's time left)
+    int hold_left() const;  // seconds the held seat has left, -1 when none
+    void hold_lobby(const std::string& id, const std::string& kind, std::vector<GuideRequest>& out);
+    void on_hold(const NetResult& r, double now);
+    void handle_lobbies(PadEvent e, std::vector<GuideRequest>& out, double now);
+    void handle_lobby(PadEvent e, std::vector<GuideRequest>& out, double now);
+    void draw_lobbies(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_lobby(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_lobbies_one(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float op, double now);
+    void draw_lobby_one(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float op, double now);
     void handle_voice(PadEvent e, std::vector<GuideRequest>& out, double now);
     void draw_voice(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
     void handle_notify(PadEvent e, std::vector<GuideRequest>& out, double now);
@@ -406,7 +445,8 @@ private:
     // the message box (shown over the page; one that arrives while the Guide is closed waits for the next opening)
     Box box_, box_waiting_;
     // a join held back by the Exit Session question: the invite to accept, or the player whose game to join
-    int held_ = 0;  // 0 none, 1 an invite, 2 a player's game
+    int held_ = 0;  // 0 none, 1 an invite, 2 a player's game, 3 a lobby (held_lobby_: its id)
+    std::string held_lobby_;
     MessageItem held_msg_;
     Friend held_player_;
     std::vector<GuideRequest> wanted_;

@@ -1210,9 +1210,13 @@ impl Dash {
             Some(id @ ("friends" | "messages")) => {
                 self.guide_open(if id == "friends" { guide::Open::Friends } else { guide::Open::Messages });
             }
-            // Home's Lobbies are the lobbies of the game Home shows, the Social page's the selected game's
-            Some("lobbies") if it.page() == 0 => self.open_lobbies(self.home_game()),
-            Some("lobbies") => self.open_lobbies(self.selected),
+            // Home's and the Social page's Lobbies tiles: the Guide's Lobbies page, a tab per game (dash/guide.rs), on the selected
+            // game's tab; only where the Guide did not start, the dash's own screen of that game
+            Some("lobbies") => {
+                if !self.guide_open(guide::Open::Lobbies) {
+                    self.open_lobbies(self.selected);
+                }
+            }
             Some("mygames") => {
                 let g = self.my_games(None);
                 self.open(Screen::MyGames(Box::new(g)));
