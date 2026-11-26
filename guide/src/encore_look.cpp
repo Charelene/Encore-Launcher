@@ -50,7 +50,7 @@ int rank(const Friend& f, Relation rel) {
 }
 
 std::string status_words(const Friend& f) {
-    if (f.state == Friend::Playing) return "Forza Horizon 2";
+    if (f.state == Friend::Playing) return activity::game_name(f.act_game);
     if (f.state == Friend::Online) return "Online";
     return f.last_seen >= 0 ? ago(f.last_seen, "Last online ") : "Offline";
 }
@@ -409,7 +409,7 @@ void Guide::draw_message_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 ori
     player_pic(dl, a, a.pic(m.from.xuid), m.from.xuid, v.pt(cx, cy0 + 46), v.pt(cx + 128, cy0 + 46 + 128), pop);
     const Friend* live = find(m.from.xuid);
     const Friend& from = live ? *live : m.from;
-    std::string zone = from.state == Friend::Playing ? (lobby_words(from).empty() ? "Forza Horizon 2" : lobby_words(from)) : from.state == Friend::Online ? "Online" : "Offline";
+    std::string zone = from.state == Friend::Playing ? (lobby_words(from).empty() ? activity::game_name(from.act_game) : lobby_words(from)) : from.state == Friend::Online ? "Online" : "Offline";
     std::string facts[3][2] = {{"Club", from.club.empty() ? "-" : from.club}, {"Level", from.level > 0 ? std::to_string(from.level) : "-"}, {"Zone", zone}};
     for (int i = 0; i < 3; i++) {
         float fy = cy0 + 46 + 64 + (i - 1) * 31.2f;
