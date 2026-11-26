@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Ships an Encore version, from the maintainer's PC with the maintainer's own gh login:
+# Ships an Encore version from the maintainer's PC with the maintainer's own gh login (the same as Actions > ship on GitHub, ship.yml):
 #   bash release/ship.sh <X.Y.Z[-rcN]>
 # 1. checks that Cargo.toml's workspace version is <version>, the tree is clean and HEAD is pushed;
 # 2. tags v<version> and pushes the tag, which starts release.yml (the unsigned kit);
-# 3. waits for that run, then starts the Signer (Charelene/encore-signer, scrutineering.yml) with it: Authenticode, the manifest signed
+# 3. waits for that run; when it passes, hand-off.yml starts the Signer (Charelene/encore-signer, scrutineering.yml) with it: Authenticode, the manifest signed
 #    with Encore's key, the credits gate, then a pre-release on Charelene/Encore (PTR). Live waits for the approval of the Signer's
 #    "live" environment (the one tap, from GitHub's site or app).
 # Nothing here signs or publishes; the Signer does, and only it holds the keys.
@@ -38,5 +38,4 @@ for _ in $(seq 1 60); do
 done
 [ -n "$run" ] || { echo "release.yml did not start for $tag" >&2; exit 1; }
 gh run watch -R "$repo" "$run" --exit-status
-gh workflow run scrutineering.yml -R "$signer" -f product=encore -f run="$run"
-echo "the Signer started for Encore $version (kit from run $run): https://github.com/$signer/actions"
+echo "release.yml passed for $tag (run $run); hand-off.yml starts the Signer with it: https://github.com/$signer/actions"

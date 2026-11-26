@@ -3,7 +3,7 @@ name: release
 # A tag vX.Y.Z (or vX.Y.Z-rcN) builds Encore unsigned and leaves one kit for the Signer (Charelene/encore-signer, scrutineering.yml), the
 # only place that signs, checks and publishes: Authenticode on the exes, the Guide and Setup, the manifest signed with Encore's own key,
 # the credits gate, then a pre-release on Charelene/Encore (PTR) and, on one tap, the latest release (Live). This workflow reads no secret
-# and cannot sign or publish anything. release/ship.sh tags, waits for it, and hands its run to the Signer.
+# and cannot sign or publish anything. ship.yml (or release/ship.sh) tags; hand-off.yml hands a passed tag run to the Signer.
 #
 # The kit (artifacts "kit-windows" and "kit-linux", which the Signer downloads into one folder):
 #   product.json                 {product, version, tag, commit, repository, run}

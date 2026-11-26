@@ -1,0 +1,69 @@
+name: ship
+
+# Ships an Encore version from GitHub, in place of release/ship.sh on the maintainer's PC: Actions > ship > Run workflow on main (or a
+# release-* branch) with the version, or `gh workflow run ship.yml -R Charelene/Encore-Launcher --ref main -f version=<X.Y.Z[-rcN]>`.
+#   1. checks that Cargo.toml's workspace version is <version> and that v<version> is not a tag yet;
+#   2. tags v<version> on the chosen branch's head and pushes the tag, which starts release.yml (the unsigned kit);
+#   3. hand-off.yml starts the Signer (Charelene/encore-signer, scrutineering.yml) once that run has passed: Authenticode, the manifest
+#      signed with Encore's key, the credits gate, then a pre-release on Charelene/Encore (PTR). Live waits for the approval of the
+#      Signer's "live" environment (the one tap, from GitHub's site or app).
+# Nothing here signs or publishes; the Signer does, and only it holds the keys. The tag is pushed with a token of the GitHub App
+# "Encore Ship" (environment "ship": var SHIP_APP_ID, secret SHIP_APP_KEY), because a tag pushed with the workflow's own token would
+# not start release.yml. The token is minted for this repository's contents only and lives for this job.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "the version to ship (X.Y.Z or X.Y.Z-rcN), Cargo.toml's workspace version"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ship
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    environment: ship
+    steps:
+      - name: the version and the branch
+        env:
+          VERSION: ${{ inputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$ ]] || { echo "::error::the version is X.Y.Z or X.Y.Z-rcN, not $VERSION"; exit 1; }
+          [ "$REF_TYPE" = branch ] && [[ $BRANCH == main || $BRANCH == release-* ]] || { echo "::error::ship from main or a release-* branch, not $BRANCH"; exit 1; }
+      - id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.SHIP_APP_ID }}
+          private-key: ${{ secrets.SHIP_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { token: "${{ steps.token.outputs.token }}", fetch-depth: 0 }
+      - name: tag and push
+        env:
+          VERSION: ${{ inputs.version }}
+          ACTOR: ${{ github.actor }}
+          ACTOR_ID: ${{ github.actor_id }}
+        run: |
+          have=$(awk '/^\[/ { p = ($0 == "[workspace.package]") } p && /^version *=/ { gsub(/^[^"]*"|".*$/, ""); print; exit }' Cargo.toml)
+          [ "$have" = "$VERSION" ] || { echo "::error::Cargo.toml's workspace version is $have, not $VERSION"; exit 1; }
+          tag=v$VERSION
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null || git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "::error::$tag exists already"
+            exit 1
+          fi
+          # the tag's tagger is whoever pressed Run workflow
+          git config user.name "$ACTOR"
+          git config user.email "$ACTOR_ID+$ACTOR@users.noreply.github.com"
+          git tag -a "$tag" -m "Encore $VERSION"
+          git push origin "refs/tags/$tag"
+          echo "### $tag pushed ($(git rev-parse --short HEAD))" >> "$GITHUB_STEP_SUMMARY"
+          echo "release.yml builds the kit; hand-off.yml starts the Signer when it passes." >> "$GITHUB_STEP_SUMMARY"
