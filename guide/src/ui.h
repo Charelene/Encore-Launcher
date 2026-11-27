@@ -45,7 +45,11 @@ inline bool KEY_DISCS = false;
 // The Guide's size against the canvas and the centre it is drawn around (canvas units): at the canvas' size, 4.5 higher, which puts a
 // page's first row (canvas y 96) on the 360's (its y 61). A page: its left edge and width (the 360's 138 to 712), its rows' top, its foot
 // (the 360's 411), and where its legend starts (the first disc's left edge and the legend's centre line: the 360's 154.6 and 425).
-const float GUIDE_K = 1.0f, GUIDE_CY = 355.5f, PAGE_L = 206, PAGE_W = 862, PAGE_T = 96, PAGE_B = 621, HINT_X = 231.9f, HINT_Y = 642;
+// The Encore look (ENCORE: every theme but Xbox 360, in the 360 layout) is the design canvas' own (encore_look.cpp): the Guide at 0.84 of
+// the canvas around y 330, so a toast at the canvas' y 600 shows under it. theme_apply sets these.
+inline float GUIDE_K = 1.0f, GUIDE_CY = 355.5f;
+inline bool ENCORE = false;
+const float PAGE_L = 206, PAGE_W = 862, PAGE_T = 96, PAGE_B = 621, HINT_X = 231.9f, HINT_Y = 642;
 
 // The 360's 853x480 units as canvas units (View turns those into pixels).
 inline float ux(float x) { return 640 + (x * 1.5f - 640) / GUIDE_K; }
@@ -169,6 +173,14 @@ inline void blade_shadow(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float u, float op
 
 
 inline float ease_guide(float t) { return css_bezier(0.1f, 0.9f, 0.2f, 1.0f, t); }
+// The Encore look's motion: a softer ease-out than the canvas' cubic-bezier(.1,.9,.2,1), which is nine tenths done in a fifth of its
+// time and so read as no motion at all over the dash (user, 2026-11-26: "where are animations?"); with ENC_SLOW its times are longer.
+inline float ease_encore(float t) { return css_bezier(0.25f, 0.75f, 0.3f, 1.0f, t); }
+inline float ease_look(float t) { return ENCORE ? ease_encore(t) : ease_guide(t); }
+constexpr float ENC_SLOW = 1.5f;
+inline float look_secs(float s) { return ENCORE ? s * ENC_SLOW : s; }
+// How long the Encore look takes to close (it shrinks and fades as it opened).
+constexpr float ENC_CLOSE = 0.24f;
 
 // Where AddText must start (y) so that a line box centred on cy has its baseline where CSS puts it: cy + (ascent - descent) / 2 em,
 // whatever the line-height (the half-leading is shared out evenly). ImGui puts the baseline ascent / (ascent + descent) of the size down.
@@ -275,6 +287,29 @@ struct Hint {
     ImU32 ring;
 };
 
+// Where the mouse can act on what was drawn in the last frame, in the frame's pixels (Guide::pointer): a legend's button (Pad: a, the
+// PadEvent it stands for), a list's row (Row: a, the Up (< 0) or Down presses that bring the focus to it, as the list skips greyed rows),
+// a page's tab (Side: a, the Left (< 0) or Right presses to it),
+// a blade's tab (Tab: a, the blade) or a blade's row (BladeRow: a, the blade; b, the row). Guide::draw empties it every frame; a message
+// box's own start at HITS_BOX, so only they answer while it is up.
+struct Hit {
+    enum Kind { Pad, Row, Side, Tab, BladeRow } kind;
+    ImVec2 p0, p1;
+    int a = 0, b = 0;
+};
+inline std::vector<Hit> HITS;
+inline size_t HITS_BOX = 0;
+inline void hit(Hit::Kind k, ImVec2 p0, ImVec2 p1, int a, int b = 0) { HITS.push_back({k, p0, p1, a, b}); }
+
+// The pad event a legend's key stands for (-1: none the mouse can press).
+inline int key_event(const char* key) {
+    static const struct { const char* key; PadEvent e; } keys[] = {{"A", PadEvent::A},   {"B", PadEvent::B},   {"X", PadEvent::X},   {"Y", PadEvent::Y},
+                                                                {"LB", PadEvent::Lb}, {"RB", PadEvent::Rb}, {"LT", PadEvent::Lt}, {"RT", PadEvent::Rt}};
+    for (const auto& k : keys)
+        if (strcmp(k.key, key) == 0) return int(k.e);
+    return -1;
+}
+
 // The legend, as the 360's frame lays it out (in its units): each disc's picture 18 square, its word 6.4 after it, 13.3 high, in 235, and
 // the next disc 87.6 after this one (a word longer than its 64-unit slot pushes the rest along). A key that is not a disc (LB, RB) is as
 // high as a disc; one without a word sits 4 from the next. A ringed circle (the themes without KEY_DISCS) is as large as the 360's disc,
@@ -288,13 +323,16 @@ inline void hint_bar(ImDrawList* dl, const GuideAssets& a, const View& v, float 
         if (disc && !KEY_DISCS) badge(dl, a, hints[i].key, hints[i].ring, p.x + v.sz(uu(0.8f)), p.y, v.sz(uu(16.4f) / 20), op), kw = uu(18);
         else kw = badge(dl, a, hints[i].key, hints[i].ring, p.x, p.y, v.sz(uu(disc ? 18 : 16.4f) / (disc ? 20 : 22)), op) / v.sz(1);
 
+        const int e = key_event(hints[i].key);
         if (!hints[i].label) {
+            if (e >= 0) hit(Hit::Pad, v.pt(x - uu(2), cy - uu(12)), v.pt(x + kw + uu(2), cy + uu(12)), e);
             x += kw + uu(4);
             continue;
         }
         float lw = text_w(a.text, size, hints[i].label);
         ImVec2 q = v.pt(x + kw + uu(6.4f), cy);
         add_text(dl, a.text, v.sz(size), ImVec2(q.x, caps_top(a.text_m, v.sz(size), q.y)), alpha(IM_COL32(235, 235, 235, 255), op), hints[i].label);
+        if (e >= 0) hit(Hit::Pad, v.pt(x - uu(2), cy - uu(12)), v.pt(x + kw + uu(6.4f) + lw + uu(4), cy + uu(12)), e);
         x += std::max(uu(87.6f), kw + uu(6.4f) + lw + uu(12));
     }
 }
@@ -317,6 +355,16 @@ inline void scroll_marks(ImDrawList* dl, const GuideAssets& a, const View& v, fl
     ImVec2 p = v.pt(right, cy);
     if (down) icon_mid(dl, a, v.sz(28), p.x - v.sz(14), p.y, alpha(MUTED, op), I_EXPAND_MORE);
     if (up) icon_mid(dl, a, v.sz(28), p.x - v.sz(42), p.y, alpha(MUTED, op), I_EXPAND_LESS);
+}
+
+// Something is on its way: a faint ring and an arc on it turning about once a second around (cx, cy), r and thick in pixels (Encore's
+// dash draws its own the same way, encore.rs spinner).
+inline void spinner(ImDrawList* dl, float cx, float cy, float r, float thick, ImU32 col, double now) {
+    if (r < 1) return;
+    dl->AddCircle(ImVec2(cx, cy), r, alpha(col, 0.25f), 48, thick);
+    const float turn = float(std::fmod(now, 1.1) / 1.1 * 6.2831853), arc = 1.9f;
+    dl->PathArcTo(ImVec2(cx, cy), r, turn, turn + arc, 32);
+    dl->PathStroke(col, 0, thick);
 }
 
 // The first entry the focus can rest on, or -1 when every entry is greyed.
@@ -360,6 +408,13 @@ inline void option_list(ImDrawList* dl, const GuideAssets& a, const View& v, flo
     }
     for (size_t i = 0; i < opts.size(); i++) {
         float y = top + i * row_h, cy = y + row_h * 0.5f;
+        if (opts[i].enabled && focus >= 0 && focus < int(opts.size())) {
+            // the presses from the focused row to this one, over the greyed rows the list skips
+            int steps = 0;
+            for (int j = int(i); j < focus; j++) steps -= opts[j].enabled;
+            for (int j = focus + 1; j <= int(i); j++) steps += opts[j].enabled;
+            hit(Hit::Row, v.pt(x, y), v.pt(x + w, y + row_h), steps);
+        }
         if (int(i) != focus) dl->AddLine(v.pt(x, y + row_h - 0.5f), v.pt(x + w, y + row_h - 0.5f), alpha(LINE, op), v.sz(1));
         ImU32 fg = alpha(!opts[i].enabled ? DISABLED : int(i) == focus ? INK : TEXT, op);
 
@@ -430,6 +485,70 @@ inline std::string expires(int secs) {
     if (secs < 86400) return "expires in " + std::to_string(secs / 3600) + " hours";
     if (secs < 2 * 86400) return "expires tomorrow";
     return "expires in " + std::to_string(secs / 86400) + " days";
+}
+
+// ---- the Encore look (encore_look.cpp): the canvas' own legend and option lists
+
+// The hint bar: a flex row 10 units under the panel, 27 in, 19-unit text, gaps 22 between hints and 7 inside one, a hint without a label
+// sits 8 from the next (LB RB). The keys and the words share one centre line (the words by their capitals).
+inline void enc_hint_bar(ImDrawList* dl, const GuideAssets& a, const View& v, float x, float top, const Hint* hints, int n, float op) {
+    float cy = top + 12.5f;
+    // over whatever is under the Guide (the dash's own legend and text, with no dim over them): on a foot of the page's darker colour,
+    // from the page's left edge (27 before the first key) to 27 after the last word, 10 under the panel it continues
+    float w = 0;
+    for (int i = 0; i < n; i++) {
+        w += strlen(hints[i].key) > 1 ? 34 : 20;
+        w += hints[i].label ? 7 + text_w(a.text, 19, hints[i].label) + 22 : 8;
+    }
+    if (n) dl->AddRectFilled(v.pt(x - 27, top - 10), v.pt(x + w - 22 + 27, top + 35), alpha(PANE, op));
+    for (int i = 0; i < n; i++) {
+        float x0 = x;
+        ImVec2 p = v.pt(x, cy);
+        x += badge(dl, a, hints[i].key, hints[i].ring, p.x, p.y, v.sz(1), op) / v.sz(1);
+        if (hints[i].label) {
+            x += 7;
+            ImVec2 q = v.pt(x, cy);
+            add_text(dl, a.text, v.sz(19), ImVec2(q.x, caps_top(a.text_m, v.sz(19), q.y)), alpha(WHITE, op), hints[i].label);
+            x += text_w(a.text, 19, hints[i].label) + 22;
+        } else {
+            x += 8;
+        }
+        int e = key_event(hints[i].key);
+        if (e >= 0) hit(Hit::Pad, v.pt(x0 - 4, top - 6), v.pt(x - (hints[i].label ? 11 : 4), top + 31), e);
+    }
+}
+
+// An option list as the canvas draws them: rows row_h high from (x, top), w wide, the accent bar on the focused row (bar: its row,
+// gliding) with its dark line under it, a line under every other row, greyed entries in the disabled colour. icon_size > 0 puts each
+// row's icon in a column icon_w wide before its label (Create New, compose).
+inline void enc_option_list(ImDrawList* dl, const GuideAssets& a, const View& v, float x, float top, float w, float row_h, float text_size, float pad,
+                            const std::vector<Opt>& opts, int focus, float bar, float op, float icon_size = 0, float icon_w = 0, float gap = 0) {
+    if (focus >= 0 && focus < int(opts.size()) && opts[focus].enabled) {
+        float by = top + bar * row_h;
+        ImVec2 b0 = v.pt(x, by), b1 = v.pt(x + w, by + row_h);
+        dl->AddRectFilled(b0, b1, alpha(ACCENT, op));
+        dl->AddLine(ImVec2(b0.x, b1.y - v.sz(0.5f)), ImVec2(b1.x, b1.y - v.sz(0.5f)), alpha(DARK, op), v.sz(1));
+    }
+    for (size_t i = 0; i < opts.size(); i++) {
+        float y = top + i * row_h, cy = y + row_h * 0.5f;
+        if (opts[i].enabled && focus >= 0 && focus < int(opts.size())) {
+            // the presses from the focused row to this one, over the greyed rows the list skips
+            int steps = 0;
+            for (int j = int(i); j < focus; j++) steps -= opts[j].enabled;
+            for (int j = focus + 1; j <= int(i); j++) steps += opts[j].enabled;
+            hit(Hit::Row, v.pt(x, y), v.pt(x + w, y + row_h), steps);
+        }
+        if (int(i) != focus) dl->AddLine(v.pt(x, y + row_h - 0.5f), v.pt(x + w, y + row_h - 0.5f), alpha(LINE, op), v.sz(1));
+        ImU32 fg = alpha(!opts[i].enabled ? DISABLED : int(i) == focus ? INK : WHITE, op);
+        float tx = x + pad;
+        if (icon_size > 0) {
+            ImVec2 ip = v.pt(tx + icon_w * 0.5f, cy);
+            icon_mid(dl, a, v.sz(icon_size), ip.x, ip.y, fg, opts[i].icon);
+            tx += icon_w + gap;
+        }
+        ImVec2 p = v.pt(tx, cy);
+        text_fit(dl, a.text, a.text_m, v.sz(text_size), p.x, p.y, v.sz(x + w - pad - tx), fg, opts[i].label);
+    }
 }
 
 }  // namespace ui

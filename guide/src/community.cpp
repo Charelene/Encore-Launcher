@@ -138,6 +138,13 @@ void Guide::delete_message(const MessageItem& m, std::vector<GuideRequest>& out,
 }
 
 void Guide::handle_community(PadEvent e, std::vector<GuideRequest>& out, double now) {
+    if (ENCORE && (e == PadEvent::Left || e == PadEvent::Lb || e == PadEvent::Right || e == PadEvent::Rb)) {
+        // the Encore look: the canvas' four tabs, Party, Friends, Messages and Players, side by side
+        int d = (e == PadEvent::Left || e == PadEvent::Lb) ? -1 : 1;
+        int t = std::clamp(comm_tab_ + d, 0, 3);
+        if (t != comm_tab_) comm_dir_ = d, comm_tab_ = t, comm_at_ = now;
+        return;
+    }
     if (e == PadEvent::Left || e == PadEvent::Lb || e == PadEvent::Right || e == PadEvent::Rb) {
         // Party, Friends and Players are the page's lists; Messages (the Guide's Messages blade) has the page to itself
         static const int ORDER[3] = {TabParty, TabFriends, TabPlayers};

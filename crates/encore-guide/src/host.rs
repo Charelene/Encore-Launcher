@@ -127,6 +127,7 @@ const GH_RESUME: c_int = 1;
 const GH_JOIN_GAME: c_int = 2;
 const GH_SOUND: c_int = 3;
 const GH_THEME: c_int = 4;
+const GH_LOBBY: c_int = 5;
 
 unsafe extern "C" {
     fn guide_host_start(cfg: *const GhConfig) -> c_int;
@@ -138,15 +139,23 @@ unsafe extern "C" {
     fn guide_host_char(codepoint: u32);
     fn guide_host_toggle();
     fn guide_host_open_community(tab: c_int);
+    fn guide_host_open_lobbies(game: c_int);
+    fn guide_host_set_fh3_lobbies(json: *const c_char, error: *const c_char);
+    fn guide_host_wants_fh3_lobbies() -> c_int;
+    fn guide_host_set_online(fh2: i64, fh3: i64);
+    fn guide_host_fh3_lobby_done(ok: c_int, message: *const c_char, cancel: c_int, new_lobby: c_int);
     fn guide_host_open_profile(xuid: u64);
+    fn guide_host_pointer(x: f32, y: f32, moved: c_int, click: c_int, wheel: c_int);
     fn guide_host_is_open() -> c_int;
     fn guide_host_typing() -> c_int;
     fn guide_host_busy() -> c_int;
     fn guide_host_frame(w: f32, h: f32, tex: *const GhTextures, out: *mut GhFrame) -> c_int;
     fn guide_host_take_command(out: *mut GhCommand) -> c_int;
+    fn guide_host_set_hold(held: f32);
+    fn guide_host_hold_busy() -> c_int;
 }
 
-/// A pad event, as the Guide's PadEvent (guide.h) has them. While the Guide is closed only `Toggle` (the Guide button) opens it.
+/// A pad event, as the Guide's PadEvent (guide.h) has them. While the Guide is closed only `Toggle` (Start held) opens it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
 pub enum Pad {
@@ -228,6 +237,25 @@ pub enum Tone {
     Mythic,
 }
 
+/// The dash's file (its sound pack's, as the dash's own HUD and Guide screens play them) for the Guide's sound `sfx` (sfx.h's Sfx: HudOpen,
+/// HudClose, BladeOpen, BladeSwitch1..4, Focus, InactiveFocus, Select, InactiveSelect, Back, TabSwitch, KeyFocus, KeySelect, Notify).
+/// BladeOpen goes with HudOpen and Notify with a toast's own sound, so neither has one here.
+fn guide_sound(sfx: c_int) -> Option<&'static str> {
+    Some(match sfx {
+        0 => "xam/HUD_open",
+        1 => "xam/HUD_close",
+        3..=6 | 12 => "xam/tab_Switch",
+        7 => "xam/btn_focusG",
+        8 => "xam/btn_InactiveFocus",
+        9 => "xam/btn_selectG",
+        10 => "xam/btn_InactiveSelect",
+        11 => "xam/btn_backG",
+        13 => "xam/vk_Focus",
+        14 => "xam/vk_Select",
+        _ => return None,
+    })
+}
+
 /// What the Guide asks of the dash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DashCommand {
@@ -235,8 +263,10 @@ pub enum DashCommand {
     Resume,
     /// A place is held for the player in someone's game (an accepted game invite, or Join Session In Progress on their card): the dash
     /// starts Play. `kind`: the lobby's kind (the session's template), `session` and `scid` the session's name and service
-    /// configuration where the server gave them.
+    /// configuration where the server gave them. `fh3`: the seat is in a Forza Horizon 3 lobby (the Guide's Lobbies), which Forza
+    /// Horizon 3's Play takes.
     JoinGame {
+        fh3: bool,
         xuid: u64,
         gamertag: String,
         kind: String,
@@ -245,8 +275,24 @@ pub enum DashCommand {
     },
     /// A toast started: its sound.
     Sound(Tone),
+    /// The Guide's own sound (opening, closing, a blade, a row's focus, a choice, back): the dash's pack's file of it (`xam/HUD_open`,
+    /// as the dash's own HUD plays them), in the Xbox 360 theme and the Encore look.
+    GuideSound(&'static str),
     /// A theme was chosen on the Guide's Theme page (its key, theme.cpp): the dash's colour.
     Theme(String),
+    /// A seat in Forza Horizon 3's lobbies, which the dash asks of the FH3MP server and answers with `fh3_lobby_done`.
+    Fh3Lobby(Fh3LobbyAsk),
+}
+
+/// What the Guide's Lobbies asks of Forza Horizon 3's lobby server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fh3LobbyAsk {
+    /// A seat in the lobby with this id.
+    Hold(String),
+    /// A seat in a new lobby of this kind ("freeroam", or "roadtrip": Online Adventure).
+    HoldNew(String),
+    /// Let the seat go.
+    Cancel,
 }
 
 static STARTED: AtomicBool = AtomicBool::new(false);
@@ -470,7 +516,7 @@ impl Guide {
         unsafe { guide_host_char(c as u32) };
     }
 
-    /// The Guide button: opens the Guide on its blades, or closes it.
+    /// Start held (or Home): opens the Guide on its blades, or closes it.
     pub fn toggle(&mut self) {
         // SAFETY: plain call
         unsafe { guide_host_toggle() };
@@ -488,11 +534,59 @@ impl Guide {
         unsafe { guide_host_open_community(2) };
     }
 
+    /// Opens the Guide on Lobbies (the dash's Lobbies tiles), on Forza Horizon 3's tab (`fh3`, once its lobbies were given) or Forza
+    /// Horizon 2's.
+    pub fn open_lobbies(&mut self, fh3: bool) {
+        // SAFETY: plain call
+        unsafe { guide_host_open_lobbies(fh3 as c_int) };
+    }
+
+    /// Forza Horizon 3's lobbies as the FH3MP server listed them (its `/fh3mp/v1/lobbies` JSON), or why they could not be read: the
+    /// Guide's Lobbies then has a tab per game.
+    pub fn set_fh3_lobbies(&mut self, lobbies: Result<&str, &str>) {
+        let (json, error) = match lobbies {
+            Ok(j) => (CString::new(j).ok(), None),
+            Err(e) => (None, CString::new(e).ok()),
+        };
+        let ptr = |c: &Option<CString>| c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
+        // SAFETY: NUL-terminated strings or null, read during the call
+        unsafe { guide_host_set_fh3_lobbies(ptr(&json), ptr(&error)) };
+    }
+
+    /// Players online by game (Forza Horizon 2, Forza Horizon 3) as the servers last said, None unknown: the Lobbies page's tabs say them.
+    pub fn set_online(&mut self, online: [Option<i64>; 2]) {
+        // SAFETY: plain call
+        unsafe { guide_host_set_online(online[0].unwrap_or(-1), online[1].unwrap_or(-1)) };
+    }
+
+    /// Forza Horizon 3's tab of the Guide's Lobbies is on screen: its lobbies are to be read while it is.
+    pub fn wants_fh3_lobbies(&self) -> bool {
+        // SAFETY: plain call
+        unsafe { guide_host_wants_fh3_lobbies() != 0 }
+    }
+
+    /// The end of a `Fh3Lobby` ask: Ok, or the server's words. `cancel`: it was a seat let go; `new_lobby`: the seat held is in a new
+    /// lobby.
+    pub fn fh3_lobby_done(&mut self, r: Result<(), &str>, cancel: bool, new_lobby: bool) {
+        let msg = CString::new(r.err().unwrap_or("")).unwrap_or_default();
+        // SAFETY: a NUL-terminated string, read during the call
+        unsafe { guide_host_fh3_lobby_done(r.is_ok() as c_int, msg.as_ptr(), cancel as c_int, new_lobby as c_int) };
+    }
+
     /// Opens the Guide on a player's card alone (B closes the Guide), as the 360's gamercard was the Guide's; a player the friend list
     /// does not have is asked of the server.
     pub fn open_profile(&mut self, xuid: u64) {
         // SAFETY: plain call
         unsafe { guide_host_open_profile(xuid) };
+    }
+
+    /// The mouse over the Guide, at `pos` in the dash's points (the window's, as `paint`'s `rect` has them): `moved` focuses the row
+    /// under it, `click` (the left button) presses what is under it, `wheel` notches (up > 0) move the focus. Only while it is open.
+    pub fn pointer(&mut self, ctx: &Context, rect: Rect, pos: Pos2, moved: bool, click: bool, wheel: i32) {
+        let ppp = ctx.pixels_per_point();
+        let p = (pos - rect.min) * ppp;
+        // SAFETY: plain call
+        unsafe { guide_host_pointer(p.x, p.y, c_int::from(moved), c_int::from(click), wheel) };
     }
 
     pub fn is_open(&self) -> bool {
@@ -506,10 +600,17 @@ impl Guide {
         unsafe { guide_host_typing() != 0 }
     }
 
-    /// Something of the Guide is on screen (the Guide, a toast) or still moving.
+    /// How long Start has been held toward the Guide's hold, in seconds (None: it is not): the hold ring fills in the window's top
+    /// left corner while it is, at the next `paint`. Call it every frame.
+    pub fn set_hold(&mut self, held: Option<f32>) {
+        // SAFETY: plain call
+        unsafe { guide_host_set_hold(held.unwrap_or(-1.0)) };
+    }
+
+    /// Something of the Guide is on screen (the Guide, a toast, the hold ring) or still moving.
     pub fn busy(&self) -> bool {
         // SAFETY: plain call
-        unsafe { guide_host_busy() != 0 }
+        unsafe { guide_host_busy() != 0 || guide_host_hold_busy() != 0 }
     }
 
     /// What the Guide asked of the dash since the last call.
@@ -525,11 +626,16 @@ impl Guide {
             out.push(match c.kind {
                 GH_RESUME => DashCommand::Resume,
                 GH_JOIN_GAME => DashCommand::JoinGame {
+                    fh3: c.tier == 1,
                     xuid: c.xuid,
                     gamertag: text(&c.name),
                     kind: text(&c.kind_of),
                     session: text(&c.session),
                     scid: text(&c.scid),
+                },
+                GH_SOUND if c.tier >= 10 => match guide_sound(c.tier - 10) {
+                    Some(name) => DashCommand::GuideSound(name),
+                    None => continue,
                 },
                 GH_SOUND => DashCommand::Sound(match c.tier {
                     1 => Tone::Rare,
@@ -537,6 +643,11 @@ impl Guide {
                     _ => Tone::Toast,
                 }),
                 GH_THEME => DashCommand::Theme(text(&c.name)),
+                GH_LOBBY => DashCommand::Fh3Lobby(match (c.tier, text(&c.session)) {
+                    (1, _) => Fh3LobbyAsk::Cancel,
+                    (_, id) if id.is_empty() => Fh3LobbyAsk::HoldNew(text(&c.kind_of)),
+                    (_, id) => Fh3LobbyAsk::Hold(id),
+                }),
                 _ => continue,
             });
         }
@@ -786,7 +897,7 @@ mod tests {
     }
 
     /// The Guide starts once per process with no session, opens on Friends, and a frame of it through egui is meshes on the Guide's own
-    /// textures (Dear ImGui's font atlas, made through the texture calls), clipped to the window; it closes again with the Guide button.
+    /// textures (Dear ImGui's font atlas, made through the texture calls), clipped to the window; it closes again with Start held.
     #[test]
     fn the_guide_draws_its_friends_page_through_egui() {
         let mut g = guide();
@@ -843,13 +954,70 @@ mod tests {
         );
 
         g.pad(Pad::Toggle);
-        assert!(!g.is_open(), "the Guide button closes it");
+        assert!(!g.is_open(), "Start held closes it");
         g.pad(Pad::A);
-        assert!(!g.is_open(), "closed, only the Guide button opens it");
+        assert!(!g.is_open(), "closed, only Start held opens it");
         g.pad(Pad::Toggle);
         assert!(g.is_open());
         g.toggle();
         assert!(!g.is_open());
-        assert!(g.take_commands().iter().all(|c| matches!(c, DashCommand::Sound(_))));
+        // only sounds: the toasts' and the Guide's own (open, close, the buttons pressed)
+        assert!(
+            g.take_commands()
+                .iter()
+                .all(|c| matches!(c, DashCommand::Sound(_) | DashCommand::GuideSound(_)))
+        );
+    }
+
+    /// Start held toward the hold with the Guide closed: the hold ring is drawn in the window's top left corner, on its own (a press too
+    /// short to count draws nothing); let go, it fades and the Guide has nothing to draw again.
+    #[test]
+    fn start_held_draws_the_hold_ring_in_the_top_left_corner() {
+        let mut g = guide();
+        if g.is_open() {
+            g.toggle();
+        }
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0));
+        let frame = |g: &mut Guide| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut out = ctx.run_pass(input, |ctx| {
+                let painter = ctx.layer_painter(egui::LayerId::background());
+                g.paint(ctx, &painter, screen);
+            });
+            out.textures_delta.clear();
+            let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
+            prims
+                .into_iter()
+                .filter_map(|p| match p.primitive {
+                    egui::epaint::Primitive::Mesh(m) => Some(m),
+                    _ => None,
+                })
+                .flat_map(|m| m.vertices)
+                .collect::<Vec<_>>()
+        };
+        // wait out whatever the other tests left on screen (a closing Guide, a toast)
+        let until = Instant::now() + Duration::from_secs(8);
+        while g.busy() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        g.set_hold(Some(0.05));
+        assert!(!g.busy(), "a tap of Start shows nothing");
+        g.set_hold(Some(1.2));
+        assert!(g.busy());
+        let verts = frame(&mut g);
+        assert!(verts.len() > 100, "the ring in triangles ({})", verts.len());
+        assert!(
+            verts.iter().all(|v| v.pos.x < 120.0 && v.pos.y < 120.0),
+            "all of it in the top left corner"
+        );
+        g.set_hold(None);
+        assert!(g.busy(), "let go: it fades");
+        std::thread::sleep(Duration::from_millis(400));
+        frame(&mut g);
+        assert!(!g.busy(), "and is gone");
     }
 }
