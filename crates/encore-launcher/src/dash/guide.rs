@@ -31,9 +31,10 @@ pub(super) struct Host {
     link: Option<(u16, [u8; 32])>,
     /// art::PICTURE_VERSION and the stock picture chosen when the player's picture was last handed over (None: never).
     picture: Option<(u32, u32)>,
-    /// The Guide theme it wears (a key of the Guide's): the dash's colour's, or one of the same colour the player chose on the Guide's
-    /// Theme page or in the game's Guide (its Xbox 360 for the dash's Xbox).
+    /// The Guide theme it wears (a key of the Guide's) and how it is laid out: the dash's Theme and Color (encore_core::guide_look).
     theme: String,
+    /// None: to be given again (a choice on the Guide may have left it out of step with what was last given).
+    layout: Option<encore_guide::Layout>,
     /// Where the Guide was last painted (the window, in points), for the mouse.
     rect: Option<egui::Rect>,
     /// The mouse wheel's travel not yet a notch (points).
@@ -42,34 +43,21 @@ pub(super) struct Host {
     online: Option<[Option<i64>; 2]>,
 }
 
-/// The Guide's theme key for the dash's colour (Preferences > Type and Color, theme.rs): the same keys, Encore being the Guide's `fh2mp`.
-pub(super) fn guide_key(colour: &str) -> String {
-    let k = crate::theme::canonical(colour);
-    if k == "encore" { "fh2mp".into() } else { k }
-}
-
-/// Whether the Guide theme `guide` is the dash's colour `colour`: the dash has no colour of the Guide's Xbox 360 and draws it as Xbox
-/// (theme.rs preset), so the Guide may wear either over the dash's Xbox.
-fn same_colour(guide: &str, colour: &str) -> bool {
-    crate::theme::canonical(guide) == crate::theme::canonical(colour)
-}
-
-/// The Guide theme to start in over the dash's `colour`: the game's Guide's (data\bin\fh2mp-guide-theme.txt in `dir`) when it is that
-/// colour, else the colour's own (FH2MP #535: a Guide in its Xbox 360 theme came up in Xbox over the dash).
-fn worn(dir: &std::path::Path, colour: &str) -> String {
-    let file = std::fs::read_to_string(dir.join("data").join("bin").join("fh2mp-guide-theme.txt")).unwrap_or_default();
-    let file = file.trim();
-    if !file.is_empty() && same_colour(file, colour) {
-        file.to_string()
-    } else {
-        guide_key(colour)
+/// The Guide's layout for the dash's Theme (`360`, `xb1`, `encore`).
+fn layout_of(dash: &str) -> encore_guide::Layout {
+    use encore_guide::Layout;
+    match encore_core::guide_look::layout(dash) {
+        0 => Layout::X360,
+        1 => Layout::XboxOne,
+        _ => Layout::Encore,
     }
 }
 
-/// `colour`: the dash's (its setting, or `--theme`), which the Guide over the dash wears. The Guide's own files (layout, notifications,
-/// voice) are where the game's Guide keeps them, in Azimuth's data\bin, so a choice made in either Guide is the other's too; with no
-/// Azimuth yet, in Encore's settings folder.
-pub(super) fn start(dev: bool, s: &encore_core::settings::Settings, colour: &str) -> Option<Host> {
+/// `dash` and `colour`: the dash's Theme and Color (its settings, or `--dash` and `--theme`), which the Guide over the dash wears as its
+/// layout and theme, whatever the game's Guide chose (the dash's settings come first; Play writes them into the game's Guide's files).
+/// The Guide's other files (notifications, voice) are where the game's Guide keeps them, in Azimuth's data\bin, so a choice made in
+/// either Guide is the other's too; with no Azimuth yet, in Encore's settings folder.
+pub(super) fn start(dev: bool, s: &encore_core::settings::Settings, dash: &str, colour: &str) -> Option<Host> {
     let azimuth = std::path::Path::new(&s.azimuth_dir);
     let dir = if azimuth.join("azimuth.exe").is_file() {
         azimuth.to_path_buf()
@@ -88,7 +76,7 @@ pub(super) fn start(dev: bool, s: &encore_core::settings::Settings, colour: &str
             ..Default::default()
         }
     };
-    let theme = worn(&dir, colour);
+    let (theme, layout) = (encore_core::guide_look::theme(dash, colour), layout_of(dash));
     let mut guide = encore_guide::Guide::start_with_fonts(
         encore_guide::Config {
             dir,
@@ -97,14 +85,16 @@ pub(super) fn start(dev: bool, s: &encore_core::settings::Settings, colour: &str
         },
         fonts,
     )?;
+    guide.set_layout(layout);
     guide.set_theme(&theme);
-    tracing::info!(target: "guide", "guide.started");
+    tracing::info!(target: "guide", theme = %theme, layout = ?layout, "guide.started");
     Some(Host {
         guide,
         session: None,
         link: None,
         picture: None,
         theme,
+        layout: Some(layout),
         rect: None,
         wheel: 0.0,
         online: None,
@@ -187,15 +177,34 @@ fn keys(i: &egui::InputState, typing: bool) -> (Vec<PadEvent>, Vec<char>) {
 }
 
 impl Dash {
-    /// The dash's colour changed (or its theme): the Guide wears it too, unless the theme it wears is already that colour (FH2MP #535:
-    /// the Guide's Xbox 360, chosen on its Theme page, became the dash's Xbox and was put back on the Guide as Xbox at once).
-    pub(super) fn guide_colour(&mut self, colour: &str) {
-        if let Some(h) = &mut self.guide
-            && !same_colour(&h.theme, colour)
-        {
-            h.theme = guide_key(colour);
-            h.guide.set_theme(&h.theme);
+    /// The dash's Theme or Color changed: the Guide is laid out and coloured as the dash is, in every layout and colour.
+    pub(super) fn guide_look(&mut self, dash: &str, colour: &str) {
+        if let Some(h) = &mut self.guide {
+            let (theme, layout) = (encore_core::guide_look::theme(dash, colour), layout_of(dash));
+            if h.layout != Some(layout) {
+                h.layout = Some(layout);
+                h.guide.set_layout(layout);
+            }
+            if theme != h.theme {
+                h.guide.set_theme(&theme);
+                h.theme = theme;
+            }
         }
+    }
+
+    /// A look chosen on the Guide (its Theme page, or Settings > System) is the dash's setting: saved, then worn by both.
+    fn guide_chose(&mut self, what: &str, f: impl FnOnce(&mut encore_core::settings::Settings)) {
+        // the Guide has already put on what was chosen, which may not be what the dash's settings map to (Xbox over the dash's Xbox 360
+        // Theme is its light `xbox360`): give both again
+        if let Some(h) = &mut self.guide {
+            h.theme.clear();
+            h.layout = None;
+        }
+        match encore_core::settings::Settings::edit(&encore_core::paths::config_dir(self.dev), self.dev, f) {
+            Ok(s) => tracing::info!(target: "settings", setting = what, dash = %s.dash, theme = %s.theme, by = "guide", "settings.changed"),
+            Err(e) => tracing::warn!(target: "settings", error = %e, "settings.not_saved"),
+        }
+        self.apply_settings();
     }
 
     /// Opens the Guide on Friends, Messages, Lobbies or a player's card. -> false when the Guide did not start.
@@ -367,18 +376,22 @@ impl Dash {
                             None => self.guide_fh3_done(Err("Can't reach the server."), mark.0, mark.1),
                         }
                     }
-                    // a theme chosen on the Guide's Theme page is the dash's colour (Preferences > Type and Color)
+                    // a theme chosen on the Guide's Theme page is the dash's colour (Preferences > Type and Color); its Xbox 360 is the
+                    // Xbox 360 theme's Xbox, so the dash takes that Theme too
                     encore_guide::DashCommand::Theme(key) => {
-                        // the Guide wears what was chosen (its Xbox 360 too, which the dash's colour can only be as Xbox)
-                        if let Some(h) = &mut self.guide {
-                            h.theme = key.clone();
-                        }
-                        let key = crate::theme::canonical(&key);
-                        match encore_core::settings::Settings::edit(&encore_core::paths::config_dir(self.dev), self.dev, |s| s.theme = key.clone()) {
-                            Ok(_) => tracing::info!(target: "settings", setting = "theme", value = %key, by = "guide", "settings.changed"),
-                            Err(e) => tracing::warn!(target: "settings", error = %e, "settings.not_saved"),
-                        }
-                        self.apply_settings();
+                        let colour = encore_core::guide_look::colour(&key);
+                        let x360 = key == "xbox360";
+                        self.guide_chose("theme", |s| {
+                            s.theme = colour;
+                            if x360 {
+                                s.dash = "360".into();
+                            }
+                        });
+                    }
+                    // a layout chosen on the Guide's Settings > System is the dash's Theme (Preferences > Theme)
+                    encore_guide::DashCommand::Layout(l) => {
+                        let dash = encore_core::guide_look::dash_of_layout(l as u8);
+                        self.guide_chose("dash", |s| s.dash = dash.into());
                     }
                     encore_guide::DashCommand::GuideSound(name) => self.sounds.play(name),
                     encore_guide::DashCommand::Sound(t) => self.sounds.play(match t {
@@ -445,26 +458,11 @@ pub(super) fn paint(host: &mut Option<Host>, ctx: &egui::Context, painter: &egui
 mod tests {
     use super::*;
 
-    /// FH2MP #535: the Guide's Xbox 360 is the dash's Xbox, so the dash leaves it on the Guide; another colour replaces it.
     #[test]
-    fn the_guides_xbox_360_is_the_dashs_xbox_and_stays() {
-        assert!(same_colour("xbox360", "xbox"));
-        assert!(same_colour("fh2mp", "encore"));
-        assert!(same_colour("red-plastic", "red-plastic"));
-        assert!(!same_colour("xbox360", "red"));
-        assert!(!same_colour("red", "red-plastic"));
-    }
-
-    /// The Guide over the dash starts in the game's Guide's theme when that is the dash's colour, else in the colour's own.
-    #[test]
-    fn the_guide_starts_in_the_game_guides_theme_of_the_same_colour() {
-        let dir = std::env::temp_dir().join(format!("encore-guide-worn-{}", std::process::id()));
-        let bin = dir.join("data").join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        assert_eq!(worn(&dir, "xbox"), "xbox", "no file");
-        std::fs::write(bin.join("fh2mp-guide-theme.txt"), "xbox360\n").unwrap();
-        assert_eq!(worn(&dir, "xbox"), "xbox360");
-        assert_eq!(worn(&dir, "encore"), "fh2mp", "another colour: the dash's");
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn the_guide_is_laid_out_as_the_dashs_theme() {
+        use encore_guide::Layout;
+        assert_eq!(layout_of("360"), Layout::X360);
+        assert_eq!(layout_of("xb1"), Layout::XboxOne);
+        assert_eq!(layout_of("encore"), Layout::Encore);
     }
 }

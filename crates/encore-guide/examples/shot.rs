@@ -2,8 +2,9 @@
 //!   cargo run -p encore-guide --example shot -- <out.png> [home|friends|messages|card] [width height]
 //! The Guide opens on that page over a flat backdrop, without a session (no friends), and the window is saved after a second.
 //! GUIDE_PADS presses pad buttons after it opens, one every few frames (a comma list: up, down, left, right, a, b, x, y, lb, rb), and
-//! GUIDE_THEME names the theme it wears (a theme.cpp key: xbox, xbox360, fh2mp, red-plastic, ...). GUIDE_AFTER: how many frames after
-//! the last pad the picture is taken (40), at about 60 frames a second.
+//! GUIDE_THEME names the theme it wears (a theme.cpp key: xbox, xbox360, fh2mp, red-plastic, ...) and GUIDE_LAYOUT its layout (360, xb1,
+//! encore: the dash's Theme; 360 without it).
+//! GUIDE_AFTER: how many frames after the last pad the picture is taken (40), at about 60 frames a second.
 
 fn main() {
     use encore_guide::{Config, Guide};
@@ -19,6 +20,13 @@ fn main() {
         log: |l| eprintln!("{l}"),
     })
     .expect("one Guide");
+    if let Ok(l) = std::env::var("GUIDE_LAYOUT") {
+        guide.set_layout(match l.as_str() {
+            "xb1" => encore_guide::Layout::XboxOne,
+            "encore" => encore_guide::Layout::Encore,
+            _ => encore_guide::Layout::X360,
+        });
+    }
     if let Ok(theme) = std::env::var("GUIDE_THEME") {
         guide.set_theme(&theme);
     }

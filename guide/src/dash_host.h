@@ -76,7 +76,8 @@ typedef struct GhFrame {
 // JoinGame's tier is the game the seat is in (0 Forza Horizon 2, 1 Forza Horizon 3). Lobby: a seat in Forza Horizon 3's lobbies,
 // which the dash asks of the FH3MP server (tier 0: hold one, in the lobby session names or, with session empty, a new lobby of kind_of;
 // 1: let it go), answering with guide_host_fh3_lobby_done.
-enum { GH_RESUME = 1, GH_JOIN_GAME = 2, GH_SOUND = 3, GH_THEME = 4, GH_LOBBY = 5 };
+// Layout: a layout chosen on the Guide's Settings > System (tier: 0 Xbox 360, 1 Xbox One, 2 Encore), which is the dash's Theme.
+enum { GH_RESUME = 1, GH_JOIN_GAME = 2, GH_SOUND = 3, GH_THEME = 4, GH_LOBBY = 5, GH_LAYOUT = 6 };
 typedef struct GhCommand {
     int kind;
     int tier;
@@ -95,6 +96,9 @@ void guide_host_set_session(int on, const char* server, uint64_t xuid, const cha
 void guide_host_set_chat_link(int on, unsigned port, const uint8_t* secret);
 // The Guide's theme (a theme.cpp key): the dash's colour, which the Guide over the dash wears whatever the game's Guide has chosen.
 void guide_host_set_theme(const char* key);
+// How the Guide is laid out (0 the Xbox 360's blades, 1 the Xbox One's panel, 2 the Encore look): the dash's Theme, which the Guide over
+// the dash follows whatever the game's Guide has chosen.
+void guide_host_set_layout(int layout);
 // The player's own picture as a PNG (len 0: none); made a texture at the next frame.
 void guide_host_set_gamerpic(const uint8_t* png, size_t len);
 // PadEvent (guide.h): 0 Toggle .. 14 Start. While closed only Toggle opens it.

@@ -1,6 +1,6 @@
 // The Encore look: the Guide's pages as the design canvas draws them ("FH2MP Guide" canvas: Metro's flat panels on the canvas' own 1280x720
-// grid, the Guide at 0.84 of it), in every theme but Xbox 360, whose pages keep the 360 Guide's own frame (community.cpp, messages.cpp,
-// achievements.cpp, theme_page.cpp, voice_page.cpp). These are the pages as Encore drew them up to bbbe457, before the 360's geometry
+// grid, the Guide at 0.84 of it), in the Encore layout (the dash's Encore theme) and any colour; the Xbox 360 layout keeps the 360
+// Guide's own frame (community.cpp, messages.cpp, achievements.cpp, theme_page.cpp, voice_page.cpp). These are the pages as Encore drew them up to bbbe457, before the 360's geometry
 // came in for every theme (377adb5); what the pages do is shared with the 360's (their handle_ functions).
 #include <algorithm>
 #include <cmath>

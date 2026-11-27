@@ -533,7 +533,12 @@ fn build(
         pic_seen: 0,
         flow: flow::Flow::new(settings.discord_presence),
         community: community::State::default(),
-        guide: guide::start(dev, &settings, o.theme.as_deref().unwrap_or(&settings.theme)),
+        guide: guide::start(
+            dev,
+            &settings,
+            o.dash.as_deref().unwrap_or(&settings.dash),
+            o.theme.as_deref().unwrap_or(&settings.theme),
+        ),
         dash_style: settings.dash.clone(),
         language: settings.language.clone(),
     };
@@ -691,12 +696,12 @@ impl Both {
                 dash: None,
                 updater: self.updater.clone(),
             };
-            let colour = settings.theme.clone();
+            let (dash, colour) = (settings.dash.clone(), settings.theme.clone());
             let mut d = build(ctx, o, settings, strings, self.play.clone());
-            // the Guide this process started, in the new dash's colour (build's own start finds it started and makes none)
+            // the Guide this process started, in the new dash's look (build's own start finds it started and makes none)
             if d.guide.is_none() {
                 d.guide = self.guide.take();
-                d.guide_colour(&colour);
+                d.guide_look(&dash, &colour);
             }
             Shell::X360(Box::new(d))
         };
@@ -1938,9 +1943,10 @@ impl Dash {
         crate::avatar::set_encore(self.theme.encore);
         // System > Server may have switched Live and PTR: the profile's texts are the other server's account's
         crate::account::follow_server(self.dev);
-        // the Guide over the dash wears the dash's colour (dash/guide.rs)
+        // the Guide over the dash is laid out and coloured as the dash is (dash/guide.rs)
+        let dash = self.dash_override.clone().unwrap_or_else(|| s.dash.clone());
         let colour = self.theme_override.clone().unwrap_or_else(|| s.theme.clone());
-        self.guide_colour(&colour);
+        self.guide_look(&dash, &colour);
         for sc in self.stack.iter_mut() {
             if let Screen::Lobbies(p) = sc {
                 p.encore = self.theme.encore_lobbies();

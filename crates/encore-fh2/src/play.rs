@@ -752,6 +752,13 @@ impl Fh2 {
             notes.push("could not set the in-game name".into());
         }
         let pic = self.sync_gamerpic(xuid);
+        // the game's Guide looks as the dash does (its Theme and Color, read now: they may have changed since this Play was made)
+        let look = Settings::load(&self.config_dir, None, self.dev);
+        match encore_core::guide_look::write(&folder, &look.dash, &look.theme) {
+            Ok(true) => tracing::info!(target: "play", dash = %look.dash, colour = %look.theme, "play.guide_look"),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(target: "play", error = %e, "play.guide_look_failed"),
+        }
         tracing::info!(target: "play", name = %acct["gamertag"].as_str().unwrap_or(""), ingame = %shown, gamerpic = %pic, saves = %adopted, azimuth_dir = %folder.display(), "play.prepared");
         Ok(notes.into_iter().filter(|n| !n.is_empty()).collect())
     }
