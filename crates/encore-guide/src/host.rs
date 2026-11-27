@@ -886,6 +886,10 @@ mod tests {
         assert!(g.is_open());
         g.toggle();
         assert!(!g.is_open());
-        assert!(g.take_commands().iter().all(|c| matches!(c, DashCommand::Sound(_))));
+        assert!(
+            g.take_commands()
+                .iter()
+                .all(|c| matches!(c, DashCommand::Sound(_) | DashCommand::GuideSound(_)))
+        );
     }
 }

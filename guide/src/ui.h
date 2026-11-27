@@ -289,10 +289,11 @@ struct Hint {
 
 // Where the mouse can act on what was drawn in the last frame, in the frame's pixels (Guide::pointer): a legend's button (Pad: a, the
 // PadEvent it stands for), a list's row (Row: a, the Up (< 0) or Down presses that bring the focus to it, as the list skips greyed rows),
+// a page's tab (Side: a, the Left (< 0) or Right presses to it),
 // a blade's tab (Tab: a, the blade) or a blade's row (BladeRow: a, the blade; b, the row). Guide::draw empties it every frame; a message
 // box's own start at HITS_BOX, so only they answer while it is up.
 struct Hit {
-    enum Kind { Pad, Row, Tab, BladeRow } kind;
+    enum Kind { Pad, Row, Side, Tab, BladeRow } kind;
     ImVec2 p0, p1;
     int a = 0, b = 0;
 };

@@ -213,7 +213,9 @@ impl Dash {
 
     pub(super) fn guide_input(&mut self, ctx: &egui::Context, events: &mut Vec<PadEvent>) -> bool {
         if let Some(h) = &mut self.guide {
-            let toggles = events.iter().filter(|e| **e == PadEvent::Toggle).count();
+            // the keyboard's Home opens and closes it too, as it does over the game (overlay.cpp), except while its keyboard screen types
+            let home = !(h.guide.is_open() && h.guide.typing()) && ctx.input(|i| i.key_pressed(egui::Key::Home));
+            let toggles = events.iter().filter(|e| **e == PadEvent::Toggle).count() + usize::from(home);
             events.retain(|e| *e != PadEvent::Toggle);
             for _ in 0..toggles {
                 h.guide.toggle();

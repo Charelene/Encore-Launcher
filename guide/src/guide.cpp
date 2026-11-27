@@ -631,6 +631,10 @@ std::vector<GuideRequest> Guide::pointer(float x, float y, bool moved, bool clic
         for (int n = t.a; n > 0 && open; n--) press(PadEvent::Down);
         if (click && open) press(PadEvent::A);
         break;
+    case Hit::Side:
+        for (int n = t.a; click && n < 0 && open; n++) press(PadEvent::Left);
+        for (int n = t.a; click && n > 0 && open; n--) press(PadEvent::Right);
+        break;
     case Hit::Tab:
         if (click && page() == Page::Home && !box_.on && t.a != blade_) {
             UiSnap was = snap();
@@ -1257,8 +1261,8 @@ void Guide::draw_encore(ImDrawList* dl, const GuideAssets& a, float w, float h, 
     float k = open ? ease_look(std::clamp(float((now - opened_) / look_secs(0.26f)), 0.0f, 1.0f))
                    : 1 - ease_look(std::clamp(float((now - closed_) / ENC_CLOSE), 0.0f, 1.0f));
     float zoom = 0.92f + 0.08f * k, op = k;
-    // the canvas' dim over the game; over the dash none (the user, 2026-11-26): the dash stays as it is around the Guide
-    if (!over_dash) dl->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), IM_COL32(0, 0, 0, int(153 * op)));
+    // the canvas' dim (0.6 black), over the game and over the dash alike (the user, 2026-11-27: the darkening stays)
+    dl->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), IM_COL32(0, 0, 0, int(153 * op)));
     switch (page()) {
     case Page::Home: draw_home_encore(dl, a, origin, s, zoom, op, now); break;
     case Page::Community: draw_community_encore(dl, a, origin, s, zoom, op, now); break;
