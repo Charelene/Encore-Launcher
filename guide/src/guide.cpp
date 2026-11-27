@@ -1328,6 +1328,8 @@ void Guide::draw_encore(ImDrawList* dl, const GuideAssets& a, float w, float h, 
     case Page::Theme: draw_theme_encore(dl, a, origin, s, zoom, op, now); break;
     case Page::Voice: draw_voice_encore(dl, a, origin, s, zoom, op, now); break;
     case Page::Notifications: draw_notify_encore(dl, a, origin, s, zoom, op, now); break;
+    case Page::Lobbies: draw_lobbies_encore(dl, a, origin, s, zoom, op, now); break;
+    case Page::Lobby: draw_lobby_encore(dl, a, origin, s, zoom, op, now); break;
     }
     if (box_.on) draw_box_encore(dl, a, origin, s, w, h, now);
 }

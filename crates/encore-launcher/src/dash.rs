@@ -2677,7 +2677,10 @@ impl eframe::App for Dash {
                 }
                 None => draw(current, 1.0, 1.0),
             }
-            self.legend(&s);
+            // the Guide has its own legend under its page: the dash's is not drawn under it
+            if !self.guide_is_open() {
+                self.legend(&s);
+            }
             // the HUD's boxes and notifications over everything (dash/flow.rs)
             self.flow_draw(&s);
             // the Guide over all of it, its notifications too, as the game's Guide is over the game (dash/guide.rs)

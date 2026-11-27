@@ -533,3 +533,183 @@ void Guide::draw_lobby_one(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, 
     const Hint hints[] = {{"A", "Select", RING_A}, {"B", "Back", RING_B}, {"LB", nullptr, MUTED3}, {"RB", "Switch", MUTED3}};
     p.hints(hints, 4);
 }
+
+// ---- the Encore look (encore_look.cpp has its other pages): the canvas' page, its tabs and rows as the Community's, its legend under
+// the panel. The mouse: a row under the pointer takes the focus and a click chooses it, a tab not chosen is clicked to, the legend's keys
+// press theirs, the wheel moves the focus.
+
+namespace {
+const float ENC_L = 205, ENC_W = 862, ENC_TOP = 138, ENC_FOOT = 607;
+}  // namespace
+
+// The page: a tab per game (one across the page's width without Forza Horizon 3), then the lobbies 69 high on the page's panel. While
+// the server has not answered, a spinner in the middle of the panel; the list slides in from the side of the game switched to.
+void Guide::draw_lobbies_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now) {
+    View v{origin, s, zoom};
+    const float L = ENC_L, W = ENC_W;
+    float slide, pop, title_op;
+    page_motion(now, op, &slide, &pop, &title_op);
+    draw_header_encore(dl, a, origin, s, zoom, op, L, W, "Lobbies", title_op);
+    const float x = L + slide;
+    const int n = int(lobby_set().rooms.size());
+    const bool waiting = social_.session && !lobby_set().loaded && lobby_set().error.empty();
+
+    const int tabs = fh3_given ? 2 : 1;
+    for (int t = 0; t < tabs; t++) {
+        const bool on = t == lobby_game_ || tabs == 1;
+        const float tw = W / tabs, tx = x + t * tw;
+        dl->AddRectFilled(v.pt(tx, 96), v.pt(tx + tw, ENC_TOP), alpha(on ? PANEL : TAB, pop));
+        char name[48];
+        const char* game = tabs == 1 ? "Lobbies" : GAME_NAMES[t];
+        if (on && lobby_set().loaded) snprintf(name, sizeof name, "%s (%d Open)", game, n);
+        else snprintf(name, sizeof name, "%s", game);
+        const ImU32 fg = on ? WHITE : TAB_TEXT;
+        if (on) {
+            ImVec2 ic = v.pt(tx + 27 + 14, 117), lp = v.pt(tx + 27 + 28 + 14, 117);
+            icon_mid(dl, a, v.sz(28), ic.x, ic.y, alpha(fg, pop), I_FLAG);
+            text_mid(dl, a.text, a.text_m, v.sz(22), lp.x, lp.y, alpha(fg, pop), name);
+        } else {
+            float lw = a.text->CalcTextSizeA(22, FLT_MAX, 0, name).x;
+            ImVec2 lp = v.pt(tx + (tw - lw) / 2, 117);
+            text_mid(dl, a.text, a.text_m, v.sz(22), lp.x, lp.y, alpha(fg, pop), name);
+            hit(Hit::Pad, v.pt(tx, 96), v.pt(tx + tw, ENC_TOP), int(t < lobby_game_ ? PadEvent::Lb : PadEvent::Rb));
+        }
+    }
+
+    ImVec2 p0 = v.pt(x, ENC_TOP), p1 = v.pt(x + W, ENC_FOOT);
+    dl->AddRectFilled(p0, p1, alpha(PANEL, pop));
+    dl->PushClipRect(p0, p1, true);
+    const float ge = ease_guide(std::clamp(float((now - lobby_game_at_) / 0.26), 0.0f, 1.0f));
+    const float cx = x + (1 - ge) * 110 * lobby_dir_, cop = pop * ge, mid = (ENC_TOP + ENC_FOOT) / 2;
+    auto empty = [&](const std::string& why) {
+        float ww = std::min(a.text->CalcTextSizeA(22, FLT_MAX, 0, why.c_str()).x, W - 54);
+        ImVec2 c = v.pt(cx + (W - ww) / 2, mid);
+        text_fit(dl, a.text, a.text_m, v.sz(22), c.x, c.y, v.sz(W - 54), alpha(MUTED, cop), why);
+    };
+    if (!social_.session) {
+        empty("Not signed in");
+    } else if (waiting) {
+        ImVec2 c = v.pt(cx + W / 2, mid);
+        spinner(dl, c.x, c.y, v.sz(22), v.sz(4), alpha(WHITE, cop), now);
+    } else if (!lobby_set().loaded) {
+        empty(lobby_set().error);
+    } else if (!n) {
+        empty("No lobbies are open. Press Y to start one.");
+    } else {
+        const float by = ENC_TOP + lobbies_.bar.value(now) * 69;
+        ImVec2 b0 = v.pt(cx, by), b1 = v.pt(cx + W, by + 69);
+        dl->AddRectFilled(b0, b1, alpha(ACCENT, cop));
+        dl->AddLine(ImVec2(b0.x, b1.y - v.sz(0.5f)), ImVec2(b1.x, b1.y - v.sz(0.5f)), alpha(DARK, cop), v.sz(1));
+        for (int i = lobbies_.top; i < std::min(n, lobbies_.top + LOBBY_ROWS); i++) {
+            const LobbyRoom& r = lobby_set().rooms[i];
+            const float y = ENC_TOP + (i - lobbies_.top) * 69, cy = y + 34.5f;
+            const bool foc = i == lobbies_.row, held = lobby_set().has_hold && lobby_set().hold.id == r.id, room = !r.full();
+            hit(Hit::Row, v.pt(x, y), v.pt(x + W, y + 69), i - lobbies_.row);
+            if (!foc) dl->AddLine(v.pt(cx, y + 68.5f), v.pt(cx + W, y + 68.5f), alpha(LINE, cop), v.sz(1));
+            dl->AddRectFilled(v.pt(cx + 9, y + 4.5f), v.pt(cx + 69, y + 64.5f), alpha(foc ? DARK : RAISED, cop));
+            ImVec2 gp = v.pt(cx + 39, cy);
+            icon_mid(dl, a, v.sz(36), gp.x, gp.y, alpha(WHITE, cop), I_FLAG);
+            std::vector<std::string> l = lobby_lines(r);
+            const ImU32 fg = foc ? INK : room || held ? WHITE : MUTED, sub = foc ? INK : MUTED;
+            ImVec2 n0 = v.pt(cx + 78, l[1].empty() ? cy : cy - 13), n1 = v.pt(cx + 78, cy + 14.15f);
+            text_fit(dl, a.text, a.text_m, v.sz(22), n0.x, n0.y, v.sz(W - 78 - 230), alpha(fg, cop), l[0]);
+            if (!l[1].empty()) text_fit(dl, a.text, a.text_m, v.sz(20), n1.x, n1.y, v.sz(W - 78 - 230), alpha(sub, cop), l[1]);
+            ImVec2 sp = v.pt(cx + W - 200, cy);
+            icon_mid(dl, a, v.sz(28), sp.x, sp.y, alpha(foc ? INK : held || room ? BRIGHT : MUTED, cop), held ? I_SCHEDULE : I_GROUPS);
+            ImVec2 hp = v.pt(cx + W - 27, cy);
+            text_mid(dl, a.text, a.text_m, v.sz(22), hp.x, hp.y, alpha(foc ? INK : held ? BRIGHT : fg, cop), l[2].c_str(), true);
+        }
+        scroll_marks(dl, a, v, cx + W - 30, ENC_FOOT - 27.5f, lobbies_.top > 0, lobbies_.top + LOBBY_ROWS < n, cop);
+    }
+    dl->PopClipRect();
+    Hint hints[5];
+    int nh = 0;
+    if (n && lobby_set().loaded) hints[nh++] = {"A", "Select", RING_A};
+    hints[nh++] = {"B", "Back", RING_B};
+    if (social_.session) hints[nh++] = {"Y", "New Lobby", RING_Y};
+    if (fh3_given) hints[nh++] = {"LB", nullptr, MUTED3}, hints[nh++] = {"RB", "Switch", MUTED3};
+    enc_hint_bar(dl, a, v, L + 27, 617, hints, nh, op);
+}
+
+// A lobby, as a profile is drawn: two tabs (Lobby, Players). Lobby: its options on the left, on the right a card with its mode, what it
+// is doing and its facts. Players: their rows, as the Community's.
+void Guide::draw_lobby_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now) {
+    const LobbyRoom* room = lobby_now();
+    if (!room) return;
+    View v{origin, s, zoom};
+    const float L = ENC_L, W = ENC_W, TOP = 152;
+    float slide, pop, title_op;
+    page_motion(now, op, &slide, &pop, &title_op);
+    std::vector<std::string> lines = lobby_lines(*room);
+    draw_header_encore(dl, a, origin, s, zoom, op, L, W, lines[0].c_str(), title_op);
+    const float x = L + slide;
+    char players_label[32];
+    snprintf(players_label, sizeof players_label, "Players (%d)", int(room->members.size()));
+    const char* names[2] = {"Lobby", players_label};
+    for (int t = 0; t < 2; t++) {
+        const bool on = t == lobby_tab_;
+        const float tx = x + t * 431;
+        dl->AddRectFilled(v.pt(tx, 96), v.pt(tx + 431, TOP), alpha(on ? PANEL : TAB, pop));
+        float lw = a.text->CalcTextSizeA(24, FLT_MAX, 0, names[t]).x;
+        ImVec2 lp = v.pt(on ? tx + 30 : tx + (431 - lw) / 2, 124);
+        text_mid(dl, a.text, a.text_m, v.sz(24), lp.x, lp.y, alpha(on ? WHITE : TAB_TEXT, pop), names[t]);
+        if (!on) hit(Hit::Pad, v.pt(tx, 96), v.pt(tx + 431, TOP), int(t ? PadEvent::Rb : PadEvent::Lb));
+    }
+    ImVec2 p0 = v.pt(x, TOP), p1 = v.pt(x + W, ENC_FOOT);
+    dl->AddRectFilled(p0, p1, alpha(PANEL, pop));
+    dl->PushClipRect(p0, p1, true);
+    const float te = ease_guide(std::clamp(float((now - lobby_at_) / 0.26), 0.0f, 1.0f));
+    const float ox = x + (1 - te) * 110 * lobby_dir_, oop = pop * te;
+    if (lobby_tab_ == 0) {
+        std::vector<Opt> opts = lobby_options();
+        dl->PushClipRect(v.pt(x, TOP), v.pt(x + 431, ENC_FOOT), true);
+        enc_option_list(dl, a, v, ox, TOP + 4, 431, 50, 23, 30, opts, lobby_row_[0], lobby_bar_.value(now), oop);
+        dl->PopClipRect();
+        // the card: the mode on the accent, what the lobby is doing, then its facts one per line, their values at the right
+        const float fade = pop * std::clamp(float((now - lobby_at_) / 0.16), 0.0f, 1.0f);
+        const float cx = x + 431 + 14, cw = 431 - 28, cy0 = TOP + 14;
+        dl->AddRectFilled(v.pt(cx, cy0), v.pt(cx + cw, cy0 + 46), alpha(ACCENT, fade));
+        ImVec2 mp = v.pt(cx + 16, cy0 + 23);
+        text_fit(dl, a.text, a.text_m, v.sz(24), mp.x, mp.y, v.sz(cw - 32), alpha(INK, fade), lines[0]);
+        dl->AddRectFilled(v.pt(cx, cy0 + 46), v.pt(cx + cw, ENC_FOOT - 14), alpha(PANE, fade));
+        float y = cy0 + 46 + 16;
+        if (!lines[1].empty()) y += wrapped(dl, a, v, 21, 1.3f, cx + 16, y, cw - 32, alpha(WHITE, fade), lines[1]) + 10;
+        std::vector<std::pair<std::string, std::string>> facts = {{"Game", GAME_NAMES[lobby_game_]},
+                                                                   {"Lobby", room->id.substr(0, 8)},
+                                                                   {"Players", count_words(*room)},
+                                                                   {"Spots held", std::to_string(room->held)}};
+        int left = lobby_set().has_hold && lobby_set().hold.id == room->id ? hold_left() : -1;
+        if (left >= 0) facts.push_back({"Your spot", clock_words(left)});
+        for (auto& f : facts) {
+            ImVec2 kp = v.pt(cx + 16, y + 16), vp = v.pt(cx + cw - 16, y + 16);
+            text_mid(dl, a.text, a.text_m, v.sz(21), kp.x, kp.y, alpha(MUTED, fade), f.first.c_str());
+            text_mid(dl, a.text, a.text_m, v.sz(21), vp.x, vp.y, alpha(WHITE, fade), f.second.c_str(), true);
+            y += 32;
+        }
+    } else {
+        const int n = int(room->members.size());
+        if (!n) {
+            const char* why = "Nobody is in this lobby yet";
+            float ww = a.text->CalcTextSizeA(22, FLT_MAX, 0, why).x;
+            ImVec2 c = v.pt(ox + (W - ww) / 2, (TOP + ENC_FOOT) / 2);
+            text_mid(dl, a.text, a.text_m, v.sz(22), c.x, c.y, alpha(MUTED, oop), why);
+        } else {
+            const float by = TOP + lobby_players_.bar.value(now) * 69;
+            ImVec2 b0 = v.pt(ox, by), b1 = v.pt(ox + W, by + 69);
+            dl->AddRectFilled(b0, b1, alpha(ACCENT, oop));
+            dl->AddLine(ImVec2(b0.x, b1.y - v.sz(0.5f)), ImVec2(b1.x, b1.y - v.sz(0.5f)), alpha(DARK, oop), v.sz(1));
+            for (int i = lobby_players_.top; i < std::min(n, lobby_players_.top + LOBBY_ROWS); i++) {
+                Friend f = room->members[i];
+                if (const Friend* known = find(f.xuid)) f = *known;
+                const bool mine = f.xuid == social_.me.xuid;
+                const float y = TOP + (i - lobby_players_.top) * 69;
+                hit(Hit::Row, v.pt(x, y), v.pt(x + W, y + 69), i - lobby_players_.row);
+                player_row(dl, a, origin, s, zoom, ox, y, f, mine ? Relation::Friend : relation(f.xuid), i == lobby_players_.row, false, -1, oop);
+            }
+            scroll_marks(dl, a, v, ox + W - 30, ENC_FOOT - 27.5f, lobby_players_.top > 0, lobby_players_.top + LOBBY_ROWS < n, oop);
+        }
+    }
+    dl->PopClipRect();
+    const Hint hints[] = {{"A", "Select", RING_A}, {"B", "Back", RING_B}, {"LB", nullptr, MUTED3}, {"RB", "Switch", MUTED3}};
+    enc_hint_bar(dl, a, v, L + 27, 617, hints, 4, op);
+}
