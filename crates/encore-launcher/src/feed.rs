@@ -1,7 +1,7 @@
 //! What Home's carousel and Home > News show, read from the servers every 15 minutes so nothing on Home is older than it must be:
 //! - each game's home document: FH2MP's `/v1/home` and FH3MP's `/fh3mp/v1/home` (the same shape: encore-core home.rs), for the month's
 //!   Rivals events, the newest record and the server's posts; a server without one (FH3MP until it serves it) adds nothing;
-//! - the website's garage: the livery of the week and the photo of the week (encore-core garage.rs), with their pictures;
+//! - the website's garage: the week's three liveries and three photos (encore-core garage.rs), with their pictures;
 //! - each game's releases on GitHub (FH2MP, FH3MP) and Azimuth's devlog, for the news.
 //!
 //! The carousel (`spots`) keeps only what is current: the month's Rivals while the rotation runs (two events a game, a different two each
@@ -51,9 +51,10 @@ const RIVALS_PAGE: &str = "https://forza.scuffed.af/challenges/";
 pub struct Sources {
     /// Each game's home document, by `notices::index`; None when there was none.
     pub home: [Option<Value>; 2],
-    /// The garage's livery and photo of the week (Forza Horizon 2's website), their `image` a file in the cache ("" when it did not come).
-    pub livery: Option<Featured>,
-    pub photo: Option<Featured>,
+    /// The garage's liveries and photos of the week (Forza Horizon 2's website), best first, each with its picture in the cache (`image`);
+    /// a pick whose picture did not come is left out.
+    pub livery: Vec<Featured>,
+    pub photo: Vec<Featured>,
     /// Each game's releases, newest first (manifest::Releases::list), by `notices::index`.
     pub releases: [Vec<Value>; 2],
     /// Pictures read into the cache: address -> file.
@@ -251,12 +252,19 @@ pub fn spots(src: &Sources, notices: &[Card], now: f64) -> Vec<Spot> {
             .take(NEWS_ON_HOME)
             .map(|c| spot(game_of(&c), c)),
     );
-    if let Some(f) = &src.livery {
-        out.push(spot(Some(Game::Fh2), pick(f, "livery", "LIVERY OF THE WEEK")));
-    }
-    if let Some(f) = &src.photo {
-        out.push(spot(Some(Game::Fh2), pick(f, "photo", "PHOTO OF THE WEEK")));
-    }
+    // the week's best livery and photo here; their runners-up after Rivals and the records, while there is room
+    let picks = |all: &[Featured], kind: &str, tag: &str| -> Vec<Spot> { all.iter().map(|f| spot(Some(Game::Fh2), pick(f, kind, tag))).collect() };
+    let (mut liveries, mut photos) = (
+        picks(&src.livery, "livery", "LIVERY OF THE WEEK"),
+        picks(&src.photo, "photo", "PHOTO OF THE WEEK"),
+    );
+    let more: Vec<Spot> = liveries
+        .split_off(liveries.len().min(1))
+        .into_iter()
+        .chain(photos.split_off(photos.len().min(1)))
+        .collect();
+    out.extend(liveries);
+    out.extend(photos);
     // the month's Rivals: a different few each day, the games taking turns
     let day = (now / DAY).floor().max(0.0) as usize;
     let per_game: Vec<Vec<Spot>> = games()
@@ -292,6 +300,7 @@ pub fn spots(src: &Sources, notices: &[Card], now: f64) -> Vec<Spot> {
             out.extend(src.cards(g, now).into_iter().filter(|c| c.kind == "record").map(|c| spot(Some(g), c)));
         }
     }
+    out.extend(more);
     // an item with no picture of its own and no game to show the splash of (Azimuth's devlog) is not shown: the carousel is pictures
     out.retain(|s| !s.picture.is_empty());
     out.truncate(MAX_SPOTS);
@@ -349,18 +358,29 @@ fn keep_picture(api: &encore_core::api::Api, dir: &Path, url: &str) -> Option<St
     kept.then(|| file.display().to_string())
 }
 
-/// A garage page's pick of the week, its picture in the cache.
-fn read_pick(api: &encore_core::api::Api, dir: &Path, page: &str) -> Option<Featured> {
-    let html = match api.call("GET", page, None, None, PAGE_LIMIT) {
-        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-        Err(e) => {
-            tracing::info!(target: "dash", page = %page, error = %e, "feed.garage_unread");
-            return None;
-        }
+/// The garage's picks of the week of a kind (`livery`, `photo`), best first, with their pictures in the cache: the weekly picks' JSON,
+/// else the page's old single design of the week (the website before its weekly picks). A pick whose picture did not come is left out.
+fn read_picks(api: &encore_core::api::Api, dir: &Path, kind: &str, page: &str) -> Vec<Featured> {
+    let get = |url: &str| {
+        api.call("GET", url, None, None, PAGE_LIMIT)
+            .inspect_err(|e| tracing::info!(target: "dash", url = %url, error = %e, "feed.garage_unread"))
+            .ok()
     };
-    let mut f = encore_core::garage::featured(&html, page)?;
-    f.image = keep_picture(api, dir, &f.image).unwrap_or_default();
-    Some(f)
+    let json = get(&encore_core::garage::weekly_url(kind)).and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let picks = match json {
+        Some(doc) if doc["weeks"].is_array() => encore_core::garage::weekly(&doc, page),
+        _ => get(page)
+            .and_then(|b| encore_core::garage::featured(&String::from_utf8_lossy(&b), page))
+            .into_iter()
+            .collect(),
+    };
+    picks
+        .into_iter()
+        .filter_map(|mut f| {
+            f.image = keep_picture(api, dir, &f.image)?;
+            Some(f)
+        })
+        .collect()
 }
 
 /// One read of everything. `last`: the previous read, whose releases stay when GitHub is not asked this time.
@@ -383,8 +403,8 @@ pub fn read(dev: bool, with_releases: bool, last: &Sources) -> Sources {
             Err(e) => tracing::info!(target: "dash", game = "fh3", error = %e, "dash.home_unavailable"),
         }
     }
-    s.livery = read_pick(&fh2, &dir, LIVERY_PAGE);
-    s.photo = read_pick(&fh2, &dir, PHOTO_PAGE);
+    s.livery = read_picks(&fh2, &dir, "livery", LIVERY_PAGE);
+    s.photo = read_picks(&fh2, &dir, "photo", PHOTO_PAGE);
     s.releases = if with_releases {
         let list = |r: encore_core::manifest::Releases, g: &str| {
             r.list(RELEASES_KEPT)
@@ -456,16 +476,17 @@ pub fn sample() -> Sources {
     });
     Sources {
         home: [Some(home), None],
-        livery: Some(Featured {
-            heading: "Livery of the week: Modern Rally".into(),
+        livery: vec![Featured {
+            rank: 1,
+            heading: "Livery of the week #1: Modern Rally".into(),
             name: "Modern Rally".into(),
             author: "V3NUS".into(),
             car: "Mitsubishi Galant VR-4".into(),
             class: "C".into(),
-            note: "Most downloaded new livery this week: 101 downloads, 0 likes.".into(),
+            note: "#1 this week: 101 downloads, 0 likes.".into(),
             image: String::new(),
             url: LIVERY_PAGE.into(),
-        }),
+        }],
         ..Default::default()
     }
 }
@@ -494,6 +515,7 @@ mod tests {
 
     fn livery() -> Featured {
         Featured {
+            rank: 1,
             heading: "Livery of the week: Modern Rally".into(),
             name: "Modern Rally".into(),
             author: "V3NUS".into(),
@@ -512,7 +534,7 @@ mod tests {
                 Some(fh2_home()),
                 Some(json!({"rotation": {"endsAt": NOW - 1.0}, "events": [{"name": "Ended", "rows": []}]})),
             ],
-            livery: Some(livery()),
+            livery: vec![livery()],
             ..Default::default()
         };
         let notice = Card {
@@ -548,6 +570,38 @@ mod tests {
         assert_eq!(s[0].game, Some(Game::Fh2));
         assert_eq!(s[3].card.text, "V3NUS · Mitsubishi Galant VR-4");
         assert!(s.len() <= MAX_SPOTS);
+    }
+
+    /// The user, 2026-11-27: three liveries and three photos of the week. The best of each comes early, the runners-up after Rivals.
+    #[test]
+    fn the_weeks_best_livery_and_photo_come_first_and_their_runners_up_after_rivals() {
+        let three = |kind: &str| -> Vec<Featured> {
+            (1..=3)
+                .map(|n| Featured {
+                    rank: n,
+                    name: format!("{kind} {n}"),
+                    image: format!("/cache/news/{kind}{n}"),
+                    ..livery()
+                })
+                .collect()
+        };
+        let src = Sources {
+            home: [Some(fh2_home()), None],
+            livery: three("livery"),
+            photo: three("photo"),
+            ..Default::default()
+        };
+        let s = spots(&src, &[], NOW);
+        let titles: Vec<&str> = s.iter().map(|x| x.card.title.as_str()).collect();
+        let at = |t: &str| titles.iter().position(|x| *x == t).unwrap();
+        assert!(at("livery 1") < at("photo 1") && at("photo 1") < at(s.iter().find(|x| x.card.kind == "rivals").unwrap().card.title.as_str()));
+        assert!(at("Wolf") < at("livery 2"), "the record before the runners-up");
+        assert_eq!(
+            &titles[at("livery 2")..],
+            &["livery 2", "livery 3", "photo 2", "photo 3"][..titles.len() - at("livery 2")]
+        );
+        assert_eq!(s[at("photo 1")].card.kind, "photo");
+        assert_eq!(s.len(), MAX_SPOTS);
     }
 
     #[test]

@@ -1,11 +1,14 @@
-//! The website's garage pages (`/garage/?kind=livery`, `?kind=photo`): the design of the week the page puts over its grid. The website has
-//! no JSON for it, so it is read from the page's own markup (`<section class="fz-featured">`: the preview, `fh-featured-title`, the
+//! The website's garage: its picks of the week. Since the weekly picks (three liveries and three photos, fixed for the week) it serves them
+//! as JSON (`/api/garage/weekly/?kind=livery|photo`, read by `weekly`). Before them it had one design of the week, read from the page's own
+//! markup by `featured` (`<section class="fz-featured">`: the preview, `fh-featured-title`, the
 //! `fz-by` line with the author in `<b>` and the car after it, the `fz-muted` note under it). A page without the block (the photos page
 //! has none yet) gives nothing, and so does a page whose markup changed: the home carousel then simply has no card for it.
 
 /// A garage page's design of the week.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Featured {
+    /// Its place among the week's picks (1 to 3); 1 for the old single design of the week.
+    pub rank: u32,
     /// The heading as the page writes it ("Livery of the week: Modern Rally").
     pub heading: String,
     /// The design's own name ("Modern Rally"): the heading after its colon, else the picture's alt text.
@@ -99,6 +102,7 @@ pub fn featured(html: &str, page: &str) -> Option<Featured> {
         return None;
     }
     Some(Featured {
+        rank: 1,
         heading,
         name,
         author,
@@ -108,6 +112,50 @@ pub fn featured(html: &str, page: &str) -> Option<Featured> {
         image,
         url: page.to_string(),
     })
+}
+
+/// The garage's JSON of the weekly picks of a kind (`livery` or `photo`).
+pub fn weekly_url(kind: &str) -> String {
+    format!("https://forza.scuffed.af/api/garage/weekly/?kind={kind}")
+}
+
+/// This week's picks in the website's `/api/garage/weekly/` answer (`{"kind", "weeks": [{"week", "picks": [...]}]}`, this week first),
+/// in their order; `page` is the garage page each links to. A pick with no preview (`preview` null, or not https) has no `image`.
+pub fn weekly(doc: &serde_json::Value, page: &str) -> Vec<Featured> {
+    let kind = doc["kind"].as_str().unwrap_or("");
+    let what = if kind == "photo" { "Photo" } else { "Livery" };
+    let mut picks: Vec<Featured> = doc["weeks"][0]["picks"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|p| {
+            let name = p["title"].as_str().unwrap_or("").trim().to_string();
+            if name.is_empty() {
+                return None;
+            }
+            let rank = p["rank"].as_u64().unwrap_or(1) as u32;
+            let n = |k: &str| p[k].as_u64().unwrap_or(0);
+            let plural = |v: u64, one: &str| format!("{v} {one}{}", if v == 1 { "" } else { "s" });
+            Some(Featured {
+                rank,
+                heading: format!("{what} of the week #{rank}: {name}"),
+                name,
+                author: p["gamertag"].as_str().unwrap_or("").to_string(),
+                car: p["car"].as_str().unwrap_or("").to_string(),
+                class: p["class"].as_str().unwrap_or("").to_string(),
+                note: format!(
+                    "#{rank} this week: {}, {}.",
+                    plural(n("downloads"), "download"),
+                    plural(n("likes"), "like")
+                ),
+                image: p["preview"].as_str().filter(|u| u.starts_with("https://")).unwrap_or("").to_string(),
+                url: page.to_string(),
+            })
+        })
+        .collect();
+    picks.sort_by_key(|f| f.rank);
+    picks
 }
 
 #[cfg(test)]
@@ -137,6 +185,37 @@ mod tests {
         assert_eq!(f.class, "C");
         assert_eq!(f.note, "Most downloaded new livery this week: 101 downloads, 0 likes.");
         assert_eq!(f.image, "https://forza.scuffed.af/garage/7106/preview.png?v=2");
+    }
+
+    #[test]
+    fn the_weeks_three_picks_from_the_garage_json() {
+        let doc = serde_json::json!({"kind": "livery", "weeks": [
+            {"week": "2026-11-23", "picks": [
+                {"rank": 2, "id": 9, "title": "Second", "gamertag": "B", "car": "Celica GT", "class": "D", "likes": 1, "downloads": 3,
+                 "preview": null},
+                {"rank": 1, "id": 123, "title": "Modern Rally", "gamertag": "V3NUS", "car": "Mitsubishi Galant VR-4", "class": "C",
+                 "likes": 8, "downloads": 14, "shared": 1763500000, "preview": "https://forza.scuffed.af/garage/123/preview.png?v=2"},
+                {"rank": 3, "id": 5, "title": " ", "gamertag": "C"}
+            ]},
+            {"week": "2026-11-16", "picks": [{"rank": 1, "title": "Last week"}]}
+        ]});
+        let w = weekly(&doc, "https://forza.scuffed.af/garage/?kind=livery");
+        assert_eq!(
+            w.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+            ["Modern Rally", "Second"],
+            "this week's, by rank; untitled left out"
+        );
+        assert_eq!(w[0].heading, "Livery of the week #1: Modern Rally");
+        assert_eq!(
+            (w[0].author.as_str(), w[0].car.as_str(), w[0].class.as_str()),
+            ("V3NUS", "Mitsubishi Galant VR-4", "C")
+        );
+        assert_eq!(w[0].note, "#1 this week: 14 downloads, 8 likes.");
+        assert_eq!(w[0].image, "https://forza.scuffed.af/garage/123/preview.png?v=2");
+        assert_eq!((w[1].image.as_str(), w[1].note.as_str()), ("", "#2 this week: 3 downloads, 1 like."));
+        // no picks while the game server is away, or a page that is not the JSON
+        assert!(weekly(&serde_json::json!({"kind": "photo", "weeks": [{"week": "2026-11-23", "picks": []}]}), "").is_empty());
+        assert!(weekly(&serde_json::json!("<html>"), "").is_empty());
     }
 
     #[test]
