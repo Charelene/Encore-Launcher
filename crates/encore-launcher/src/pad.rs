@@ -1,6 +1,7 @@
 //! The pad and keys that drive the Guide (plan phase 3, Guide v0). On Windows a thread reads the first connected pad through XInput every
-//! 33 ms, with `XInputGetStateEx` (xinput1_4 ordinal 100) so the Guide button is seen; holding it for one second opens or closes the Guide.
-//! Home also toggles it while the game or the Guide has the focus. While the Guide is open the thread turns the pad into navigation events
+//! 33 ms; holding Start (the Menu button) for two and a half seconds opens or closes the Guide while the dash is in front, and a ring
+//! fills in the window's top left corner while it is held ([`held`]; the user, 2026-11-27: the Guide button is no longer used, it caused
+//! too many issues). Home also toggles it while the game or the Guide has the focus. While the Guide is open the thread turns the pad into navigation events
 //! (a held direction repeats after 400 ms, then every 80 ms). On Linux the thread reads the first gamepad's evdev node instead
 //! (pad/evdev.rs) into the same XInput reading, so all of that is shared; there Home is not read (no system-wide key state without the
 //! keyboard's node), and whether the dash is in front is egui's window focus (`window_focused`). Other systems get no events yet.
@@ -47,7 +48,7 @@ fn set_raw(r: Option<Raw>) {
 /// What the Guide gets from the pad and the keyboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PadEvent {
-    /// The Guide button (or on Linux Start, [`START_HOLD`]) was held for [`GUIDE_HOLD_MS`], or Home was pressed: open or close.
+    /// Start was held for [`GUIDE_HOLD_MS`], or Home was pressed: open or close.
     Toggle,
     Up,
     Down,
@@ -69,15 +70,29 @@ pub enum PadEvent {
     RsRight,
 }
 
-/// How long the Guide button is held to open the Guide: two seconds on Linux, where a held Guide button is also Steam's (its menu opens
-/// on a short press in Gaming Mode), one elsewhere (the user, 2026-11-20).
-pub const GUIDE_HOLD_MS: u64 = if cfg!(target_os = "linux") { 2000 } else { 1000 };
-/// [`GUIDE_HOLD_MS`] in words, for the log.
-pub const GUIDE_HOLD_WORDS: &str = if cfg!(target_os = "linux") { "two seconds" } else { "a second" };
-/// Linux: Start held for [`GUIDE_HOLD_MS`] also opens and closes the Guide. In Steam's Gaming Mode the Guide button is Steam's, and a
-/// Steam Deck has none, but Start reaches every program (the user, 2026-11-20). A short Start is still Start (Play), given when it is let
-/// go rather than when pressed, so that a hold never starts a game first.
-pub const START_HOLD: bool = cfg!(target_os = "linux");
+/// How long Start is held to open or close the Guide, everywhere (the game's Guide has the same: guide/src/guide.h PadReader::HOLD_MS).
+/// A short Start is still Start (Play), given when it is let go rather than when pressed, so that a hold never starts a game first.
+pub const GUIDE_HOLD_MS: u64 = 2500;
+
+/// Since when Start has been held toward the Guide's hold while the dash is in front (None: it is not), as the reader last saw it.
+static HOLD: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// How long Start has been held toward the Guide's hold, in seconds (None: it is not, or the dash is not in front): the hold ring.
+pub fn held() -> Option<f32> {
+    HOLD.lock().unwrap_or_else(|e| e.into_inner()).map(|t| t.elapsed().as_secs_f32())
+}
+
+/// The reader's hold after a reading: -> whether it started or ended (the dash is woken to draw or clear the ring).
+fn set_hold(held_ms: Option<u64>) -> bool {
+    let mut h = HOLD.lock().unwrap_or_else(|e| e.into_inner());
+    let was = h.is_some();
+    match held_ms {
+        Some(ms) if !was => *h = std::time::Instant::now().checked_sub(std::time::Duration::from_millis(ms)),
+        None => *h = None,
+        _ => {}
+    }
+    was != h.is_some()
+}
 const REPEAT_DELAY_MS: u64 = 400;
 const REPEAT_EVERY_MS: u64 = 80;
 /// XInput.h XINPUT_GAMEPAD_TRIGGER_THRESHOLD.
@@ -104,9 +119,7 @@ pub mod bits {
 #[derive(Default)]
 pub struct Reader {
     prev: u16,
-    guide_since: Option<u64>,
-    guide_fired: bool,
-    /// [`START_HOLD`]: when Start went down, and whether its hold has toggled the Guide.
+    /// When Start went down, and whether its hold has toggled the Guide.
     start_since: Option<u64>,
     start_fired: bool,
     dir: Option<PadEvent>,
@@ -143,43 +156,31 @@ fn direction(buttons: u16, lx: i16, ly: i16) -> Option<PadEvent> {
 }
 
 impl Reader {
-    /// One reading at `now_ms`; `open` says whether the Guide is showing (navigation events only then).
+    /// One reading at `now_ms`; `open` says whether the dash is in front (the Guide's hold and navigation events only then: with the
+    /// game in front, Start held is the game's own Guide's).
     pub fn feed(&mut self, buttons: u16, lx: i16, ly: i16, now_ms: u64, open: bool) -> Vec<PadEvent> {
         use bits::*;
         let mut out = Vec::new();
-        if buttons & GUIDE != 0 {
-            let since = *self.guide_since.get_or_insert(now_ms);
-            if !self.guide_fired && now_ms - since >= GUIDE_HOLD_MS {
-                self.guide_fired = true;
+        // Start held: the Guide; let go before that: Start. Held with the dash behind, it is the game's until it is let go.
+        let mut start_tap = false;
+        if buttons & START != 0 {
+            let since = *self.start_since.get_or_insert(now_ms);
+            if !open {
+                self.start_fired = true;
+            } else if !self.start_fired && now_ms - since >= GUIDE_HOLD_MS {
+                self.start_fired = true;
                 out.push(PadEvent::Toggle);
             }
         } else {
-            if open && self.guide_since.is_some() && !self.guide_fired {
-                out.push(PadEvent::Toggle); // a short press closes an open Guide
-            }
-            self.guide_since = None;
-            self.guide_fired = false;
-        }
-        // Start held: the Guide; let go before that: Start
-        let mut start_tap = false;
-        if START_HOLD {
-            if buttons & START != 0 {
-                let since = *self.start_since.get_or_insert(now_ms);
-                if !self.start_fired && now_ms - since >= GUIDE_HOLD_MS {
-                    self.start_fired = true;
-                    out.push(PadEvent::Toggle);
-                }
-            } else {
-                start_tap = self.start_since.is_some() && !self.start_fired;
-                self.start_since = None;
-                self.start_fired = false;
-            }
+            start_tap = self.start_since.is_some() && !self.start_fired;
+            self.start_since = None;
+            self.start_fired = false;
         }
         if open {
             if start_tap {
                 out.push(PadEvent::Start);
             }
-            let pressed = buttons & !self.prev & if START_HOLD { !START } else { !0 };
+            let pressed = buttons & !self.prev & !START;
             for (b, e) in [
                 (A, PadEvent::A),
                 (B, PadEvent::B),
@@ -187,7 +188,6 @@ impl Reader {
                 (Y, PadEvent::Y),
                 (LB, PadEvent::Lb),
                 (RB, PadEvent::Rb),
-                (START, PadEvent::Start),
                 (LEFT_THUMB, PadEvent::Ls),
             ] {
                 if pressed & b != 0 {
@@ -212,6 +212,11 @@ impl Reader {
         }
         self.prev = buttons;
         out
+    }
+
+    /// How long Start has been held toward the Guide's hold at `now_ms` (for the hold ring), or None when it is not.
+    pub fn held(&self, now_ms: u64) -> Option<u64> {
+        self.start_since.filter(|_| !self.start_fired).map(|s| now_ms.saturating_sub(s))
     }
 
     /// The triggers: one event as a trigger passes XINPUT_GAMEPAD_TRIGGER_THRESHOLD (30 of 255), none while it is held.
@@ -560,17 +565,14 @@ mod win {
             tracing::warn!("guide: no XInput DLL: the pad cannot open the Guide (Home still does)");
             return;
         };
-        tracing::info!(
-            guide_button = ex,
-            "guide: pad reader started (hold the Guide button 1 s, or press Home in the game)"
-        );
+        tracing::info!(ex, "guide: pad reader started (hold Start 2.5 s, or press Home in the game)");
         std::thread::Builder::new()
             .name("guide-pad".into())
             .spawn(move || {
                 let t0 = Instant::now();
                 let mut reader = Reader::default();
                 let (mut slot, mut next_scan, mut home_was) = (None::<u32>, Duration::ZERO, false);
-                let (mut guide_seen, mut home_logged) = (false, 0u32);
+                let mut home_logged = 0u32;
                 loop {
                     std::thread::sleep(Duration::from_millis(33));
                     let now = t0.elapsed();
@@ -599,10 +601,6 @@ mod win {
                             tracing::info!(slot = s, "guide: pad found in XInput slot");
                         }
                     }
-                    if slot.is_some() && st.buttons & bits::GUIDE != 0 && !guide_seen {
-                        guide_seen = true;
-                        tracing::info!("guide: the pad's Guide button is seen (hold it for {GUIDE_HOLD_WORDS})");
-                    }
                     super::set_raw(slot.and(open().then_some(super::Raw {
                         buttons: st.buttons,
                         lx: st.lx,
@@ -612,12 +610,19 @@ mod win {
                         lt: st.lt,
                         rt: st.rt,
                     })));
-                    if slot.is_some() {
-                        events.extend(reader.feed(st.buttons, st.lx, st.ly, now.as_millis() as u64, open()));
+                    let ring = if slot.is_some() {
+                        let ms = now.as_millis() as u64;
+                        events.extend(reader.feed(st.buttons, st.lx, st.ly, ms, open()));
                         if open() {
-                            events.extend(reader.right_stick(st.rx, now.as_millis() as u64));
+                            events.extend(reader.right_stick(st.rx, ms));
                             events.extend(reader.triggers(st.lt, st.rt));
                         }
+                        super::set_hold(reader.held(ms))
+                    } else {
+                        super::set_hold(None)
+                    };
+                    if ring && events.is_empty() {
+                        wake();
                     }
                     if !events.is_empty() {
                         for e in events {
@@ -672,25 +677,18 @@ mod tests {
         assert!(r.feed(LEFT_THUMB, 0, 0, 40, true).is_empty(), "held");
     }
 
+    /// The Guide button opens nothing any more (the user, 2026-11-27), held or tapped, open or not.
     #[test]
-    fn guide_hold_toggles_once() {
+    fn the_guide_button_opens_nothing() {
         let mut r = Reader::default();
-        let mut got = Vec::new();
-        // nothing before the hold's length (two seconds on Linux, one elsewhere), one Toggle once it is reached
-        for t in (0..GUIDE_HOLD_MS).step_by(33) {
-            got.extend(r.feed(GUIDE, 0, 0, t, false));
+        for open in [false, true] {
+            let mut got = Vec::new();
+            for t in (0..GUIDE_HOLD_MS + 1000).step_by(33) {
+                got.extend(r.feed(GUIDE, 0, 0, t, open));
+            }
+            got.extend(r.feed(0, 0, 0, GUIDE_HOLD_MS + 1100, open));
+            assert!(got.is_empty(), "{got:?}");
         }
-        assert!(got.is_empty(), "{got:?}");
-        let end = GUIDE_HOLD_MS + 500;
-        for t in (GUIDE_HOLD_MS..end).step_by(33) {
-            got.extend(r.feed(GUIDE, 0, 0, t, false));
-        }
-        assert_eq!(got, vec![PadEvent::Toggle]);
-        assert!(r.feed(0, 0, 0, end + 100, true).is_empty()); // releasing after the hold does not close it again
-        let mut close = Vec::new();
-        close.extend(r.feed(GUIDE, 0, 0, end + 200, true));
-        close.extend(r.feed(0, 0, 0, end + 300, true)); // a short press closes an open Guide
-        assert_eq!(close, vec![PadEvent::Toggle]);
     }
 
     #[test]
@@ -709,15 +707,23 @@ mod tests {
         assert_eq!(r.feed(0, 30000, 0, 1200, true), vec![PadEvent::Right]);
     }
 
-    /// Linux: Start held for the Guide's hold toggles the Guide and gives no Start; a short Start is Start, when it is let go.
-    #[cfg(target_os = "linux")]
+    /// Start held for two and a half seconds toggles the Guide and gives no Start; a short Start is Start, when it is let go; the hold
+    /// ring's time counts up while it is held and stops as the hold fires.
     #[test]
     fn start_held_toggles_the_guide_and_a_short_start_is_start_on_release() {
+        assert_eq!(GUIDE_HOLD_MS, 2500);
         let mut r = Reader::default();
         let mut got = Vec::new();
         for t in (0..GUIDE_HOLD_MS + 300).step_by(33) {
+            if t < GUIDE_HOLD_MS {
+                assert!(got.is_empty(), "nothing before 2.5 s ({t} ms): {got:?}");
+            }
             got.extend(r.feed(START, 0, 0, t, true));
+            if t == 1254 {
+                assert_eq!(r.held(t), Some(1254), "the ring's time while held");
+            }
         }
+        assert_eq!(r.held(GUIDE_HOLD_MS + 300), None, "the ring stops once the hold fired");
         got.extend(r.feed(0, 0, 0, GUIDE_HOLD_MS + 400, true));
         assert_eq!(got, vec![PadEvent::Toggle], "the hold, and no Start after it");
         let mut tap = r.feed(START, 0, 0, 10_000, true);
@@ -725,13 +731,28 @@ mod tests {
         tap.extend(r.feed(START, 0, 0, 10_300, true));
         tap.extend(r.feed(0, 0, 0, 10_400, true));
         assert_eq!(tap, vec![PadEvent::Start]);
-        // with the dash not in front a short Start is nothing, and a hold still toggles
+        assert_eq!(r.held(10_400), None);
+    }
+
+    /// With the game in front Start is the game's (its own Guide opens on the hold): the dash neither toggles nor draws a ring, and a
+    /// hold that began in the game does not count once the dash comes in front, until Start is let go.
+    #[test]
+    fn start_held_with_the_dash_behind_is_the_games() {
+        let mut r = Reader::default();
+        let mut away = Vec::new();
+        for t in (0..GUIDE_HOLD_MS + 100).step_by(33) {
+            away.extend(r.feed(START, 0, 0, t, false));
+            assert_eq!(r.held(t), None);
+        }
+        assert!(away.is_empty(), "{away:?}");
+        let mut came = Vec::new();
+        for t in (GUIDE_HOLD_MS + 100..2 * GUIDE_HOLD_MS + 600).step_by(33) {
+            came.extend(r.feed(START, 0, 0, t, true));
+        }
+        came.extend(r.feed(0, 0, 0, 2 * GUIDE_HOLD_MS + 700, true));
+        assert!(came.is_empty(), "the game's hold, let go in front of the dash: {came:?}");
+        // and a short Start with the dash behind is nothing
         assert!(r.feed(START, 0, 0, 20_000, false).is_empty());
         assert!(r.feed(0, 0, 0, 20_100, false).is_empty());
-        let mut away = Vec::new();
-        for t in (30_000..30_000 + GUIDE_HOLD_MS + 100).step_by(33) {
-            away.extend(r.feed(START, 0, 0, t, false));
-        }
-        assert_eq!(away, vec![PadEvent::Toggle]);
     }
 }

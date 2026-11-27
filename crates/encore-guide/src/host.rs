@@ -144,9 +144,11 @@ unsafe extern "C" {
     fn guide_host_busy() -> c_int;
     fn guide_host_frame(w: f32, h: f32, tex: *const GhTextures, out: *mut GhFrame) -> c_int;
     fn guide_host_take_command(out: *mut GhCommand) -> c_int;
+    fn guide_host_set_hold(held: f32);
+    fn guide_host_hold_busy() -> c_int;
 }
 
-/// A pad event, as the Guide's PadEvent (guide.h) has them. While the Guide is closed only `Toggle` (the Guide button) opens it.
+/// A pad event, as the Guide's PadEvent (guide.h) has them. While the Guide is closed only `Toggle` (Start held) opens it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
 pub enum Pad {
@@ -470,7 +472,7 @@ impl Guide {
         unsafe { guide_host_char(c as u32) };
     }
 
-    /// The Guide button: opens the Guide on its blades, or closes it.
+    /// Start held (or Home): opens the Guide on its blades, or closes it.
     pub fn toggle(&mut self) {
         // SAFETY: plain call
         unsafe { guide_host_toggle() };
@@ -506,10 +508,17 @@ impl Guide {
         unsafe { guide_host_typing() != 0 }
     }
 
-    /// Something of the Guide is on screen (the Guide, a toast) or still moving.
+    /// How long Start has been held toward the Guide's hold, in seconds (None: it is not): the hold ring fills in the window's top
+    /// left corner while it is, at the next `paint`. Call it every frame.
+    pub fn set_hold(&mut self, held: Option<f32>) {
+        // SAFETY: plain call
+        unsafe { guide_host_set_hold(held.unwrap_or(-1.0)) };
+    }
+
+    /// Something of the Guide is on screen (the Guide, a toast, the hold ring) or still moving.
     pub fn busy(&self) -> bool {
         // SAFETY: plain call
-        unsafe { guide_host_busy() != 0 }
+        unsafe { guide_host_busy() != 0 || guide_host_hold_busy() != 0 }
     }
 
     /// What the Guide asked of the dash since the last call.
@@ -786,7 +795,7 @@ mod tests {
     }
 
     /// The Guide starts once per process with no session, opens on Friends, and a frame of it through egui is meshes on the Guide's own
-    /// textures (Dear ImGui's font atlas, made through the texture calls), clipped to the window; it closes again with the Guide button.
+    /// textures (Dear ImGui's font atlas, made through the texture calls), clipped to the window; it closes again with Start held.
     #[test]
     fn the_guide_draws_its_friends_page_through_egui() {
         let mut g = guide();
@@ -843,13 +852,65 @@ mod tests {
         );
 
         g.pad(Pad::Toggle);
-        assert!(!g.is_open(), "the Guide button closes it");
+        assert!(!g.is_open(), "Start held closes it");
         g.pad(Pad::A);
-        assert!(!g.is_open(), "closed, only the Guide button opens it");
+        assert!(!g.is_open(), "closed, only Start held opens it");
         g.pad(Pad::Toggle);
         assert!(g.is_open());
         g.toggle();
         assert!(!g.is_open());
         assert!(g.take_commands().iter().all(|c| matches!(c, DashCommand::Sound(_))));
+    }
+
+    /// Start held toward the hold with the Guide closed: the hold ring is drawn in the window's top left corner, on its own (a press too
+    /// short to count draws nothing); let go, it fades and the Guide has nothing to draw again.
+    #[test]
+    fn start_held_draws_the_hold_ring_in_the_top_left_corner() {
+        let mut g = guide();
+        if g.is_open() {
+            g.toggle();
+        }
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0));
+        let frame = |g: &mut Guide| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut out = ctx.run_pass(input, |ctx| {
+                let painter = ctx.layer_painter(egui::LayerId::background());
+                g.paint(ctx, &painter, screen);
+            });
+            out.textures_delta.clear();
+            let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
+            prims
+                .into_iter()
+                .filter_map(|p| match p.primitive {
+                    egui::epaint::Primitive::Mesh(m) => Some(m),
+                    _ => None,
+                })
+                .flat_map(|m| m.vertices)
+                .collect::<Vec<_>>()
+        };
+        // wait out whatever the other tests left on screen (a closing Guide, a toast)
+        let until = Instant::now() + Duration::from_secs(8);
+        while g.busy() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        g.set_hold(Some(0.05));
+        assert!(!g.busy(), "a tap of Start shows nothing");
+        g.set_hold(Some(1.2));
+        assert!(g.busy());
+        let verts = frame(&mut g);
+        assert!(verts.len() > 100, "the ring in triangles ({})", verts.len());
+        assert!(
+            verts.iter().all(|v| v.pos.x < 120.0 && v.pos.y < 120.0),
+            "all of it in the top left corner"
+        );
+        g.set_hold(None);
+        assert!(g.busy(), "let go: it fades");
+        std::thread::sleep(Duration::from_millis(400));
+        frame(&mut g);
+        assert!(!g.busy(), "and is gone");
     }
 }
