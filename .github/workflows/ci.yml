@@ -1,22 +1,24 @@
 name: ci
 
 # The checks of release/ci.sh on every pull request (into main, a release-* branch, or another pull request's branch), and on every push
-# to main and release-* branches, so a change shows its checks on the pull request before it merges (until now they ran only inside
-# release.yml, on a tag, after the merge).
+# to main and release-* branches, so a change shows its checks on the pull request before it merges.
 #   rust (windows)   cargo fmt, clippy -D warnings and the workspace's tests on x86_64-pc-windows-gnu, in one compile that also builds
 #                    the launcher and stub exes (release/ci.sh lane_rust)
 #   rust (linux)     the same lane on Ubuntu 22.04, the system the AppImage is built on
 #   guide            the Guide (guide/build.sh, MSYS2 mingw64 g++ and libopus) and its tests, AvatarDriver.dll and its frame test,
 #                    the Guide's headers against FH2MP's at proto/FH2MP_COMMIT
 #   interop          proto/ and testdata/ against FH2MP's at proto/FH2MP_COMMIT, the Rust chat client against the Go test server
-# Each lane is its own job, so a failure names its lane on the pull request. The toolchains are the ones release.yml builds with.
-# Every job times out at 10 minutes (a warm run is 3 to 5), so a hung test fails fast; a build from no cache can take longer and is
-# then run again once main has saved its cache.
-# Build caches (rust-cache; interop's also with Go's modules, toolchain and build cache) are saved by pushes
-# to main only, one per job: GitHub lets every branch and pull request read main's caches, and it drops the least recently used caches
-# once a repository holds 10 GB, which copies for every release branch (and earlier, every pull request) reached, so builds started
-# from nothing; a run on main saves what it built even when it fails or times out, so a build from no cache finishes in steps.
-# Changes to documentation alone start no run. rust (windows) and rust (linux) also cache ccache's objects of the Guide's C++.
+# Each lane is its own job, so a failure names its lane on the pull request. Every job times out at 10 minutes, so a hung test fails fast.
+#
+# The Windows jobs run on the maintainer's PC, a self-hosted runner labelled "encore" (Settings > Actions > Runners): its minutes cost
+# nothing, and its build folder (ENCORE_CI_TARGET, beside the runner's checkouts) stays between runs, so a run compiles only what changed.
+# They wait while that PC is off. The PC has MSYS2 at C:\msys64 with mingw64's gcc, binutils and opus, rustup's 1.99.1-x86_64-pc-windows-gnu
+# with clippy and rustfmt, and Go; nothing here installs or changes them, nor any global setting (the toolchain is picked with
+# RUSTUP_TOOLCHAIN, Git's line endings with GIT_CONFIG_* for the checkout only).
+#
+# rust (linux) runs on GitHub's runner (2 cores, 7 GB): its build cache (rust-cache, with ccache's objects of the Guide's C++) is saved by
+# pushes to main only, which every branch and pull request can read; copies for every release branch had filled GitHub's 10 GB and
+# evicted them. A run on main saves what it built even when it fails or times out. Changes to documentation alone start no run.
 on:
   pull_request:
     paths-ignore: ["**.md", "LICENSE", "crowdin.yml"]
@@ -33,7 +35,7 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
-# no debug info in CI builds: the tests need none, and it slows every link and bloats the caches
+# no debug info in CI builds: the tests need none, and it slows every link
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
@@ -42,36 +44,17 @@ env:
 jobs:
   rust-windows:
     name: rust (windows)
-    runs-on: windows-2022
+    runs-on: [self-hosted, windows, encore]
     timeout-minutes: 10
+    env:
+      RUSTUP_TOOLCHAIN: 1.99.1-x86_64-pc-windows-gnu
+      CARGO_TARGET_DIR: ${{ github.workspace }}/../../encore-ci-target
     steps:
-      # the runner's Git turns LF into CRLF by default; signed manifests and test vectors must stay as committed
-      - name: keep line endings
-        run: git config --global core.autocrlf false
+      # signed manifests and test vectors must keep the line endings they were committed with, whatever the PC's Git says
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: toolchains
-        shell: pwsh
-        run: |
-          C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils mingw-w64-x86_64-ccache"
-          if ($LASTEXITCODE) { throw "pacman failed" }
-          rustup toolchain install 1.99.1-x86_64-pc-windows-gnu --profile minimal --component rustfmt,clippy
-          rustup default 1.99.1-x86_64-pc-windows-gnu
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: windows-gnu
-          save-if: "${{ github.ref == 'refs/heads/main' }}"
-          cache-on-failure: true
-          cache-directories: ${{ runner.temp }}/ccache
-      # what the cache holds is enough offline; only crates it lacks are downloaded. The cargo runs below are offline: cargo would
-      # otherwise ask crates.io about every dependency first (22 s on Windows)
-      - name: dependencies
+        env: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: core.autocrlf, GIT_CONFIG_VALUE_0: "false" }
+      - name: rust lane
         shell: bash
-        run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
-      # ccache: encore-guide's build.rs compiles the Guide's C++ (Dear ImGui and the Guide, -O2) on every run, about 40 s of the cores;
-      # by content, since pacman installs g++ anew each run
-      - name: fmt, clippy, the exes and the tests
-        shell: bash
-        env: { CARGO_NET_OFFLINE: "true", CXX: ccache g++, CCACHE_DIR: "${{ runner.temp }}/ccache", CCACHE_COMPILERCHECK: content, CCACHE_MAXSIZE: 500M }
         run: |
           export PATH="/c/msys64/mingw64/bin:$PATH"
           bash release/ci.sh rust
@@ -97,41 +80,28 @@ jobs:
       - name: dependencies
         run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
       # release.yml builds the AppImage
-      # ccache for the Guide's C++, as on Windows
+      # ccache for the Guide's C++ (encore-guide's build.rs), which would otherwise compile anew on every run
       - name: fmt, clippy and tests
         env: { CARGO_NET_OFFLINE: "true", CXX: ccache g++, CCACHE_DIR: "${{ runner.temp }}/ccache", CCACHE_COMPILERCHECK: content, CCACHE_MAXSIZE: 500M }
         run: bash release/ci.sh rust
 
   guide:
     name: guide
-    runs-on: windows-2022
+    runs-on: [self-hosted, windows, encore]
     timeout-minutes: 10
+    env:
+      RUSTUP_TOOLCHAIN: 1.99.1-x86_64-pc-windows-gnu
+      CARGO_TARGET_DIR: ${{ github.workspace }}/../../encore-ci-target
     steps:
-      - name: keep line endings
-        run: git config --global core.autocrlf false
+      # signed manifests and test vectors must keep the line endings they were committed with, whatever the PC's Git says
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      # FH2MP holds the masters of the Guide's shared headers (public); the lane compares them at proto/FH2MP_COMMIT
+        env: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: core.autocrlf, GIT_CONFIG_VALUE_0: "false" }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        env: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: core.autocrlf, GIT_CONFIG_VALUE_0: "false" }
         with: { repository: Charelene/FH2MP, path: FH2MP, fetch-depth: 0 }
-      - name: toolchains
-        shell: pwsh
-        run: |
-          C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils mingw-w64-x86_64-opus"
-          if ($LASTEXITCODE) { throw "pacman failed" }
-          rustup toolchain install 1.99.1-x86_64-pc-windows-gnu --profile minimal
-          rustup default 1.99.1-x86_64-pc-windows-gnu
-      # AvatarDriver.dll's frame test runs encore-fh2-driver (cargo) for its vectors
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { shared-key: windows-gnu-guide, save-if: "${{ github.ref == 'refs/heads/main' }}", cache-on-failure: true }
-      # what the cache holds is enough offline; only crates it lacks are downloaded. The cargo runs below are offline: cargo would
-      # otherwise ask crates.io about every dependency first (22 s on Windows)
-      - name: dependencies
-        shell: bash
-        run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
-      # Git Bash with MSYS2's mingw64 on PATH, as release.yml's checks job and the maintainer's PC
       - name: guide lane
         shell: bash
-        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP", CARGO_NET_OFFLINE: "true" }
+        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP" }
         run: |
           export PATH="/c/msys64/mingw64/bin:$PATH"
           bash release/ci.sh guide
@@ -140,40 +110,21 @@ jobs:
 
   interop:
     name: interop
-    runs-on: windows-2022
+    runs-on: [self-hosted, windows, encore]
     timeout-minutes: 10
+    env:
+      RUSTUP_TOOLCHAIN: 1.99.1-x86_64-pc-windows-gnu
+      CARGO_TARGET_DIR: ${{ github.workspace }}/../../encore-ci-target
     steps:
-      - name: keep line endings
-        run: git config --global core.autocrlf false
+      # signed manifests and test vectors must keep the line endings they were committed with, whatever the PC's Git says
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      # FH2MP holds the masters of proto/ and testdata/ and the Go chat test server (public)
+        env: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: core.autocrlf, GIT_CONFIG_VALUE_0: "false" }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        env: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: core.autocrlf, GIT_CONFIG_VALUE_0: "false" }
         with: { repository: Charelene/FH2MP, path: FH2MP, fetch-depth: 0 }
-      - name: toolchains
-        shell: pwsh
-        run: |
-          C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils"
-          if ($LASTEXITCODE) { throw "pacman failed" }
-          rustup toolchain install 1.99.1-x86_64-pc-windows-gnu --profile minimal
-          rustup default 1.99.1-x86_64-pc-windows-gnu
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: windows-gnu-interop
-          save-if: "${{ github.ref == 'refs/heads/main' }}"
-          cache-on-failure: true
-          # Go's modules (with the Go toolchain FH2MP's go.mod asks for) and build cache: about a minute of every run otherwise
-          cache-directories: |
-            ${{ runner.temp }}/gomod
-            ${{ runner.temp }}/gocache
-      # what the cache holds is enough offline; only crates it lacks are downloaded. The cargo runs below are offline: cargo would
-      # otherwise ask crates.io about every dependency first (22 s on Windows)
-      - name: dependencies
-        shell: bash
-        run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
       - name: interop lane
         shell: bash
-        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP", CARGO_NET_OFFLINE: "true", GOMODCACHE: "${{ runner.temp }}/gomod", GOCACHE: "${{ runner.temp }}/gocache" }
+        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP" }
         run: |
           export PATH="/c/msys64/mingw64/bin:$PATH"
-          go version
           bash release/ci.sh interop
