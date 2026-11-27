@@ -860,10 +860,13 @@ pub fn news_form(c: &Ctx, items: &[Card], now: f64) -> Form {
         .iter()
         .enumerate()
         .map(|(i, it)| {
-            let head = match (kind_words(&it.tag), it.at.map(|t| dated(t, now)[2].clone())) {
-                (k, Some(ago)) if !ago.is_empty() => format!("{k} · {ago}"),
-                (k, _) => k,
-            };
+            // which game it is from, what it is, how long ago
+            let ago = it.at.map(|t| dated(t, now)[2].clone()).unwrap_or_default();
+            let head = [it.game.clone(), kind_words(&it.tag), ago]
+                .into_iter()
+                .filter(|x| !x.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
             let icon = if it.kind == "notice" {
                 "ico_32x_info.png"
             } else {
@@ -889,7 +892,8 @@ pub fn reader(c: &Ctx, it: &Card, now: f64) -> Form {
     };
     let empty = rows.is_empty();
     let mut f = Form::new(format!("read:{}", it.url), it.title.clone(), rows, "", 0).kind(Kind::Reader);
-    f.facts = std::iter::once(kind_words(&it.tag))
+    f.facts = std::iter::once(it.game.clone())
+        .chain(std::iter::once(kind_words(&it.tag)))
         .chain(it.at.into_iter().flat_map(|t| dated(t, now)))
         .filter(|l| !l.is_empty())
         .collect();

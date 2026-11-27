@@ -14,6 +14,7 @@ pub mod dm;
 pub mod dmstore;
 pub mod download;
 pub mod fh2mp_lobbies;
+pub mod garage;
 pub mod guide_look;
 pub mod home;
 pub mod hotfix;
