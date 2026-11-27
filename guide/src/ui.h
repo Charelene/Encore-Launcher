@@ -289,10 +289,11 @@ struct Hint {
 
 // Where the mouse can act on what was drawn in the last frame, in the frame's pixels (Guide::pointer): a legend's button (Pad: a, the
 // PadEvent it stands for), a list's row (Row: a, the Up (< 0) or Down presses that bring the focus to it, as the list skips greyed rows),
+// a page's tab (Side: a, the Left (< 0) or Right presses to it),
 // a blade's tab (Tab: a, the blade) or a blade's row (BladeRow: a, the blade; b, the row). Guide::draw empties it every frame; a message
 // box's own start at HITS_BOX, so only they answer while it is up.
 struct Hit {
-    enum Kind { Pad, Row, Tab, BladeRow } kind;
+    enum Kind { Pad, Row, Side, Tab, BladeRow } kind;
     ImVec2 p0, p1;
     int a = 0, b = 0;
 };
@@ -354,6 +355,16 @@ inline void scroll_marks(ImDrawList* dl, const GuideAssets& a, const View& v, fl
     ImVec2 p = v.pt(right, cy);
     if (down) icon_mid(dl, a, v.sz(28), p.x - v.sz(14), p.y, alpha(MUTED, op), I_EXPAND_MORE);
     if (up) icon_mid(dl, a, v.sz(28), p.x - v.sz(42), p.y, alpha(MUTED, op), I_EXPAND_LESS);
+}
+
+// Something is on its way: a faint ring and an arc on it turning about once a second around (cx, cy), r and thick in pixels (Encore's
+// dash draws its own the same way, encore.rs spinner).
+inline void spinner(ImDrawList* dl, float cx, float cy, float r, float thick, ImU32 col, double now) {
+    if (r < 1) return;
+    dl->AddCircle(ImVec2(cx, cy), r, alpha(col, 0.25f), 48, thick);
+    const float turn = float(std::fmod(now, 1.1) / 1.1 * 6.2831853), arc = 1.9f;
+    dl->PathArcTo(ImVec2(cx, cy), r, turn, turn + arc, 32);
+    dl->PathStroke(col, 0, thick);
 }
 
 // The first entry the focus can rest on, or -1 when every entry is greyed.

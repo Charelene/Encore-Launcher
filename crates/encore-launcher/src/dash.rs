@@ -1215,9 +1215,14 @@ impl Dash {
             Some(id @ ("friends" | "messages")) => {
                 self.guide_open(if id == "friends" { guide::Open::Friends } else { guide::Open::Messages });
             }
-            // Home's Lobbies are the lobbies of the game Home shows, the Social page's the selected game's
-            Some("lobbies") if it.page() == 0 => self.open_lobbies(self.home_game()),
-            Some("lobbies") => self.open_lobbies(self.selected),
+            // Home's and the Social page's Lobbies tiles: the Guide's Lobbies page, a tab per game (dash/guide.rs), on the tab of the
+            // game Home shows (Home) or the selected game (Social); only where the Guide did not start, the dash's own screen of that game
+            Some("lobbies") => {
+                let g = if it.page() == 0 { self.home_game() } else { self.selected };
+                if !self.guide_open(guide::Open::Lobbies(g)) {
+                    self.open_lobbies(g);
+                }
+            }
             Some("mygames") => {
                 let g = self.my_games(None);
                 self.open(Screen::MyGames(Box::new(g)));
@@ -2678,7 +2683,10 @@ impl eframe::App for Dash {
                 }
                 None => draw(current, 1.0, 1.0),
             }
-            self.legend(&s);
+            // the Guide has its own legend under its page: the dash's is not drawn under it
+            if !self.guide_is_open() {
+                self.legend(&s);
+            }
             // the HUD's boxes and notifications over everything (dash/flow.rs)
             self.flow_draw(&s);
             // the Guide over all of it, its notifications too, as the game's Guide is over the game (dash/guide.rs)

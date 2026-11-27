@@ -40,6 +40,10 @@ use crate::details::Game;
 pub const EVERY: Duration = Duration::from_secs(30);
 pub const EVERY_OPEN: Duration = Duration::from_secs(5);
 
+/// What Forza Horizon 3's lobbies say when the FH3MP server's save-run gate refuses the launcher (`cloud_save_required`): only a game
+/// started from a cloud save may call it, and the launcher's lobby calls are not one.
+pub const LOBBIES_GATED: &str = "The FH3MP server isn't letting Encore list its lobbies yet. Start Forza Horizon 3 to play online.";
+
 /// What the dash asks.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
@@ -537,6 +541,9 @@ impl Worker {
             match r {
                 Err(e) if session::signed_out(&e) && attempt == 0 => self.refresh(e)?,
                 Err(e) if session::signed_out(&e) => break,
+                // the FH3MP server's save-run gate (server/internal/lsp/saves.go) refuses every call but its saves API that carries no
+                // X-FH3MP-Save-Run, which only a game started from a cloud save has; the launcher's lobby calls never do
+                Err(e) if g == Game::Fh3 && e.code() == "cloud_save_required" => return Err(LOBBIES_GATED.into()),
                 r => return r.map_err(|e| friendly(&e)),
             }
         }

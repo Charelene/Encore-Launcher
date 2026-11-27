@@ -24,6 +24,7 @@
 #include "achievements.h"
 #include "gfx.h"
 #include "guide.h"
+#include "hold_ring.h"
 #include "net.h"
 #include "port.h"
 #include "theme.h"
@@ -35,6 +36,8 @@ GuidePath g_dir;
 void (*g_log)(const char*);
 GhHttp g_http;  // Encore's HTTP client, for net.cpp's worker
 Guide g_guide;
+HoldRing g_ring;
+int draw_frame(float w, float h, const GhTextures* tex, GhFrame* out, double now);  // at the end
 GuideAssets g_assets;
 double g_last_frame;
 bool g_was_open;
@@ -140,6 +143,15 @@ void ask(const GuideRequest& r) {
     case GuideAction::ReadChat: net_read_chat(r.name, r.id); break;
     case GuideAction::HideText: net_hide_text(r.id); break;
     case GuideAction::Join: net_join(r.xuid, r.name, r.text, r.kind); break;
+    // Forza Horizon 2's seats are the Guide's worker's to ask; Forza Horizon 3's (id 1) the dash's, on the FH3MP server
+    case GuideAction::HoldLobby:
+        if (r.id == 1) command(GH_LOBBY, &r, 0);
+        else net_hold(r.text, r.kind);
+        break;
+    case GuideAction::CancelHold:
+        if (r.id == 1) command(GH_LOBBY, &r, 1);
+        else net_cancel_hold();
+        break;
     case GuideAction::SetProfile: net_set_profile(r.name, r.text); break;
     case GuideAction::SetVoice: {
         // kept for the game's Guide, which applies it to its voice; the dash has no voice
@@ -168,7 +180,7 @@ void ask(const GuideRequest& r) {
         net_set_profile("theme", r.name);
         logf("guide: theme set to %s: the dash's colour and the player's profile", theme_name(r.name).c_str());
         break;
-    case GuideAction::JoinGame: command(GH_JOIN_GAME, &r, 0); break;
+    case GuideAction::JoinGame: command(GH_JOIN_GAME, &r, int(r.id)); break;  // tier: the game, 1 for a seat held in Forza Horizon 3
     case GuideAction::Resume: command(GH_RESUME, &r, 0); break;
     case GuideAction::Lookup: net_lookup(r.xuid); break;
     case GuideAction::Achievements: net_achievements(r.xuid, r.name); break;
@@ -254,6 +266,7 @@ void social(double now, const GhTextures* tex) {
 
 void sync_open() {
     if (g_guide.open != g_was_open) net_guide_open(g_guide.open), g_was_open = g_guide.open;
+    net_watch_lobbies(g_guide.lobbies_open() && !g_guide.wants_fh3_lobbies());
 }
 
 }  // namespace
@@ -282,6 +295,7 @@ extern "C" int guide_host_start(const GhConfig* cfg) {
     // a place held in a player's game is handed to the dash, which starts Play, rather than told to be taken by hand
     g_guide.game_joins = true;
     g_guide.over_dash = true;
+    g_guide.fh3_given = true;  // the dash reads and gives Forza Horizon 3's lobbies (guide_host_set_fh3_lobbies)
     net_start_given(g_dir, g_http ? http_given : nullptr, net_log);
     logf("guide: in Encore's dash");
     return 1;
@@ -341,6 +355,36 @@ extern "C" void guide_host_open_community(int tab) {
     sync_open();
 }
 
+extern "C" void guide_host_open_lobbies(int game) {
+    g_guide.open_lobbies(now_s(), game == 1 ? 1 : 0);
+    sync_open();
+}
+
+extern "C" void guide_host_set_fh3_lobbies(const char* json, const char* error) {
+    LobbySet ls;
+    if (json && lobbies_parse(json, &ls)) {
+        // the FH3MP server names its players only: they are in Forza Horizon 3
+        for (LobbyRoom& r : ls.rooms)
+            for (Friend& f : r.members) f.state = Friend::Playing, f.act_game = "fh3";
+    } else {
+        ls = g_guide.fh3_lobbies;
+        ls.loaded = false, ls.error = error && *error ? error : "Couldn't read the lobbies.";
+    }
+    g_guide.fh3_given = true;
+    g_guide.fh3_lobbies = ls;
+}
+
+extern "C" void guide_host_set_online(long long fh2, long long fh3) {
+    g_guide.online[0] = fh2, g_guide.online[1] = fh3;
+}
+
+extern "C" int guide_host_wants_fh3_lobbies(void) { return g_guide.wants_fh3_lobbies() ? 1 : 0; }
+
+extern "C" void guide_host_fh3_lobby_done(int ok, const char* message, int cancel, int new_lobby) {
+    g_guide.fh3_hold_done(ok != 0, message ? message : "", cancel != 0, new_lobby != 0, now_s());
+    sync_open();
+}
+
 extern "C" void guide_host_open_profile(uint64_t xuid) {
     g_guide.open_profile_for_game(xuid, now_s());
     asks(g_guide.take_requests());  // the server is asked for a stranger's card
@@ -366,17 +410,39 @@ extern "C" int guide_host_frame(float w, float h, const GhTextures* tex, GhFrame
     social(now, tex);
     asks(g_guide.take_requests());
     sync_open();
+    // Start held with nothing of the Guide on screen: the hold ring alone
+    if (!g_guide.busy(now) && g_ring.busy(now)) return draw_frame(w, h, tex, out, now);
     AchTier tier;
     if (g_guide.take_ach_sound(&tier)) command(GH_SOUND, nullptr, int(tier));
     // the Guide's sounds (the Xbox 360 theme's and the Encore look's) are the dash's to play, from its own pack (GH_SOUND, 10 + the Sfx)
     for (Sfx s : g_guide.take_sounds()) command(GH_SOUND, nullptr, 10 + int(s));
     if (!g_guide.busy(now)) return 0;
+    return draw_frame(w, h, tex, out, now);
+}
+
+extern "C" int guide_host_take_command(GhCommand* out) {
+    if (g_commands.empty()) return 0;
+    *out = g_commands.front();
+    g_commands.pop_front();
+    return 1;
+}
+
+// Start held toward the Guide's hold (the dash's pad reader, pad.rs): the hold ring over the dash, as over the game
+extern "C" void guide_host_set_hold(float held) { g_ring.set(held, now_s()); }
+
+extern "C" int guide_host_hold_busy(void) { return g_ring.busy(now_s()) ? 1 : 0; }
+
+namespace {
+
+// One frame of what is on screen: the Guide (its toasts, when it is closed) and the hold ring over it, as Dear ImGui's lists in out.
+int draw_frame(float w, float h, const GhTextures* tex, GhFrame* out, double now) {
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(w, h);
     io.DeltaTime = g_last_frame > 0 ? float(std::min(0.25, std::max(1e-4, now - g_last_frame))) : 1.0f / 60;
     g_last_frame = now;
     ImGui::NewFrame();
     g_guide.draw(ImGui::GetForegroundDrawList(), g_assets, w, h, now);
+    g_ring.draw(ImGui::GetForegroundDrawList(), w, h, now);
     ImGui::Render();
     ImDrawData* dd = ImGui::GetDrawData();
     textures(dd, tex);
@@ -400,9 +466,4 @@ extern "C" int guide_host_frame(float w, float h, const GhTextures* tex, GhFrame
     return g_cmds.empty() ? 0 : 1;
 }
 
-extern "C" int guide_host_take_command(GhCommand* out) {
-    if (g_commands.empty()) return 0;
-    *out = g_commands.front();
-    g_commands.pop_front();
-    return 1;
-}
+}  // namespace

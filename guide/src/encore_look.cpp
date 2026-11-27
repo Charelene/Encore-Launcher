@@ -152,6 +152,7 @@ void Guide::draw_community_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 o
         bool on = t == comm_tab_;
         float tw = on ? 388 : 158;
         dl->AddRectFilled(v.pt(tx, 96), v.pt(tx + tw, 138), alpha(on ? PANEL : TAB, pop));
+        if (!on) hit(Hit::Side, v.pt(tx, 96), v.pt(tx + tw, 138), t - comm_tab_);
         char label[48];
         if (!on) snprintf(label, sizeof label, "%d", counts[t]);
         else if (t == TabParty) snprintf(label, sizeof label, "Party (%d)", counts[t]);
@@ -176,7 +177,7 @@ void Guide::draw_community_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 o
     ImVec2 p0 = v.pt(x, 138), p1 = v.pt(x + W, 607);
     dl->AddRectFilled(p0, p1, alpha(PANEL, pop));
     dl->PushClipRect(p0, p1, true);
-    float ce = ease_guide(std::clamp(float((now - comm_at_) / 0.26), 0.0f, 1.0f));
+    float ce = ease_look(std::clamp(float((now - comm_at_) / look_secs(0.26f)), 0.0f, 1.0f));
     float cxs = x + (1 - ce) * 110 * comm_dir_, cop = pop * ce;
     auto empty = [&](const char* why) {
         float ww = a.text->CalcTextSizeA(22, FLT_MAX, 0, why).x;
@@ -198,6 +199,7 @@ void Guide::draw_community_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 o
         for (int i = friends_.top; i < std::min(n, friends_.top + FRIEND_ROWS); i++) {
             float y = 138 + (i - friends_.top) * 69;
             bool foc = i == friends_.row;
+            hit(Hit::Row, v.pt(cxs, y), v.pt(cxs + W, y + 69), i - friends_.row);
             if (i == 0) {
                 // Add Friend, the list's first row
                 if (!foc) dl->AddLine(v.pt(cxs, y + 68.5f), v.pt(cxs + W, y + 68.5f), alpha(LINE, cop), v.sz(1));
@@ -220,6 +222,7 @@ void Guide::draw_community_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 o
         for (int i = messages_.top; i < std::min(n, messages_.top + MSG_ROWS); i++) {
             float y = 138 + (i - messages_.top) * 56, cy = y + 28;
             bool foc = i == messages_.row;
+            hit(Hit::Row, v.pt(cxs, y), v.pt(cxs + W, y + 56), i - messages_.row);
             if (!foc) dl->AddLine(v.pt(cxs, y + 55.5f), v.pt(cxs + W, y + 55.5f), alpha(LINE, cop), v.sz(1));
             ImVec2 np = v.pt(cxs + 27, cy);
             if (i == 0) {
@@ -248,6 +251,7 @@ void Guide::draw_community_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 o
         bar(party_.bar.value(now), 69);
         for (int i = party_.top; i < std::min(n, party_.top + FRIEND_ROWS); i++) {
             float y = 138 + (i - party_.top) * 69;
+            hit(Hit::Row, v.pt(cxs, y), v.pt(cxs + W, y + 69), i - party_.row);
             Friend f = *party[i];
             if (f.tag.empty()) f.tag = gamertag;
             bool foc = i == party_.row, mine = f.xuid == social_.me.xuid;
@@ -274,6 +278,7 @@ void Guide::draw_community_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 o
         bar(players_.bar.value(now), 69);
         for (int i = players_.top; i < std::min(n, players_.top + FRIEND_ROWS); i++) {
             float y = 138 + (i - players_.top) * 69;
+            hit(Hit::Row, v.pt(cxs, y), v.pt(cxs + W, y + 69), i - players_.row);
             const Friend& f = *players[i];
             player_row(dl, a, origin, s, zoom, cxs, y, f, relation(f.xuid), i == players_.row, false, -1, cop);
             if (std::find(talking_.begin(), talking_.end(), f.xuid) != talking_.end()) {
@@ -327,7 +332,7 @@ void Guide::draw_profile_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 ori
     dl->PushClipRect(p0, p1, true);
 
     // the options (they slide in when the tab changes)
-    float te = ease_guide(std::clamp(float((now - prof_at_) / 0.26), 0.0f, 1.0f));
+    float te = ease_look(std::clamp(float((now - prof_at_) / look_secs(0.26f)), 0.0f, 1.0f));
     float ox = x + (1 - te) * 110 * prof_dir_, oop = pop * te;
     std::vector<Opt> opts = profile_options(prof_tab_);
     int row = prof_row_[prof_tab_];
@@ -493,6 +498,7 @@ void Guide::draw_pick_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin
         }
         for (int i = pick_.top; i < std::min(n, pick_.top + PICK_ROWS); i++) {
             const Friend& f = *rows[i];
+            hit(Hit::Row, v.pt(x, 96 + (i - pick_.top) * 69), v.pt(x + W, 96 + (i - pick_.top + 1) * 69), i - pick_.row);
             bool greyed = grey(f);
             int check = -1;
             if (ticks) {
@@ -758,6 +764,7 @@ void Guide::draw_compare_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 ori
     for (int i = cmp_list_.top; i < std::min(n, cmp_list_.top + CMP_ROWS); i++) {
         const AchDef& d = ach_defs()[i];
         float y = top + (i - cmp_list_.top) * RH, cy = y + RH / 2;
+        hit(Hit::Row, v.pt(x, y), v.pt(x + W, y + RH), i - cmp_list_.row);
         bool foc = i == cmp_list_.row, got_me = ach_.has(d.id), got_them = theirs && theirs->has(d.id);
         if (!foc) dl->AddLine(v.pt(x, y + RH - 0.5f), v.pt(x + W, y + RH - 0.5f), alpha(LINE, pop), v.sz(1));
         ImVec2 t0 = v.pt(x + 12, y + 10.5f), t1 = v.pt(x + 60, y + 58.5f);
@@ -846,7 +853,7 @@ void Guide::draw_theme_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origi
     dl->PushClipRect(p0, p1, true);
 
     // the themes (they slide in when the tab changes), each with its saturated, bright and dark squares at the row's end
-    float te = ease_guide(std::clamp(float((now - theme_at_) / 0.26), 0.0f, 1.0f));
+    float te = ease_look(std::clamp(float((now - theme_at_) / look_secs(0.26f)), 0.0f, 1.0f));
     float ox = x + (1 - te) * 110 * theme_dir_, oop = pop * te;
     std::vector<std::string> keys = theme_keys(theme_tab_);
     std::vector<Opt> opts;
