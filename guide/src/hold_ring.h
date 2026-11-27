@@ -12,6 +12,11 @@
 #include "imgui_internal.h"
 
 struct HoldRing {
+    // In the game: Azimuth draws its own ring (loading, saving) in the top right corner, centred 54.5 units in from the right and 46.6
+    // down with a radius of 17.5 (the user's 2557 x 1437 capture, 2026-11-27); this one then stands just left of it, centre to centre
+    // level, so the two never overlap when both show.
+    bool beside_azimuth = false;
+
     // How long Start is held to open or close the Guide (PadReader::HOLD_MS, pad.rs GUIDE_HOLD_MS).
     static constexpr float HOLD_S = 2.5f;
     // A press shorter than this shows nothing (a tap of Start is the game's pause menu, or the dash's Play), and the ring fades in over
@@ -58,7 +63,9 @@ struct HoldRing {
         s = std::max(s, 0.5f);
         float zoom = 0.86f + 0.14f * ease(op) + 0.18f * swell;
         float R = 22 * s * zoom, thick = 4.2f * s * zoom;
-        ImVec2 c(w - (26 * s + 22 * s), (top_ > 0 ? top_ + 12 * s : 26 * s) + 22 * s);
+        // the corner (under the dash's window buttons), or left of Azimuth's ring: its left edge 72 in, a 12 unit gap, then this disc's
+        // 30 (26 and its shadow)
+        ImVec2 c = beside_azimuth ? ImVec2(w - 114 * s, 46.6f * s) : ImVec2(w - (26 * s + 22 * s), (top_ > 0 ? top_ + 12 * s : 26 * s) + 22 * s);
         float t = float(std::fmod(now, 1000.0));
 
         // the disc behind it, a soft shadow, and the empty track
