@@ -1355,7 +1355,9 @@ void Guide::draw_home_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin
     float pslide, pop, title_op;
     page_motion(now, op, &pslide, &pop, &title_op);  // coming back from a page: the blades slide in like a page does
     const char* title = blade_ == 1 ? gamertag.c_str() : BLADE[blade_];
-    draw_header_encore(dl, a, origin, s, zoom, op, 160, 960, title, title_op);
+    // the frame every Encore page has (encore_look.cpp: 205 in, 862 wide, the panel 96-607, the legend under it), so going from the
+    // blades to a page moves nothing but what is in it (the user, 2026-11-27)
+    draw_header_encore(dl, a, origin, s, zoom, op, 205, 862, title, title_op);
 
     int online = 0, waiting = 0;
     for (const Friend& f : social_.friends) online += f.state != Friend::Offline;
@@ -1366,13 +1368,13 @@ void Guide::draw_home_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin
     char ach_meta[32] = "";
     if (ach_.known) snprintf(ach_meta, sizeof ach_meta, "%d of %d", ach_.count(), int(ach_defs().size()));
 
-    float x = 160 + pslide;
+    float x = 205 + pslide;
     float since = float(now - switched_);
     // Games, the player's (with their messages) and Settings: the Messages blade is the 360 layout's and the Xbox One's
     for (int bi : {0, 1, 3}) {
-        float bw = 64 + width_[bi].value(now) * (832 - 64);
+        float bw = 64 + width_[bi].value(now) * (734 - 64);
         bool on = bi == blade_;
-        float bh = on ? 500 : 452, top = 96 + (500 - bh) / 2, lw = on ? 96.0f : 64.0f;
+        float bh = on ? 511 : 452, top = 96 + (511 - bh) / 2, lw = on ? 96.0f : 64.0f;
         ImVec2 l0 = v.pt(x, top), l1 = v.pt(x + std::min(lw, bw), top + bh);
         dl->AddRectFilled(l0, l1, alpha(on ? RAISED : TAB, pop));
         hit(Hit::Tab, l0, v.pt(x + (on ? std::min(lw, bw) : bw), top + bh), bi);  // a folded blade is its tab all across
@@ -1387,7 +1389,7 @@ void Guide::draw_home_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin
             bool barred = on && focus_[bi] >= 0;
             if (barred) {
                 float by = top + bar_[bi].value(now) * 66;
-                ImVec2 r0 = v.pt(x + lw, by), r1 = v.pt(x + lw + 736, by + 66);
+                ImVec2 r0 = v.pt(x + lw, by), r1 = v.pt(x + lw + 638, by + 66);
                 dl->AddRectFilled(r0, r1, alpha(ACCENT, pop));
                 dl->AddLine(ImVec2(r0.x, r1.y - v.sz(0.5f)), ImVec2(r1.x, r1.y - v.sz(0.5f)), alpha(DARK, pop), v.sz(1));
             }
@@ -1401,7 +1403,7 @@ void Guide::draw_home_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin
                 }
                 float y = top + i * 66;
                 bool hi = barred && i == focus_[bi];
-                ImVec2 r0 = v.pt(x + lw + slide, y), r1 = v.pt(x + lw + 736 + slide, y + 66);
+                ImVec2 r0 = v.pt(x + lw + slide, y), r1 = v.pt(x + lw + 638 + slide, y + 66);
                 if (on && r.enabled) hit(Hit::BladeRow, v.pt(x + lw, y), v.pt(x + bw, y + 66), bi, i);
                 if (!hi) dl->AddLine(ImVec2(r0.x, r1.y - v.sz(0.5f)), ImVec2(r1.x, r1.y - v.sz(0.5f)), alpha(LINE, pop * rop), v.sz(1));
                 float cy = (r0.y + r1.y) * 0.5f;
@@ -1419,7 +1421,7 @@ void Guide::draw_home_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin
         x += bw;
     }
     const Hint hints[] = {{"A", "Select", RING_A}, {"B", "Back", RING_B}, {"LB", nullptr, MUTED3}, {"RB", "Switch", MUTED3}};
-    enc_hint_bar(dl, a, v, 187, 606, hints, 4, op);
+    enc_hint_bar(dl, a, v, 205 + 27, 617, hints, 4, op);
 }
 
 
