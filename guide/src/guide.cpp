@@ -75,23 +75,14 @@ float css_bezier(float x1, float y1, float x2, float y2, float t) {
 
 int PadReader::feed(uint16_t buttons, uint8_t lt, uint8_t rt, int16_t lx, int16_t ly, uint64_t now_ms, bool open, PadEvent* out) {
     int n = 0;
-    if (buttons & padbits::Guide) {
-        if (!guide_down) guide_down = true, guide_since = now_ms;
-        if (!guide_fired && now_ms - guide_since >= hold_ms) guide_fired = true, out[n++] = PadEvent::Toggle;
-    } else {
-        if (open && guide_down && !guide_fired) out[n++] = PadEvent::Toggle;  // a short press closes an open Guide
-        guide_down = guide_fired = false;
-    }
-    // Start held: the Guide; let go before that: Start (start_hold)
+    // Start held: the Guide; let go before that: Start
     bool start_tap = false;
-    if (start_hold) {
-        if (buttons & padbits::Start) {
-            if (!start_down) start_down = true, start_since = now_ms;
-            if (!start_fired && now_ms - start_since >= hold_ms) start_fired = true, out[n++] = PadEvent::Toggle;
-        } else {
-            start_tap = start_down && !start_fired;
-            start_down = start_fired = false;
-        }
+    if (buttons & padbits::Start) {
+        if (!start_down) start_down = true, start_since = now_ms;
+        if (!start_fired && now_ms - start_since >= HOLD_MS) start_fired = true, out[n++] = PadEvent::Toggle;
+    } else {
+        start_tap = start_down && !start_fired;
+        start_down = start_fired = false;
     }
     bool ltd = lt >= 128, rtd = rt >= 128;
     if (open && !was_open) {
@@ -102,10 +93,10 @@ int PadReader::feed(uint16_t buttons, uint8_t lt, uint8_t rt, int16_t lx, int16_
     was_open = open;
     if (open) {
         if (start_tap && !dir_blocked) out[n++] = PadEvent::Start;
-        uint16_t pressed = buttons & ~prev & (start_hold ? uint16_t(~padbits::Start) : uint16_t(0xffff));
+        uint16_t pressed = buttons & ~prev & uint16_t(~padbits::Start);
         const struct { uint16_t b; PadEvent e; } map[] = {{padbits::A, PadEvent::A},   {padbits::B, PadEvent::B},   {padbits::X, PadEvent::X},
                                                           {padbits::Y, PadEvent::Y},   {padbits::Lb, PadEvent::Lb}, {padbits::Rb, PadEvent::Rb},
-                                                          {padbits::L3, PadEvent::L3}, {padbits::Start, PadEvent::Start}};
+                                                          {padbits::L3, PadEvent::L3}};
         for (auto& m : map)
             if (pressed & m.b) out[n++] = m.e;
         if (ltd && !prev_lt) out[n++] = PadEvent::Lt;
@@ -188,10 +179,10 @@ void Guide::toggle(double now) {
     fix_home_focus();
 }
 
-// The Guide was opened while a toast about something plays: it opens on that thing (the 360's Guide button on a notification).
+// The Guide was opened while a toast about something plays: it opens on that thing (the 360's Guide button on a notification; here Start held).
 void Guide::open_on_toast(double now) {
     if (ach_toast_showing(now) && ach_now_.index >= 0 && ach_.known) {
-        // "Hold (the Guide button) to open": the achievements, on the one the toast is about
+        // "Hold (Start) to open": the achievements, on the one the toast is about
         ach_focus_ = std::min(ach_now_.index, int(ach_defs().size()) - 1), ach_top_ = std::max(0, ach_focus_ / 11 - 1);
         ach_now_.index = -1;
         stack_ = {Page::Home, Page::Achievements};
