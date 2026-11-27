@@ -75,23 +75,14 @@ float css_bezier(float x1, float y1, float x2, float y2, float t) {
 
 int PadReader::feed(uint16_t buttons, uint8_t lt, uint8_t rt, int16_t lx, int16_t ly, uint64_t now_ms, bool open, PadEvent* out) {
     int n = 0;
-    if (buttons & padbits::Guide) {
-        if (!guide_down) guide_down = true, guide_since = now_ms;
-        if (!guide_fired && now_ms - guide_since >= hold_ms) guide_fired = true, out[n++] = PadEvent::Toggle;
-    } else {
-        if (open && guide_down && !guide_fired) out[n++] = PadEvent::Toggle;  // a short press closes an open Guide
-        guide_down = guide_fired = false;
-    }
-    // Start held: the Guide; let go before that: Start (start_hold)
+    // Start held: the Guide; let go before that: Start
     bool start_tap = false;
-    if (start_hold) {
-        if (buttons & padbits::Start) {
-            if (!start_down) start_down = true, start_since = now_ms;
-            if (!start_fired && now_ms - start_since >= hold_ms) start_fired = true, out[n++] = PadEvent::Toggle;
-        } else {
-            start_tap = start_down && !start_fired;
-            start_down = start_fired = false;
-        }
+    if (buttons & padbits::Start) {
+        if (!start_down) start_down = true, start_since = now_ms;
+        if (!start_fired && now_ms - start_since >= HOLD_MS) start_fired = true, out[n++] = PadEvent::Toggle;
+    } else {
+        start_tap = start_down && !start_fired;
+        start_down = start_fired = false;
     }
     bool ltd = lt >= 128, rtd = rt >= 128;
     if (open && !was_open) {
@@ -102,10 +93,10 @@ int PadReader::feed(uint16_t buttons, uint8_t lt, uint8_t rt, int16_t lx, int16_
     was_open = open;
     if (open) {
         if (start_tap && !dir_blocked) out[n++] = PadEvent::Start;
-        uint16_t pressed = buttons & ~prev & (start_hold ? uint16_t(~padbits::Start) : uint16_t(0xffff));
+        uint16_t pressed = buttons & ~prev & uint16_t(~padbits::Start);
         const struct { uint16_t b; PadEvent e; } map[] = {{padbits::A, PadEvent::A},   {padbits::B, PadEvent::B},   {padbits::X, PadEvent::X},
                                                           {padbits::Y, PadEvent::Y},   {padbits::Lb, PadEvent::Lb}, {padbits::Rb, PadEvent::Rb},
-                                                          {padbits::L3, PadEvent::L3}, {padbits::Start, PadEvent::Start}};
+                                                          {padbits::L3, PadEvent::L3}};
         for (auto& m : map)
             if (pressed & m.b) out[n++] = m.e;
         if (ltd && !prev_lt) out[n++] = PadEvent::Lt;
@@ -188,10 +179,10 @@ void Guide::toggle(double now) {
     fix_home_focus();
 }
 
-// The Guide was opened while a toast about something plays: it opens on that thing (the 360's Guide button on a notification).
+// The Guide was opened while a toast about something plays: it opens on that thing (the 360's Guide button on a notification; here Start held).
 void Guide::open_on_toast(double now) {
     if (ach_toast_showing(now) && ach_now_.index >= 0 && ach_.known) {
-        // "Hold (the Guide button) to open": the achievements, on the one the toast is about
+        // "Hold (Start) to open": the achievements, on the one the toast is about
         ach_focus_ = std::min(ach_now_.index, int(ach_defs().size()) - 1), ach_top_ = std::max(0, ach_focus_ / 11 - 1);
         ach_now_.index = -1;
         stack_ = {Page::Home, Page::Achievements};
@@ -673,6 +664,10 @@ std::vector<GuideRequest> Guide::pointer(float x, float y, bool moved, bool clic
         for (int n = t.a; n < 0 && open; n++) press(PadEvent::Up);
         for (int n = t.a; n > 0 && open; n--) press(PadEvent::Down);
         if (click && open) press(PadEvent::A);
+        break;
+    case Hit::Side:
+        for (int n = t.a; click && n < 0 && open; n++) press(PadEvent::Left);
+        for (int n = t.a; click && n > 0 && open; n--) press(PadEvent::Right);
         break;
     case Hit::Tab:
         if (click && page() == Page::Home && !box_.on && t.a != blade_) {
@@ -1310,8 +1305,8 @@ void Guide::draw_encore(ImDrawList* dl, const GuideAssets& a, float w, float h, 
     float k = open ? ease_look(std::clamp(float((now - opened_) / look_secs(0.26f)), 0.0f, 1.0f))
                    : 1 - ease_look(std::clamp(float((now - closed_) / ENC_CLOSE), 0.0f, 1.0f));
     float zoom = 0.92f + 0.08f * k, op = k;
-    // the canvas' dim over the game; over the dash none (the user, 2026-11-26): the dash stays as it is around the Guide
-    if (!over_dash) dl->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), IM_COL32(0, 0, 0, int(153 * op)));
+    // the canvas' dim (0.6 black), over the game and over the dash alike (the user, 2026-11-27: the darkening stays)
+    dl->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), IM_COL32(0, 0, 0, int(153 * op)));
     switch (page()) {
     case Page::Home: draw_home_encore(dl, a, origin, s, zoom, op, now); break;
     case Page::Community: draw_community_encore(dl, a, origin, s, zoom, op, now); break;

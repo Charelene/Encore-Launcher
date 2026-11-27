@@ -28,7 +28,9 @@ GuidePath g_dir;
 void (*g_log)(const char*);
 NetHttp g_http_given;  // Encore's dash: its HTTP client (net_start_given)
 std::mutex g_mu;
-std::condition_variable g_cv;
+// never destroyed: the worker is detached and still waits on it while the process exits, and glibc's pthread_cond_destroy in the
+// static destructors then waits for that waiter (a test binary on Linux stayed up for half an hour after its tests had passed)
+std::condition_variable& g_cv = *new std::condition_variable;
 Social g_social;
 bool g_open, g_wake, g_lobbies, g_lobbies_due;  // g_lobbies: the Lobbies page is open; g_lobbies_due: read them at the next pass
 struct Op {

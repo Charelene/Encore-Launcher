@@ -1,9 +1,9 @@
 //! The Guide in the dash: the in-game Guide's own code (crates/encore-guide: guide/src compiled into Encore), over whatever the dash
 //! shows, as the 360's Guide was one module (hud.xex) over whatever ran, the dashboard included (17559 firmware: GuideMain.xur's Y is
-//! "Xbox Home", Friends and chat are Guide.Friends.xex and Guide.ChatAndMessenger.xex, not dash.xex). The Guide button (held) or Home
-//! opens and closes it; while it is open it takes the pad and the keys. It asks with the session the dash signed in with
-//! (encore_core::session, so it never signs in itself) and talks over the chat link the dash serves, except while a game Encore started
-//! runs, whose own Guide has the link then.
+//! "Xbox Home", Friends and chat are Guide.Friends.xex and Guide.ChatAndMessenger.xex, not dash.xex). Start held for 2.5 s (a ring
+//! fills in the window's corner meanwhile, guide/src/hold_ring.h) or Home opens and closes it; while it is open it takes the pad and the
+//! keys. It asks with the session the dash signed in with (encore_core::session, so it never signs in itself) and talks over the chat
+//! link the dash serves, except while a game Encore started runs, whose own Guide has the link then.
 //!
 //! On every platform: the launcher has no Friends, Messages, Lobbies or players' cards of its own: the Lobbies tiles open the Guide on its
 //! Lobbies page (guide/src/lobbies.cpp), a tab per game. Forza Horizon 2's are the Guide's own to read (the FH2MP server); Forza Horizon
@@ -213,7 +213,7 @@ impl Dash {
         false
     }
 
-    /// The pad's and the keys' events for the Guide: the Guide button opens or closes it over anything; while it is open everything goes
+    /// The pad's and the keys' events for the Guide: Start held opens or closes it over anything; while it is open everything goes
     /// to it and nothing to the dash under it. -> whether the Guide took the input.
     /// Whether the Guide is open over the dash (the avatar editor takes no input then).
     pub(super) fn guide_is_open(&self) -> bool {
@@ -286,6 +286,8 @@ impl Dash {
     pub(super) fn guide_logic(&mut self, ctx: &egui::Context) {
         {
             let Some(h) = &mut self.guide else { return };
+            // Start held toward the Guide's hold: the hold ring (pad.rs keeps it None while the dash is behind the game)
+            h.guide.set_hold(crate::pad::held());
             let base = encore_core::api::Api::current().base().to_string();
             let session = encore_core::session::global().kept(&base).and_then(|r| {
                 let token = encore_core::session::token_of(&r);

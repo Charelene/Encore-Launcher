@@ -18,31 +18,30 @@
 
 enum class PadEvent { Toggle, Up, Down, Left, Right, A, B, X, Y, Lb, Rb, Lt, Rt, L3, Start, OpenInvite };
 
-// XInput button bits (0x0400 is the Guide button, reported by XInputGetStateEx only).
+// XInput button bits.
 namespace padbits {
 constexpr uint16_t Up = 0x0001, Down = 0x0002, Left = 0x0004, Right = 0x0008, Start = 0x0010, L3 = 0x0040, Lb = 0x0100, Rb = 0x0200,
-                   Guide = 0x0400, A = 0x1000, B = 0x2000, X = 0x4000, Y = 0x8000;
+                   A = 0x1000, B = 0x2000, X = 0x4000, Y = 0x8000;
 }
 
-// Readings (buttons, triggers, left stick, time) into events: the Guide button held for hold_ms (half a second; two on Linux) toggles, a
-// short press closes an open Guide, navigation only while open, a held direction repeats after 400 ms then every 80 ms. With start_hold
-// (Linux, where Steam keeps the Guide button in Gaming Mode and a Steam Deck has none; the user, 2026-11-20) Start held as long toggles
-// too, and a short Start is Start when it is let go, so that a hold never reaches the game first.
+// Readings (buttons, triggers, left stick, time) into events: Start (the Menu button) held for HOLD_MS toggles the Guide, everywhere
+// (the user, 2026-11-27: the Guide button is gone, it caused too many issues; Steam keeps it in Gaming Mode, Game Bar wants it on
+// Windows, a Steam Deck has none). A short Start is Start when it is let go, so that a hold never reaches the game first (the overlay
+// keeps it from the game while it is held: overlay.cpp hold_start_back). Navigation only while open, a held direction repeats after
+// 400 ms then every 80 ms.
 struct PadReader {
-    static constexpr uint64_t GUIDE_HOLD_MS = 500, LINUX_HOLD_MS = 2000, REPEAT_DELAY_MS = 400, REPEAT_EVERY_MS = 80;
-    uint64_t hold_ms = GUIDE_HOLD_MS;
-    bool start_hold = false;
+    static constexpr uint64_t HOLD_MS = 2500, REPEAT_DELAY_MS = 400, REPEAT_EVERY_MS = 80;
     uint16_t prev = 0;
     bool prev_lt = false, prev_rt = false;
     bool was_open = false, dir_blocked = false;
-    bool guide_down = false, guide_fired = false;
-    uint64_t guide_since = 0;
     bool start_down = false, start_fired = false;
     uint64_t start_since = 0;
     int dir = -1;  // PadEvent of the held direction, or -1
     uint64_t next_at = 0;
     // Appends the events of one reading to out (at most 16); returns how many. lt, rt: the triggers, 0..255.
     int feed(uint16_t buttons, uint8_t lt, uint8_t rt, int16_t lx, int16_t ly, uint64_t now_ms, bool open, PadEvent* out);
+    // How long Start has been held toward the hold at now_ms (for the hold ring, hold_ring.h), or -1 when it is not.
+    int64_t held(uint64_t now_ms) const { return start_down && !start_fired ? int64_t(now_ms - start_since) : -1; }
 };
 
 // A font's hhea ascender and descender in em. The fonts are loaded so that a size of N draws N-pixel em glyphs, as CSS's font-size does

@@ -22,6 +22,7 @@
 #include "achievements.h"
 #include "gfx.h"
 #include "guide.h"
+#include "hold_ring.h"
 #include "net.h"
 #include "port.h"
 #include "theme.h"
@@ -33,6 +34,8 @@ GuidePath g_dir;
 void (*g_log)(const char*);
 GhHttp g_http;  // Encore's HTTP client, for net.cpp's worker
 Guide g_guide;
+HoldRing g_ring;
+int draw_frame(float w, float h, const GhTextures* tex, GhFrame* out, double now);  // at the end
 GuideAssets g_assets;
 double g_last_frame;
 bool g_was_open;
@@ -398,17 +401,39 @@ extern "C" int guide_host_frame(float w, float h, const GhTextures* tex, GhFrame
     social(now, tex);
     asks(g_guide.take_requests());
     sync_open();
+    // Start held with nothing of the Guide on screen: the hold ring alone
+    if (!g_guide.busy(now) && g_ring.busy(now)) return draw_frame(w, h, tex, out, now);
     AchTier tier;
     if (g_guide.take_ach_sound(&tier)) command(GH_SOUND, nullptr, int(tier));
     // the Guide's sounds (the Xbox 360 theme's and the Encore look's) are the dash's to play, from its own pack (GH_SOUND, 10 + the Sfx)
     for (Sfx s : g_guide.take_sounds()) command(GH_SOUND, nullptr, 10 + int(s));
     if (!g_guide.busy(now)) return 0;
+    return draw_frame(w, h, tex, out, now);
+}
+
+extern "C" int guide_host_take_command(GhCommand* out) {
+    if (g_commands.empty()) return 0;
+    *out = g_commands.front();
+    g_commands.pop_front();
+    return 1;
+}
+
+// Start held toward the Guide's hold (the dash's pad reader, pad.rs): the hold ring over the dash, as over the game
+extern "C" void guide_host_set_hold(float held) { g_ring.set(held, now_s()); }
+
+extern "C" int guide_host_hold_busy(void) { return g_ring.busy(now_s()) ? 1 : 0; }
+
+namespace {
+
+// One frame of what is on screen: the Guide (its toasts, when it is closed) and the hold ring over it, as Dear ImGui's lists in out.
+int draw_frame(float w, float h, const GhTextures* tex, GhFrame* out, double now) {
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(w, h);
     io.DeltaTime = g_last_frame > 0 ? float(std::min(0.25, std::max(1e-4, now - g_last_frame))) : 1.0f / 60;
     g_last_frame = now;
     ImGui::NewFrame();
     g_guide.draw(ImGui::GetForegroundDrawList(), g_assets, w, h, now);
+    g_ring.draw(ImGui::GetForegroundDrawList(), w, h, now);
     ImGui::Render();
     ImDrawData* dd = ImGui::GetDrawData();
     textures(dd, tex);
@@ -432,9 +457,4 @@ extern "C" int guide_host_frame(float w, float h, const GhTextures* tex, GhFrame
     return g_cmds.empty() ? 0 : 1;
 }
 
-extern "C" int guide_host_take_command(GhCommand* out) {
-    if (g_commands.empty()) return 0;
-    *out = g_commands.front();
-    g_commands.pop_front();
-    return 1;
-}
+}  // namespace
