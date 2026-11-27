@@ -22,6 +22,7 @@ mod details;
 mod driver;
 mod encore;
 mod faces;
+mod feed;
 mod firstrun;
 mod form;
 mod games;

@@ -80,10 +80,16 @@ struct Dash {
     details_tx: std::sync::mpsc::Sender<details::Msg>,
     details_rx: Receiver<details::Msg>,
     /// The server's posts (home.rs cards of kind "news"; a picture, when there is one, downloaded and named by its file).
-    news_rx: Receiver<Vec<encore_core::home::Card>>,
+    feed_rx: Receiver<crate::feed::Sources>,
+    /// What the servers last said for Home (feed.rs): its carousel and its News.
+    feed: crate::feed::Sources,
+    /// The items Home > News listed when it opened: its rows read these, whatever a refresh brought since.
+    news_shown: Vec<encore_core::home::Card>,
+    /// Home's carousel: what is current (feed::spots); empty until the feed came, when the carousel shows the installed games.
+    spots: Vec<crate::feed::Spot>,
     /// Every post the server gave, for Home > News and the social page.
     news: Vec<encore_core::home::Card>,
-    /// Home's carousel: the installed games; the games page's: (name, art id) of every title with a splash.
+    /// The installed games (Home's carousel until the feed came); the games page's: (name, art id) of every title with a splash.
     /// The input clock at the last frame (seconds), for the carousels' real time.
     clock: Option<f64>,
     home_games: Vec<Game>,
@@ -373,41 +379,7 @@ fn build(
     let (ntx, nrx) = channel();
     {
         let wake = ctx.clone();
-        std::thread::spawn(move || {
-            let api = encore_core::api::Api::current();
-            match api.home() {
-                Ok(h) => {
-                    let mut news: Vec<encore_core::home::Card> =
-                        encore_core::home::cards(&h, screens::unix_now(), "FH2MP", "https://forza.scuffed.af")
-                            .into_iter()
-                            .filter(|c| c.kind == "news")
-                            .collect();
-                    // a post's picture is read from disk by the reader: fetched once into the cache, named by its address
-                    let dir = encore_core::paths::cache_dir(dev).join("news");
-                    for c in news.iter_mut().filter(|c| !c.image.is_empty()) {
-                        use std::hash::{Hash, Hasher};
-                        let mut hs = std::collections::hash_map::DefaultHasher::new();
-                        c.image.hash(&mut hs);
-                        let file = dir.join(format!("{:016x}", hs.finish()));
-                        let kept = file.is_file()
-                                    || api
-                                        .image(&c.image, 8 << 20)
-                                        .map_err(|e| e.to_string())
-                                        .and_then(|b| {
-                                            std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&file, b)).map_err(|e| e.to_string())
-                                        })
-                                        .inspect_err(|e| {
-                                            tracing::warn!(target: "dash", url = %c.image, error = %e, effect = "the post shows no picture", "dash.news_picture_unread")
-                                        })
-                                        .is_ok();
-                        c.image = if kept { file.display().to_string() } else { String::new() };
-                    }
-                    let _ = ntx.send(news);
-                    wake.request_repaint();
-                }
-                Err(e) => tracing::warn!(target: "dash", error = %e, "dash.home_unavailable"),
-            }
-        });
+        crate::feed::start(dev, ntx, move || wake.request_repaint());
     }
     let (ptx, prx) = channel();
     let wake = ctx.clone();
@@ -532,7 +504,10 @@ fn build(
         dash_override: o.dash.clone(),
         details_tx: dtx,
         details_rx: drx,
-        news_rx: nrx,
+        feed_rx: nrx,
+        feed: crate::feed::Sources::default(),
+        news_shown: Vec::new(),
+        spots: Vec::new(),
         news: Vec::new(),
         clock: None,
         home_games: Vec::new(),
@@ -563,7 +538,12 @@ fn build(
         language: settings.language.clone(),
     };
     dash.fill_carousels();
-
+    // `--screen home`: Home with what the servers said on 2026-11-26
+    if o.screen.as_deref() == Some("home") {
+        dash.feed = crate::feed::sample();
+        dash.news = crate::feed::news(&dash.feed, screens::unix_now());
+        dash.refresh_news();
+    }
     if let Some(n) = o.carousel {
         dash.hub.carousels.values_mut().for_each(|c| c.show(n));
     }
@@ -787,6 +767,30 @@ fn sample_flow(id: &str, dev: bool, strings: &encore_core::i18n::Strings) -> Opt
 
 /// `--screen news` and `--screen reader:<n>` (screenshots): Home > News and its item `n` with what the server sent on 2026-11-16 (its
 /// notice, v1.4.4's notes, the newest Azimuth devlog post), the notes with the FH2 splash from the art folder as their picture.
+/// The kind of a carousel item, as its words' message id ends (home-kind-<kind>).
+fn spot_kind(c: &encore_core::home::Card) -> &'static str {
+    match (c.kind.as_str(), c.tag.as_str()) {
+        ("rivals", _) => "rivals",
+        ("record", _) => "record",
+        ("livery", _) => "livery",
+        ("photo", _) => "photo",
+        ("notice", _) => "notice",
+        (_, "PATCH NOTES") => "patch",
+        (_, "AZIMUTH DEVLOG") => "devlog",
+        _ => "news",
+    }
+}
+
+/// `s` on one line, at most `n` characters (an ellipsis where it was cut).
+fn one_line(s: &str, n: usize) -> String {
+    let flat = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= n {
+        return flat;
+    }
+    let cut: String = flat.chars().take(n - 1).collect();
+    format!("{}…", cut.trim_end_matches([' ', ',', '.', ';', ':', '·']))
+}
+
 fn sample_news(c: &screens::Ctx, id: &str) -> Option<Screen> {
     use encore_core::home::Card;
     let now = screens::unix_now();
@@ -1124,7 +1128,7 @@ impl Dash {
         }
     }
 
-    /// The installed games (Home's carousel) and every title with a splash (the games page's): Forza Horizon 2 and 3 run from the one
+    /// Home's carousel (feed.rs's items, the installed games until they came) and every title with a splash (the games page's): Forza Horizon 2 and 3 run from the one
     /// Azimuth folder, so both are installed when it is there; with none, Forza Horizon 2 stands alone. Without Forza Horizon 2
     /// (details::FH2_ON), Forza Horizon 3 is always there: its Play sets up Azimuth when there is none.
     fn fill_carousels(&mut self) {
@@ -1152,44 +1156,115 @@ impl Dash {
             .filter(|t| has(t.art))
             .map(|t| (t.name, t.art))
             .collect();
-        let home = self.home_games.iter().map(|g| splash(g.id())).collect();
+        // Home: what is current (feed.rs); until the servers have said anything, the installed games
+        let home = if self.spots.is_empty() {
+            self.home_games.iter().map(|g| splash(g.id())).collect()
+        } else {
+            self.spots.iter().map(|s| s.picture.clone()).collect()
+        };
         let all = self.all_titles.iter().map(|(_, a)| splash(a)).collect();
         self.hub.carousels.entry(0).or_default().set_items(home);
         self.hub.carousels.entry(2).or_default().set_items(all);
     }
 
-    /// Play Game (or A on Home's panel): the game the carousel shows, which becomes the selected one.
-    fn play_shown(&mut self, ctx: &egui::Context) {
+    /// Start: the selected game.
+    fn play_selected(&mut self, ctx: &egui::Context) {
         if self.busy() {
             return;
         }
-        let g = self.home_game();
-        self.select(g);
+        let g = self.selected;
         self.begin_play(g, false, false, ctx);
     }
 
-    /// The game Home's carousel shows: what Play Game starts and X details.
+    /// Whether the carousel picture `name` (`file:<path>`, `art:<name>`) is on this PC.
+    fn picture_here(&self, name: &str) -> bool {
+        if let Some(path) = name.strip_prefix("file:") {
+            return std::path::Path::new(path).is_file();
+        }
+        let Some(art) = name.strip_prefix("art:") else { return false };
+        self.art
+            .art_dir
+            .as_ref()
+            .is_some_and(|d| ["webp", "png", "jpg"].iter().any(|e| d.join(format!("{art}.{e}")).is_file()))
+    }
+
+    /// The item Home's carousel shows, once the feed has come.
+    fn home_spot(&self) -> Option<&crate::feed::Spot> {
+        let i = self.hub.carousels.get(&0).map_or(0, |c| c.shown());
+        self.spots.get(i)
+    }
+
+    /// The game Home's carousel shows (X opens its Game Details): the shown item's game, the shown game before the feed came, else the
+    /// selected one.
     fn home_game(&self) -> Game {
+        if !self.spots.is_empty() {
+            return self.home_spot().and_then(|s| s.game).unwrap_or(self.selected);
+        }
         let i = self.hub.carousels.get(&0).map_or(0, |c| c.shown());
         self.home_games.get(i).copied().unwrap_or(self.selected)
     }
 
-    /// The caption of page `p`'s panel: the shown game's name, always; on Home a second line under it (dash/flow.rs: the game running,
-    /// or its players online).
-    fn panel_caption(&self, p: usize) -> [String; 2] {
+    /// The caption of page `p`'s panel: [first line, second line, the game it is from]. On Home, the shown item: its title, what it is and
+    /// its line, and its game (before the feed came: the shown game's name and dash/flow.rs's line, the game running or its players
+    /// online).
+    fn panel_caption(&self, p: usize) -> [String; 3] {
         if p == 2 {
             let i = self.hub.carousels.get(&2).map_or(0, |c| c.shown());
-            return [self.all_titles.get(i).map(|t| t.0).unwrap_or_default().to_string(), String::new()];
+            return [
+                self.all_titles.get(i).map(|t| t.0).unwrap_or_default().to_string(),
+                String::new(),
+                String::new(),
+            ];
+        }
+        if let Some(s) = self.home_spot() {
+            let c = &s.card;
+            let what = self.strings.tr(&format!("home-kind-{}", spot_kind(c)));
+            let line = if c.kind == "rivals" || c.kind == "record" {
+                // a Rivals event and a record read better with the game's players online after them
+                let online = s.game.map(|g| self.caption_second_line(g)).unwrap_or_default();
+                [what, c.text.clone(), online]
+                    .into_iter()
+                    .filter(|x| !x.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            } else {
+                [what, c.text.clone()]
+                    .into_iter()
+                    .filter(|x| !x.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            };
+            let badge = s.game.map(|g| g.name().to_string()).unwrap_or_else(|| "Azimuth".into());
+            return [one_line(&c.title, 56), one_line(&line, 64), badge];
         }
         let g = self.home_game();
-        [g.name().to_string(), self.caption_second_line(g)]
+        [g.name().to_string(), self.caption_second_line(g), String::new()]
     }
 
     fn act(&mut self, it: Item, ctx: &egui::Context) {
         match self.hub.tile_id(it) {
-            Some("play") if it.page() == 0 => self.play_shown(ctx),
-            // Home's panel plays
-            None if it == Item::Panel(0) => self.play_shown(ctx),
+            // Play Game: the game picker (My Games), whose A launches
+            Some("play") if it.page() == 0 => {
+                let g = self.my_games(None);
+                self.open(Screen::MyGames(Box::new(g)));
+            }
+            // Home's panel: the shown item in the reader; before the feed came, the shown game in My Games
+            None if it == Item::Panel(0) => match self.home_spot().cloned() {
+                Some(s) => {
+                    let c = screens::Ctx {
+                        dev: self.dev,
+                        strings: &self.strings,
+                        update: self.update_row.clone(),
+                    };
+                    let f = screens::reader(&c, &s.card, screens::unix_now());
+                    self.open(Screen::Form(Box::new(f)));
+                }
+                None => {
+                    let art = self.home_game().id().to_string();
+                    let g = self.my_games(Some(&art));
+                    self.open(Screen::MyGames(Box::new(g)));
+                }
+            },
             None if it == Item::Panel(2) => {
                 let shown = self.hub.carousels.get(&2).map_or(0, |c| c.shown());
                 let art = self.all_titles.get(shown).map(|t| t.1);
@@ -1203,7 +1278,9 @@ impl Dash {
                     strings: &self.strings,
                     update: self.update_row.clone(),
                 };
-                let f = screens::news_form(&c, &self.news_items(), screens::unix_now());
+                let items = self.news_items();
+                let f = screens::news_form(&c, &items, screens::unix_now());
+                self.news_shown = items;
                 self.open(Screen::Form(Box::new(f)));
             }
             // Friends and Messages are the Guide's (dash/guide.rs); where there is no Guide yet, nothing opens
@@ -1232,7 +1309,10 @@ impl Dash {
                     self.open(Screen::Form(Box::new(f)));
                 }
             }
-            None if self.hub.news_item(it).is_some() => self.read(self.hub.news_item(it).unwrap_or_default()),
+            None if self.hub.news_item(it).is_some() => {
+                let it = self.news_items().into_iter().nth(self.hub.news_item(it).unwrap_or_default());
+                self.read(it);
+            }
             // the avatar on the social page: the editor after a Yes (the user's wording, 2026-11-20)
             None if matches!(it, Item::Me(_)) => {
                 let b = self.message(
@@ -1255,7 +1335,29 @@ impl Dash {
             strings: &self.strings,
             update: None,
         };
-        screens::news_items(&c, &[Some(&self.flow.info.motd), self.flow.info.hotfix.as_deref()], &self.news)
+        // both notices are FH2MP's (its server's message of the day, its hotfix document)
+        let mut v = screens::news_items(&c, &[Some(&self.flow.info.motd), self.flow.info.hotfix.as_deref()], &self.news);
+        v.iter_mut().filter(|c| c.kind == "notice").for_each(|c| c.game = Game::Fh2.name().into());
+        v
+    }
+
+    /// The notices Home's carousel shows: a hotfix notice for as long as it applies, the message of the day for `feed::NOTICE_FOR`
+    /// after Encore first saw it.
+    fn home_notices(&self) -> Vec<encore_core::home::Card> {
+        let now = screens::unix_now();
+        let motd = self.flow.info.motd.trim();
+        let hotfix = self.flow.info.hotfix.as_deref().map(str::trim).unwrap_or("");
+        self.news_items()
+            .into_iter()
+            .filter(|c| c.kind == "notice")
+            .filter(|c| {
+                let t = c.text.trim();
+                (!hotfix.is_empty() && t == hotfix)
+                    || (!motd.is_empty()
+                        && t == motd
+                        && now - crate::feed::first_seen(&crate::feed::seen_file(self.dev), t, now) <= crate::feed::NOTICE_FOR)
+            })
+            .collect()
     }
 
     /// The news items again on the social page (a notice by its text, a post by its title) and the News tile, once there is any.
@@ -1267,11 +1369,19 @@ impl Dash {
             .map(|(i, c)| (if c.kind == "notice" { c.text } else { c.title }, i))
             .collect();
         self.hub.set_news(rows);
+        // Home's carousel follows: what is current now
+        let mut spots = crate::feed::spots(&self.feed, &self.home_notices(), screens::unix_now());
+        // only what has its picture here: a post's cached picture, a game's splash in the art folder
+        spots.retain(|s| self.picture_here(&s.picture));
+        if spots != self.spots {
+            self.spots = spots;
+            self.fill_carousels();
+        }
     }
 
-    /// News item `i` in the reader.
-    fn read(&mut self, i: usize) {
-        let Some(it) = self.news_items().into_iter().nth(i) else { return };
+    /// A news item in the reader.
+    fn read(&mut self, it: Option<encore_core::home::Card>) {
+        let Some(it) = it else { return };
         let c = screens::Ctx {
             dev: self.dev,
             strings: &self.strings,
@@ -2178,11 +2288,6 @@ impl Dash {
                         c.turn(e == PadEvent::RsRight);
                     }
                 }
-                PadEvent::X if self.hub.focus.page() == 0 && !self.hub.arriving() => {
-                    self.sounds.play("cue/snd_buttonselect"); // legend_X
-                    let g = self.home_game();
-                    self.open_details(g, ctx);
-                }
                 // Start plays Home's game from any page of the hub (gamepad.py: Start = Play)
                 // Y opens Friends (gamepad.py: Y = friends panel): the Guide's (where there is no Guide yet, nothing opens)
                 PadEvent::Y if !self.hub.arriving() => {
@@ -2191,7 +2296,7 @@ impl Dash {
                 }
                 PadEvent::Start if !self.hub.arriving() && !self.busy() => {
                     self.sounds.play("cue/snd_buttonselect");
-                    self.play_shown(ctx);
+                    self.play_selected(ctx);
                 }
                 _ => {}
             }
@@ -2537,7 +2642,8 @@ impl eframe::App for Dash {
                 }
                 screens::Outcome::Link(url) => crate::notices::open_link(&url),
                 screens::Outcome::InstallAzimuth(zip) => self.install_azimuth(zip, ctx),
-                screens::Outcome::Read(i) => self.read(i),
+                // a Home > News row: the item it listed when the list opened
+                screens::Outcome::Read(i) => self.read(self.news_shown.get(i).cloned()),
                 screens::Outcome::SaveCopy(a) => self.ask_copy(a),
                 screens::Outcome::Nothing => {}
             }
@@ -2551,8 +2657,9 @@ impl eframe::App for Dash {
         self.avatar_results(ctx);
         moving |= self.community_logic(ctx);
         self.guide_logic(ctx);
-        if let Ok(news) = self.news_rx.try_recv() {
-            self.news = news;
+        if let Ok(feed) = self.feed_rx.try_recv() {
+            self.news = crate::feed::news(&feed, screens::unix_now());
+            self.feed = feed;
             self.refresh_news();
         }
         if let Some(fd) = &mut self.fade {
