@@ -64,6 +64,21 @@ const BADGE_PAD: f32 = 10.0;
 const HERO_BAND_H: f32 = 57.0;
 /// The Encore theme's panel fade instead of the band (canvas A1: `linear-gradient(180deg, transparent 62%, rgba(0,0,0,0.62))`).
 const ENCORE_FADE: &[(f32, Rgba)] = &[(0.0, [0, 0, 0, 0]), (0.62, [0, 0, 0, 0]), (1.0, [0, 0, 0, 158])];
+/// The Encore theme's carousel markers: bars 24 long (48 for the shown picture) and 3 high, 6 apart, 10 under the panel.
+const METRO_MARK_W: f32 = 24.0;
+const METRO_MARK_H: f32 = 3.0;
+const METRO_MARK_SPACE: f32 = 6.0;
+const METRO_MARK_GAP: f32 = 10.0;
+/// The aurora behind a cut-out picture (a livery's car on nothing; the user's pick, 2026-11-27): Encore's panel colour, four soft lights
+/// drifting slowly across it (the car's colour, Encore's violet, the car's colour lighter, a cool blue), a glow of the car's colour on the
+/// floor and the car's shadow under it.
+const AURORA_BASE: Rgba = rgb(38, 41, 68);
+const AURORA_VIOLET: Rgba = rgb(176, 120, 255);
+const AURORA_BLUE: Rgba = rgb(90, 200, 255);
+/// The floor under the car, down the panel, and the middle of its glow and shadow across it.
+const AURORA_FLOOR: f32 = 0.86;
+const AURORA_MID: f32 = 0.525;
+
 /// The panel pops by the edge movement a tile's 1.08 gives a tile (hub_build.py: 1.025 against the tiles' 1.077).
 const PANEL_POP: f32 = 0.025 / 0.08;
 /// Origins of home, social, games and settings along the surface: XB360_DASH's measured gaps for home->social->games; games->settings
@@ -981,6 +996,7 @@ impl Hub {
                 ctx: s.ctx.clone(),
             };
             let (leaving, moved) = c.at();
+            aurora(&clip, &c.items[leaving], box_.moved(moved * box_.w, 0.0), alpha);
             clip.photo_at(
                 &c.items[leaving],
                 box_.moved(moved * box_.w, 0.0),
@@ -989,6 +1005,7 @@ impl Hub {
             );
             if let Some(forward) = c.direction() {
                 let side = if forward { 1.0 } else { -1.0 };
+                aurora(&clip, &c.items[c.incoming()], box_.moved((moved + side) * box_.w, 0.0), alpha);
                 clip.photo_at(
                     &c.items[c.incoming()],
                     box_.moved((moved + side) * box_.w, 0.0),
@@ -1027,7 +1044,7 @@ impl Hub {
         }
         s.gradient(box_, th.panel_focus, -45.0, alpha * livetile::lit(v, true));
         if let Some(c) = car.filter(|c| c.items.len() > 1) {
-            markers(s, box_, c, alpha);
+            markers(s, box_, c, th.encore, alpha);
         }
         // its caption (`slotDescription`: 10 in, 27 high, 4 above the bottom, 235 with a 127 shadow); in `_descHero` the caption is 25
         // high 55 above the bottom and `slotDescription2` (170, 170, 170) 26 high 30 above it
@@ -1106,7 +1123,10 @@ impl Hub {
 /// the smaller size are from a 360 recording at 720p (youtube HWaLixLK_5Q, 0:44-0:47.5, steady frames: the current dot solid 9 across
 /// in a ring 16 across, the others solid 4-5 and 6 across in all, no ring, centres 12 apart); the file's 1.7 is a scale up, so the
 /// recording's shrink is my reading of it, not the file's. Each is scaled about its centre, as the recording has it.
-fn markers(s: &Surface, slot: R, c: &Carousel, alpha: f32) {
+fn markers(s: &Surface, slot: R, c: &Carousel, encore: bool, alpha: f32) {
+    if encore {
+        return metro_markers(s, slot, c, alpha);
+    }
     for i in 0..c.items.len().min(MARKERS) {
         let w = c.marker(i);
         let (k, ring) = (1.0 / 1.7 + (1.0 - 1.0 / 1.7) * w, (80.0_f32 * w).round() as u8);
@@ -1124,6 +1144,63 @@ fn markers(s: &Surface, slot: R, c: &Carousel, alpha: f32) {
             alpha,
         );
     }
+}
+
+/// The Encore theme's markers (the user, 2026-11-27: the dots read as filler): flat bars under the panel's left edge, the shown picture's
+/// longer and filling white over its hold, so it says how soon the next one comes.
+fn metro_markers(s: &Surface, slot: R, c: &Carousel, alpha: f32) {
+    let (y, mut x) = (slot.y + slot.h + METRO_MARK_GAP, slot.x);
+    for i in 0..c.items.len().min(MARKERS) {
+        let w = c.marker(i);
+        let len = METRO_MARK_W * (1.0 + w);
+        let bar = r(x, y, len, METRO_MARK_H);
+        s.fill(bar, [235, 235, 235, (60.0 + 50.0 * w) as u8], alpha);
+        let done = c.progress(i) * w;
+        if done > 0.0 {
+            s.fill(r(x, y, len * done, METRO_MARK_H), [235, 235, 235, 235], alpha);
+        }
+        x += len + METRO_MARK_SPACE;
+    }
+    if c.wait().is_some() {
+        s.ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
+}
+
+/// The aurora behind `picture` in `a` when the picture is a cut-out; nothing for a picture that fills its frame. It moves, so it asks for
+/// the next frame.
+fn aurora(s: &Surface, picture: &str, a: R, alpha: f32) {
+    let Some(car) = s.art.cutout(&s.ctx, picture) else { return };
+    let t = s.ctx.input(|i| i.time) as f32;
+    s.ctx.request_repaint_after(std::time::Duration::from_millis(33));
+    s.fill(a, AURORA_BASE, alpha);
+    let with = |c: Rgba, o: f32| -> Rgba { [c[0], c[1], c[2], (o * 255.0) as u8] };
+    let lighter = [car[0].saturating_add(60), car[1].saturating_add(60), car[2].saturating_add(60), 255];
+    // (colour, strength, phase, size across the panel)
+    let lights = [
+        (car, 0.55, 0.0, 0.91),
+        (AURORA_VIOLET, 0.45, 2.1, 1.05),
+        (lighter, 0.3, 4.2, 0.74),
+        (AURORA_BLUE, 0.25, 1.3, 0.88),
+    ];
+    for (c, o, p, size) in lights {
+        let cx = a.x + a.w * (0.5 + (t * 0.25 + p).cos() * 0.325);
+        let cy = a.y + a.h * (0.433 + (t * 0.33 + p * 1.7).sin() * 0.244);
+        let (w, h) = (a.w * size, a.w * size);
+        s.radial(r(cx - w / 2.0, cy - h / 2.0, w, h), &[(0.0, with(c, o)), (1.0, with(c, 0.0))], alpha);
+    }
+    let (fx, fy) = (a.x + a.w * AURORA_MID, a.y + a.h * AURORA_FLOOR);
+    let (gw, gh) = (a.w * 0.875, a.h * 0.28);
+    s.radial(
+        r(fx - gw / 2.0, fy - gh / 2.0, gw, gh),
+        &[(0.0, with(car, 0.45)), (1.0, with(car, 0.0))],
+        alpha,
+    );
+    let (sw, sh) = (a.w * 0.775, a.h * 0.165);
+    s.radial(
+        r(fx - sw / 2.0, fy - sh / 2.0, sw, sh),
+        &[(0.0, [0, 0, 0, 140]), (1.0, [0, 0, 0, 0])],
+        alpha,
+    );
 }
 
 #[cfg(test)]
