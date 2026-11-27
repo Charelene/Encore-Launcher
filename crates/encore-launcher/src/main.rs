@@ -168,6 +168,7 @@ fn main() -> ExitCode {
         hover: value("--hover").as_deref().and_then(window::Button::named),
         maximized: args.iter().any(|a| a == "--maximized"),
         carousel: value("--carousel").and_then(|n| n.parse().ok()),
+        hold: value("--hold").and_then(|n| n.parse().ok()),
         instance,
         dash: value("--dash").or_else(|| args.iter().any(|a| a == "--xb1").then(|| "xb1".to_string())),
         // started by the window (dash::run), beside whichever dash shows

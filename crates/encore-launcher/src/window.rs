@@ -15,7 +15,9 @@ use crate::art::{Surface, colour};
 use crate::theme::Theme;
 
 /// A button and its glyph, in points.
-const BUTTON: (f32, f32) = (46.0, 32.0);
+const BUTTON: (f32, f32) = (46.0, BUTTON_HEIGHT);
+/// The buttons' height (points): the hold ring goes under them (dash/guide.rs).
+pub const BUTTON_HEIGHT: f32 = 32.0;
 const GLYPH: f32 = 10.0;
 /// The band the window is moved by: from the window's top down to here (design units), just above the page selector (y 97).
 const BAND: f32 = 90.0;
