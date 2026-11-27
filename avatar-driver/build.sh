@@ -12,9 +12,14 @@ CC=${CC:-gcc}
 mkdir -p build
 PLATFORM=$(tr -d '[:space:]' < third_party/fh2-mod-platform/VERSION)
 flags=(-O2 -Wall -Wextra)
+strip_release=(-s)
+if [[ ${ENCORE_CAPTURE_DEBUG:-0} == 1 ]]; then
+    flags+=(-g)
+    strip_release=()
+fi
 case ${1:-} in
     "")
-        "$CC" "${flags[@]}" -I third_party/fh2-mod-platform -DFH2MOD_PLATFORM_VERSION="\"$PLATFORM\"" -shared -s -static-libgcc \
+        "$CC" "${flags[@]}" -I third_party/fh2-mod-platform -DFH2MOD_PLATFORM_VERSION="\"$PLATFORM\"" -shared "${strip_release[@]}" -static-libgcc \
             -o build/AvatarDriver.dll src/avatardriver.c src/avrig.c -lkernel32
         echo "built: avatar-driver/build/AvatarDriver.dll"
         ;;

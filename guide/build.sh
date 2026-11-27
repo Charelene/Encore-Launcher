@@ -27,6 +27,11 @@ flags=(-O2 -std=c++17 -DWIDL_EXPLICIT_AGGREGATE_RETURNS -DNOMINMAX
        -Wall -Wno-unused-function -Wno-missing-field-initializers
        -I src -I include -I "$imgui" -I "$root/third_party/fh2-mod-platform" -I "$root/third_party/stb")
 link=(-static -static-libgcc -static-libstdc++)
+strip_release=(-s)
+if [[ ${ENCORE_CAPTURE_DEBUG:-0} == 1 ]]; then
+    flags+=(-g)
+    strip_release=()
+fi
 common=(src/guide.cpp src/theme.cpp src/theme_page.cpp src/voice_page.cpp src/notify_page.cpp src/community.cpp src/messages.cpp src/achievements.cpp
         src/assets.cpp src/gfx.cpp src/net.cpp src/chatlink.cpp src/port.cpp src/probe.cpp src/join.cpp src/sysui.cpp src/d3dcompile.cpp
         "$imgui/imgui.cpp" "$imgui/imgui_draw.cpp" "$imgui/imgui_tables.cpp" "$imgui/imgui_widgets.cpp" "$imgui/backends/imgui_impl_dx12.cpp")
@@ -113,7 +118,7 @@ case "$target" in
         # the platform version is a define of overlay.cpp's, not a file it includes
         [ "$(obj_of src/overlay.cpp -mod)" -nt "$root/third_party/fh2-mod-platform/VERSION" ] || rm -f "$(obj_of src/overlay.cpp -mod)"
         compile "${common[@]}" "src/overlay.cpp:-mod:-DFH2MOD_PLATFORM_VERSION=\"$PLATFORM\"" src/voice.cpp src/sfx.cpp
-        "$CXX" "${link[@]}" -s -shared -o build/FH2MPGuide.dll "$(obj_of src/overlay.cpp -mod)" "$(obj_of src/voice.cpp)" "$(obj_of src/sfx.cpp)" $(common_objs) \
+        "$CXX" "${link[@]}" "${strip_release[@]}" -shared -o build/FH2MPGuide.dll "$(obj_of src/overlay.cpp -mod)" "$(obj_of src/voice.cpp)" "$(obj_of src/sfx.cpp)" $(common_objs) \
             "${libs[@]}" -l:libopus.a
         echo "built: guide/build/FH2MPGuide.dll" ;;
     all) for t in dll preview voicetest sfxtest memtest chaintest linktest; do bash ./build.sh "$t"; done ;;
