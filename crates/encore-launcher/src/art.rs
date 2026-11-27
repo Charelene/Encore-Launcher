@@ -242,6 +242,19 @@ impl Art {
         self.tex.borrow_mut().remove(name);
     }
 
+    /// A picture drawn on a thread (the live avatar, liveavatar.rs; straight alpha): its texture made, or the pixels of the one there
+    /// replaced.
+    pub fn put(&self, ctx: &egui::Context, name: &str, size: [usize; 2], rgba: &[u8]) {
+        let img = ColorImage::from_rgba_unmultiplied(size, rgba);
+        let mut m = self.tex.borrow_mut();
+        match m.get_mut(name) {
+            Some(Some(t)) if t.size() == size => t.set(img, TextureOptions::LINEAR),
+            _ => {
+                m.insert(name.to_string(), Some(ctx.load_texture(name, img, TextureOptions::LINEAR)));
+            }
+        }
+    }
+
     /// The crisp larger copy of picture `name` the pack carries (`pictures/hd/<module>/<file>`, built by `xurdump hd`), as a name `tex`
     /// loads: only flat one-colour icons have one.
     pub fn hd(&self, name: &str) -> Option<String> {

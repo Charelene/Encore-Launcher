@@ -1,6 +1,6 @@
 //! A perspective camera for the avatar renderer, built as the dash builds the one its XuiAvatar control draws with.
 
-use super::{norm, raster, Part, Rig, View};
+use super::{Part, Rig, View, norm, raster};
 
 /// A right-handed look-at camera with a vertical-FOV perspective filling a `w` x `h` image, the way the dash builds the one its
 /// XuiAvatar control draws with (dash.xex 17559, FUN_9276d698: z = normalize(eye - focus), x = normalize(up x z), y = z x x; a
@@ -131,6 +131,77 @@ pub fn render_camera(parts: &[Part], c: &Camera, ss: usize, threads: usize) -> V
                 }
             }
             let o = (y * c.w + x) * 4;
+            out[o + 3] = (acc[3] / n) as u8;
+            for k in 0..3 {
+                if let Some(v) = (acc[k] * 255).checked_div(acc[3]) {
+                    out[o + k] = v.min(255) as u8;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `render_camera` for only the `region` (x, y, width, height, in the camera's own pixels) of the picture: what a live view of a figure
+/// that fills a small part of a big box costs. The pixels are those the whole picture has there.
+pub fn render_camera_region(parts: &[Part], c: &Camera, region: [usize; 4], ss: usize, threads: usize) -> Vec<u8> {
+    let ss = ss.max(1);
+    let [rx, ry, rw, rh] = region;
+    let big = Camera {
+        w: c.w * ss,
+        h: c.h * ss,
+        ..*c
+    };
+    let mut tv = project(parts, &big);
+    let (ox, oy) = ((rx * ss) as f32, (ry * ss) as f32);
+    for part in tv.iter_mut() {
+        for (p, _) in part.iter_mut() {
+            p[0] -= ox;
+            p[1] -= oy;
+        }
+    }
+    let (bw, bh) = (rw * ss, rh * ss);
+    let v = View {
+        yaw: 0.0,
+        look: [0.0; 3],
+        ppm: 1.0,
+        at_x: 0.0,
+        at_y: 0.0,
+        w: bw,
+        h: bh,
+    };
+    let mut img = vec![0u8; bw * bh * 4];
+    let mut zb = vec![f32::MIN; bw * bh];
+    let rig = Rig::default();
+    let threads = threads.clamp(1, 16);
+    let rows = bh.div_ceil(threads).max(1);
+    std::thread::scope(|s| {
+        for (k, (ib, zbb)) in img.chunks_mut(rows * bw * 4).zip(zb.chunks_mut(rows * bw)).enumerate() {
+            let (tv, rig, v) = (&tv, &rig, &v);
+            let y0 = k * rows;
+            let y1 = (y0 + rows).min(bh);
+            s.spawn(move || raster(parts, tv, v, rig, ib, zbb, bw, 0, y0, y1));
+        }
+    });
+    if ss == 1 {
+        return img;
+    }
+    let mut out = vec![0u8; rw * rh * 4];
+    let n = (ss * ss) as u32;
+    for y in 0..rh {
+        for x in 0..rw {
+            let mut acc = [0u32; 4];
+            for sy in 0..ss {
+                for sx in 0..ss {
+                    let o = ((y * ss + sy) * bw + x * ss + sx) * 4;
+                    let a = img[o + 3] as u32;
+                    for k in 0..3 {
+                        acc[k] += img[o + k] as u32 * a / 255;
+                    }
+                    acc[3] += a;
+                }
+            }
+            let o = (y * rw + x) * 4;
             out[o + 3] = (acc[3] / n) as u8;
             for k in 0..3 {
                 if let Some(v) = (acc[k] * 255).checked_div(acc[3]) {

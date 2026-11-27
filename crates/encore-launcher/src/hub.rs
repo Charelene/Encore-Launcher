@@ -324,6 +324,13 @@ pub struct Hub {
     pub news: Vec<(String, usize)>,
     /// The player's saved avatar picture (an `Art::tex` name), drawn in the silhouette's place; None: the silhouette.
     pub me_picture: Option<String>,
+    /// The live avatar's picture (liveavatar.rs, the texture `liveavatar::NAME`): the part of the 668 box it covers, in the box's pixels.
+    /// Drawn instead of `me_picture` while there is one.
+    pub me_live: Option<[f32; 4]>,
+    /// Where the pointer last was over the dash (design units), for the live avatar's look: the dash takes it each frame.
+    pub pointer: std::cell::Cell<Option<(f32, f32)>>,
+    /// Where the avatar's head was drawn (design units), the pointer's centre for the look.
+    pub me_head: std::cell::Cell<Option<(f32, f32)>>,
     /// The social page's tile row focus left for the avatar: Left from the avatar goes back to it.
     me_row: usize,
     /// The counts beside the gamertag (the 360's: friends online, unread messages, Gamerscore), once the community was read.
@@ -372,6 +379,9 @@ impl Hub {
             news: Vec::new(),
             carousels: HashMap::new(),
             me_picture: None,
+            me_live: None,
+            pointer: std::cell::Cell::new(None),
+            me_head: std::cell::Cell::new(None),
             me_row: 0,
             status: None,
         }
@@ -747,6 +757,7 @@ impl Hub {
 
     /// What is under (x, y) in design units: a tile or panel of a page in view, or a selector entry.
     pub fn hit(&self, s: &Surface, tr: &dyn Fn(&str) -> String, x: f32, y: f32) -> Option<Item> {
+        self.pointer.set(Some((x, y)));
         for (p, sx, name) in self.twist_slots(s, tr) {
             let w = s.measure(&name, TWIST_PT, Face::Regular);
             if r(sx, TWIST_Y, w, TWIST_H).contains(x, y) {
@@ -1127,9 +1138,19 @@ impl Hub {
         let (ox, oy) = (dx + column_x + ME_NUDGE.0, TILE_TOP + ME_NUDGE.1);
         let (sx, sy, rx, ry) = ME_SHADOW;
         s.radial(r(ox + sx - rx, oy + sy - ry, 2.0 * rx, 2.0 * ry), ME_SHADOW_STOPS, alpha);
-        let at_rest = match &self.me_picture {
-            Some(_) => ME_BODY.moved(ox, oy),
-            None => ME_SILHOUETTE.moved(ox, oy),
+        let at_rest = match (&self.me_live, &self.me_picture) {
+            // the live avatar's picture covers the part of the dash's box the figure fills (liveavatar.rs), the box drawn as the dash draws it
+            (Some([rx, ry, rw, rh]), _) => {
+                let f0 = ME_AVATAR_SIDE / crate::liveavatar::BOX as f32;
+                r(
+                    ox + ME_AVATAR_CENTRE.0 - ME_AVATAR_SIDE / 2.0 + rx * f0,
+                    oy + ME_AVATAR_CENTRE.1 - ME_AVATAR_SIDE / 2.0 + ry * f0,
+                    rw * f0,
+                    rh * f0,
+                )
+            }
+            (None, Some(_)) => ME_BODY.moved(ox, oy),
+            (None, None) => ME_SILHOUETTE.moved(ox, oy),
         };
         // grown about the feet (where the dash's camera puts them)
         let k = v[lt::I_SCALE];
@@ -1140,10 +1161,13 @@ impl Hub {
             at_rest.w * k,
             at_rest.h * k,
         );
-        match &self.me_picture {
-            Some(pic) => s.image(pic, a, rgb(255, 255, 255), alpha),
-            None => s.image("AvatarSilhouette.png", a, rgb(255, 255, 255), alpha),
+        match (&self.me_live, &self.me_picture) {
+            (Some(_), _) => s.image(crate::liveavatar::NAME, a, rgb(255, 255, 255), alpha),
+            (None, Some(pic)) => s.image(pic, a, rgb(255, 255, 255), alpha),
+            (None, None) => s.image("AvatarSilhouette.png", a, rgb(255, 255, 255), alpha),
         }
+        // where the pointer reads the avatar's head, for the live avatar's look (the head is 1.38 m up, about 0.92 of the avatar's height)
+        self.me_head.set(Some((ox + ME_AVATAR_CENTRE.0, feet - 1.38 * ME_PPM * k)));
         s.text(
             gamertag,
             ME_GAMERTAG.moved(ox, oy),
