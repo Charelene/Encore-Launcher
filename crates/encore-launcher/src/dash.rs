@@ -2806,6 +2806,8 @@ impl eframe::App for Dash {
                     arrive,
                 );
             }
+            // under the Guide the carousel's caption and markers are not drawn (its legend sits where they are)
+            self.hub.quiet = self.guide_is_open();
             let tr = |id: &str| self.strings.tr(id);
             let caption = |p: usize| self.panel_caption(p);
             let current = self.stack.last().map(Layer::Screen).unwrap_or(Layer::Hub);

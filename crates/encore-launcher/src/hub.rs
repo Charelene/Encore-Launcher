@@ -301,6 +301,8 @@ pub enum Dir {
 }
 
 pub struct Hub {
+    /// The Guide is open over the hub: the carousel's caption and markers are not drawn under its page (the user, 2026-11-27).
+    pub quiet: bool,
     pub pages: Vec<PageDef>,
     origins: Vec<f32>,
     pub focus: Item,
@@ -366,6 +368,7 @@ impl Hub {
         // hubhomepage.xur: the hub's SoundXACT plays control_kinect on TransTo's first frame (XB360_DASH main.cpp: as its intro begins)
         let sounds = vec!["cue/control_kinect".to_string()];
         Hub {
+            quiet: false,
             pages,
             origins,
             focus,
@@ -1096,11 +1099,14 @@ impl Hub {
             );
         }
         s.gradient(box_, th.panel_focus, -45.0, alpha * livetile::lit(v, true));
-        if let Some(c) = car.filter(|c| c.items.len() > 1) {
+        if let Some(c) = car.filter(|c| c.items.len() > 1 && !self.quiet) {
             markers(s, box_, c, th.encore, alpha);
         }
         // its caption (`slotDescription`: 10 in, 27 high, 4 above the bottom, 235 with a 127 shadow); in `_descHero` the caption is 25
         // high 55 above the bottom and `slotDescription2` (170, 170, 170) 26 high 30 above it
+        if self.quiet {
+            return;
+        }
         let bottom = box_.y + box_.h;
         let (y0, h0) = if hero { (55.0, 25.0) } else { (31.0, 27.0) };
         s.text(
