@@ -120,3 +120,33 @@ void Guide::draw_notify(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, flo
     wrapped(dl, a, v, ts, lh, x + 431 + uu(18), y, uu(247), alpha(SIDE_TEXT, pop), pg.list[row].words);
     hint_bar(dl, a, v, HINT_X, HINT_Y, hints, 2, op);
 }
+
+// The Encore look (the canvas' Voice page, artboard-style): the choices as 56-unit rows on one panel, the chosen one ticked at its right
+// end, and under them what the page is for and what the row in focus does.
+void Guide::draw_notify_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now) {
+    const ChoicePage& pg = PAGES[choice_page_];
+    const int chosen = choice_page_ ? guide_style_ : ach_style_, row = std::clamp(notify_row_, 0, pg.count - 1);
+    View v{origin, s, zoom};
+    const float L = 205, W = 862, RH = 56, TOP = 100;
+    float slide, pop, title_op;
+    page_motion(now, op, &slide, &pop, &title_op);
+    draw_header_encore(dl, a, origin, s, zoom, op, L, W, pg.title, title_op);
+    float x = L + slide;
+    ImVec2 p0 = v.pt(x, 96), p1 = v.pt(x + W, 607);
+    dl->AddRectFilled(p0, p1, alpha(PANEL, pop));
+    dl->PushClipRect(p0, p1, true);
+    std::vector<Opt> opts;
+    for (int i = 0; i < pg.count; i++) opts.push_back({pg.list[i].name, 0, true, 0});
+    enc_option_list(dl, a, v, x, TOP, W, RH, 24, 27, opts, notify_row_, notify_bar_.value(now), pop);
+    for (int i = 0; i < pg.count; i++) {
+        if (pg.list[i].value != chosen) continue;
+        ImVec2 c = v.pt(x + W - 27 - 16, TOP + i * RH + RH * 0.5f);
+        icon_mid(dl, a, v.sz(30), c.x, c.y, alpha(i == notify_row_ ? INK : WHITE, pop), 0xe5ca);  // Material Icons "check"
+    }
+    float y = TOP + pg.count * RH + 24;
+    y += wrapped(dl, a, v, 20, 1.35f, x + 27, y, W - 54, alpha(MUTED, pop), pg.intro) + 12;
+    wrapped(dl, a, v, 20, 1.35f, x + 27, y, W - 54, alpha(MUTED, pop), pg.list[row].words);
+    dl->PopClipRect();
+    const Hint hints[] = {{"A", "Select", RING_A}, {"B", "Back", RING_B}};
+    enc_hint_bar(dl, a, v, L + 27, 617, hints, 2, op);
+}

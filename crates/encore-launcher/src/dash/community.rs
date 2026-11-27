@@ -19,6 +19,10 @@ pub struct State {
     pub(super) net: Option<socialnet::Net>,
     /// The community as last read: the Lobbies screen marks the players this player knows in a lobby.
     pub data: Option<Snapshot>,
+    /// The Guide's Lobbies shows Forza Horizon 3's tab: its lobbies are watched for it (dash/guide.rs).
+    pub(super) guide_fh3: bool,
+    /// A seat of Forza Horizon 3's the Guide asked for (dash/guide.rs), its answer due to the Guide: (let go, a new lobby).
+    pub(super) guide_ask: Option<(bool, bool)>,
 }
 
 impl Dash {
@@ -70,6 +74,10 @@ impl Dash {
                     }
                 }
                 Event::Unavailable(why) => tracing::info!(target: "social", why = %why, "social.unavailable"),
+                Event::Done(_, r) if self.community.guide_ask.is_some() => {
+                    let (cancel, new_lobby) = self.community.guide_ask.take().unwrap_or_default();
+                    self.guide_fh3_done(r.as_ref().map(|_| ()).map_err(String::as_str), cancel, new_lobby);
+                }
                 Event::Done(act, r) => {
                     let taken = self.lobbies_page().is_some_and(|p| p.done(&act, &r));
                     // a spot held or let go: only a refusal is worth a word
@@ -82,6 +90,7 @@ impl Dash {
                 Event::Lobbies(g, l) => {
                     if g == Game::Fh3 {
                         self.details_lobbies(Some(l.rooms.len()));
+                        self.guide_fh3_lobbies(Ok(&l));
                     }
                     if let Some(p) = self.lobbies_page().filter(|p| p.lobby_game() == g) {
                         p.set_lobbies(*l);
@@ -91,6 +100,7 @@ impl Dash {
                     tracing::info!(target: "social", game = g.id(), why = %why, "social.lobbies_unavailable");
                     if g == Game::Fh3 {
                         self.details_lobbies(None);
+                        self.guide_fh3_lobbies(Err(&why));
                     }
                     if let Some(p) = self.lobbies_page().filter(|p| p.lobby_game() == g) {
                         p.set_lobbies_off(why);

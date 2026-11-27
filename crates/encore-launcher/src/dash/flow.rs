@@ -215,6 +215,9 @@ impl Dash {
             "guide-messages" => {
                 self.guide_open(super::guide::Open::Messages);
             }
+            "guide-lobbies" => {
+                self.guide_open(super::guide::Open::Lobbies(self.selected));
+            }
             "lobbies" | "lobby" | "lobby-players" | "lobby-held" | "fh2-lobbies" | "fh2-lobby" | "fh2-lobby-players" | "fh2-lobby-held" => {
                 self.demo_lobbies(name)
             }
