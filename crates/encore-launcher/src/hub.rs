@@ -72,12 +72,13 @@ const STATUS_SPACE: f32 = 20.0;
 const ICON_FRIENDS: &str = "ico_64x_friend.png";
 const ICON_MESSAGES: &str = "ico_64x_Messages.png";
 
-/// The aurora behind a cut-out picture (a livery's car on nothing; the user's pick, 2026-11-27): Encore's panel colour, four soft lights
-/// drifting slowly across it (the car's colour, Encore's violet, the car's colour lighter, a cool blue), a glow of the car's colour on the
+/// The aurora behind a cut-out picture (a livery's car on nothing; the user's pick, 2026-11-27): Encore's panel colour, three soft lights
+/// drifting slowly across it (Encore's peach and lavender and the car's own colour), a glow of the car's colour on the
 /// floor and the car's shadow under it.
 const AURORA_BASE: Rgba = rgb(38, 41, 68);
-const AURORA_VIOLET: Rgba = rgb(176, 120, 255);
-const AURORA_BLUE: Rgba = rgb(90, 200, 255);
+/// Encore's tile colours: the peach and the lavender its focused tiles fade between.
+const AURORA_PEACH: Rgba = rgb(0xFF, 0x9F, 0x6E);
+const AURORA_LAVENDER: Rgba = rgb(0xC9, 0xA0, 0xF7);
 /// The floor under the car, down the panel, and the middle of its glow and shadow across it.
 const AURORA_FLOOR: f32 = 0.86;
 const AURORA_MID: f32 = 0.525;
@@ -1274,14 +1275,9 @@ fn aurora(s: &Surface, picture: &str, a: R, alpha: f32) {
     s.ctx.request_repaint_after(std::time::Duration::from_millis(33));
     s.fill(a, AURORA_BASE, alpha);
     let with = |c: Rgba, o: f32| -> Rgba { [c[0], c[1], c[2], (o * 255.0) as u8] };
-    let lighter = [car[0].saturating_add(60), car[1].saturating_add(60), car[2].saturating_add(60), 255];
     // (colour, strength, phase, size across the panel)
-    let lights = [
-        (car, 0.55, 0.0, 0.91),
-        (AURORA_VIOLET, 0.45, 2.1, 1.05),
-        (lighter, 0.3, 4.2, 0.74),
-        (AURORA_BLUE, 0.25, 1.3, 0.88),
-    ];
+    // three lights a third of a turn apart: peach, lavender and the livery's own colour (the user, 2026-11-27)
+    let lights = [(AURORA_PEACH, 0.42, 0.0, 0.95), (AURORA_LAVENDER, 0.45, 2.1, 1.0), (car, 0.55, 4.2, 0.95)];
     for (c, o, p, size) in lights {
         let cx = a.x + a.w * (0.5 + (t * 0.25 + p).cos() * 0.325);
         let cy = a.y + a.h * (0.433 + (t * 0.33 + p * 1.7).sin() * 0.244);
