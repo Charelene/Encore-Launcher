@@ -895,7 +895,7 @@ impl Details {
                     )
                 } else if l.3 == Some(false) && !l.2.is_empty() {
                     // what to do rather than a version: said after what is there
-                    format!("{} · {}", l.1, l.2)
+                    format!("{} ({})", l.1, l.2)
                 } else {
                     l.1.clone()
                 }
@@ -1886,9 +1886,9 @@ mod tests {
                 ("User_ABC", true),
                 ("Azimuth", true),
                 ("User_DEF", false),
-                ("Azimuth Backup · Azimuth", true),
-                ("Copied Save · 2026-11-18 21:05", true),
-                ("Replaced Save · 2026-11-18 21:05", true),
+                ("Azimuth Backup (Azimuth)", true),
+                ("Copied Save from 2026-11-18 21:05", true),
+                ("Replaced Save from 2026-11-18 21:05", true),
             ]
         );
         let backup = slot.join(encore_core::saves::BACKUPS_DIR).join("20261118-210500");
@@ -1899,7 +1899,7 @@ mod tests {
             ("Empty", slot.join("User_DEF").display().to_string())
         );
         assert!(
-            from[0].value.ends_with("· this account") && from[1].value.starts_with("Saved "),
+            from[0].value.ends_with("on this account") && from[1].value.starts_with("Saved "),
             "{from:?}"
         );
         assert_eq!(

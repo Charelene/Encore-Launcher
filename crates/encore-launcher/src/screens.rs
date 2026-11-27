@@ -306,7 +306,7 @@ fn toggle_note(c: &Ctx, key: &str) -> String {
         lines.push(c.tr("note-experimental"));
     }
     if let Some((_, p)) = ADDONS.iter().find(|(k, _)| *k == key) {
-        lines.push(format!("{} · {}", p.author, p.license));
+        lines.push(format!("By {}, {} licence", p.author, p.license));
     }
     lines.join("\n")
 }
@@ -866,7 +866,7 @@ pub fn news_form(c: &Ctx, items: &[Card], now: f64) -> Form {
                 .into_iter()
                 .filter(|x| !x.is_empty())
                 .collect::<Vec<_>>()
-                .join(" · ");
+                .join("\n");
             let icon = if it.kind == "notice" {
                 "ico_32x_info.png"
             } else {
@@ -1873,7 +1873,7 @@ mod tests {
             row(1),
             (
                 "FH2MP v1.4.4 (hotfix)",
-                Some("Patch Notes · 3 h ago"),
+                Some("Patch Notes\n3 h ago"),
                 Some("The game freezing right after joining an online Free Roam")
             ),
             "what it is, when it came, its first lines"
@@ -1961,9 +1961,9 @@ mod tests {
                 "User_ABC",
                 "Azimuth",
                 "User_DEF",
-                "Azimuth Backup · Azimuth",
-                "Copied Save · 2026-11-18 21:05",
-                "Replaced Save · 2026-11-18 21:05"
+                "Azimuth Backup (Azimuth)",
+                "Copied Save from 2026-11-18 21:05",
+                "Replaced Save from 2026-11-18 21:05"
             ]
         );
         assert_eq!(from.rows[1].key, format!("from:{}", slot.join("User_ABC").display()));
@@ -2011,7 +2011,10 @@ mod tests {
         let Some(Outcome::SaveCopy(a)) = copy_pick(&c, &s, &to, 0) else {
             panic!()
         };
-        assert_eq!((a.from_name.as_str(), a.to_name.as_str()), ("Replaced Save · 2026-11-18 21:05", "Tester"));
+        assert_eq!(
+            (a.from_name.as_str(), a.to_name.as_str()),
+            ("Replaced Save from 2026-11-18 21:05", "Tester")
+        );
         assert_eq!(a.to, slot.join("User_123"));
         assert!(
             copy_pick(&c, &s, &build(&c, &s, "folders").unwrap(), 0).is_none(),

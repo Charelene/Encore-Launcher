@@ -1222,41 +1222,39 @@ impl Dash {
         self.home_games.get(i).copied().unwrap_or(self.selected)
     }
 
-    /// The caption of page `p`'s panel: [first line, second line, the game it is from]. On Home, the shown item: its title, what it is and
-    /// its line, and its game (before the feed came: the shown game's name and dash/flow.rs's line, the game running or its players
-    /// online).
-    fn panel_caption(&self, p: usize) -> [String; 3] {
+    /// The caption of page `p`'s panel (hub::Caption). On Home, the shown item: its title and its line, its game and what it is as flags in
+    /// the corner, and for a Rivals event or a record the game's players online at the line's end (before the feed came: the shown game's
+    /// name and dash/flow.rs's line, the game running or its players online).
+    fn panel_caption(&self, p: usize) -> crate::hub::Caption {
+        use crate::hub::Caption;
         if p == 2 {
             let i = self.hub.carousels.get(&2).map_or(0, |c| c.shown());
-            return [
-                self.all_titles.get(i).map(|t| t.0).unwrap_or_default().to_string(),
-                String::new(),
-                String::new(),
-            ];
+            return Caption {
+                title: self.all_titles.get(i).map(|t| t.0).unwrap_or_default().to_string(),
+                ..Caption::default()
+            };
         }
         if let Some(s) = self.home_spot() {
             let c = &s.card;
-            let what = self.strings.tr(&format!("home-kind-{}", spot_kind(c)));
-            let line = if c.kind == "rivals" || c.kind == "record" {
-                // a Rivals event and a record read better with the game's players online after them
-                let online = s.game.map(|g| self.caption_second_line(g)).unwrap_or_default();
-                [what, c.text.clone(), online]
-                    .into_iter()
-                    .filter(|x| !x.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" · ")
+            let aside = if c.kind == "rivals" || c.kind == "record" {
+                s.game.map(|g| self.caption_second_line(g)).unwrap_or_default()
             } else {
-                [what, c.text.clone()]
-                    .into_iter()
-                    .filter(|x| !x.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" · ")
+                String::new()
             };
-            let badge = s.game.map(|g| g.name().to_string()).unwrap_or_else(|| "Azimuth".into());
-            return [one_line(&c.title, 56), one_line(&line, 64), badge];
+            return Caption {
+                title: one_line(&c.title, 56),
+                line: one_line(&c.text, 64),
+                game: s.game.map(|g| g.name().to_string()).unwrap_or_else(|| "Azimuth".into()),
+                kind: self.strings.tr(&format!("home-kind-{}", spot_kind(c))),
+                aside,
+            };
         }
         let g = self.home_game();
-        [g.name().to_string(), self.caption_second_line(g), String::new()]
+        Caption {
+            title: g.name().to_string(),
+            line: self.caption_second_line(g),
+            ..Caption::default()
+        }
     }
 
     fn act(&mut self, it: Item, ctx: &egui::Context) {

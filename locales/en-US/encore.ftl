@@ -21,7 +21,7 @@ tile-play-game = Play Game
 tile-lobbies = Lobbies
 tile-news = News
 
-## What an item on the home page's carousel is, before its own line ("Rivals · Best: Fox · 1:28.250")
+## What an item on the home page's carousel is: a flag beside its game's in the panel's corner
 
 home-kind-rivals = Rivals
 home-kind-record = New record
@@ -153,7 +153,7 @@ state-running = Running
 # Under the game's name on Home: $count (number) players on the game's server now
 players-online = { $count } online
 # Game Details > Setup in the Encore theme: a part's installed version and the one it needs
-setup-needs = { $installed } · needs { $needed }
+setup-needs = { $installed }, needs { $needed }
 
 ## While Play Game prepares the game (one line at a time under the game's name)
 
@@ -327,14 +327,14 @@ tile-mods = Mods
 state-needs-repair = Needs repair
 fact-server = Server
 # $count (number): players online now
-server-online = Online · { $count } players
+server-online = Online, { $count } players
 server-online-plain = Online
 server-unreachable = Unreachable
 fact-last-played = Last played
 never-played = Never
 # $date: the day the profile last saved
 saved-on = Saved { $date }
-saved-on-mine = Saved { $date } · this account
+saved-on-mine = Saved { $date } on this account
 saves-none = No saves
 tile-import-save = Import Save
 tile-export-save = Export Save
@@ -360,10 +360,10 @@ title-copy-to = Copy To
 # In those lists: a profile with no save in it
 save-empty = Empty
 # A profile Azimuth kept when it moved its saves to a new folder; $name: the profile's name
-save-azimuth-backup = Azimuth Backup · { $name }
+save-azimuth-backup = Azimuth Backup ({ $name })
 # The two halves of a copy's backup: the save it copied, and the save it replaced; $when: when the copy was made
-save-backup-copied = Copied Save · { $when }
-save-backup-replaced = Replaced Save · { $when }
+save-backup-copied = Copied Save from { $when }
+save-backup-replaced = Replaced Save from { $when }
 # $from, $to: the two saves' names as the lists show them
 save-copy-question = Copy { $from } to { $to }? Both are backed up first.
 # Setup page: the table's columns (a part, its version here, the version needed)
@@ -522,7 +522,7 @@ lobby-mode-roadtrip = Online Adventure
 # Forza Horizon 2's road trip lobbies (the game's own name for the mode)
 lobby-mode-roadtrip-fh2 = Online Road Trip
 # $status: what the lobby is doing, in the server's words; $event, $events (numbers): the Road Trip's event of how many
-lobby-status-event = Event { $event } of { $events } · { $status }
+lobby-status-event = Event { $event } of { $events }: { $status }
 # A Forza Horizon 2 lobby's name: the first characters of its id
 fact-lobby = Lobby
 lobby-map-mainland = Australia
