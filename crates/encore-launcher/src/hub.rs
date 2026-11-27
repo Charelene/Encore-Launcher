@@ -1138,14 +1138,11 @@ impl Hub {
             );
             s.measure(&cap.aside, LABEL_PT * k, Face::Regular) + 24.0 * k
         };
+        // each line cut to what is left of it beside the players online (Surface::text does not cut)
+        let title_w = box_.w - 20.0 * k - if hero { 0.0 } else { aside_w };
         s.text(
-            &cap.title,
-            r(
-                box_.x + 10.0 * k,
-                bottom - y0 * k,
-                box_.w - 20.0 * k - if hero { 0.0 } else { aside_w },
-                h0 * k,
-            ),
+            &crate::chrome::fit(s, &cap.title, title_w, LABEL_PT * k, Face::Regular),
+            r(box_.x + 10.0 * k, bottom - y0 * k, title_w, h0 * k),
             LABEL_PT * k,
             Face::Regular,
             th.ink,
@@ -1157,9 +1154,10 @@ impl Hub {
         if hero {
             // canvas A1: the second line is the first's white at 80 %; the 360's is grey 170
             let (c, a) = if th.encore { (th.ink, alpha * 0.8) } else { (rgb(170, 170, 170), alpha) };
+            let line_w = box_.w - 20.0 * k - aside_w;
             s.text(
-                &cap.line,
-                r(box_.x + 10.0 * k, bottom - 30.0 * k, box_.w - 20.0 * k - aside_w, 26.0 * k),
+                &crate::chrome::fit(s, &cap.line, line_w, LABEL_PT * k, Face::Regular),
+                r(box_.x + 10.0 * k, bottom - 30.0 * k, line_w, 26.0 * k),
                 LABEL_PT * k,
                 Face::Regular,
                 c,
