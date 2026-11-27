@@ -952,6 +952,11 @@ mod tests {
         assert!(g.is_open());
         g.toggle();
         assert!(!g.is_open());
-        assert!(g.take_commands().iter().all(|c| matches!(c, DashCommand::Sound(_))));
+        // only sounds: the toasts' and the Guide's own (open, close, the buttons pressed)
+        assert!(
+            g.take_commands()
+                .iter()
+                .all(|c| matches!(c, DashCommand::Sound(_) | DashCommand::GuideSound(_)))
+        );
     }
 }
