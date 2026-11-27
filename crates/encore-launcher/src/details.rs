@@ -441,17 +441,8 @@ fn ach_rect(i: usize, top: usize) -> R {
 pub(crate) fn g_mark(s: &Surface, cx: f32, cy: f32, d: f32, ink: Rgba, alpha: f32) {
     let c = colour(ink, alpha);
     crate::guideui::circle(s, eframe::egui::Pos2::new(cx, cy), d * 0.45, c, d * 0.1);
-    s.text(
-        "G",
-        r(cx - d, cy - d, 2.0 * d, 2.0 * d),
-        d * 0.62 * 0.75,
-        Face::Bold,
-        ink,
-        [0; 4],
-        Al::Center,
-        Al::Center,
-        alpha,
-    );
+    // the G's drawn shape in the ring's middle (its line box sat it off-centre: the user, 2026-11-27)
+    s.text_mid("G", cx, cy, d * 0.62 * 0.75, Face::Bold, ink, Al::Center, alpha);
 }
 
 /// A Gamerscore (`g_score`): the number ending at `right`, the mark before it, both centred on `cy`. -> where the mark starts.

@@ -68,9 +68,9 @@ const ENCORE_FADE: &[(f32, Rgba)] = &[(0.0, [0, 0, 0, 0]), (0.62, [0, 0, 0, 0]),
 const STATUS_PT: f32 = 16.0;
 const STATUS_GAP: f32 = 26.0;
 const STATUS_SPACE: f32 = 20.0;
-/// Material Icons person and mail (the 360's silhouette and envelope).
-const ICON_PERSON: u32 = 0xe7fd;
-const ICON_MAIL: u32 = 0xe158;
+/// The 360's own Friends and Messages icons, as the Social page's tiles draw them.
+const ICON_FRIENDS: &str = "ico_64x_friend.png";
+const ICON_MESSAGES: &str = "ico_64x_Messages.png";
 
 /// The aurora behind a cut-out picture (a livery's car on nothing; the user's pick, 2026-11-27): Encore's panel colour, four soft lights
 /// drifting slowly across it (the car's colour, Encore's violet, the car's colour lighter, a cool blue), a glow of the car's colour on the
@@ -1254,30 +1254,16 @@ fn markers(s: &Surface, slot: R, c: &Carousel, alpha: f32) {
 fn status(s: &Surface, th: &Theme, st: &Status, right: f32, cy: f32, alpha: f32) {
     let ink = th.text;
     let mut x = right;
-    let number = |x: f32, n: &str| -> f32 {
-        let w = s.measure(n, STATUS_PT, Face::Regular);
-        s.text(
-            n,
-            r(x - w, cy - STATUS_PT, w, 2.0 * STATUS_PT),
-            STATUS_PT,
-            Face::Regular,
-            ink,
-            [0; 4],
-            Al::End,
-            Al::Center,
-            alpha,
-        );
-        x - w
-    };
+    // the numbers by their drawn height, so that they sit level with the icons and the G
+    let number = |x: f32, n: &str| -> f32 { x - s.text_mid(n, x, cy, STATUS_PT, Face::Regular, ink, Al::End, alpha) };
     let d = STATUS_PT * 4.0 / 3.0;
     if let Some(g) = st.gamerscore {
         crate::details::g_mark(s, x - d / 2.0, cy, d, ink, alpha);
         x = number(x - d - 6.0, &g.to_string()) - STATUS_SPACE;
     }
-    let col = crate::art::colour(ink, alpha);
-    for (n, icon) in [(st.unread.to_string(), ICON_MAIL), (st.friends_online.to_string(), ICON_PERSON)] {
+    for (n, icon) in [(st.unread.to_string(), ICON_MESSAGES), (st.friends_online.to_string(), ICON_FRIENDS)] {
         x = number(x, &n);
-        crate::guideui::icon_mid(s, d * s.s, x - 4.0 - d / 2.0, cy, col, icon);
+        s.image(icon, r(x - 4.0 - d, cy - d / 2.0, d, d), ink, alpha);
         x -= 4.0 + d + STATUS_SPACE;
     }
 }
