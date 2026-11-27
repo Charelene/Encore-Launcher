@@ -142,6 +142,15 @@ void ask(const GuideRequest& r) {
     case GuideAction::ReadChat: net_read_chat(r.name, r.id); break;
     case GuideAction::HideText: net_hide_text(r.id); break;
     case GuideAction::Join: net_join(r.xuid, r.name, r.text, r.kind); break;
+    // Forza Horizon 2's seats are the Guide's worker's to ask; Forza Horizon 3's (id 1) the dash's, on the FH3MP server
+    case GuideAction::HoldLobby:
+        if (r.id == 1) command(GH_LOBBY, &r, 0);
+        else net_hold(r.text, r.kind);
+        break;
+    case GuideAction::CancelHold:
+        if (r.id == 1) command(GH_LOBBY, &r, 1);
+        else net_cancel_hold();
+        break;
     case GuideAction::SetProfile: net_set_profile(r.name, r.text); break;
     case GuideAction::SetVoice: {
         // kept for the game's Guide, which applies it to its voice; the dash has no voice
@@ -169,7 +178,7 @@ void ask(const GuideRequest& r) {
         net_set_profile("theme", r.name);
         logf("guide: theme set to %s: the dash's colour and the player's profile", theme_name(r.name).c_str());
         break;
-    case GuideAction::JoinGame: command(GH_JOIN_GAME, &r, 0); break;
+    case GuideAction::JoinGame: command(GH_JOIN_GAME, &r, int(r.id)); break;  // tier: the game, 1 for a seat held in Forza Horizon 3
     case GuideAction::Resume: command(GH_RESUME, &r, 0); break;
     case GuideAction::Lookup: net_lookup(r.xuid); break;
     case GuideAction::Achievements: net_achievements(r.xuid, r.name); break;
@@ -255,6 +264,7 @@ void social(double now, const GhTextures* tex) {
 
 void sync_open() {
     if (g_guide.open != g_was_open) net_guide_open(g_guide.open), g_was_open = g_guide.open;
+    net_watch_lobbies(g_guide.lobbies_open() && !g_guide.wants_fh3_lobbies());
 }
 
 }  // namespace
@@ -283,6 +293,7 @@ extern "C" int guide_host_start(const GhConfig* cfg) {
     // a place held in a player's game is handed to the dash, which starts Play, rather than told to be taken by hand
     g_guide.game_joins = true;
     g_guide.over_dash = true;
+    g_guide.fh3_given = true;  // the dash reads and gives Forza Horizon 3's lobbies (guide_host_set_fh3_lobbies)
     net_start_given(g_dir, g_http ? http_given : nullptr, net_log);
     logf("guide: in Encore's dash");
     return 1;
@@ -332,6 +343,36 @@ extern "C" void guide_host_toggle(void) {
 
 extern "C" void guide_host_open_community(int tab) {
     g_guide.open_community(std::clamp(tab, 0, 3), now_s());
+    sync_open();
+}
+
+extern "C" void guide_host_open_lobbies(int game) {
+    g_guide.open_lobbies(now_s(), game == 1 ? 1 : 0);
+    sync_open();
+}
+
+extern "C" void guide_host_set_fh3_lobbies(const char* json, const char* error) {
+    LobbySet ls;
+    if (json && lobbies_parse(json, &ls)) {
+        // the FH3MP server names its players only: they are in Forza Horizon 3
+        for (LobbyRoom& r : ls.rooms)
+            for (Friend& f : r.members) f.state = Friend::Playing, f.act_game = "fh3";
+    } else {
+        ls = g_guide.fh3_lobbies;
+        ls.loaded = false, ls.error = error && *error ? error : "Couldn't read the lobbies.";
+    }
+    g_guide.fh3_given = true;
+    g_guide.fh3_lobbies = ls;
+}
+
+extern "C" void guide_host_set_online(long long fh2, long long fh3) {
+    g_guide.online[0] = fh2, g_guide.online[1] = fh3;
+}
+
+extern "C" int guide_host_wants_fh3_lobbies(void) { return g_guide.wants_fh3_lobbies() ? 1 : 0; }
+
+extern "C" void guide_host_fh3_lobby_done(int ok, const char* message, int cancel, int new_lobby) {
+    g_guide.fh3_hold_done(ok != 0, message ? message : "", cancel != 0, new_lobby != 0, now_s());
     sync_open();
 }
 

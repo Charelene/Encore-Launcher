@@ -127,6 +127,7 @@ const GH_RESUME: c_int = 1;
 const GH_JOIN_GAME: c_int = 2;
 const GH_SOUND: c_int = 3;
 const GH_THEME: c_int = 4;
+const GH_LOBBY: c_int = 5;
 
 unsafe extern "C" {
     fn guide_host_start(cfg: *const GhConfig) -> c_int;
@@ -138,6 +139,11 @@ unsafe extern "C" {
     fn guide_host_char(codepoint: u32);
     fn guide_host_toggle();
     fn guide_host_open_community(tab: c_int);
+    fn guide_host_open_lobbies(game: c_int);
+    fn guide_host_set_fh3_lobbies(json: *const c_char, error: *const c_char);
+    fn guide_host_wants_fh3_lobbies() -> c_int;
+    fn guide_host_set_online(fh2: i64, fh3: i64);
+    fn guide_host_fh3_lobby_done(ok: c_int, message: *const c_char, cancel: c_int, new_lobby: c_int);
     fn guide_host_open_profile(xuid: u64);
     fn guide_host_pointer(x: f32, y: f32, moved: c_int, click: c_int, wheel: c_int);
     fn guide_host_is_open() -> c_int;
@@ -257,8 +263,10 @@ pub enum DashCommand {
     Resume,
     /// A place is held for the player in someone's game (an accepted game invite, or Join Session In Progress on their card): the dash
     /// starts Play. `kind`: the lobby's kind (the session's template), `session` and `scid` the session's name and service
-    /// configuration where the server gave them.
+    /// configuration where the server gave them. `fh3`: the seat is in a Forza Horizon 3 lobby (the Guide's Lobbies), which Forza
+    /// Horizon 3's Play takes.
     JoinGame {
+        fh3: bool,
         xuid: u64,
         gamertag: String,
         kind: String,
@@ -272,6 +280,19 @@ pub enum DashCommand {
     GuideSound(&'static str),
     /// A theme was chosen on the Guide's Theme page (its key, theme.cpp): the dash's colour.
     Theme(String),
+    /// A seat in Forza Horizon 3's lobbies, which the dash asks of the FH3MP server and answers with `fh3_lobby_done`.
+    Fh3Lobby(Fh3LobbyAsk),
+}
+
+/// What the Guide's Lobbies asks of Forza Horizon 3's lobby server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fh3LobbyAsk {
+    /// A seat in the lobby with this id.
+    Hold(String),
+    /// A seat in a new lobby of this kind ("freeroam", or "roadtrip": Online Adventure).
+    HoldNew(String),
+    /// Let the seat go.
+    Cancel,
 }
 
 static STARTED: AtomicBool = AtomicBool::new(false);
@@ -513,6 +534,45 @@ impl Guide {
         unsafe { guide_host_open_community(2) };
     }
 
+    /// Opens the Guide on Lobbies (the dash's Lobbies tiles), on Forza Horizon 3's tab (`fh3`, once its lobbies were given) or Forza
+    /// Horizon 2's.
+    pub fn open_lobbies(&mut self, fh3: bool) {
+        // SAFETY: plain call
+        unsafe { guide_host_open_lobbies(fh3 as c_int) };
+    }
+
+    /// Forza Horizon 3's lobbies as the FH3MP server listed them (its `/fh3mp/v1/lobbies` JSON), or why they could not be read: the
+    /// Guide's Lobbies then has a tab per game.
+    pub fn set_fh3_lobbies(&mut self, lobbies: Result<&str, &str>) {
+        let (json, error) = match lobbies {
+            Ok(j) => (CString::new(j).ok(), None),
+            Err(e) => (None, CString::new(e).ok()),
+        };
+        let ptr = |c: &Option<CString>| c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
+        // SAFETY: NUL-terminated strings or null, read during the call
+        unsafe { guide_host_set_fh3_lobbies(ptr(&json), ptr(&error)) };
+    }
+
+    /// Players online by game (Forza Horizon 2, Forza Horizon 3) as the servers last said, None unknown: the Lobbies page's tabs say them.
+    pub fn set_online(&mut self, online: [Option<i64>; 2]) {
+        // SAFETY: plain call
+        unsafe { guide_host_set_online(online[0].unwrap_or(-1), online[1].unwrap_or(-1)) };
+    }
+
+    /// Forza Horizon 3's tab of the Guide's Lobbies is on screen: its lobbies are to be read while it is.
+    pub fn wants_fh3_lobbies(&self) -> bool {
+        // SAFETY: plain call
+        unsafe { guide_host_wants_fh3_lobbies() != 0 }
+    }
+
+    /// The end of a `Fh3Lobby` ask: Ok, or the server's words. `cancel`: it was a seat let go; `new_lobby`: the seat held is in a new
+    /// lobby.
+    pub fn fh3_lobby_done(&mut self, r: Result<(), &str>, cancel: bool, new_lobby: bool) {
+        let msg = CString::new(r.err().unwrap_or("")).unwrap_or_default();
+        // SAFETY: a NUL-terminated string, read during the call
+        unsafe { guide_host_fh3_lobby_done(r.is_ok() as c_int, msg.as_ptr(), cancel as c_int, new_lobby as c_int) };
+    }
+
     /// Opens the Guide on a player's card alone (B closes the Guide), as the 360's gamercard was the Guide's; a player the friend list
     /// does not have is asked of the server.
     pub fn open_profile(&mut self, xuid: u64) {
@@ -566,6 +626,7 @@ impl Guide {
             out.push(match c.kind {
                 GH_RESUME => DashCommand::Resume,
                 GH_JOIN_GAME => DashCommand::JoinGame {
+                    fh3: c.tier == 1,
                     xuid: c.xuid,
                     gamertag: text(&c.name),
                     kind: text(&c.kind_of),
@@ -582,6 +643,11 @@ impl Guide {
                     _ => Tone::Toast,
                 }),
                 GH_THEME => DashCommand::Theme(text(&c.name)),
+                GH_LOBBY => DashCommand::Fh3Lobby(match (c.tier, text(&c.session)) {
+                    (1, _) => Fh3LobbyAsk::Cancel,
+                    (_, id) if id.is_empty() => Fh3LobbyAsk::HoldNew(text(&c.kind_of)),
+                    (_, id) => Fh3LobbyAsk::Hold(id),
+                }),
                 _ => continue,
             });
         }
@@ -895,6 +961,7 @@ mod tests {
         assert!(g.is_open());
         g.toggle();
         assert!(!g.is_open());
+        // only sounds: the toasts' and the Guide's own (open, close, the buttons pressed)
         assert!(
             g.take_commands()
                 .iter()

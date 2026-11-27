@@ -21,7 +21,7 @@ namespace {
 
 enum HomeCmd {
     HomeNone, HomeResume, HomeFriends, HomeParty, HomePlayers, HomeMessages, HomeCreate, HomeProfile, HomeAchievements, HomeTheme, HomeVoice, HomeNotify,
-    HomeSystem
+    HomeSystem, HomeLobbies
 };
 // The blades: Games, the player's own (named by their gamertag: the people), Messages and Settings. The 360 has the people and the
 // messages on one blade; they are apart here as the Xbox One's guide has them, so both layouts have the same four.
@@ -263,6 +263,20 @@ void Guide::entered(Page p, double now) {
         messages_.clamp(1 + int(messages().size()), msg_rows());
         players_.clamp(int(social_.players.size()), 6);
         party_.clamp(int(party_rows().size()), 6);
+    } else if (p == Page::Lobbies || p == Page::Lobby) {
+        // Lobbies is behind the player's blade (its Lobbies row)
+        if (blade_ != 1) {
+            blade_ = 1;
+            for (int i = 0; i < BLADES; i++) width_[i].set(i == 1 ? BLADE_W : STRIP_W);
+        }
+        lobbies_.clamp(int(lobby_set().rooms.size()), lobby_rows());
+        if (p == Page::Lobby) {
+            std::vector<Opt> o = lobby_options();
+            if (lobby_row_[0] < 0 || lobby_row_[0] >= int(o.size()) || !o[lobby_row_[0]].enabled) lobby_row_[0] = first_enabled(o);
+            const LobbyRoom* r = lobby_now();
+            lobby_players_.clamp(r ? int(r->members.size()) : 0, 6);
+            lobby_bar_.set(float(std::max(0, lobby_row_[0])));
+        }
     } else if (p == Page::Profile) {
         for (int t = 0; t < 2; t++) {
             std::vector<Opt> o = profile_options(t);
@@ -302,6 +316,16 @@ void Guide::open_community(int tab, double now) {
     if (!open) toggle(now);
     stack_ = {Page::Home, Page::Community}, comm_tab_ = tab, comm_at_ = -10, page_at_ = -10;
     entered(Page::Community, now);
+}
+
+void Guide::open_lobbies(double now, int game) {
+    if (!open) toggle(now);
+    // over the dash the page is the Guide's only one, as a gamercard opened by the game is: B closes the Guide, back to the dash
+    stack_ = over_dash ? std::vector<Page>{Page::Lobbies} : std::vector<Page>{Page::Home, Page::Lobbies};
+    page_at_ = -10, box_.on = false, flow_base_ = -1;
+    lobby_game_ = fh3_given && game == 1 ? 1 : 0, lobby_game_at_ = -10;
+    lobbies_.row = lobbies_.top = 0, lobbies_.bar.set(0);
+    entered(Page::Lobbies, now);
 }
 
 void Guide::open_profile_for_game(uint64_t xuid, double now) {
@@ -391,6 +415,19 @@ void Guide::set_social(const Social& s) {
     fix_home_focus();
     if (!open) return;
     Page p = page();
+    if (p == Page::Lobbies) lobbies_.clamp(int(lobby_set().rooms.size()), lobby_rows());
+    if (p == Page::Lobby) {
+        // the lobby is gone from the list (it ended, or it is no longer this player's pool): back to the list
+        if (!lobby_now()) return pop(0);
+        const LobbyRoom* r = lobby_now();
+        lobby_players_.clamp(int(r->members.size()), 6);
+        std::vector<Opt> o = lobby_options();
+        int& row = lobby_row_[0];
+        if (row < 0 || row >= int(o.size()) || !o[row].enabled) {
+            row = first_enabled(o);
+            if (lobby_tab_ == 0) lobby_bar_.set(float(std::max(0, row)));
+        }
+    }
     if (p == Page::Community || p == Page::Recipients || p == Page::Profile || p == Page::Compose) {
         friends_.clamp(1 + int(friend_rows().size()), 6);
         messages_.clamp(1 + int(messages().size()), msg_rows());
@@ -495,6 +532,12 @@ void Guide::box_done(int tag, int button, std::vector<GuideRequest>& out, double
         held_ = 0;
         if (button == 0 && held == 1) accept_invite(held_msg_, out, now);
         if (button == 0 && held == 2) join_player(held_player_, out, now);
+        if (button == 0 && held == 3) hold_lobby(held_lobby_, "", out);
+        return;
+    }
+    if (tag == BoxNewLobby) {
+        // Online Free Roam, Online Road Trip, Cancel
+        if (button == 0 || button == 1) hold_lobby("", button == 0 ? "freeroam" : "roadtrip", out);  // Road Trip: FH3's Online Adventure
         return;
     }
     if (tag == BoxDiscard && button == 0) end_flow(now);  // "Yes, discard message"
@@ -531,12 +574,12 @@ Guide::UiSnap Guide::snap() const {
     s.open = open, s.depth = stack_.size(), s.blade = blade_;
     Mix f;
     for (int v : focus_) f.add(uint64_t(v));
-    for (int v : {friends_.row, messages_.row, players_.row, party_.row, prof_row_[0], prof_row_[1], theme_row_[0], theme_row_[1], voice_row_,
+    for (int v : {friends_.row, messages_.row, players_.row, party_.row, lobbies_.row, lobby_row_[0], lobby_players_.row, prof_row_[0], prof_row_[1], theme_row_[0], theme_row_[1], voice_row_,
                   voice_volume_, notify_row_, edit_row_, msg_opt_, new_row_, pick_.row, draft_row_, ach_focus_, cmp_list_.row, ach_detail_,
                   box_.focus})
         f.add(uint64_t(v));
     s.focus = f.h;
-    s.tabs = Mix().add(uint64_t(comm_tab_)).add(uint64_t(prof_tab_)).add(uint64_t(theme_tab_)).h;
+    s.tabs = Mix().add(uint64_t(comm_tab_)).add(uint64_t(prof_tab_)).add(uint64_t(theme_tab_)).add(uint64_t(lobby_tab_)).h;
     s.keys = Mix().add(uint64_t(keys_.focus)).h;
     Mix st;
     st.add(uint64_t(page())).add(box_.on).add(draft_.to.size()).add(draft_.sending).add(game_pick_.chosen.size()).add(sent_.size()).add(uint64_t(held_));
@@ -680,6 +723,8 @@ std::vector<GuideRequest> Guide::handle_event(PadEvent e, double now) {
     case Page::Theme: handle_theme(e, out, now); break;
     case Page::Voice: handle_voice(e, out, now); break;
     case Page::Notifications: handle_notify(e, out, now); break;
+    case Page::Lobbies: handle_lobbies(e, out, now); break;
+    case Page::Lobby: handle_lobby(e, out, now); break;
     }
     return out;
 }
@@ -692,7 +737,7 @@ std::vector<Opt> Guide::home_rows(int blade) const {
     if (blade == 1)
         return {{"Leave Game", HomeNone, false, 0},          {"Friends", HomeFriends, true, I_PERSON},  {"Party", HomeParty, true, I_GROUPS},
                 {"Players", HomePlayers, true, I_GAMES},     {"Beacons & Activity", HomeNone, false, I_SENSORS},
-                {"Lobbies", HomeNone, false, I_FLAG}};
+                {"Lobbies", HomeLobbies, true, I_FLAG}};
     if (blade == 2) return {{"Messages", HomeMessages, true, I_MAIL}, {"Create New", HomeCreate, true, I_EDIT}, {"Chat", HomeNone, false, I_CHAT}};
     return {{"Profile", HomeProfile, social_.loaded, I_PERSON}, {"Theme", HomeTheme, true, I_PALETTE},  {"Voice", HomeVoice, true, I_MIC},
             {"Notifications", HomeNotify, true, I_BELL},   {"Network", HomeNone, false, I_WIFI},   {"Controller", HomeNone, false, I_GAMES},
@@ -763,6 +808,9 @@ void Guide::handle_home(PadEvent e, std::vector<GuideRequest>& out, double now) 
             if (prof_.tag.empty()) prof_.tag = gamertag;
             prof_tab_ = 0, prof_at_ = -10, prof_row_[0] = prof_row_[1] = -1;
             push(Page::Profile, now);
+        } else if (cmd == HomeLobbies) {
+            lobbies_.row = lobbies_.top = 0, lobbies_.bar.set(0);
+            push(Page::Lobbies, now);
         } else if (cmd == HomeCreate) {
             flow_base_ = int(stack_.size());
             new_row_ = -1;
@@ -793,6 +841,7 @@ void Guide::fix_home_focus() {
 // the tab on top is told from the screens, and the blade is kept with it.
 int Guide::one_tab() const {
     if (stack_.size() > 1 && stack_[1] == Page::Community) return comm_tab_ == TabMessages ? 2 : 1;
+    if (stack_.size() > 1 && stack_[1] == Page::Lobbies) return 1;  // Lobbies is a row of the player's blade: the Social tab's
     return blade_;
 }
 
@@ -882,6 +931,8 @@ void Guide::on_result(const NetResult& r, const GuideAssets& a, double now) {
     case NetOp::Decline:
         if (!r.ok) show_box(BoxInfo, "Game Invite", failure_text(r, "Couldn't decline game invite."), {"OK"}, now);
         break;
+    case NetOp::Hold:
+    case NetOp::CancelHold: on_hold(r, now); break;
     case NetOp::FriendRequest:
         if (!r.ok) show_box(BoxInfo, "Friend Request", failure_text(r, "Can't complete this process. Please try again."), {"OK"}, now);
         break;
@@ -1019,6 +1070,8 @@ bool Guide::draw(ImDrawList* dl, const GuideAssets& a, float w, float h, double 
         case Page::Theme: draw_theme(dl, a, origin, s, zoom, op, now); break;
         case Page::Voice: draw_voice(dl, a, origin, s, zoom, op, now); break;
         case Page::Notifications: draw_notify(dl, a, origin, s, zoom, op, now); break;
+        case Page::Lobbies: draw_lobbies(dl, a, origin, s, zoom, op, now); break;
+        case Page::Lobby: draw_lobby(dl, a, origin, s, zoom, op, now); break;
         }
         if (box_.on) draw_box(dl, a, origin, s, w, h, now);
     }
@@ -1270,6 +1323,8 @@ void Guide::draw_encore(ImDrawList* dl, const GuideAssets& a, float w, float h, 
     case Page::Theme: draw_theme_encore(dl, a, origin, s, zoom, op, now); break;
     case Page::Voice: draw_voice_encore(dl, a, origin, s, zoom, op, now); break;
     case Page::Notifications: draw_notify_encore(dl, a, origin, s, zoom, op, now); break;
+    case Page::Lobbies: draw_lobbies_encore(dl, a, origin, s, zoom, op, now); break;
+    case Page::Lobby: draw_lobby_encore(dl, a, origin, s, zoom, op, now); break;
     }
     if (box_.on) draw_box_encore(dl, a, origin, s, w, h, now);
 }

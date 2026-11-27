@@ -110,7 +110,8 @@ impl Lobbies {
         s.fill(r(FRAME.x, LIST_Y, FRAME.w, LIST_H), g.n.panel, op);
         let lines = self.lines();
         if self.waiting() {
-            encore::spinner(s, FRAME.x + 27.0 + 15.0, LIST_Y + ROW_H / 2.0, 12.0, self.lobbies_age, g.n.muted, op);
+            // in the middle of the list
+            encore::spinner(s, FRAME.x + FRAME.w / 2.0, LIST_Y + LIST_H / 2.0, 28.0, self.lobbies_age, g.n.muted, op);
         } else if lines.is_empty() {
             let why = self.lobbies_why.as_deref().unwrap_or(&self.words.no_lobbies);
             encore::text(

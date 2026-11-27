@@ -24,6 +24,7 @@ const SOURCES: &[&str] = &[
     "notify_page.cpp",
     "encore_look.cpp",
     "community.cpp",
+    "lobbies.cpp",
     "messages.cpp",
     "achievements.cpp",
     "assets.cpp",

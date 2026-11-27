@@ -899,6 +899,8 @@ void ask(const GuideRequest& r) {
     case GuideAction::ReadChat: net_read_chat(r.name, r.id); break;
     case GuideAction::HideText: net_hide_text(r.id); break;
     case GuideAction::Join: net_join(r.xuid, r.name, r.text, r.kind); break;
+    case GuideAction::HoldLobby: net_hold(r.text, r.kind); break;
+    case GuideAction::CancelHold: net_cancel_hold(); break;
     case GuideAction::SetProfile: net_set_profile(r.name, r.text); break;
     case GuideAction::SetVoice: {
         bool mic = r.id & 1, chat = r.id & 2;
@@ -1013,6 +1015,7 @@ void render(IDXGISwapChain3* sc) {
         sys_op = nullptr;
     }
     for (const GuideRequest& r : g_guide.take_requests()) ask(r);
+    net_watch_lobbies(g_guide.lobbies_open());
     for (Sfx s : g_guide.take_sounds()) sfx_play(s);  // before the return below: closing the Guide has a sound too
     if (g_open.load() != g_guide.open) net_guide_open(g_guide.open), g_open.store(g_guide.open);
     g_typing.store(g_guide.typing());
