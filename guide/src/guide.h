@@ -170,6 +170,9 @@ public:
     // The game itself joins a session it is handed (join.cpp found the game's code): an accepted invite then needs no words. When false
     // the seat is held and a message box tells the player to go online by hand.
     bool game_joins = false;
+    // The Guide runs over Encore's dash, not in the game: a seat held in a lobby is taken by starting the game (PlayGame), not by
+    // handing a running game the session.
+    bool over_dash = false;
 
     void toggle(double now);
     // The game's own Invite Friends: the Guide opens on a game invite's recipients; sending it closes the Guide again.
@@ -193,6 +196,9 @@ public:
     bool take_game_people(std::vector<uint64_t>* chosen);
     // One pad or key event while open; what the overlay must ask of the server.
     std::vector<GuideRequest> handle(PadEvent e, double now);
+    // The mouse over the frame last drawn (x, y in its pixels): moved, it focuses the row under it; a left click presses what is under it
+    // (a legend's button, a row: focused and chosen, a blade's tab); the wheel moves the focus up (wheel > 0) or down a row a notch.
+    std::vector<GuideRequest> pointer(float x, float y, bool moved, bool click, int wheel, double now);
     // The keyboard screen is up: typed characters go to type_char ('\b' backspace, '\r' done).
     bool typing() const { return open && page() == Page::Keyboard && !box_.on; }
     std::vector<GuideRequest> type_char(uint32_t cp, double now);
@@ -453,6 +459,8 @@ private:
     void handle_game_pick(PadEvent e, double now);
     std::vector<MessageItem> messages() const;
     std::vector<Opt> home_rows(int blade) const;
+    std::vector<Opt> shown_rows(int blade) const;
+    void encore_blade(double now);
     std::vector<Opt> profile_options(int tab) const;
     std::vector<Opt> message_options(const MessageItem& m) const;
     std::vector<Opt> create_options() const;
@@ -468,6 +476,8 @@ private:
     void draw_edit(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
     // The right half of a profile screen (artboards 8 and 9): the player's card, and under it the gamer or the personal pane.
     void profile_side(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float x, float top, const Friend& p, bool personal,
+                      float pop, float fade) const;
+    void profile_side_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float x, float top, const Friend& p, bool personal,
                       float pop, float fade) const;
     void send_draft(std::vector<GuideRequest>& out, double now);
     void end_flow(double now);
@@ -509,6 +519,26 @@ private:
                     bool focused, bool greyed, int check, float op) const;
     void draw_toast(ImDrawList* dl, const GuideAssets& a, float s, ImVec2 origin, double now);
     void draw_ach_toast(ImDrawList* dl, const GuideAssets& a, float s, ImVec2 origin, double now);
+    // the Encore look (every theme but Xbox 360 in the 360 layout): the canvas' own frame and pages (guide.cpp, encore_look.cpp)
+    void draw_encore(ImDrawList* dl, const GuideAssets& a, float w, float h, ImVec2 origin, float s, double now);
+    void draw_header_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, float left, float width,
+                            const char* title, float title_op);
+    void draw_box_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float w, float h, double now);
+    void draw_home_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_community_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_profile_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_edit_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_message_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_create_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_pick_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_compose_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_keyboard_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_achievements_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_compare_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_ach_detail_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_theme_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_voice_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_notify_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
     void draw_ach_toast_360(ImDrawList* dl, const GuideAssets& a, float s, ImVec2 origin, float t);
     void draw_ach_toast_one(ImDrawList* dl, const GuideAssets& g, float s, ImVec2 origin, float a);
     void draw_home_one(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float op, double now);

@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cfloat>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -90,6 +91,16 @@ void push_char(uint32_t ch) {
     std::lock_guard<std::mutex> l(g_ev_mu);
     if (g_events.size() < 64) g_events.push_back({PadEvent::A, ch});
 }
+
+// the mouse over the game's window while the Guide is open (Guide::pointer): where it is, in the window's client pixels, and the size of
+// that client area (the Guide draws in the back buffer's pixels), whether it moved, the left clicks and the wheel's notches since the last frame
+ImVec2 g_mouse_px{-FLT_MAX, -FLT_MAX};  // the last of it in the back buffer's pixels (the cursor Dear ImGui draws), render thread only
+struct Mouse {
+    float x = -1, y = -1, cw = 0, ch = 0;
+    bool moved = false;
+    int clicks = 0, wheel = 0;
+};
+Mouse g_mouse;  // under g_ev_mu
 
 double now_s() {
     static LARGE_INTEGER f = [] { LARGE_INTEGER x; QueryPerformanceFrequency(&x); return x; }();
@@ -293,6 +304,30 @@ LRESULT CALLBACK guide_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             default: break;
             }
         }
+    }
+    // the mouse: over the open Guide it hovers, clicks and scrolls the Guide's rows, tabs and legend; the right button is B. The game
+    // gets none of it while the Guide is open.
+    if (g_open.load() && (msg == WM_MOUSEMOVE || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_MOUSEWHEEL || msg == WM_RBUTTONDOWN ||
+                          msg == WM_RBUTTONUP || msg == WM_LBUTTONDBLCLK || msg == WM_RBUTTONDBLCLK)) {
+        if (msg == WM_RBUTTONUP) {
+            push(PadEvent::B);
+            return 0;
+        }
+        RECT rc{};
+        GetClientRect(h, &rc);
+        std::lock_guard<std::mutex> l(g_ev_mu);
+        g_mouse.cw = float(rc.right - rc.left), g_mouse.ch = float(rc.bottom - rc.top);
+        if (msg == WM_MOUSEWHEEL) {
+            static int rest;
+            rest += GET_WHEEL_DELTA_WPARAM(wp);
+            g_mouse.wheel += rest / WHEEL_DELTA, rest %= WHEEL_DELTA;
+        } else {
+            float x = float(short(LOWORD(lp))), y = float(short(HIWORD(lp)));
+            if (x != g_mouse.x || y != g_mouse.y) g_mouse.moved = true;
+            g_mouse.x = x, g_mouse.y = y;
+            if (msg == WM_LBUTTONUP) g_mouse.clicks++;
+        }
+        return 0;
     }
     if (g_open.load() && g_typing.load() && (msg == WM_KEYUP || msg == WM_CHAR || msg == WM_SYSKEYUP)) return 0;
     if (g_open.load() && (msg == WM_KEYUP || msg == WM_CHAR) &&
@@ -911,9 +946,12 @@ void render(IDXGISwapChain3* sc) {
     if (sc != g_swapchain) return;  // a second swap chain (a video, say): the Guide only draws on the game's
     double now = now_s();
     std::deque<Ev> evs;
+    Mouse mouse;
     {
         std::lock_guard<std::mutex> l(g_ev_mu);
         evs.swap(g_events);
+        mouse = g_mouse;
+        g_mouse.moved = false, g_mouse.clicks = 0, g_mouse.wheel = 0;
     }
     g_guide.game_joins = g_join_ok.load();
     for (const Ev& ev : evs) {
@@ -934,6 +972,16 @@ void render(IDXGISwapChain3* sc) {
             continue;
         }
         for (const GuideRequest& r : g_guide.handle(e, now)) ask(r);
+        if (!g_guide.open) logf("guide: closed");
+    }
+    // the mouse, on what the last frame drew (its pixels are the back buffer's: the window's client pixels are scaled to them)
+    if (g_guide.open && (mouse.moved || mouse.clicks || mouse.wheel) && mouse.cw > 0 && mouse.ch > 0 && g_buffers_ok) {
+        D3D12_RESOURCE_DESC bd = g_frames[sc->GetCurrentBackBufferIndex()].buffer->GetDesc();
+        float px = mouse.x * float(bd.Width) / mouse.cw, py = mouse.y * float(bd.Height) / mouse.ch;
+        g_mouse_px = ImVec2(px, py);
+        for (const GuideRequest& r : g_guide.pointer(px, py, mouse.moved, false, mouse.wheel, now)) ask(r);
+        for (int i = 0; i < mouse.clicks && g_guide.open; i++)
+            for (const GuideRequest& r : g_guide.pointer(px, py, false, true, 0, now)) ask(r);
         if (!g_guide.open) logf("guide: closed");
     }
     if (g_open.load() != g_guide.open) net_guide_open(g_guide.open);
@@ -986,6 +1034,9 @@ void render(IDXGISwapChain3* sc) {
     io.DisplaySize = ImVec2(float(bd.Width), float(bd.Height));
     io.DeltaTime = g_last_frame > 0 ? float(std::min(0.25, std::max(1e-4, now - g_last_frame))) : 1.0f / 60;
     g_last_frame = now;
+    // the game hides its cursor: while the Guide is open Dear ImGui draws one where the mouse last was over it
+    io.MousePos = g_mouse_px;
+    io.MouseDrawCursor = g_guide.open && g_mouse_px.x > -FLT_MAX;
     ImGui_ImplDX12_NewFrame();
     ImGui::NewFrame();
     g_guide.draw(ImGui::GetForegroundDrawList(), g_assets, io.DisplaySize.x, io.DisplaySize.y, now);
