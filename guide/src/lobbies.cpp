@@ -94,6 +94,11 @@ std::vector<Opt> Guide::lobby_options() const {
     return o;
 }
 
+bool Guide::hold_live() const { return lobby_set().has_hold && hold_left() > 0; }
+
+// The Encore look puts the held seat in a band over the list, a row's height, so the list has one row fewer under it.
+int Guide::lobby_rows() const { return ENCORE && guide_style_ != 1 && hold_live() ? LOBBY_ROWS - 1 : LOBBY_ROWS; }
+
 void Guide::hold_lobby(const std::string& id, const std::string& kind, std::vector<GuideRequest>& out) {
     GuideRequest r;
     r.action = GuideAction::HoldLobby, r.text = id, r.kind = kind, r.id = lobby_game_;
@@ -138,12 +143,11 @@ void Guide::on_hold(const NetResult& r, double now) {
 }
 
 void Guide::handle_lobbies(PadEvent e, std::vector<GuideRequest>& out, double now) {
-    (void)out;
     const int n = int(lobby_set().rooms.size());
     switch (e) {
     case PadEvent::Up:
     case PadEvent::Down:
-        if (n) lobbies_.move(e == PadEvent::Up ? -1 : 1, n, LOBBY_ROWS, now);
+        if (n) lobbies_.move(e == PadEvent::Up ? -1 : 1, n, lobby_rows(), now);
         break;
     case PadEvent::Left:
     case PadEvent::Lb:
@@ -169,6 +173,15 @@ void Guide::handle_lobbies(PadEvent e, std::vector<GuideRequest>& out, double no
             lobby_id_ = lobby_set().rooms[lobbies_.row].id;
             lobby_tab_ = 0, lobby_at_ = -10, lobby_row_[0] = -1, lobby_players_ = ListFocus();
             push(Page::Lobby, now);
+        }
+        break;
+    case PadEvent::X:
+        // the seat held in this game's lobbies let go, from the list (its band in the Encore look)
+        if (hold_live() && !holding_) {
+            GuideRequest r;
+            r.action = GuideAction::CancelHold, r.id = lobby_game_;
+            holding_ = true;
+            out.push_back(r);
         }
         break;
     case PadEvent::Y:
@@ -559,19 +572,27 @@ void Guide::draw_lobbies_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 ori
         const bool on = t == lobby_game_ || tabs == 1;
         const float tw = W / tabs, tx = x + t * tw;
         dl->AddRectFilled(v.pt(tx, 96), v.pt(tx + tw, ENC_TOP), alpha(on ? PANEL : TAB, pop));
-        char name[48];
+        // the game and its players online as the servers last said (the chosen tab: the game at the left, the players at the right;
+        // without a tab per game, how many lobbies are open)
         const char* game = tabs == 1 ? "Lobbies" : GAME_NAMES[t];
-        if (on && lobby_set().loaded) snprintf(name, sizeof name, "%s (%d Open)", game, n);
+        const int64_t players = online[tabs == 1 ? lobby_game_ : t];
+        char name[48], count[32] = "";
+        if (tabs == 1 && lobby_set().loaded) snprintf(name, sizeof name, "%s (%d Open)", game, n);
         else snprintf(name, sizeof name, "%s", game);
+        if (players >= 0) snprintf(count, sizeof count, "%lld Online", (long long)players);
         const ImU32 fg = on ? WHITE : TAB_TEXT;
         if (on) {
-            ImVec2 ic = v.pt(tx + 27 + 14, 117), lp = v.pt(tx + 27 + 28 + 14, 117);
+            ImVec2 ic = v.pt(tx + 27 + 14, 117), lp = v.pt(tx + 27 + 28 + 14, 117), cp = v.pt(tx + tw - 27, 117);
             icon_mid(dl, a, v.sz(28), ic.x, ic.y, alpha(fg, pop), I_FLAG);
             text_mid(dl, a.text, a.text_m, v.sz(22), lp.x, lp.y, alpha(fg, pop), name);
+            if (*count) text_mid(dl, a.text, a.text_m, v.sz(20), cp.x, cp.y, alpha(MUTED, pop), count, true);
         } else {
-            float lw = a.text->CalcTextSizeA(22, FLT_MAX, 0, name).x;
+            char both[96];
+            if (*count) snprintf(both, sizeof both, "%s  \xC2\xB7  %s", name, count);
+            else snprintf(both, sizeof both, "%s", name);
+            float lw = a.text->CalcTextSizeA(22, FLT_MAX, 0, both).x;
             ImVec2 lp = v.pt(tx + (tw - lw) / 2, 117);
-            text_mid(dl, a.text, a.text_m, v.sz(22), lp.x, lp.y, alpha(fg, pop), name);
+            text_mid(dl, a.text, a.text_m, v.sz(22), lp.x, lp.y, alpha(fg, pop), both);
             hit(Hit::Pad, v.pt(tx, 96), v.pt(tx + tw, ENC_TOP), int(t < lobby_game_ ? PadEvent::Lb : PadEvent::Rb));
         }
     }
@@ -595,14 +616,38 @@ void Guide::draw_lobbies_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 ori
         empty(lobby_set().error);
     } else if (!n) {
         empty("No lobbies are open. Press Y to start one.");
-    } else {
-        const float by = ENC_TOP + lobbies_.bar.value(now) * 69;
+    }
+    // the seat held: a band over the list, the clock on its time left; a click lets it go (X)
+    const bool band = social_.session && hold_live();
+    const float top = band ? ENC_TOP + 69 : ENC_TOP;
+    if (band) {
+        const LobbyHold& h = lobby_set().hold;
+        const LobbyRoom* in = nullptr;
+        for (const LobbyRoom& r : lobby_set().rooms)
+            if (r.id == h.id) in = &r;
+        const float y = ENC_TOP, cy = y + 34.5f;
+        dl->AddRectFilled(v.pt(cx, y), v.pt(cx + W, y + 69), alpha(PANE, cop));
+        dl->AddRectFilled(v.pt(cx + 9, y + 4.5f), v.pt(cx + 69, y + 64.5f), alpha(ACCENT, cop));
+        ImVec2 gp = v.pt(cx + 39, cy);
+        icon_mid(dl, a, v.sz(34), gp.x, gp.y, alpha(INK, cop), I_SCHEDULE);
+        const std::string mode = mode_words(in ? in->kind : h.kind, lobby_game_);
+        const std::string where = h.new_lobby || !in ? "In a new lobby, made when you go online" : lobby_lines(*in)[1];
+        ImVec2 n0 = v.pt(cx + 78, cy - 13), n1 = v.pt(cx + 78, cy + 14.15f);
+        text_fit(dl, a.text, a.text_m, v.sz(22), n0.x, n0.y, v.sz(W - 78 - 230), alpha(WHITE, cop), "Spot held: " + mode);
+        text_fit(dl, a.text, a.text_m, v.sz(20), n1.x, n1.y, v.sz(W - 78 - 230), alpha(MUTED, cop), where);
+        ImVec2 hp = v.pt(cx + W - 27, cy);
+        text_mid(dl, a.text, a.text_m, v.sz(22), hp.x, hp.y, alpha(BRIGHT, cop), clock_words(hold_left()).c_str(), true);
+        if (!holding_) hit(Hit::Pad, v.pt(x, y), v.pt(x + W, y + 69), int(PadEvent::X));
+    }
+    if (social_.session && lobby_set().loaded && n) {
+        const int rows = lobby_rows();
+        const float by = top + lobbies_.bar.value(now) * 69;
         ImVec2 b0 = v.pt(cx, by), b1 = v.pt(cx + W, by + 69);
         dl->AddRectFilled(b0, b1, alpha(ACCENT, cop));
         dl->AddLine(ImVec2(b0.x, b1.y - v.sz(0.5f)), ImVec2(b1.x, b1.y - v.sz(0.5f)), alpha(DARK, cop), v.sz(1));
-        for (int i = lobbies_.top; i < std::min(n, lobbies_.top + LOBBY_ROWS); i++) {
+        for (int i = lobbies_.top; i < std::min(n, lobbies_.top + rows); i++) {
             const LobbyRoom& r = lobby_set().rooms[i];
-            const float y = ENC_TOP + (i - lobbies_.top) * 69, cy = y + 34.5f;
+            const float y = top + (i - lobbies_.top) * 69, cy = y + 34.5f;
             const bool foc = i == lobbies_.row, held = lobby_set().has_hold && lobby_set().hold.id == r.id, room = !r.full();
             hit(Hit::Row, v.pt(x, y), v.pt(x + W, y + 69), i - lobbies_.row);
             if (!foc) dl->AddLine(v.pt(cx, y + 68.5f), v.pt(cx + W, y + 68.5f), alpha(LINE, cop), v.sz(1));
@@ -619,13 +664,14 @@ void Guide::draw_lobbies_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 ori
             ImVec2 hp = v.pt(cx + W - 27, cy);
             text_mid(dl, a.text, a.text_m, v.sz(22), hp.x, hp.y, alpha(foc ? INK : held ? BRIGHT : fg, cop), l[2].c_str(), true);
         }
-        scroll_marks(dl, a, v, cx + W - 30, ENC_FOOT - 27.5f, lobbies_.top > 0, lobbies_.top + LOBBY_ROWS < n, cop);
+        scroll_marks(dl, a, v, cx + W - 30, ENC_FOOT - 27.5f, lobbies_.top > 0, lobbies_.top + rows < n, cop);
     }
     dl->PopClipRect();
-    Hint hints[5];
+    Hint hints[6];
     int nh = 0;
     if (n && lobby_set().loaded) hints[nh++] = {"A", "Select", RING_A};
     hints[nh++] = {"B", "Back", RING_B};
+    if (band && !holding_) hints[nh++] = {"X", "Let the Spot Go", RING_X};
     if (social_.session) hints[nh++] = {"Y", "New Lobby", RING_Y};
     if (fh3_given) hints[nh++] = {"LB", nullptr, MUTED3}, hints[nh++] = {"RB", "Switch", MUTED3};
     enc_hint_bar(dl, a, v, L + 27, 617, hints, nh, op);

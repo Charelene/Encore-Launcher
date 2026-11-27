@@ -142,6 +142,7 @@ unsafe extern "C" {
     fn guide_host_open_lobbies(game: c_int);
     fn guide_host_set_fh3_lobbies(json: *const c_char, error: *const c_char);
     fn guide_host_wants_fh3_lobbies() -> c_int;
+    fn guide_host_set_online(fh2: i64, fh3: i64);
     fn guide_host_fh3_lobby_done(ok: c_int, message: *const c_char, cancel: c_int, new_lobby: c_int);
     fn guide_host_open_profile(xuid: u64);
     fn guide_host_pointer(x: f32, y: f32, moved: c_int, click: c_int, wheel: c_int);
@@ -548,6 +549,12 @@ impl Guide {
         let ptr = |c: &Option<CString>| c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
         // SAFETY: NUL-terminated strings or null, read during the call
         unsafe { guide_host_set_fh3_lobbies(ptr(&json), ptr(&error)) };
+    }
+
+    /// Players online by game (Forza Horizon 2, Forza Horizon 3) as the servers last said, None unknown: the Lobbies page's tabs say them.
+    pub fn set_online(&mut self, online: [Option<i64>; 2]) {
+        // SAFETY: plain call
+        unsafe { guide_host_set_online(online[0].unwrap_or(-1), online[1].unwrap_or(-1)) };
     }
 
     /// Forza Horizon 3's tab of the Guide's Lobbies is on screen: its lobbies are to be read while it is.

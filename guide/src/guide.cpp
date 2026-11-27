@@ -278,7 +278,7 @@ void Guide::entered(Page p, double now) {
             blade_ = 1;
             for (int i = 0; i < BLADES; i++) width_[i].set(i == 1 ? BLADE_W : STRIP_W);
         }
-        lobbies_.clamp(int(lobby_set().rooms.size()), 6);
+        lobbies_.clamp(int(lobby_set().rooms.size()), lobby_rows());
         if (p == Page::Lobby) {
             std::vector<Opt> o = lobby_options();
             if (lobby_row_[0] < 0 || lobby_row_[0] >= int(o.size()) || !o[lobby_row_[0]].enabled) lobby_row_[0] = first_enabled(o);
@@ -424,7 +424,7 @@ void Guide::set_social(const Social& s) {
     fix_home_focus();
     if (!open) return;
     Page p = page();
-    if (p == Page::Lobbies) lobbies_.clamp(int(lobby_set().rooms.size()), 6);
+    if (p == Page::Lobbies) lobbies_.clamp(int(lobby_set().rooms.size()), lobby_rows());
     if (p == Page::Lobby) {
         // the lobby is gone from the list (it ended, or it is no longer this player's pool): back to the list
         if (!lobby_now()) return pop(0);

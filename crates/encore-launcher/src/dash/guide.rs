@@ -38,6 +38,8 @@ pub(super) struct Host {
     rect: Option<egui::Rect>,
     /// The mouse wheel's travel not yet a notch (points).
     wheel: f32,
+    /// The players online last handed over (None: never).
+    online: Option<[Option<i64>; 2]>,
 }
 
 /// The Guide's theme key for the dash's colour (Preferences > Type and Color, theme.rs): the same keys, Encore being the Guide's `fh2mp`.
@@ -105,6 +107,7 @@ pub(super) fn start(dev: bool, s: &encore_core::settings::Settings, colour: &str
         theme,
         rect: None,
         wheel: 0.0,
+        online: None,
     })
 }
 
@@ -320,6 +323,11 @@ impl Dash {
                     .flatten();
                 let png = own.or_else(|| self.art.picture_bytes(&crate::art::stock_picture(self.gamerpic)));
                 h.guide.set_gamerpic(png.as_deref());
+            }
+            // the players online, as Home's captions say them (notices.rs), for the Lobbies page's tabs
+            if h.online != Some(self.flow.info.online) {
+                h.online = Some(self.flow.info.online);
+                h.guide.set_online(self.flow.info.online);
             }
             // Forza Horizon 3's lobbies are read while their tab is on screen (and the community more often, as the Lobbies screen has it)
             let fh3 = h.guide.wants_fh3_lobbies();

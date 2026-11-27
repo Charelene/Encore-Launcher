@@ -108,6 +108,8 @@ void guide_host_open_lobbies(int game);
 // Forza Horizon 3's lobbies as the FH3MP server listed them (its /fh3mp/v1/lobbies JSON), or why they could not be read (json NULL):
 // the Lobbies page then has a tab per game.
 void guide_host_set_fh3_lobbies(const char* json, const char* error);
+// Players online by game (Forza Horizon 2, Forza Horizon 3), -1 unknown: the Lobbies page's tabs say them.
+void guide_host_set_online(long long fh2, long long fh3);
 // Forza Horizon 3's tab is on screen: the dash reads its lobbies while it is.
 int guide_host_wants_fh3_lobbies(void);
 // The end of a GH_LOBBY command: ok, or the server's words; cancel, it was a seat let go; new_lobby, the seat held is in a new lobby.

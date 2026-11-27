@@ -196,6 +196,9 @@ public:
     LobbySet fh3_lobbies;
     bool wants_fh3_lobbies() const { return fh3_given && lobbies_open() && lobby_game_ == 1; }
     void fh3_hold_done(bool ok, const std::string& message, bool cancel, bool new_lobby, double now);
+    // Players online by game (0 Forza Horizon 2, 1 Forza Horizon 3) as the host last read its servers (Encore's dash), -1 unknown: the
+    // Lobbies page's tabs say them.
+    int64_t online[2] = {-1, -1};
     // The game asked the Xbox system UI for a player's gamercard: the Guide opens on that player's profile alone (B closes the Guide).
     void open_profile_for_game(uint64_t xuid, double now);
     // The game asked for the system keyboard: the Guide opens on its keyboard alone, with the game's title, description and text.
@@ -381,6 +384,8 @@ private:
     bool holding_ = false;  // a seat is being held or let go: the options wait for the server
     const LobbyRoom* lobby_now() const;  // the lobby open, as the server last listed it (null: gone)
     std::vector<Opt> lobby_options() const;
+    int lobby_rows() const;           // the list's rows on screen (one fewer under the held seat's band)
+    bool hold_live() const;           // a seat is held in this game's lobbies and has time left
     std::vector<std::string> lobby_lines(const LobbyRoom& r) const;  // mode, what it is doing, how full (or the held seat's time left)
     int hold_left() const;  // seconds the held seat has left, -1 when none
     void hold_lobby(const std::string& id, const std::string& kind, std::vector<GuideRequest>& out);

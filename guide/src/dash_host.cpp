@@ -362,6 +362,10 @@ extern "C" void guide_host_set_fh3_lobbies(const char* json, const char* error) 
     g_guide.fh3_lobbies = ls;
 }
 
+extern "C" void guide_host_set_online(long long fh2, long long fh3) {
+    g_guide.online[0] = fh2, g_guide.online[1] = fh3;
+}
+
 extern "C" int guide_host_wants_fh3_lobbies(void) { return g_guide.wants_fh3_lobbies() ? 1 : 0; }
 
 extern "C" void guide_host_fh3_lobby_done(int ok, const char* message, int cancel, int new_lobby) {
