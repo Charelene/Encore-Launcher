@@ -34,6 +34,10 @@ pub(super) struct Host {
     /// The Guide theme it wears (a key of the Guide's): the dash's colour's, or one of the same colour the player chose on the Guide's
     /// Theme page or in the game's Guide (its Xbox 360 for the dash's Xbox).
     theme: String,
+    /// Where the Guide was last painted (the window, in points), for the mouse.
+    rect: Option<egui::Rect>,
+    /// The mouse wheel's travel not yet a notch (points).
+    wheel: f32,
 }
 
 /// The Guide's theme key for the dash's colour (Preferences > Type and Color, theme.rs): the same keys, Encore being the Guide's `fh2mp`.
@@ -99,8 +103,13 @@ pub(super) fn start(dev: bool, s: &encore_core::settings::Settings, colour: &str
         link: None,
         picture: None,
         theme,
+        rect: None,
+        wheel: 0.0,
     })
 }
+
+/// How far the mouse wheel turns for one row (points), as the dash's lists have it (dash.rs).
+const WHEEL_NOTCH: f32 = 50.0;
 
 /// The Guide's pad event for the dash's: the right stick has none (the Guide turns no carousel).
 fn pad_of(e: PadEvent) -> Option<encore_guide::Pad> {
@@ -227,6 +236,43 @@ impl Dash {
             for c in chars {
                 h.guide.type_char(c);
             }
+            // the mouse, as the design canvas has it: a row under the pointer takes the focus, a left click chooses what is under it
+            // (a row, a blade's tab, a legend's button), the wheel moves the focus a row a notch
+            if let Some(rect) = h.rect {
+                let (pos, moved, click, scroll) = ctx.input(|i| {
+                    // the wheel as the dash reads it (dash.rs): a line is a notch, up is positive here
+                    let scroll: f32 = i
+                        .raw
+                        .events
+                        .iter()
+                        .map(|ev| match ev {
+                            egui::Event::MouseWheel { unit, delta, .. } => {
+                                delta.y
+                                    * match unit {
+                                        egui::MouseWheelUnit::Line => WHEEL_NOTCH,
+                                        egui::MouseWheelUnit::Page => WHEEL_NOTCH * 3.0,
+                                        egui::MouseWheelUnit::Point => 1.0,
+                                    }
+                            }
+                            _ => 0.0,
+                        })
+                        .sum();
+                    (
+                        i.pointer.latest_pos(),
+                        i.pointer.delta() != egui::Vec2::ZERO,
+                        i.pointer.primary_clicked(),
+                        scroll,
+                    )
+                });
+                h.wheel += scroll;
+                let notches = (h.wheel / WHEEL_NOTCH).trunc();
+                h.wheel -= notches * WHEEL_NOTCH;
+                if let Some(pos) = pos
+                    && (moved || click || notches != 0.0)
+                {
+                    h.guide.pointer(ctx, rect, pos, moved, click, notches as i32);
+                }
+            }
             return true;
         }
         false
@@ -324,6 +370,7 @@ impl Dash {
                         }
                         self.apply_settings();
                     }
+                    encore_guide::DashCommand::GuideSound(name) => self.sounds.play(name),
                     encore_guide::DashCommand::Sound(t) => self.sounds.play(match t {
                         encore_guide::Tone::Toast => "ach/normal",
                         encore_guide::Tone::Rare => "ach/rare",
@@ -379,6 +426,7 @@ fn lobbies_json(l: &encore_core::lobbies::Lobbies) -> String {
 /// still borrows the rest of it.
 pub(super) fn paint(host: &mut Option<Host>, ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect) {
     if let Some(h) = host {
+        h.rect = Some(rect);
         h.guide.paint(ctx, painter, rect);
     }
 }

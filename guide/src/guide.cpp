@@ -142,7 +142,7 @@ void Guide::Tween::go(float v, double now, float s) {
 float Guide::Tween::value(double now) const {
     if (secs <= 0) return to;
     float t = float((now - start) / secs);
-    return from + (to - from) * ease_guide(std::clamp(t, 0.0f, 1.0f));
+    return from + (to - from) * ease_look(std::clamp(t, 0.0f, 1.0f));
 }
 
 void Guide::ListFocus::clamp(int n, int visible) {
@@ -181,7 +181,7 @@ void Guide::toggle(double now) {
         closed_ = now, sent_.clear(), box_.on = false, draft_ = Draft(), waiting_xuid_ = 0, held_ = 0;
     }
     if (!widths_set_) {
-        for (int i = 0; i < BLADES; i++) width_[i].set(i == blade_ ? BLADE_W : STRIP_W);
+        for (int i = 0; i < BLADES; i++) width_[i].set(i == blade_ ? 1.0f : 0.0f);
         bar_[1].set(1);  // canvas: the player's blade opens on Friends
         widths_set_ = true;
     }
@@ -263,10 +263,10 @@ void Guide::entered(Page p, double now) {
     (void)now;
     if (p == Page::Community) {
         // the blade (or tab) it is behind, for when it was opened some other way (a toast, the game)
-        const int b = comm_tab_ == TabMessages ? 2 : 1;
+        const int b = comm_tab_ == TabMessages && !ENCORE ? 2 : 1;
         if (blade_ != b) {
             blade_ = b;
-            for (int i = 0; i < BLADES; i++) width_[i].set(i == b ? BLADE_W : STRIP_W);
+            for (int i = 0; i < BLADES; i++) width_[i].set(i == b ? 1.0f : 0.0f);
         }
         friends_.clamp(1 + int(friend_rows().size()), 6);
         messages_.clamp(1 + int(messages().size()), msg_rows());
@@ -556,7 +556,8 @@ void Guide::box_done(int tag, int button, std::vector<GuideRequest>& out, double
 // ---- the Xbox 360 theme's sounds (FH2MP b3e32d1, the FH2MP Guide's; carried over with Encore's fourth blade and pages)
 
 void Guide::sound(Sfx s) {
-    if (theme_current() == "xbox360" && guide_style_ != 1) sounds_.push_back(s);
+    // the Xbox 360 theme's, and the Encore look's (its own 360 Guide's sounds: the user, 2026-11-26, "no guide entry sound")
+    if ((theme_current() == "xbox360" || ENCORE) && guide_style_ != 1) sounds_.push_back(s);
 }
 
 std::vector<Sfx> Guide::take_sounds() {
@@ -643,6 +644,56 @@ std::vector<GuideRequest> Guide::handle(PadEvent e, double now) {
     return out;
 }
 
+// The mouse, as the canvas has it (a row under the pointer takes the focus, a click chooses it, a blade's tab opens the blade, the
+// legend's buttons press theirs), over what the last frame drew (ui::HITS); only a message box's own while it is up.
+std::vector<GuideRequest> Guide::pointer(float x, float y, bool moved, bool click, int wheel, double now) {
+    std::vector<GuideRequest> out;
+    auto press = [&](PadEvent e) {
+        std::vector<GuideRequest> r = handle(e, now);
+        out.insert(out.end(), r.begin(), r.end());
+    };
+    for (; wheel > 0 && open; wheel--) press(PadEvent::Up);
+    for (; wheel < 0 && open; wheel++) press(PadEvent::Down);
+    if (!open || (!moved && !click)) return out;
+    const Hit* h = nullptr;
+    for (size_t i = HITS.size(); i-- > (box_.on ? HITS_BOX : 0);) {
+        const Hit& c = HITS[i];
+        if (x >= c.p0.x && x < c.p1.x && y >= c.p0.y && y < c.p1.y) {
+            h = &c;
+            break;
+        }
+    }
+    if (!h) return out;
+    const Hit t = *h;  // handle() may change what the next frame draws, not this
+    switch (t.kind) {
+    case Hit::Pad:
+        if (click) press(PadEvent(t.a));
+        break;
+    case Hit::Row:
+        for (int n = t.a; n < 0 && open; n++) press(PadEvent::Up);
+        for (int n = t.a; n > 0 && open; n--) press(PadEvent::Down);
+        if (click && open) press(PadEvent::A);
+        break;
+    case Hit::Tab:
+        if (click && page() == Page::Home && !box_.on && t.a != blade_) {
+            UiSnap was = snap();
+            switch_to(t.a, now);
+            sounds_for(t.a > blade_ ? PadEvent::Rb : PadEvent::Lb, was, false);
+        }
+        break;
+    case Hit::BladeRow:
+        if (page() != Page::Home || box_.on || t.a != blade_) break;
+        if (focus_[t.a] != t.b) {
+            UiSnap was = snap();
+            focus_[t.a] = t.b, bar_[t.a].go(float(t.b), now, 0.14f);
+            sounds_for(PadEvent::Down, was, false);
+        }
+        if (click) press(PadEvent::A);
+        break;
+    }
+    return out;
+}
+
 std::vector<GuideRequest> Guide::handle_event(PadEvent e, double now) {
     std::vector<GuideRequest> out;
     if (e == PadEvent::Toggle) {
@@ -698,8 +749,28 @@ std::vector<Opt> Guide::home_rows(int blade) const {
             {"System", HomeSystem, true, I_SETTINGS}};
 }
 
+// The rows a blade shows: home_rows, but in the Encore look the player's blade has Messages after Party, as the canvas draws it
+// (artboard 1), and the Messages blade is not shown.
+std::vector<Opt> Guide::shown_rows(int blade) const {
+    std::vector<Opt> rows = home_rows(blade);
+    if (!ENCORE || blade != 1) return rows;
+    auto at = std::find_if(rows.begin(), rows.end(), [](const Opt& o) { return o.cmd == HomeParty; });
+    rows.insert(at == rows.end() ? rows.end() : at + 1, home_rows(2).front());
+    return rows;
+}
+
+// In the Encore look the Guide is never on the Messages blade (the theme may have changed while it was): it is on the player's.
+void Guide::encore_blade(double now) {
+    if (!ENCORE || blade_ != 2) return;
+    (void)now;
+    blade_ = 1;
+    for (int i = 0; i < BLADES; i++) width_[i].set(i == 1 ? 1.0f : 0.0f);
+    fix_home_focus();
+}
+
 void Guide::handle_home(PadEvent e, std::vector<GuideRequest>& out, double now) {
-    std::vector<Opt> rows = home_rows(blade_);
+    encore_blade(now);
+    std::vector<Opt> rows = shown_rows(blade_);
     int& f = focus_[blade_];
     switch (e) {
     case PadEvent::Up:
@@ -762,7 +833,7 @@ void Guide::handle_home(PadEvent e, std::vector<GuideRequest>& out, double now) 
 // Each blade's focus rests on a row that can be chosen (a row becomes usable when the server answers), or on none.
 void Guide::fix_home_focus() {
     for (int b = 0; b < BLADES; b++) {
-        std::vector<Opt> rows = home_rows(b);
+        std::vector<Opt> rows = shown_rows(b);
         int& f = focus_[b];
         if (f >= 0 && f < int(rows.size()) && rows[f].enabled) continue;
         f = first_enabled(rows);
@@ -795,10 +866,11 @@ void Guide::one_tab_to(int t, double now) {
 }
 
 void Guide::switch_to(int b, double now) {
+    if (ENCORE && b == 2) b += b > blade_ ? 1 : -1;  // the Encore look has the messages on the player's blade
     if (b == blade_ || b < 0 || b >= BLADES) return;
     switch_dir_ = b > blade_ ? 1 : -1;
     blade_ = b, switched_ = now;
-    for (int i = 0; i < BLADES; i++) width_[i].go(i == b ? BLADE_W : STRIP_W, now, 0.3f);
+    for (int i = 0; i < BLADES; i++) width_[i].go(i == b ? 1.0f : 0.0f, now, look_secs(0.3f));
 }
 
 // ---- what the server's answers turn into: the 360's toasts (things that happened) and message boxes (things that could not)
@@ -934,14 +1006,14 @@ void Guide::toast_sound() {
     if (!ach_sound_) ach_sound_ = int(AchTier::Normal) + 1;
 }
 
-bool Guide::busy(double now) const { return open || now - toast_at_ < 6.4 || !toasts_.empty() || ach_toast_showing(now) || !ach_toasts_.empty(); }
+bool Guide::busy(double now) const { return open || (ENCORE && now - closed_ < ENC_CLOSE) || now - toast_at_ < 6.4 || !toasts_.empty() || ach_toast_showing(now) || !ach_toasts_.empty(); }
 
 // ---- drawing
 
 void Guide::page_motion(double now, float op, float* slide, float* pop, float* title_op) const {
-    float pe = page_at_ > 0 ? ease_guide(std::clamp(float((now - page_at_) / 0.26), 0.0f, 1.0f)) : 1;
+    float pe = page_at_ > 0 ? ease_look(std::clamp(float((now - page_at_) / look_secs(0.26f)), 0.0f, 1.0f)) : 1;
     *slide = (1 - pe) * 110 * page_dir_, *pop = op * pe;
-    *title_op = page_at_ > 0 ? ease_guide(std::clamp(float((now - page_at_) / 0.16), 0.0f, 1.0f)) : 1;
+    *title_op = page_at_ > 0 ? ease_look(std::clamp(float((now - page_at_) / look_secs(0.16f)), 0.0f, 1.0f)) : 1;
 }
 
 bool Guide::draw(ImDrawList* dl, const GuideAssets& a, float w, float h, double now) {
@@ -949,7 +1021,10 @@ bool Guide::draw(ImDrawList* dl, const GuideAssets& a, float w, float h, double 
     // under 320 x 180 the smallest text (11 units) would round to 0 px, which Dear ImGui asserts on (font_px_ok in ui.h)
     if (s < 0.25f) return busy(now);
     ImVec2 origin(w * 0.5f - 640 * s, h * 0.5f - 360 * s);
-    if (open) {
+    HITS.clear(), HITS_BOX = 0;
+    if (ENCORE && (open || now - closed_ < ENC_CLOSE)) {
+        draw_encore(dl, a, w, h, origin, s, now);
+    } else if (open) {
         float k = ease_guide(std::clamp(float((now - opened_) / 0.26), 0.0f, 1.0f));
         float zoom = 0.92f + 0.08f * k, op = k;
         // the Xbox One guide: its dim is lighter (0.45), and its own screens stand in its panel, not in the 360's frame
@@ -1058,8 +1133,9 @@ void Guide::draw_home(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float
 
     // the open blade's left edge stays put while the others' widths move
     float left[BLADES], x = BLADE_X;
-    for (int bi = 0; bi < blade_; bi++) x -= width_[bi].value(now);
-    for (int bi = 0; bi < BLADES; bi++) left[bi] = x, x += width_[bi].value(now);
+    auto width = [&](int bi) { return STRIP_W + width_[bi].value(now) * (BLADE_W - STRIP_W); };
+    for (int bi = 0; bi < blade_; bi++) x -= width(bi);
+    for (int bi = 0; bi < BLADES; bi++) left[bi] = x, x += width(bi);
     float since = float(now - switched_);
     // as the 360 stacks them: the strips from the outside in, each with its shadow on the one before, then the open blade over them all
     int order[BLADES], n = 0;
@@ -1068,7 +1144,7 @@ void Guide::draw_home(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float
     order[n++] = blade_;
     for (int oi = 0; oi < BLADES; oi++) {
         int bi = order[oi];
-        float bw = width_[bi].value(now), bx = left[bi];
+        float bw = width(bi), bx = left[bi];
         bool on = bi == blade_;
         const char* name = bi == 1 ? gamertag.c_str() : BLADE[bi];
         ImVec2 b0 = v.pt(X(bx), Y(BLADE_Y)), b1 = v.pt(X(bx + bw), Y(BLADE_Y + BLADE_H));
@@ -1141,6 +1217,7 @@ void Guide::draw_home(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float
 // and the box's own legend under it. What the Guide was showing is not drawn while it is up (draw fades it out).
 void Guide::draw_box(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float w, float h, double now) {
     (void)w, (void)h;
+    HITS_BOX = HITS.size();
     if (guide_style_ == 1) return draw_box_one(dl, a, origin, s, now);
     float k = ease_guide(std::clamp(float((now - box_.at) / 0.2), 0.0f, 1.0f));
     View v{origin, s, 0.96f + 0.04f * k};
@@ -1222,6 +1299,164 @@ void Guide::draw_toast(ImDrawList* dl, const GuideAssets& a, float s, ImVec2 ori
             dl->AddImage(toast_.pic, ImVec2(q0.x, q0.y + side - up), ImVec2(q1.x, q1.y + side - up), ImVec2(0, 0), ImVec2(1, 1), alpha(WHITE, zop));
         dl->PopClipRect();
     }
+}
+
+// ---- the Encore look: the design canvas' own Guide (encore_look.cpp has its pages)
+
+// The Encore look's frame (every theme but Xbox 360, in the 360 layout): the design canvas' own blades and pages at 0.84 of the canvas
+// (GUIDE_K), each page on its own panel, the message box a card over the page, as Encore drew them before the 360's geometry came in.
+void Guide::draw_encore(ImDrawList* dl, const GuideAssets& a, float w, float h, ImVec2 origin, float s, double now) {
+    // opening: it grows from 0.92 and fades in; closing: it shrinks back and fades out (ENC_CLOSE)
+    float k = open ? ease_look(std::clamp(float((now - opened_) / look_secs(0.26f)), 0.0f, 1.0f))
+                   : 1 - ease_look(std::clamp(float((now - closed_) / ENC_CLOSE), 0.0f, 1.0f));
+    float zoom = 0.92f + 0.08f * k, op = k;
+    // the canvas' dim over the game; over the dash none (the user, 2026-11-26): the dash stays as it is around the Guide
+    if (!over_dash) dl->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), IM_COL32(0, 0, 0, int(153 * op)));
+    switch (page()) {
+    case Page::Home: draw_home_encore(dl, a, origin, s, zoom, op, now); break;
+    case Page::Community: draw_community_encore(dl, a, origin, s, zoom, op, now); break;
+    case Page::Profile: draw_profile_encore(dl, a, origin, s, zoom, op, now); break;
+    case Page::EditProfile: draw_edit_encore(dl, a, origin, s, zoom, op, now); break;
+    case Page::Message: draw_message_encore(dl, a, origin, s, zoom, op, now); break;
+    case Page::CreateNew: draw_create_encore(dl, a, origin, s, zoom, op, now); break;
+    case Page::Recipients: draw_pick_encore(dl, a, origin, s, zoom, op, now); break;
+    case Page::Compose: draw_compose_encore(dl, a, origin, s, zoom, op, now); break;
+    case Page::Keyboard: draw_keyboard_encore(dl, a, origin, s, zoom, op, now); break;
+    case Page::Achievements: draw_achievements_encore(dl, a, origin, s, zoom, op, now); break;
+    case Page::Compare: draw_compare_encore(dl, a, origin, s, zoom, op, now); break;
+    case Page::AchDetail: draw_ach_detail_encore(dl, a, origin, s, zoom, op, now); break;
+    case Page::Theme: draw_theme_encore(dl, a, origin, s, zoom, op, now); break;
+    case Page::Voice: draw_voice_encore(dl, a, origin, s, zoom, op, now); break;
+    case Page::Notifications: draw_notify_encore(dl, a, origin, s, zoom, op, now); break;
+    }
+    if (box_.on) draw_box_encore(dl, a, origin, s, w, h, now);
+}
+
+// The header above a panel (canvas: the title at (27, 20), 22 units, line-height 1, so centred on y 72; the player's picture 48x48 in the
+// middle at the top; the clock 30 in from the right).
+void Guide::draw_header_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, float left, float width, const char* title,
+                        float title_op) {
+    View v{origin, s, zoom};
+    ImVec2 t = v.pt(left + 27, 72);
+    text_fit(dl, a.text, a.text_m, v.sz(22), t.x, t.y, v.sz(width / 2 - 24 - 27 - 14), alpha(WHITE, op * title_op), title);  // up to the picture
+    ImVec2 pic0 = v.pt(left + width / 2 - 24, 41), pic1 = v.pt(left + width / 2 + 24, 89);
+    player_pic(dl, a, a.gamerpic, social_.me.xuid, pic0, pic1, op);
+    LocalTime st = local_time();
+    char clock[32];
+    int h12 = st.hour % 12 == 0 ? 12 : st.hour % 12;
+    snprintf(clock, sizeof clock, "%d:%02d  %s", h12, st.minute, st.hour < 12 ? "AM" : "PM");
+    ImVec2 c = v.pt(left + width - 30, 72);
+    text_mid(dl, a.text, a.text_m, v.sz(22), c.x, c.y, alpha(WHITE, op), clock, true);
+}
+
+
+void Guide::draw_home_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now) {
+    encore_blade(now);
+    View v{origin, s, zoom};
+    ImFont* tf = a.text;
+    float pslide, pop, title_op;
+    page_motion(now, op, &pslide, &pop, &title_op);  // coming back from a page: the blades slide in like a page does
+    const char* title = blade_ == 1 ? gamertag.c_str() : BLADE[blade_];
+    draw_header_encore(dl, a, origin, s, zoom, op, 160, 960, title, title_op);
+
+    int online = 0, waiting = 0;
+    for (const Friend& f : social_.friends) online += f.state != Friend::Offline;
+    for (const MessageItem& m : messages()) waiting += m.unread;
+    char friends_meta[16] = "", messages_meta[16] = "";
+    if (social_.loaded) snprintf(friends_meta, sizeof friends_meta, "%d", online);
+    if (waiting) snprintf(messages_meta, sizeof messages_meta, "%d", waiting);
+    char ach_meta[32] = "";
+    if (ach_.known) snprintf(ach_meta, sizeof ach_meta, "%d of %d", ach_.count(), int(ach_defs().size()));
+
+    float x = 160 + pslide;
+    float since = float(now - switched_);
+    // Games, the player's (with their messages) and Settings: the Messages blade is the 360 layout's and the Xbox One's
+    for (int bi : {0, 1, 3}) {
+        float bw = 64 + width_[bi].value(now) * (832 - 64);
+        bool on = bi == blade_;
+        float bh = on ? 500 : 452, top = 96 + (500 - bh) / 2, lw = on ? 96.0f : 64.0f;
+        ImVec2 l0 = v.pt(x, top), l1 = v.pt(x + std::min(lw, bw), top + bh);
+        dl->AddRectFilled(l0, l1, alpha(on ? RAISED : TAB, pop));
+        hit(Hit::Tab, l0, v.pt(x + (on ? std::min(lw, bw) : bw), top + bh), bi);  // a folded blade is its tab all across
+        // canvas: 26 units, vertical-rl, centred across the tab, 24 from its top
+        const char* name = bi == 1 ? gamertag.c_str() : BLADE[bi];
+        vertical_text(dl, tf, a.text_m, v.sz(26), (l0.x + l1.x) * 0.5f, l0.y + v.sz(24), alpha(on ? WHITE : TAB_TEXT, pop), name);
+        if (bw > lw + 1) {
+            std::vector<Opt> rows = shown_rows(bi);
+            ImVec2 b0 = v.pt(x + lw, top), b1 = v.pt(x + bw, top + bh);
+            dl->AddRectFilled(b0, b1, alpha(PANEL, pop));
+            dl->PushClipRect(b0, b1, true);
+            bool barred = on && focus_[bi] >= 0;
+            if (barred) {
+                float by = top + bar_[bi].value(now) * 66;
+                ImVec2 r0 = v.pt(x + lw, by), r1 = v.pt(x + lw + 736, by + 66);
+                dl->AddRectFilled(r0, r1, alpha(ACCENT, pop));
+                dl->AddLine(ImVec2(r0.x, r1.y - v.sz(0.5f)), ImVec2(r1.x, r1.y - v.sz(0.5f)), alpha(DARK, pop), v.sz(1));
+            }
+            for (int i = 0; i < int(rows.size()); i++) {
+                const Opt& r = rows[i];
+                float slide = 0, rop = 1;
+                if (on && since < look_secs(0.7f)) {
+                    float d = std::clamp((since - look_secs(0.04f + 0.028f * i)) / look_secs(0.32f), 0.0f, 1.0f);
+                    float e = ease_look(d);
+                    slide = (1 - e) * 150 * switch_dir_, rop = e;
+                }
+                float y = top + i * 66;
+                bool hi = barred && i == focus_[bi];
+                ImVec2 r0 = v.pt(x + lw + slide, y), r1 = v.pt(x + lw + 736 + slide, y + 66);
+                if (on && r.enabled) hit(Hit::BladeRow, v.pt(x + lw, y), v.pt(x + bw, y + 66), bi, i);
+                if (!hi) dl->AddLine(ImVec2(r0.x, r1.y - v.sz(0.5f)), ImVec2(r1.x, r1.y - v.sz(0.5f)), alpha(LINE, pop * rop), v.sz(1));
+                float cy = (r0.y + r1.y) * 0.5f;
+                ImU32 fg = alpha(!r.enabled ? DISABLED : hi ? INK : WHITE, pop * rop);  // canvas: the ink on the accent
+                text_mid(dl, tf, a.text_m, v.sz(26), r0.x + v.sz(30), cy, fg, r.label.c_str());
+                float right = r1.x - v.sz(22);
+                if (r.icon) icon_mid(dl, a, v.sz(32), right - v.sz(16), cy, fg, r.icon);
+                right -= v.sz(32 + 16);
+                const char* meta = r.cmd == HomeFriends ? friends_meta : r.cmd == HomeMessages ? messages_meta : r.cmd == HomeResume ? "Now playing"
+                                   : r.cmd == HomeAchievements ? ach_meta : "";
+                if (*meta) text_mid(dl, tf, a.text_m, v.sz(20), right, cy, alpha(hi ? INK : MUTED, pop * rop), meta, true);
+            }
+            dl->PopClipRect();
+        }
+        x += bw;
+    }
+    const Hint hints[] = {{"A", "Select", RING_A}, {"B", "Back", RING_B}, {"LB", nullptr, MUTED3}, {"RB", "Switch", MUTED3}};
+    enc_hint_bar(dl, a, v, 187, 606, hints, 4, op);
+}
+
+
+// The 360's message box over the page: a heading, the text, the buttons one under another (56-unit rows as the canvas' option lists).
+void Guide::draw_box_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float w, float h, double now) {
+    HITS_BOX = HITS.size();
+    float k = ease_guide(std::clamp(float((now - box_.at) / 0.2), 0.0f, 1.0f));
+    View v{origin, s, 0.96f + 0.04f * k};
+    dl->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), IM_COL32(0, 0, 0, int(140 * k)));
+    const float W = 560, X = 640 - W / 2, PAD = 27;
+    float text_h = 0;
+    {
+        const char* p = box_.body.c_str();
+        const char* end = p + box_.body.size();
+        while (p < end) {
+            const char* brk = a.text->CalcWordWrapPosition(22, p, end, W - 2 * PAD);
+            if (brk == p) brk = p + 1;
+            for (const char* q = p; q < brk; q++)
+                if (*q == '\n') { brk = q + 1; break; }
+            text_h += 22 * 1.35f, p = brk;
+            while (p < end && *p == ' ') p++;
+        }
+    }
+    float head = 62, body_h = text_h + 2 * 22, rows = 56.0f * box_.buttons.size();
+    float H = head + body_h + rows, Y = 360 - H / 2;
+    dl->AddRectFilled(v.pt(X, Y), v.pt(X + W, Y + head), alpha(RAISED, k));
+    ImVec2 t = v.pt(X + PAD, Y + head / 2);
+    text_mid(dl, a.text, a.text_m, v.sz(24), t.x, t.y, alpha(WHITE, k), box_.title.c_str());
+    dl->AddRectFilled(v.pt(X, Y + head), v.pt(X + W, Y + head + body_h), alpha(PANE, k));
+    wrapped(dl, a, v, 22, 1.35f, X + PAD, Y + head + 22, W - 2 * PAD, alpha(WHITE, k), box_.body);
+    float by = Y + head + body_h;
+    dl->AddRectFilled(v.pt(X, by), v.pt(X + W, by + rows), alpha(PANEL, k));
+    std::vector<Opt> opts;
+    for (const std::string& b : box_.buttons) opts.push_back({b, 0, true, 0});
+    enc_option_list(dl, a, v, X, by, W, 56, 24, PAD, opts, box_.focus, box_.bar.value(now), k);
 }
 
 // ---- the Xbox One's guide (one.h): what every screen of it shares, and the blades as its tabs

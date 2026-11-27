@@ -71,7 +71,7 @@ typedef struct GhFrame {
 
 // What the Guide asks of the dash: Resume, the game's row on the Guide's first blade (the Guide has closed); JoinGame, a place held in
 // a player's game (an accepted invite or Join Session In Progress: the dash starts Play); Sound, a toast's sound (tier: 0 a toast,
-// 1 a rare achievement, 2 the mythic one).
+// 1 a rare achievement, 2 the mythic one) or the Guide's own (tier: 10 + its Sfx, sfx.h: opening, closing, a blade, focus, select, back).
 // Theme: a theme chosen on the Guide's Theme page (name: its key), which is the dash's colour.
 // JoinGame's tier is the game the seat is in (0 Forza Horizon 2, 1 Forza Horizon 3). Lobby: a seat in Forza Horizon 3's lobbies,
 // which the dash asks of the FH3MP server (tier 0: hold one, in the lobby session names or, with session empty, a new lobby of kind_of;
@@ -114,6 +114,8 @@ int guide_host_wants_fh3_lobbies(void);
 void guide_host_fh3_lobby_done(int ok, const char* message, int cancel, int new_lobby);
 // Opens on a player's card alone (B closes the Guide); someone the friend list does not have is asked of the server.
 void guide_host_open_profile(uint64_t xuid);
+// The mouse over the frame last drawn (x, y: its pixels): moved, a left click, the wheel's notches (up > 0). Only while open.
+void guide_host_pointer(float x, float y, int moved, int click, int wheel);
 int guide_host_is_open(void);
 int guide_host_typing(void);
 // Something is on screen or about to be (the Guide, a toast).

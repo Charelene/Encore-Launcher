@@ -379,6 +379,12 @@ extern "C" int guide_host_is_open(void) { return g_guide.open ? 1 : 0; }
 
 extern "C" int guide_host_typing(void) { return g_guide.typing() ? 1 : 0; }
 
+extern "C" void guide_host_pointer(float x, float y, int moved, int click, int wheel) {
+    if (!g_guide.open) return;
+    asks(g_guide.pointer(x, y, moved != 0, click != 0, wheel, now_s()));
+    sync_open();
+}
+
 extern "C" int guide_host_busy(void) { return g_guide.busy(now_s()) ? 1 : 0; }
 
 extern "C" int guide_host_frame(float w, float h, const GhTextures* tex, GhFrame* out) {
@@ -390,7 +396,8 @@ extern "C" int guide_host_frame(float w, float h, const GhTextures* tex, GhFrame
     sync_open();
     AchTier tier;
     if (g_guide.take_ach_sound(&tier)) command(GH_SOUND, nullptr, int(tier));
-    g_guide.take_sounds();  // the Xbox 360 theme's Guide sounds are the in-game Guide's (sfx.cpp); over the dash they are not played
+    // the Guide's sounds (the Xbox 360 theme's and the Encore look's) are the dash's to play, from its own pack (GH_SOUND, 10 + the Sfx)
+    for (Sfx s : g_guide.take_sounds()) command(GH_SOUND, nullptr, 10 + int(s));
     if (!g_guide.busy(now)) return 0;
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(w, h);
