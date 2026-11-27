@@ -223,6 +223,8 @@ pub struct Options {
     pub maximized: bool,
     /// `--carousel <n>` (screenshots): every carousel on its n-th picture.
     pub carousel: Option<usize>,
+    /// `--hold <seconds>` (screenshots): the Guide's hold ring drawn as Start held that long (pad::hold_for_screenshot).
+    pub hold: Option<f32>,
     /// This Encore is the one of its channel (main.rs): later starts hand their request to it.
     pub instance: Option<Server>,
     /// `--dash 360|xb1|encore` (`--xb1` is `--dash xb1`): that theme whatever the `dash` setting says; xb1 is the Xbox One dash (xb1.rs).
@@ -565,6 +567,9 @@ fn build(
     if let Some(n) = o.carousel {
         dash.hub.carousels.values_mut().for_each(|c| c.show(n));
     }
+    if let Some(s) = o.hold {
+        crate::pad::hold_for_screenshot(s);
+    }
     if o.screen.as_deref() == Some("mygames") {
         let g = dash.my_games(None);
         dash.hub.skip_intro();
@@ -705,6 +710,7 @@ impl Both {
                 hover: None,
                 maximized: false,
                 carousel: None,
+                hold: None,
                 instance: None,
                 dash: None,
                 updater: self.updater.clone(),
