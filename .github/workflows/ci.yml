@@ -15,7 +15,8 @@ name: ci
 # Build caches (rust-cache; interop's also with Go's modules, toolchain and build cache) are saved by pushes
 # to main only, one per job: GitHub lets every branch and pull request read main's caches, and it drops the least recently used caches
 # once a repository holds 10 GB, which copies for every release branch (and earlier, every pull request) reached, so builds started
-# from nothing. Changes to documentation alone start no run. rust (windows) and rust (linux) also cache ccache's objects of the Guide's C++.
+# from nothing; a run on main saves what it built even when it fails or times out, so a build from no cache finishes in steps.
+# Changes to documentation alone start no run. rust (windows) and rust (linux) also cache ccache's objects of the Guide's C++.
 on:
   pull_request:
     paths-ignore: ["**.md", "LICENSE", "crowdin.yml"]
@@ -59,6 +60,7 @@ jobs:
         with:
           shared-key: windows-gnu
           save-if: "${{ github.ref == 'refs/heads/main' }}"
+          cache-on-failure: true
           cache-directories: ${{ runner.temp }}/ccache
       # what the cache holds is enough offline; only crates it lacks are downloaded. The cargo runs below are offline: cargo would
       # otherwise ask crates.io about every dependency first (22 s on Windows)
@@ -89,6 +91,7 @@ jobs:
         with:
           shared-key: linux
           save-if: "${{ github.ref == 'refs/heads/main' }}"
+          cache-on-failure: true
           cache-directories: ${{ runner.temp }}/ccache
       # what the cache holds is enough offline; only crates it lacks are downloaded. The cargo runs below are offline
       - name: dependencies
@@ -119,7 +122,7 @@ jobs:
           rustup default 1.99.1-x86_64-pc-windows-gnu
       # AvatarDriver.dll's frame test runs encore-fh2-driver (cargo) for its vectors
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { shared-key: windows-gnu-guide, save-if: "${{ github.ref == 'refs/heads/main' }}" }
+        with: { shared-key: windows-gnu-guide, save-if: "${{ github.ref == 'refs/heads/main' }}", cache-on-failure: true }
       # what the cache holds is enough offline; only crates it lacks are downloaded. The cargo runs below are offline: cargo would
       # otherwise ask crates.io about every dependency first (22 s on Windows)
       - name: dependencies
@@ -157,6 +160,7 @@ jobs:
         with:
           shared-key: windows-gnu-interop
           save-if: "${{ github.ref == 'refs/heads/main' }}"
+          cache-on-failure: true
           # Go's modules (with the Go toolchain FH2MP's go.mod asks for) and build cache: about a minute of every run otherwise
           cache-directories: |
             ${{ runner.temp }}/gomod
