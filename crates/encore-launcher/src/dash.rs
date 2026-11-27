@@ -2282,11 +2282,6 @@ impl Dash {
                         c.turn(e == PadEvent::RsRight);
                     }
                 }
-                PadEvent::X if self.hub.focus.page() == 0 && !self.hub.arriving() => {
-                    self.sounds.play("cue/snd_buttonselect"); // legend_X
-                    let g = self.home_game();
-                    self.open_details(g, ctx);
-                }
                 // Start plays Home's game from any page of the hub (gamepad.py: Start = Play)
                 // Y opens Friends (gamepad.py: Y = friends panel): the Guide's (where there is no Guide yet, nothing opens)
                 PadEvent::Y if !self.hub.arriving() => {

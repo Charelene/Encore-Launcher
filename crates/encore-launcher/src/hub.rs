@@ -694,11 +694,8 @@ impl Hub {
 
     /// The legend's buttons for the focused page: (picture, message id).
     pub fn legend(&self) -> Vec<(&'static str, &'static str)> {
-        let mut v = vec![("Legend_A.png", "button-select")];
-        if self.focus.page() == 0 {
-            v.push(("Legend_X.png", "button-game-details"));
-        }
-        v
+        // Home shows no X Game Details: its panel is the carousel, not a game (the user, 2026-11-27); a game's details are on Games
+        vec![("Legend_A.png", "button-select")]
     }
 
     fn page_alpha(&self, p: usize) -> f32 {
