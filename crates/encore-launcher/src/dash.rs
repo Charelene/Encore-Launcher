@@ -548,6 +548,12 @@ fn build(
         dash.feed = crate::feed::sample();
         dash.news = crate::feed::news(&dash.feed, screens::unix_now());
         dash.refresh_news();
+        // and the header's counts as a signed-in player's
+        dash.hub.status = Some(crate::hub::Status {
+            friends_online: 1,
+            unread: 0,
+            gamerscore: Some(136_779),
+        });
     }
     if let Some(n) = o.carousel {
         dash.hub.carousels.values_mut().for_each(|c| c.show(n));

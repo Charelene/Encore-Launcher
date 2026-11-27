@@ -438,7 +438,7 @@ fn ach_rect(i: usize, top: usize) -> R {
 }
 
 /// The Gamerscore mark (achievements.cpp `g_mark`): a ring a tenth of its width thick with a bold G, `d` across, centred on (cx, cy).
-fn g_mark(s: &Surface, cx: f32, cy: f32, d: f32, ink: Rgba, alpha: f32) {
+pub(crate) fn g_mark(s: &Surface, cx: f32, cy: f32, d: f32, ink: Rgba, alpha: f32) {
     let c = colour(ink, alpha);
     crate::guideui::circle(s, eframe::egui::Pos2::new(cx, cy), d * 0.45, c, d * 0.1);
     s.text(
