@@ -10,8 +10,8 @@
 // tells DXGI's Present is made past the later mods' CreateSwapChain* detours, and checked to be DXGI's own. A mod that hooks Present in
 // DXGI's own vtable instead (ShowFPS 1.1.1, player log 2026-11-22) gets the Guide's hook in the same slot.
 // Opening: Start (the Menu button) held for two and a half seconds (XInput, a reader thread; the Guide button no longer opens it, the
-// user 2026-11-27), or Home in the game window. While Start is held a ring fills in the screen's top left corner (hold_ring.h). The
-// game does not see that Start until it is let go early, as a short press (hold_start_back). While open the
+// user 2026-11-27), or Home in the game window. While Start is held a ring fills in the screen's top right corner, beside Azimuth's
+// (hold_ring.h). The game does not see that Start until it is let go early, as a short press (hold_start_back). While open the
 // game gets an idle pad (Windows.Gaming.Input's IGamepad::GetCurrentReading, which Azimuth reads, is hooked) and the Guide takes the
 // keyboard's arrows, Enter, Escape, Q and E from the game window. FH2MP_NO_GUIDE=1 keeps it off. Log: the platform's log.
 #define WIN32_LEAN_AND_MEAN
@@ -122,7 +122,11 @@ GetReadingFn o_get_reading;
 std::atomic<UINT32> g_hidden{0};
 // When Start went down toward the Guide's hold (GetTickCount64), 0 when it is not held toward it: the pad thread's, for the hold ring
 std::atomic<ULONGLONG> g_hold_since{0};
-HoldRing g_ring;
+HoldRing g_ring = [] {
+    HoldRing r;
+    r.beside_azimuth = true;  // the game: beside Azimuth's own ring
+    return r;
+}();
 
 // Start (GamepadButtons.Menu) is kept from the game while it is held; let go before the Guide's hold, the game gets it then, for
 // START_TAP_MS, as a short press (the game's pause menu); held to the end, the Guide opens and the game never sees it. On the game's own

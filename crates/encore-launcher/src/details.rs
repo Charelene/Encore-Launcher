@@ -441,17 +441,8 @@ fn ach_rect(i: usize, top: usize) -> R {
 pub(crate) fn g_mark(s: &Surface, cx: f32, cy: f32, d: f32, ink: Rgba, alpha: f32) {
     let c = colour(ink, alpha);
     crate::guideui::circle(s, eframe::egui::Pos2::new(cx, cy), d * 0.45, c, d * 0.1);
-    s.text(
-        "G",
-        r(cx - d, cy - d, 2.0 * d, 2.0 * d),
-        d * 0.62 * 0.75,
-        Face::Bold,
-        ink,
-        [0; 4],
-        Al::Center,
-        Al::Center,
-        alpha,
-    );
+    // the G's drawn shape in the ring's middle (its line box sat it off-centre: the user, 2026-11-27)
+    s.text_mid("G", cx, cy, d * 0.62 * 0.75, Face::Bold, ink, Al::Center, alpha);
 }
 
 /// A Gamerscore (`g_score`): the number ending at `right`, the mark before it, both centred on `cy`. -> where the mark starts.
@@ -895,7 +886,7 @@ impl Details {
                     )
                 } else if l.3 == Some(false) && !l.2.is_empty() {
                     // what to do rather than a version: said after what is there
-                    format!("{} · {}", l.1, l.2)
+                    format!("{} ({})", l.1, l.2)
                 } else {
                     l.1.clone()
                 }
@@ -1886,9 +1877,9 @@ mod tests {
                 ("User_ABC", true),
                 ("Azimuth", true),
                 ("User_DEF", false),
-                ("Azimuth Backup · Azimuth", true),
-                ("Copied Save · 2026-11-18 21:05", true),
-                ("Replaced Save · 2026-11-18 21:05", true),
+                ("Azimuth Backup (Azimuth)", true),
+                ("Copied Save from 2026-11-18 21:05", true),
+                ("Replaced Save from 2026-11-18 21:05", true),
             ]
         );
         let backup = slot.join(encore_core::saves::BACKUPS_DIR).join("20261118-210500");
@@ -1899,7 +1890,7 @@ mod tests {
             ("Empty", slot.join("User_DEF").display().to_string())
         );
         assert!(
-            from[0].value.ends_with("· this account") && from[1].value.starts_with("Saved "),
+            from[0].value.ends_with("on this account") && from[1].value.starts_with("Saved "),
             "{from:?}"
         );
         assert_eq!(

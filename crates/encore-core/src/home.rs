@@ -144,7 +144,7 @@ fn event_card(e: &Value, ends: &str) -> Card {
         .map(|r| r.iter().filter(|x| x.is_object()).collect())
         .unwrap_or_default();
     let text = match rows.first() {
-        Some(r) => format!("Best: {} · {}", s(&r["gamertag"]), lap_time(&r["score"])),
+        Some(r) => format!("Best {} by {}", lap_time(&r["score"]), s(&r["gamertag"])),
         None => "No times yet. Set the first one!".into(),
     };
     let km = e["km"]
@@ -281,10 +281,10 @@ pub fn cards(h: &Value, now: f64, game_name: &str, website: &str) -> Vec<Card> {
             tag: "NEW RECORD".into(),
             title: s(&r["gamertag"]),
             text: format!(
-                "{} · {}{}",
-                s(&r["event"]),
+                "{} in {}{}",
                 lap_time(&r["score"]),
-                if when.is_empty() { String::new() } else { format!(" · {when}") }
+                s(&r["event"]),
+                if when.is_empty() { String::new() } else { format!(", {when}") }
             ),
             glyph: "#1".into(),
             facts,
@@ -355,7 +355,7 @@ pub fn cards(h: &Value, now: f64, game_name: &str, website: &str) -> Vec<Card> {
             .iter()
             .filter_map(|(k, v)| v.map(|v| format!("{} {}", thousands(v), k.to_lowercase())))
             .collect::<Vec<_>>()
-            .join(" · ");
+            .join(", ");
         out.push(Card {
             kind: "community".into(),
             tag: "COMMUNITY".into(),
@@ -424,13 +424,13 @@ mod tests {
         );
         assert_eq!(c[0].url, "", "only http(s) links");
         assert_eq!(c[1].title, "FH2MP v1.4.1");
-        assert_eq!(c[2].text, "Best: Fox · 1:28.250");
+        assert_eq!(c[2].text, "Best 1:28.250 by Fox");
         assert!(c[2].facts.contains(&("Ends".to_string(), "in 3 days".to_string())));
-        assert_eq!(c[3].text, "Coast Sprint · 1:27.000 · 1 min ago");
+        assert_eq!(c[3].text, "1:27.000 in Coast Sprint, 1 min ago");
         assert_eq!(c[5].text, "1,234 Rivals runs this week");
         assert_eq!(
             (c[6].title.as_str(), c[6].text.as_str()),
-            ("5,120 drivers", "40 car clubs · 9,000 rivals times")
+            ("5,120 drivers", "40 car clubs, 9,000 rivals times")
         );
         assert_eq!(c[7].action_label, "Set the first time");
         // 2026-11-16T20:22:03Z: 20 773 days after 1970-01-01, plus 20:22:03

@@ -662,6 +662,38 @@ impl<'a> Surface<'a> {
         (self.p.layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER), k)
     }
 
+    /// Text whose drawn shape (not its line box) is centred down on `cy`, so that digits and letters line up with icons centred there
+    /// whatever the font's ascent and descent. Across: its drawn shape centred on `x` (`h` Center: a letter in a ring), or its line ending
+    /// at `x` (End) or starting there (Start). -> its width in units.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_mid(&self, text: &str, x: f32, cy: f32, pt: f32, face: Face, c: Rgba, h: Al, alpha: f32) -> f32 {
+        if alpha <= 0.0 || text.is_empty() {
+            return 0.0;
+        }
+        let (galley, k) = self.galley(text, pt, face);
+        let ink = galley
+            .rows
+            .iter()
+            .take(1)
+            .flat_map(|r| r.row.glyphs.iter().map(move |g| (r.pos, g)))
+            .filter(|(_, g)| !g.uv_rect.is_nothing())
+            .map(|(at, g)| egui::Rect::from_min_size(at + (g.pos + g.uv_rect.offset).to_vec2(), g.uv_rect.size))
+            .reduce(|a, b| a.union(b))
+            .unwrap_or(egui::Rect::from_min_size(Pos2::ZERO, galley.size()));
+        let across = match h {
+            Al::Center => ink.center().x,
+            Al::Start => 0.0,
+            Al::End => galley.size().x,
+        };
+        let at = self.pos(x, cy) - Vec2::new(across, ink.center().y) * k;
+        let mut shape = egui::epaint::TextShape::new(at, galley.clone(), colour(c, alpha));
+        if k != 1.0 {
+            shape.transform(egui::emath::TSTransform::new(at.to_vec2() * (1.0 - k), k));
+        }
+        self.p.add(shape);
+        galley.size().x * k / self.s
+    }
+
     /// Width of `text` in design units.
     pub fn measure(&self, text: &str, pt: f32, face: Face) -> f32 {
         let (g, k) = self.galley(text, pt, face);

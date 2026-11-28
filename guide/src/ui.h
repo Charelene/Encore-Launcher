@@ -493,14 +493,11 @@ inline std::string expires(int secs) {
 // sits 8 from the next (LB RB). The keys and the words share one centre line (the words by their capitals).
 inline void enc_hint_bar(ImDrawList* dl, const GuideAssets& a, const View& v, float x, float top, const Hint* hints, int n, float op) {
     float cy = top + 12.5f;
-    // over whatever is under the Guide (the dash's own legend and text, with no dim over them): on a foot of the page's darker colour,
-    // from the page's left edge (27 before the first key) to 27 after the last word, 10 under the panel it continues
-    float w = 0;
-    for (int i = 0; i < n; i++) {
-        w += strlen(hints[i].key) > 1 ? 34 : 20;
-        w += hints[i].label ? 7 + text_w(a.text, 19, hints[i].label) + 22 : 8;
-    }
-    if (n) dl->AddRectFilled(v.pt(x - 27, top - 10), v.pt(x + w - 22 + 27, top + 35), alpha(PANE, op));
+    // inside the page: its panel goes on under the list as a solid foot the page's width (862, from 27 before the first key), the keys
+    // on it behind a line, so nothing of what is under the Guide (the dash's captions and markers) shows beside or through them
+    const float L = x - 27, W = 862;
+    dl->AddRectFilled(v.pt(L, top - 10), v.pt(L + W, top + 35), alpha(PANEL, op));
+    dl->AddLine(v.pt(L, top - 9.5f), v.pt(L + W, top - 9.5f), alpha(LINE, op), v.sz(1));
     for (int i = 0; i < n; i++) {
         float x0 = x;
         ImVec2 p = v.pt(x, cy);

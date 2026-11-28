@@ -587,12 +587,10 @@ void Guide::draw_lobbies_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 ori
             text_mid(dl, a.text, a.text_m, v.sz(22), lp.x, lp.y, alpha(fg, pop), name);
             if (*count) text_mid(dl, a.text, a.text_m, v.sz(20), cp.x, cp.y, alpha(MUTED, pop), count, true);
         } else {
-            char both[96];
-            if (*count) snprintf(both, sizeof both, "%s  \xC2\xB7  %s", name, count);
-            else snprintf(both, sizeof both, "%s", name);
-            float lw = a.text->CalcTextSizeA(22, FLT_MAX, 0, both).x;
+            // a tab not chosen: the game's name alone (its players show on it once chosen)
+            float lw = a.text->CalcTextSizeA(22, FLT_MAX, 0, name).x;
             ImVec2 lp = v.pt(tx + (tw - lw) / 2, 117);
-            text_mid(dl, a.text, a.text_m, v.sz(22), lp.x, lp.y, alpha(fg, pop), both);
+            text_mid(dl, a.text, a.text_m, v.sz(22), lp.x, lp.y, alpha(fg, pop), name);
             hit(Hit::Pad, v.pt(tx, 96), v.pt(tx + tw, ENC_TOP), int(t < lobby_game_ ? PadEvent::Lb : PadEvent::Rb));
         }
     }

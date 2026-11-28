@@ -296,7 +296,7 @@ impl Dash {
         {
             let Some(h) = &mut self.guide else { return };
             // Start held toward the Guide's hold: the hold ring (pad.rs keeps it None while the dash is behind the game)
-            h.guide.set_hold(crate::pad::held());
+            h.guide.set_hold(ctx, crate::pad::held(), crate::window::BUTTON_HEIGHT);
             let base = encore_core::api::Api::current().base().to_string();
             let session = encore_core::session::global().kept(&base).and_then(|r| {
                 let token = encore_core::session::token_of(&r);

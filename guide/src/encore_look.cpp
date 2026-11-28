@@ -989,7 +989,7 @@ void Guide::profile_side_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 ori
         bool on = p.state != Friend::Offline || me;
         std::string pres = on ? "Online" : p.last_seen >= 0 ? ago(p.last_seen, "Last online ") : "Offline";
         std::string waiting = me ? "" : waiting_words(p, relation(p.xuid));
-        if (!waiting.empty()) pres += " \xC2\xB7 " + waiting;
+        if (!waiting.empty()) pres += ", " + waiting;
         ImVec2 ip = v.pt(ix + 12, pb - 16 - 13), tp = v.pt(ix + 32, pb - 16 - 13);
         icon_mid(dl, a, v.sz(24), ip.x, ip.y, alpha(on ? BRIGHT : OFFLINE, fade), I_PERSON);
         text_fit(dl, a.text, a.text_m, v.sz(22), tp.x, tp.y, v.sz(iw - 32), alpha(WHITE, fade), pres);

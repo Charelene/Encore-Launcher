@@ -68,21 +68,17 @@ const ENCORE_FADE: &[(f32, Rgba)] = &[(0.0, [0, 0, 0, 0]), (0.62, [0, 0, 0, 0]),
 const STATUS_PT: f32 = 16.0;
 const STATUS_GAP: f32 = 26.0;
 const STATUS_SPACE: f32 = 20.0;
-/// Material Icons person and mail (the 360's silhouette and envelope).
-const ICON_PERSON: u32 = 0xe7fd;
-const ICON_MAIL: u32 = 0xe158;
+/// The 360's own Friends and Messages icons, as the Social page's tiles draw them.
+const ICON_FRIENDS: &str = "ico_64x_friend.png";
+const ICON_MESSAGES: &str = "ico_64x_Messages.png";
 
-/// The Encore theme's carousel markers: bars 24 long (48 for the shown picture) and 3 high, 6 apart, 10 under the panel.
-const METRO_MARK_W: f32 = 24.0;
-const METRO_MARK_H: f32 = 3.0;
-const METRO_MARK_SPACE: f32 = 6.0;
-const METRO_MARK_GAP: f32 = 10.0;
-/// The aurora behind a cut-out picture (a livery's car on nothing; the user's pick, 2026-11-27): Encore's panel colour, four soft lights
-/// drifting slowly across it (the car's colour, Encore's violet, the car's colour lighter, a cool blue), a glow of the car's colour on the
+/// The aurora behind a cut-out picture (a livery's car on nothing; the user's pick, 2026-11-27): Encore's panel colour, three soft lights
+/// drifting slowly across it (Encore's peach and lavender and the car's own colour), a glow of the car's colour on the
 /// floor and the car's shadow under it.
 const AURORA_BASE: Rgba = rgb(38, 41, 68);
-const AURORA_VIOLET: Rgba = rgb(176, 120, 255);
-const AURORA_BLUE: Rgba = rgb(90, 200, 255);
+/// Encore's tile colours: the peach and the lavender its focused tiles fade between.
+const AURORA_PEACH: Rgba = rgb(0xFF, 0x9F, 0x6E);
+const AURORA_LAVENDER: Rgba = rgb(0xC9, 0xA0, 0xF7);
 /// The floor under the car, down the panel, and the middle of its glow and shadow across it.
 const AURORA_FLOOR: f32 = 0.86;
 const AURORA_MID: f32 = 0.525;
@@ -301,6 +297,8 @@ pub enum Dir {
 }
 
 pub struct Hub {
+    /// The Guide is open over the hub: the carousel's caption and markers are not drawn under its page (the user, 2026-11-27).
+    pub quiet: bool,
     pub pages: Vec<PageDef>,
     origins: Vec<f32>,
     pub focus: Item,
@@ -337,6 +335,17 @@ pub struct Hub {
     pub status: Option<Status>,
 }
 
+/// A panel's caption: its title, the line under it, the game it is from and what it is (flags in its corner), and what goes at the end
+/// of its last line (a game's players online).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Caption {
+    pub title: String,
+    pub line: String,
+    pub game: String,
+    pub kind: String,
+    pub aside: String,
+}
+
 /// What the header says beside the gamertag, as the 360's dash did (the user, 2026-11-27).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Status {
@@ -366,6 +375,7 @@ impl Hub {
         // hubhomepage.xur: the hub's SoundXACT plays control_kinect on TransTo's first frame (XB360_DASH main.cpp: as its intro begins)
         let sounds = vec!["cue/control_kinect".to_string()];
         Hub {
+            quiet: false,
             pages,
             origins,
             focus,
@@ -850,7 +860,7 @@ impl Hub {
         tr: &dyn Fn(&str) -> String,
         gamertag: &str,
         gamerpic: u32,
-        panel: &dyn Fn(usize) -> [String; 3],
+        panel: &dyn Fn(usize) -> Caption,
         layer: (f32, f32),
     ) {
         // the hub arriving (XB360_DASH: everything fades up, the pages rise into place; timeline::Intro)
@@ -1034,7 +1044,7 @@ impl Hub {
     /// movement a tile's focus gives a tile, its shadow falling on the column beside it.
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
-    fn panel(&self, s: &Surface, th: &Theme, rest: R, lines: &[String; 3], v: [f32; 7], receivers: &[R], car: Option<&Carousel>, alpha: f32) {
+    fn panel(&self, s: &Surface, th: &Theme, rest: R, cap: &Caption, v: [f32; 7], receivers: &[R], car: Option<&Carousel>, alpha: f32) {
         let k = 1.0 + (v[lt::I_SCALE] - 1.0) * PANEL_POP;
         let box_ = rest.scaled(k, k);
         livetile::shadow(s, box_, receivers, v[lt::I_SHADOW], alpha);
@@ -1067,7 +1077,7 @@ impl Hub {
                 );
             }
         }
-        let hero = !lines[1].is_empty();
+        let hero = !cap.line.is_empty();
         // the caption's stripe: flat black at 57 % with a hard top, as a 360 recording shows it (the user's capture: grey 221 behind it reads
         // 96 inside it, top to bottom; the user's choice over the files' gradients). 33 units high (HubSlotContainer `_descPromo`), 57 with a
         // second line (`_descHero`)
@@ -1078,13 +1088,22 @@ impl Hub {
         } else {
             s.fill(r(box_.x, box_.y + box_.h - band * k, box_.w, band * k), [0, 0, 0, 145], alpha);
         }
-        // the game the shown item is from: a flag in the panel's top-left corner, a tile's colour under the game's name
-        if !lines[2].is_empty() {
-            let w = s.measure(&lines[2], BADGE_PT * k, Face::Regular) + 2.0 * BADGE_PAD * k;
-            let flag = r(box_.x, box_.y + BADGE_TOP * k, w, BADGE_H * k);
-            s.gradient(flag, th.tile_rest, -90.0, alpha * 0.92);
+        // the game the shown item is from and what it is: flags in the panel's top-left corner, the game's in a tile's colour, what it
+        // is beside it on black
+        let mut fx = box_.x;
+        for (words, game) in [(&cap.game, true), (&cap.kind, false)] {
+            if words.is_empty() {
+                continue;
+            }
+            let w = s.measure(words, BADGE_PT * k, Face::Regular) + 2.0 * BADGE_PAD * k;
+            let flag = r(fx, box_.y + BADGE_TOP * k, w, BADGE_H * k);
+            if game {
+                s.gradient(flag, th.tile_rest, -90.0, alpha * 0.92);
+            } else {
+                s.fill(flag, [0, 0, 0, 150], alpha);
+            }
             s.text(
-                &lines[2],
+                words,
                 r(flag.x + BADGE_PAD * k, flag.y, w, flag.h),
                 BADGE_PT * k,
                 Face::Regular,
@@ -1094,18 +1113,43 @@ impl Hub {
                 Al::Center,
                 alpha,
             );
+            fx += w;
         }
         s.gradient(box_, th.panel_focus, -45.0, alpha * livetile::lit(v, true));
-        if let Some(c) = car.filter(|c| c.items.len() > 1) {
-            markers(s, box_, c, th.encore, alpha);
+        if let Some(c) = car.filter(|c| c.items.len() > 1 && !self.quiet) {
+            markers(s, box_, c, alpha);
         }
         // its caption (`slotDescription`: 10 in, 27 high, 4 above the bottom, 235 with a 127 shadow); in `_descHero` the caption is 25
         // high 55 above the bottom and `slotDescription2` (170, 170, 170) 26 high 30 above it
+        if self.quiet {
+            return;
+        }
         let bottom = box_.y + box_.h;
         let (y0, h0) = if hero { (55.0, 25.0) } else { (31.0, 27.0) };
+        // the game's players online, at the end of the last line
+        let aside_w = if cap.aside.is_empty() {
+            0.0
+        } else {
+            let (y, h) = if hero { (30.0, 26.0) } else { (y0, h0) };
+            let (c, a) = if th.encore { (th.ink, alpha * 0.8) } else { (rgb(170, 170, 170), alpha) };
+            s.text(
+                &cap.aside,
+                r(box_.x + 10.0 * k, bottom - y * k, box_.w - 20.0 * k, h * k),
+                LABEL_PT * k,
+                Face::Regular,
+                c,
+                [15, 15, 15, 127],
+                Al::End,
+                Al::Center,
+                a,
+            );
+            s.measure(&cap.aside, LABEL_PT * k, Face::Regular) + 24.0 * k
+        };
+        // each line cut to what is left of it beside the players online (Surface::text does not cut)
+        let title_w = box_.w - 20.0 * k - if hero { 0.0 } else { aside_w };
         s.text(
-            &lines[0],
-            r(box_.x + 10.0 * k, bottom - y0 * k, box_.w - 20.0 * k, h0 * k),
+            &crate::chrome::fit(s, &cap.title, title_w, LABEL_PT * k, Face::Regular),
+            r(box_.x + 10.0 * k, bottom - y0 * k, title_w, h0 * k),
             LABEL_PT * k,
             Face::Regular,
             th.ink,
@@ -1117,9 +1161,10 @@ impl Hub {
         if hero {
             // canvas A1: the second line is the first's white at 80 %; the 360's is grey 170
             let (c, a) = if th.encore { (th.ink, alpha * 0.8) } else { (rgb(170, 170, 170), alpha) };
+            let line_w = box_.w - 20.0 * k - aside_w;
             s.text(
-                &lines[1],
-                r(box_.x + 10.0 * k, bottom - 30.0 * k, box_.w - 20.0 * k, 26.0 * k),
+                &crate::chrome::fit(s, &cap.line, line_w, LABEL_PT * k, Face::Regular),
+                r(box_.x + 10.0 * k, bottom - 30.0 * k, line_w, 26.0 * k),
                 LABEL_PT * k,
                 Face::Regular,
                 c,
@@ -1189,10 +1234,7 @@ impl Hub {
 /// the smaller size are from a 360 recording at 720p (youtube HWaLixLK_5Q, 0:44-0:47.5, steady frames: the current dot solid 9 across
 /// in a ring 16 across, the others solid 4-5 and 6 across in all, no ring, centres 12 apart); the file's 1.7 is a scale up, so the
 /// recording's shrink is my reading of it, not the file's. Each is scaled about its centre, as the recording has it.
-fn markers(s: &Surface, slot: R, c: &Carousel, encore: bool, alpha: f32) {
-    if encore {
-        return metro_markers(s, slot, c, alpha);
-    }
+fn markers(s: &Surface, slot: R, c: &Carousel, alpha: f32) {
     for i in 0..c.items.len().min(MARKERS) {
         let w = c.marker(i);
         let (k, ring) = (1.0 / 1.7 + (1.0 - 1.0 / 1.7) * w, (80.0_f32 * w).round() as u8);
@@ -1217,51 +1259,17 @@ fn markers(s: &Surface, slot: R, c: &Carousel, encore: bool, alpha: f32) {
 fn status(s: &Surface, th: &Theme, st: &Status, right: f32, cy: f32, alpha: f32) {
     let ink = th.text;
     let mut x = right;
-    let number = |x: f32, n: &str| -> f32 {
-        let w = s.measure(n, STATUS_PT, Face::Regular);
-        s.text(
-            n,
-            r(x - w, cy - STATUS_PT, w, 2.0 * STATUS_PT),
-            STATUS_PT,
-            Face::Regular,
-            ink,
-            [0; 4],
-            Al::End,
-            Al::Center,
-            alpha,
-        );
-        x - w
-    };
+    // the numbers by their drawn height, so that they sit level with the icons and the G
+    let number = |x: f32, n: &str| -> f32 { x - s.text_mid(n, x, cy, STATUS_PT, Face::Regular, ink, Al::End, alpha) };
     let d = STATUS_PT * 4.0 / 3.0;
     if let Some(g) = st.gamerscore {
         crate::details::g_mark(s, x - d / 2.0, cy, d, ink, alpha);
         x = number(x - d - 6.0, &g.to_string()) - STATUS_SPACE;
     }
-    let col = crate::art::colour(ink, alpha);
-    for (n, icon) in [(st.unread.to_string(), ICON_MAIL), (st.friends_online.to_string(), ICON_PERSON)] {
+    for (n, icon) in [(st.unread.to_string(), ICON_MESSAGES), (st.friends_online.to_string(), ICON_FRIENDS)] {
         x = number(x, &n);
-        crate::guideui::icon_mid(s, d * s.s, x - 4.0 - d / 2.0, cy, col, icon);
+        s.image(icon, r(x - 4.0 - d, cy - d / 2.0, d, d), ink, alpha);
         x -= 4.0 + d + STATUS_SPACE;
-    }
-}
-
-/// The Encore theme's markers (the user, 2026-11-27: the dots read as filler): flat bars under the panel's left edge, the shown picture's
-/// longer and filling white over its hold, so it says how soon the next one comes.
-fn metro_markers(s: &Surface, slot: R, c: &Carousel, alpha: f32) {
-    let (y, mut x) = (slot.y + slot.h + METRO_MARK_GAP, slot.x);
-    for i in 0..c.items.len().min(MARKERS) {
-        let w = c.marker(i);
-        let len = METRO_MARK_W * (1.0 + w);
-        let bar = r(x, y, len, METRO_MARK_H);
-        s.fill(bar, [235, 235, 235, (60.0 + 50.0 * w) as u8], alpha);
-        let done = c.progress(i) * w;
-        if done > 0.0 {
-            s.fill(r(x, y, len * done, METRO_MARK_H), [235, 235, 235, 235], alpha);
-        }
-        x += len + METRO_MARK_SPACE;
-    }
-    if c.wait().is_some() {
-        s.ctx.request_repaint_after(std::time::Duration::from_millis(50));
     }
 }
 
@@ -1273,14 +1281,9 @@ fn aurora(s: &Surface, picture: &str, a: R, alpha: f32) {
     s.ctx.request_repaint_after(std::time::Duration::from_millis(33));
     s.fill(a, AURORA_BASE, alpha);
     let with = |c: Rgba, o: f32| -> Rgba { [c[0], c[1], c[2], (o * 255.0) as u8] };
-    let lighter = [car[0].saturating_add(60), car[1].saturating_add(60), car[2].saturating_add(60), 255];
     // (colour, strength, phase, size across the panel)
-    let lights = [
-        (car, 0.55, 0.0, 0.91),
-        (AURORA_VIOLET, 0.45, 2.1, 1.05),
-        (lighter, 0.3, 4.2, 0.74),
-        (AURORA_BLUE, 0.25, 1.3, 0.88),
-    ];
+    // three lights a third of a turn apart: peach, lavender and the livery's own colour (the user, 2026-11-27)
+    let lights = [(AURORA_PEACH, 0.42, 0.0, 0.95), (AURORA_LAVENDER, 0.45, 2.1, 1.0), (car, 0.55, 4.2, 0.95)];
     for (c, o, p, size) in lights {
         let cx = a.x + a.w * (0.5 + (t * 0.25 + p).cos() * 0.325);
         let cy = a.y + a.h * (0.433 + (t * 0.33 + p * 1.7).sin() * 0.244);

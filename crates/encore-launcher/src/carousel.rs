@@ -102,16 +102,6 @@ impl Carousel {
         }
     }
 
-    /// How far marker `i`'s picture is through its hold, 0..1: the shown one's time so far, a full one for the picture leaving, none for
-    /// the rest (the Encore theme's markers fill with it).
-    pub fn progress(&self, i: usize) -> f32 {
-        match self.slide {
-            None if i == self.cur => (self.hold / HOLD).clamp(0.0, 1.0),
-            Some(_) if i == self.cur => 1.0,
-            _ => 0.0,
-        }
-    }
-
     /// The slide playing: true for RightToLeft (the next picture), false for LeftToRight.
     pub fn direction(&self) -> Option<bool> {
         self.slide.map(|s| s.forward)

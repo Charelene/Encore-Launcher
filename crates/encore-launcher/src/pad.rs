@@ -1,6 +1,6 @@
 //! The pad and keys that drive the Guide (plan phase 3, Guide v0). On Windows a thread reads the first connected pad through XInput every
 //! 33 ms; holding Start (the Menu button) for two and a half seconds opens or closes the Guide while the dash is in front, and a ring
-//! fills in the window's top left corner while it is held ([`held`]; the user, 2026-11-27: the Guide button is no longer used, it caused
+//! fills in the window's top right corner while it is held ([`held`]; the user, 2026-11-27: the Guide button is no longer used, it caused
 //! too many issues). Home also toggles it while the game or the Guide has the focus. While the Guide is open the thread turns the pad into navigation events
 //! (a held direction repeats after 400 ms, then every 80 ms). On Linux the thread reads the first gamepad's evdev node instead
 //! (pad/evdev.rs) into the same XInput reading, so all of that is shared; there Home is not read (no system-wide key state without the
@@ -79,7 +79,17 @@ static HOLD: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::ne
 
 /// How long Start has been held toward the Guide's hold, in seconds (None: it is not, or the dash is not in front): the hold ring.
 pub fn held() -> Option<f32> {
+    if let Some(s) = *SHOT_HOLD.lock().unwrap_or_else(|e| e.into_inner()) {
+        return Some(s);
+    }
     HOLD.lock().unwrap_or_else(|e| e.into_inner()).map(|t| t.elapsed().as_secs_f32())
+}
+
+/// `--hold <seconds>` (screenshots): [`held`] answers this, as if Start had been held that long.
+static SHOT_HOLD: std::sync::Mutex<Option<f32>> = std::sync::Mutex::new(None);
+
+pub fn hold_for_screenshot(secs: f32) {
+    *SHOT_HOLD.lock().unwrap_or_else(|e| e.into_inner()) = Some(secs);
 }
 
 /// The reader's hold after a reading: -> whether it started or ended (the dash is woken to draw or clear the ring).
