@@ -527,6 +527,10 @@ impl Fh2 {
             tracing::info!(target: "game", was = %was, why = "it raises a car's PI, online events refuse such cars", "eo.aero_unlock_off");
             notes.push("Extra Options' aero unlock is off for online play (it raises a car's PI); it comes back for offline play".into());
         }
+        for name in extra::winsock_plugins(&folder) {
+            tracing::info!(target: "play", plugin = %name, why = "it hooks the game's network functions; the shim leaves its hooks in place", "mods.winsock_plugin");
+            notes.push(format!("{name} is on: online play may not work while it is"));
+        }
         if let Ok((written, note)) = addons::nitro_online(&folder, &self.fh2.nitro_online_written) {
             self.fh2.nitro_online_written = written;
             if !note.is_empty() {
@@ -1415,11 +1419,37 @@ pub fn mod_hashes(folder: &Path) -> HashMap<String, String> {
 /// The FH2 Mod Platform's own crash reports (fh2-mods/crashes/crash-*.txt), relative to the Azimuth folder.
 pub const MOD_CRASHES: &str = "fh2-mods/crashes";
 
+/// The game the FH2 Mod Platform saw Azimuth start in its last session ("Forza Horizon 3" from `game: Azimuth started Forza Horizon 3
+/// (title 4ce1dfab), not ...`), or "". Only a platform log written within 6 h of `near` counts: an older one is another session's.
+pub fn platform_started(folder: &Path, near: f64) -> String {
+    let log = folder.join(shim::MODS_DIR).join("platform.log");
+    let t = std::fs::metadata(&log)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0.0, |d| d.as_secs_f64());
+    if t == 0.0 || (t - near).abs() > 6.0 * 3600.0 {
+        return String::new();
+    }
+    started_in(&crashreport::read_tail(&log, crashreport::MAX_FILE))
+}
+
+/// The game named by the last `game: Azimuth started <game> (` line of a platform log, or "".
+pub fn started_in(text: &str) -> String {
+    text.lines()
+        .rev()
+        .find_map(|l| {
+            let rest = &l[l.find("game: Azimuth started ")? + "game: Azimuth started ".len()..];
+            Some(rest[..rest.find(" (")?].trim().to_string())
+        })
+        .unwrap_or_default()
+}
+
 /// FH2's log folders a crash report takes logs from (crashreport.py diagnostic_logs: fh2-mods/*.log, fh2-mods/*/*.log, fh2extra/*.log).
 const CRASH_LOG_DIRS: [&str; 3] = ["fh2-mods", "fh2-mods/*", "fh2extra"];
 
 /// The FH2 known causes a crash report names, in the order the FH2MP launcher checked them (Azimuth-level ones included).
-pub const CRASH_CAUSES: [encore_core::crashreport::Cause; 7] = [
+pub const CRASH_CAUSES: [encore_core::crashreport::Cause; 8] = [
     encore_core::crashreport::RTSS,
     encore_core::crashreport::MIXED_AZIMUTH,
     (
@@ -1435,6 +1465,7 @@ pub const CRASH_CAUSES: [encore_core::crashreport::Cause; 7] = [
     encore_core::crashreport::BINDING_TIER,
     encore_core::crashreport::DEVICE_REMOVED,
     encore_core::crashreport::DISK_FULL,
+    encore_core::crashreport::FILE_READS,
 ];
 
 /// Logs what installing a pinned add-on did (`mods.installed`, nothing when it was already in place) or why it failed.

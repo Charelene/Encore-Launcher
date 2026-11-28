@@ -117,9 +117,24 @@ pub struct Watch {
     pub sys_pct: Option<u64>,
     pub sys_limit: Option<u64>,
     pub samples: u64,
+    /// The processes that held the most commit at the last reading with the system's commit at HOLDERS_PCT or more (#566, #567: the
+    /// limit was reached while the game held a tenth of it).
+    pub holders: Vec<Holder>,
+    holders_at: Option<f64>,
     recent: Vec<(f64, u64)>,
     low_at: Option<f64>,
     low_lines: u32,
+}
+
+/// System commit share from which the biggest holders are noted, and how often.
+pub const HOLDERS_PCT: u64 = 90;
+const HOLDERS_EVERY_S: f64 = 30.0;
+
+/// A process and its commit (private bytes).
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Holder {
+    pub name: String,
+    pub commit_mb: u64,
 }
 
 /// The fields of a game.memory_low line.
@@ -142,6 +157,8 @@ pub struct Summary {
     pub sys_commit_pct: Option<u64>,
     pub commit_limit_mb: Option<u64>,
     pub cap_mb: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub holders: Vec<Holder>,
 }
 
 impl Watch {
@@ -200,6 +217,18 @@ impl Watch {
         })
     }
 
+    /// A reading of the biggest commit holders is due: the system's commit is at HOLDERS_PCT or more and none was taken in 30 s.
+    pub fn holders_due(&self, now: f64, sys_used: u64, sys_limit: u64) -> bool {
+        sys_limit > 0 && sys_used * 100 >= sys_limit * HOLDERS_PCT && self.holders_at.is_none_or(|t| now - t >= HOLDERS_EVERY_S)
+    }
+
+    /// Keeps the `top` biggest of `procs` (name, commit bytes).
+    pub fn note_holders(&mut self, now: f64, mut procs: Vec<(String, u64)>, top: usize) {
+        procs.sort_by_key(|p| std::cmp::Reverse(p.1));
+        self.holders = procs.into_iter().take(top).map(|(name, c)| Holder { name, commit_mb: c / MB }).collect();
+        self.holders_at = Some(now);
+    }
+
     /// The process's own peak commit, read once more after it ended.
     pub fn life_peak(&mut self, peak_commit: Option<u64>) {
         if let Some(p) = peak_commit.filter(|p| *p > 0) {
@@ -216,6 +245,7 @@ impl Watch {
             sys_commit_pct: self.sys_pct,
             commit_limit_mb: self.sys_limit.map(|l| l / MB),
             cap_mb: None,
+            holders: self.holders.clone(),
         })
     }
 }
@@ -312,12 +342,12 @@ mod win {
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JobObjectExtendedLimitInformation, SetInformationJobObject,
     };
-    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
+    use windows_sys::Win32::System::ProcessStatus::{K32EnumProcesses, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
     use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_MULTI_SZ, RegGetValueW};
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-        SetThreadPriority, TerminateProcess, WaitForSingleObject,
+        GetCurrentThread, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE,
+        PROCESS_TERMINATE, QueryFullProcessImageNameW, SetThreadPriority, TerminateProcess, WaitForSingleObject,
     };
 
     /// (free RAM, total RAM, commit charge, commit limit).
@@ -403,6 +433,40 @@ mod win {
         }
     }
 
+    /// (image name, commit) of every process this user may query.
+    fn processes() -> Vec<(String, u64)> {
+        let mut pids = vec![0u32; 4096];
+        let mut got = 0u32;
+        // SAFETY: the buffer's size in bytes is passed; got is filled.
+        if unsafe { K32EnumProcesses(pids.as_mut_ptr(), (pids.len() * 4) as u32, &mut got) } == 0 {
+            return vec![];
+        }
+        pids.truncate(got as usize / 4);
+        let mut out = Vec::new();
+        for pid in pids.into_iter().filter(|p| *p != 0) {
+            // SAFETY: a query-only handle, closed below.
+            let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            if h.is_null() {
+                continue;
+            }
+            let mut buf = [0u16; 512];
+            let mut n = buf.len() as u32;
+            // SAFETY: buffer and its length in characters.
+            let name = if unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut n) } != 0 {
+                let full = String::from_utf16_lossy(&buf[..n as usize]);
+                full.rsplit(['\\', '/']).next().unwrap_or_default().to_string()
+            } else {
+                format!("pid {pid}")
+            };
+            if let (Some(c), _) = commit(h) {
+                out.push((name, c));
+            }
+            // SAFETY: opened above.
+            unsafe { CloseHandle(h) };
+        }
+        out
+    }
+
     struct Handle(HANDLE);
     unsafe impl Send for Handle {}
 
@@ -470,6 +534,13 @@ mod win {
                     let Some((free, _, used, limit)) = system() else { continue };
                     let (c, peak) = commit(h.0);
                     let low = w2.lock().unwrap_or_else(|e| e.into_inner()).sample(now, free, c, peak, Some(used), Some(limit));
+                    if w2.lock().unwrap_or_else(|e| e.into_inner()).holders_due(now, used, limit) {
+                        let procs = processes();
+                        let mut w = w2.lock().unwrap_or_else(|e| e.into_inner());
+                        w.note_holders(now, procs, 3);
+                        let top: Vec<String> = w.holders.iter().map(|x| format!("{} {} MB", x.name, x.commit_mb)).collect();
+                        tracing::info!(target: "game", pid, sys_commit_pct = (used * 100 / limit.max(1)), top = %top.join(", "), "game.commit_holders");
+                    }
                     if let Some(l) = low {
                         tracing::warn!(target: "game", pid, commit_mb = l.commit_mb, free_mb = l.free_mb, ram_mb = l.ram_mb, sys_commit_pct = l.sys_commit_pct,
                             grew_mb_10s = l.grew_mb_10s, line = l.line, "game.memory_low");
@@ -567,6 +638,30 @@ mod tests {
         w.life_peak(Some(11 * GB));
         let s = w.summary().unwrap();
         assert_eq!((s.peak_mb, s.min_free_mb, s.sys_commit_pct), (Some(11 * 1024), Some(1024), Some(95)));
+    }
+
+    /// #566, #567: the system's commit reached 100% of 43.6 GB while the game held 4.4 GB. Near the limit the watch notes who held it.
+    #[test]
+    fn the_biggest_commit_holders_are_noted_near_the_limit() {
+        let mut w = Watch::new(32 * GB);
+        assert!(!w.holders_due(0.0, 30 * GB, 40 * GB), "75%: not yet");
+        assert!(w.holders_due(0.0, 36 * GB, 40 * GB));
+        let procs = vec![
+            ("azimuth.exe".to_string(), 4 * GB),
+            ("chrome.exe".to_string(), 20 * GB),
+            ("a.exe".to_string(), MB),
+            ("b.exe".to_string(), 2 * GB),
+        ];
+        w.note_holders(0.0, procs, 3);
+        assert!(!w.holders_due(10.0, 40 * GB, 40 * GB), "at most every 30 s");
+        assert!(w.holders_due(30.0, 40 * GB, 40 * GB));
+        w.sample(1.0, GB, Some(4 * GB), None, Some(40 * GB), Some(40 * GB));
+        let s = serde_json::to_value(w.summary().unwrap()).unwrap();
+        assert_eq!(
+            crate::crashreport::memory_text(Some(&s)),
+            "game peak 4.0 GB of 32.0 GB RAM, system commit peak 100% of 40.0 GB, free RAM low 1.0 GB, most commit: chrome.exe 20.0 GB, azimuth.exe 4.0 GB, b.exe 2.0 GB"
+        );
+        assert!(serde_json::to_value(Watch::new(GB).summary()).unwrap().get("holders").is_none());
     }
 
     #[test]

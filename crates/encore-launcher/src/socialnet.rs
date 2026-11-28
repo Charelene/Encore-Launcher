@@ -112,6 +112,14 @@ pub fn picture_path(dev: bool, xuid: u64, version: f64) -> PathBuf {
     paths::cache_dir(dev).join("gamerpics").join(format!("{xuid:x}-{}.png", version as u64))
 }
 
+/// Writes a fetched picture into the cache; its folder is made on the first one.
+fn keep_picture(p: &std::path::Path, png: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    paths::atomic_write(p, png, 0o644, false)
+}
+
 /// The name the dash draws a player's picture by: their own from the server when there is one in the cache, else None (the stock one).
 pub fn picture_name(dev: bool, c: &Card) -> Option<String> {
     if c.gamerpic_version <= 0.0 {
@@ -972,7 +980,7 @@ impl Worker {
                     self.pics.insert(c.xuid, c.gamerpic_version);
                     continue;
                 }
-                if let Err(e) = paths::atomic_write(&p, &png, 0o644, false) {
+                if let Err(e) = keep_picture(&p, &png) {
                     tracing::warn!(target: "social", error = %e, "social.picture_not_kept");
                     continue;
                 }
@@ -988,6 +996,17 @@ mod tests {
     use super::*;
     use chat::{Club, Dm, DmLink, DmMessage, MsgState, Shown, State, Status};
     use fh2mp_mtproto::tl::{enums, types};
+
+    /// #569's launcher.log: every picture failed with "path not found" because nothing made <cache>/gamerpics.
+    #[test]
+    fn the_first_picture_makes_its_folder() {
+        let root = std::env::temp_dir().join(format!("encore-pics-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let p = root.join("gamerpics").join("9-1.png");
+        keep_picture(&p, b"\x89PNG").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"\x89PNG");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     const ME: i64 = 1;
     const FOX: i64 = 2;

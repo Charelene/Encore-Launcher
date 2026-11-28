@@ -69,12 +69,13 @@ impl std::fmt::Display for Blocked {
 
 /// The known causes a Forza Horizon 3 crash report names: the ones of every game under Azimuth (FH3 has no causes of its own yet), in
 /// Forza Horizon 2's order (encore-fh2 CRASH_CAUSES).
-pub const CRASH_CAUSES: [crashreport::Cause; 5] = [
+pub const CRASH_CAUSES: [crashreport::Cause; 6] = [
     crashreport::RTSS,
     crashreport::MIXED_AZIMUTH,
     crashreport::BINDING_TIER,
     crashreport::DEVICE_REMOVED,
     crashreport::DISK_FULL,
+    crashreport::FILE_READS,
 ];
 
 /// The section the FH3 expansions installer adds to azimuth.exe (FH3MP tools/azimuth-dlc).
