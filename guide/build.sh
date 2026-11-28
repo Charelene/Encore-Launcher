@@ -85,7 +85,13 @@ single() {
 target=${1:-dll}
 case "$target" in
     memtest) single tests/memnotice_test.cpp build/memnotice-test.exe ;;
-    chaintest) single tests/swapchain_test.cpp build/swapchain-test.exe -ld3d12 -ldxgi -ldxguid -luuid -luser32 ;;
+    chaintest)
+        single tests/swapchain_test.cpp build/swapchain-test.exe -ld3d12 -ldxgi -ldxguid -luuid -luser32
+        # the same test beside a stand-in dxgi.dll that loads before DXGI's own (tests/proxy_dxgi.cpp)
+        mkdir -p build/proxy
+        "$CXX" "${flags[@]}" "${link[@]}" -shared -o build/proxy/dxgi.dll tests/proxy_dxgi.cpp
+        cp build/swapchain-test.exe build/proxy/
+        echo "built: guide/build/proxy/swapchain-test.exe" ;;
     voicetest) single tests/voice_test.cpp build/voice-test.exe -l:libopus.a -luuid ;;
     sfxtest)
         icons
