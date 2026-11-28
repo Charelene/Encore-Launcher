@@ -86,6 +86,7 @@ jobs:
       - name: keep line endings
         run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { submodules: true }
       # FH2MP holds the masters of the Guide's shared headers (public); the lane compares them at proto/FH2MP_COMMIT
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { repository: Charelene/FH2MP, path: FH2MP, fetch-depth: 0 }

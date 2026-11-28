@@ -55,6 +55,8 @@ fn main() {
     let src = guide.join("src");
     let third = guide.join("third_party");
     let imgui = third.join("imgui");
+    // the FH2 Mod Platform's API header (Trinculo54, MIT) has one master copy: the Paddock submodule (paddock/third_party/fh2-mod-platform)
+    let platform = guide.parent().expect("the repository").join("paddock").join("third_party").join("fh2-mod-platform");
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
 
     // the icon font's bytes, as `objcopy -I binary` names them (assets.cpp reads them)
@@ -98,7 +100,7 @@ fn main() {
         .flag("-std=c++17")
         .include(&src)
         .include(guide.join("include"));
-    for dir in [imgui.clone(), third.join("fh2-mod-platform"), third.join("stb")] {
+    for dir in [imgui.clone(), platform.clone(), third.join("stb")] {
         if macos {
             // only for #include "…": macOS's file names ignore case, and libc++'s #include <version> would find these folders' VERSION
             b.flag("-iquote").flag(dir);
@@ -166,6 +168,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", src.display());
     println!("cargo:rerun-if-changed={}", guide.join("include").display());
     println!("cargo:rerun-if-changed={}", imgui.display());
+    println!("cargo:rerun-if-changed={}", platform.display());
     println!("cargo:rerun-if-changed={}", ttf.display());
 }
 
