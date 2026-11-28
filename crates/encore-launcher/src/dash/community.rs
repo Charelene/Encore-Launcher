@@ -107,6 +107,16 @@ impl Dash {
                         p.set_lobbies_off(why);
                     }
                 }
+                // the server does not offer lobbies: the screen's empty state says so, FH3's Game Details has no count
+                Event::LobbiesOff(g) => {
+                    if g == Game::Fh3 {
+                        self.details_lobbies(None);
+                    }
+                    let why = self.strings.tr("lobbies-off");
+                    if let Some(p) = self.lobbies_page().filter(|p| p.lobby_game() == g) {
+                        p.set_lobbies_off(why);
+                    }
+                }
                 Event::Picture(_) => {}
             }
         }

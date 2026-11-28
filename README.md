@@ -162,6 +162,8 @@ key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-
   the zip). Each is downloaded from its author's GitHub release (or the FH2MP mirror's
   copy of that file). PoliceLightbars' car pack is installed as an FH2 Extra Options mod (`encore-fh2/src/lightbars.rs`): each car's
   files that differ from the player's own game, and the release's DLL.
+  The Guide's mod (`FH2MPGuide.dll`) is built on the FH2 Mod Platform's API header (`fh2mod.h`, Trinculo54, MIT), which lives once in the
+  Paddock submodule (`paddock/third_party/fh2-mod-platform`, with its licence and `VERSION`).
 - The avatar as the Forza Horizon 2 driver (`crates/encore-fh2-driver`, `avatar-driver/`) stands on: FH2 Extra Options by RokkuDayo,
   whose Player Character option and package format (`mod.json`, `database.json`) carry the driver (its options file's layout, field
   names and defaults were read off a copy of EO 0.6.1's `winmm.dll`: `install.rs`); the FH2 Mod Platform by Trinculo54, whose mod
