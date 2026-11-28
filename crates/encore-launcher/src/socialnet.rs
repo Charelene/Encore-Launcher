@@ -83,6 +83,8 @@ pub enum Event {
     Lobbies(Game, Box<Lobbies>),
     /// A game's lobbies could not be read: the server's words.
     LobbiesUnavailable(Game, String),
+    /// A game's server does not offer lobbies (its status says `lobbies: false`, or nothing): none were asked for.
+    LobbiesOff(Game),
 }
 
 pub struct Net {
@@ -145,6 +147,7 @@ pub fn start(dev: bool, wake: impl Fn() + Send + 'static) -> Net {
             pics: HashMap::new(),
             watch_lobbies: None,
             lobby: None,
+            fh3_offer: None,
             pump,
             mt: None,
             mt_tried: None,
@@ -199,6 +202,10 @@ pub fn start(dev: bool, wake: impl Fn() + Send + 'static) -> Net {
 const POST_WAIT: Duration = Duration::from_secs(25);
 /// How long a post of the Guide's is remembered, so that a late refusal of it does not reach the dash.
 const POST_KEEP: Duration = Duration::from_secs(300);
+/// How long the FH3MP server's answer to "do you offer lobbies" holds before its status is read again.
+const OFFER_KEEP: Duration = Duration::from_secs(30);
+/// What a seat asked of a server without lobbies is told (the Lobbies screen itself shows `lobbies-off`).
+const NOT_OFFERED: &str = "This server has no lobbies.";
 
 /// The in-game Guide's side (chatlink.rs): its open conversation, and its posts through the session.
 #[derive(Debug, Default)]
@@ -397,6 +404,8 @@ struct Worker {
     watch_lobbies: Option<Game>,
     /// The FH3MP server's lobbies, signed in with the community's token (rebuilt when that changes).
     lobby: Option<(String, LobbyApi)>,
+    /// Whether the FH3MP server offers lobbies (its status's `lobbies`), and when that was read: asked again after `OFFER_KEEP`.
+    fh3_offer: Option<(Instant, bool)>,
     /// Its own wake for the chat session: a Pump into the thread's commands.
     pump: Sender<Cmd>,
     /// The chat session, once this PC has a chat server and an account; when it was last tried (it is tried again every minute).
@@ -515,9 +524,43 @@ impl Worker {
         true
     }
 
+    /// The FH3MP server (a test's own server stands in for it).
+    fn fh3_api(&self) -> Result<Api, String> {
+        match &self.rig {
+            Some((base, _)) => Api::new(base, false),
+            None => {
+                let fh3 = crate::cli::fh3(self.dev, &[])?;
+                Api::new(&fh3.server_base(), fh3.settings.allow_insecure)
+            }
+        }
+    }
+
+    /// Whether game `g`'s server offers lobbies. FH2's is the FH2MP server itself; the FH3MP server says so in its status (`lobbies:
+    /// true`, encore_core::lobbies::offered), and nothing of its lobbies or reservations is called while it does not (2026-11-20: a server
+    /// without them was polled every few seconds). The answer is kept for `OFFER_KEEP`; a status that cannot be read counts as "no" and is
+    /// not kept, so the next read asks again.
+    fn offers_lobbies(&mut self, g: Game) -> bool {
+        if g != Game::Fh3 {
+            return true;
+        }
+        if let Some((at, yes)) = self.fh3_offer
+            && at.elapsed() < OFFER_KEEP
+        {
+            return yes;
+        }
+        let Ok(api) = self.fh3_api() else { return false };
+        let reached = api.get_json("/fh3mp/v1/status");
+        let yes = reached.as_ref().is_ok_and(encore_core::lobbies::offered);
+        self.fh3_offer = reached.is_ok().then(|| (Instant::now(), yes));
+        yes
+    }
+
     /// Runs `f` on game `g`'s lobby server, signed in as the community is (once more as `with` does when its token was refused): FH2's
     /// is the FH2MP server itself, FH3's the FH3MP server, which takes the same token.
     fn with_lobbies<T>(&mut self, g: Game, f: impl Fn(&dyn LobbyServer) -> Result<T, ApiError>) -> Result<T, String> {
+        if !self.offers_lobbies(g) {
+            return Err(NOT_OFFERED.into());
+        }
         for attempt in 0..2 {
             let r = match g {
                 Game::Fh2 => {
@@ -527,8 +570,7 @@ impl Worker {
                 Game::Fh3 => {
                     let token = self.sign_in()?.token().to_string();
                     if self.lobby.as_ref().is_none_or(|(t, _)| *t != token) {
-                        let fh3 = crate::cli::fh3(self.dev, &[])?;
-                        let api = Api::new(&fh3.server_base(), fh3.settings.allow_insecure)?;
+                        let api = self.fh3_api()?;
                         self.lobby = Some((token.clone(), LobbyApi::new(api, token)));
                     }
                     f(&self.lobby.as_ref().expect("built").1)
@@ -545,6 +587,10 @@ impl Worker {
 
     /// Game `g`'s lobbies for the dash; the FH2MP server's come with each player's card, whose picture is fetched as a friend's is.
     fn list_lobbies(&mut self, g: Game, send: &impl Fn(Event)) {
+        if !self.offers_lobbies(g) {
+            send(Event::LobbiesOff(g));
+            return;
+        }
         match self.with_lobbies(g, |l| l.list()) {
             Ok(l) => {
                 let cards: Vec<Card> = l.rooms.iter().flat_map(|r| &r.members).filter_map(|m| m.card.clone()).collect();
@@ -1265,6 +1311,7 @@ mod tests {
             pics: HashMap::new(),
             watch_lobbies: None,
             lobby: None,
+            fh3_offer: None,
             pump,
             mt: None,
             mt_tried: None,
@@ -1371,5 +1418,75 @@ mod tests {
         drop(run);
         assert!(w.with(|c| c.snapshot()).is_ok());
         assert_eq!(logins(&seen), 1);
+    }
+
+    /// The FH3MP server's status says whether it serves lobbies (`lobbies: true`): the lobbies and the reservation are called only then
+    /// (2026-11-20: Encore polled a server that did not offer them). With the status saying no, saying nothing, or unreadable, the screen
+    /// is told "off" (its empty state), a held seat is refused in words, and not one lobby route is called; the answer is kept for a while.
+    #[test]
+    fn fh3_lobbies_run_only_when_the_status_offers_them() {
+        use std::sync::{Arc, Mutex};
+        let status = Arc::new(Mutex::new((200u16, r#"{"service": "fh3mp", "lobbies": false}"#.to_string())));
+        let served = status.clone();
+        let (base, seen) = server(move |_, p, _| match p {
+            "/fh3mp/v1/status" => served.lock().unwrap().clone(),
+            "/fh3mp/v1/lobbies" => (200, LOBBIES.into()),
+            "/fh3mp/v1/reservation" => (200, r#"{"reservation": null}"#.into()),
+            _ => (200, READ.into()),
+        });
+        let asked = |p: &str| seen.lock().unwrap().iter().filter(|s| s.1 == p).count();
+        let lobby_calls = || asked("/fh3mp/v1/lobbies") + asked("/fh3mp/v1/reservation") + asked("/v1/auth/login");
+        let listed = |w: &mut Worker| {
+            let got = std::cell::RefCell::new(vec![]);
+            w.list_lobbies(Game::Fh3, &|e| got.borrow_mut().push(e));
+            got.into_inner()
+        };
+
+        // the status says no, then nothing about lobbies, then cannot be read: never asked, and "off" each time
+        for (code, body) in [
+            (200, r#"{"service": "fh3mp", "lobbies": false}"#),
+            (200, r#"{"service": "fh3mp"}"#),
+            (500, "{}"),
+        ] {
+            *status.lock().unwrap() = (code, body.to_string());
+            let mut w = worker(&base);
+            assert_eq!(listed(&mut w), vec![Event::LobbiesOff(Game::Fh3)], "{body}");
+            let done = std::cell::RefCell::new(vec![]);
+            w.run(Cmd::HoldNew(Game::Fh3, "freeroam".into()), &|e| done.borrow_mut().push(e));
+            w.run(Cmd::CancelHold(Game::Fh3), &|e| done.borrow_mut().push(e));
+            let refused = || Err(NOT_OFFERED.to_string());
+            assert_eq!(
+                done.into_inner(),
+                vec![
+                    Event::Done(Act::Hold("freeroam".into()), refused()),
+                    Event::Done(Act::CancelHold, refused())
+                ]
+            );
+        }
+        assert_eq!(
+            lobby_calls(),
+            0,
+            "no lobby, reservation or sign-in call while the server does not offer lobbies"
+        );
+
+        // an answer that was read is kept (the Lobbies screen reads every few seconds)
+        let mut w = worker(&base);
+        *status.lock().unwrap() = (200, r#"{"service": "fh3mp", "lobbies": false}"#.into());
+        let before = asked("/fh3mp/v1/status");
+        for _ in 0..3 {
+            assert_eq!(listed(&mut w), vec![Event::LobbiesOff(Game::Fh3)]);
+        }
+        assert_eq!(asked("/fh3mp/v1/status"), before + 1, "the status was read once for three lists");
+
+        // the status says lobbies: they are listed (signed in with the community's token), and a seat is held
+        *status.lock().unwrap() = (200, r#"{"service": "fh3mp", "lobbies": true}"#.into());
+        let mut w = worker(&base);
+        let got = listed(&mut w);
+        assert!(matches!(got.as_slice(), [Event::Lobbies(Game::Fh3, l)] if l.rooms.is_empty()), "{got:?}");
+        assert_eq!(asked("/fh3mp/v1/lobbies"), 1);
+        let done = std::cell::RefCell::new(vec![]);
+        w.run(Cmd::HoldNew(Game::Fh3, "freeroam".into()), &|e| done.borrow_mut().push(e));
+        assert_eq!(done.into_inner(), vec![Event::Done(Act::Hold("freeroam".into()), Ok(()))]);
+        assert_eq!(asked("/fh3mp/v1/reservation"), 1);
     }
 }
