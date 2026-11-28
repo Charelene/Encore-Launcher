@@ -1443,7 +1443,7 @@ dependencies = [
 
 [[package]]
 name = "encore-core"
-version = "2.1.6"
+version = "2.1.7-rc1"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -1476,7 +1476,7 @@ dependencies = [
 
 [[package]]
 name = "encore-fh2"
-version = "2.1.6"
+version = "2.1.7-rc1"
 dependencies = [
  "chrono",
  "encore-core",
@@ -1493,7 +1493,7 @@ dependencies = [
 
 [[package]]
 name = "encore-fh2-driver"
-version = "2.1.6"
+version = "2.1.7-rc1"
 dependencies = [
  "block_compression",
  "crc32fast",
@@ -1508,7 +1508,7 @@ dependencies = [
 
 [[package]]
 name = "encore-fh3"
-version = "2.1.6"
+version = "2.1.7-rc1"
 dependencies = [
  "encore-core",
  "regex",
@@ -1519,7 +1519,7 @@ dependencies = [
 
 [[package]]
 name = "encore-guide"
-version = "2.1.6"
+version = "2.1.7-rc1"
 dependencies = [
  "cc",
  "eframe",
@@ -1537,7 +1537,7 @@ dependencies = [
 
 [[package]]
 name = "encore-launcher"
-version = "2.1.6"
+version = "2.1.7-rc1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1571,7 +1571,7 @@ dependencies = [
 
 [[package]]
 name = "encore-stub"
-version = "2.1.6"
+version = "2.1.7-rc1"
 dependencies = [
  "encore-version",
  "encore-winres",
@@ -1580,11 +1580,11 @@ dependencies = [
 
 [[package]]
 name = "encore-version"
-version = "2.1.6"
+version = "1.0.0"
 
 [[package]]
 name = "encore-winres"
-version = "2.1.6"
+version = "2.1.7-rc1"
 dependencies = [
  "embed-resource",
 ]
