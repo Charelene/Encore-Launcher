@@ -1,7 +1,0 @@
-[package]
-name = "encore-version"
-version.workspace = true
-description = "Version strings as every Encore product compares them (1.2.3, v1.2.3, 1.2.3-rc4, 1.2.3-debug); no dependencies, so Encore's stub can use it"
-edition.workspace = true
-license.workspace = true
-publish.workspace = true
