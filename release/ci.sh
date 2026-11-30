@@ -42,12 +42,22 @@ same_as_fh2mp() {
     fi
 }
 
+# cargo fmt --check on this repository's own crates (the packages of the Cargo.toml files Git tracks here), each with its own edition as
+# cargo fmt runs it: paddock/ is a submodule, so encore-version's sources are the Paddock repository's to format
+fmt_check() {
+    local pkgs=() m
+    for m in $(git ls-files '*/Cargo.toml'); do
+        pkgs+=(-p "$(sed -n 's/^name *= *"\([^"]*\)".*/\1/p' "$m" | head -n 1)")
+    done
+    cargo fmt --check "${pkgs[@]}"
+}
+
 # One compile for clippy and the tests: clippy-driver is the workspace's rustc (RUSTC_WORKSPACE_WRAPPER, as `cargo clippy` sets it), so
 # building every target (lib, bins, tests, examples, as `cargo clippy --all-targets` checks them) lints them with -D warnings while it
 # compiles them, and `cargo test` then runs what that built. `cargo clippy` would check every dependency once more first (metadata only)
 # before the tests compile them: on a build from no cache, a third of the lane. The dependencies are built as plain rustc builds them.
 lane_rust() {
-    run "cargo fmt" cargo fmt --all --check
+    run "cargo fmt" fmt_check
     local driver
     if ! driver=$(rustup which clippy-driver 2>/dev/null); then
         echo "no clippy-driver (rustup component add clippy)" >&2
