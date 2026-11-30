@@ -58,7 +58,12 @@ fn main() {
     let third = guide.join("third_party");
     let imgui = third.join("imgui");
     // the FH2 Mod Platform's API header (Trinculo54, MIT) has one master copy: the Paddock submodule (paddock/third_party/fh2-mod-platform)
-    let platform = guide.parent().expect("the repository").join("paddock").join("third_party").join("fh2-mod-platform");
+    let platform = guide
+        .parent()
+        .expect("the repository")
+        .join("paddock")
+        .join("third_party")
+        .join("fh2-mod-platform");
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
 
     // the icon font's bytes, as `objcopy -I binary` names them (assets.cpp reads them)
