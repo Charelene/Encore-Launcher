@@ -114,8 +114,8 @@ encore-launcher --xb1               the Xbox One-style dash (or "dash": "xb1" in
 ```
 
 One dash runs per channel (the dev launcher is a channel of its own): starting it again brings the running one to the front.
-Encore updates itself from its own releases (Charelene/Encore, the manifest signed by the Signer with Encore's key; Settings > System >
-Update Encore, then Restart to Update): Windows as Setup installs it from the `encore-app` entry (`Encore-<version>-windows-x64.zip`,
+Encore updates itself from its own releases (Charelene/Encore-Launcher, the manifest signed by the Signer with Encore's key; Settings >
+System > Update Encore, then Restart to Update): Windows as Setup installs it from the `encore-app` entry (`Encore-<version>-windows-x64.zip`,
 unpacked into `versions\<version>\` beside the stub), other Windows copies from the `encore` entry (the installer), the Linux AppImage
 from its `encore-linux` entry (`Encore-<version>-x86_64.AppImage`, which takes the old AppImage's place under its path and name).
 That needs Encore's release key in the build (`selfupdate.rs` `RELEASE_PUBKEY_B64`). A build without it (2.1.0) reads the FH3MP
