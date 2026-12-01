@@ -3,8 +3,8 @@
 # and ENCORE_RELEASE_PUBKEY for Encore's own releases or FH3MP_RELEASE_PUBKEY for the FH3MP releases).
 #   bash release/update-feed.sh [--fh3mp] <dist/Encore-X.Y.Z-x86_64.AppImage | dist/EncoreSetup-X.Y.Z.exe> [port]
 # Makes a throwaway Ed25519 key and a release whose manifest's entry is that file ("encore-linux" for the AppImage, "encore" for Setup),
-# signed with the key, and serves it as GitHub serves Charelene/Encore's releases (the stable channel's latest release, the dev channel's
-# release list) on 127.0.0.1:<port> (8787) until Ctrl+C, with the Signer's local release server (encore-signer `scrutineer serve`, Go;
+# signed with the key, and serves it as GitHub serves Charelene/Encore-Launcher's releases (the stable channel's latest release, the dev
+# channel's release list) on 127.0.0.1:<port> (8787) until Ctrl+C, with the Signer's local release server (encore-signer `scrutineer serve`, Go;
 # ENCORE_SIGNER is its checkout, default ../encore-signer). --fh3mp serves it as the FH3MP releases instead (Charelene/FH3MP, release
 # v0.1.99), as fh3mp-release `manifest -encore -encore-appimage` writes them: what a build without Encore's own key reads, 2.1.0 and
 # 2.0.x. It prints how to start an older Encore against it. That Encore gets a settings folder of its own (ENCORE_HOME): the channel
@@ -35,7 +35,7 @@ if [ $fh3mp = 1 ]; then
     tag=v0.1.99
     keyvar=FH3MP_RELEASE_PUBKEY
 else
-    repo=Charelene/Encore
+    repo=Charelene/Encore-Launcher
     tag=v$version
     keyvar=ENCORE_RELEASE_PUBKEY
 fi

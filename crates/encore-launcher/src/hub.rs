@@ -1043,7 +1043,6 @@ impl Hub {
     /// The panel beside a column (hub_build.py content_panel): flat, its focus a white wash from the top-left corner, popping by the edge
     /// movement a tile's focus gives a tile, its shadow falling on the column beside it.
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     fn panel(&self, s: &Surface, th: &Theme, rest: R, cap: &Caption, v: [f32; 7], receivers: &[R], car: Option<&Carousel>, alpha: f32) {
         let k = 1.0 + (v[lt::I_SCALE] - 1.0) * PANEL_POP;
         let box_ = rest.scaled(k, k);

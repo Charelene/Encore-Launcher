@@ -42,8 +42,18 @@ same_as_fh2mp() {
     fi
 }
 
+# cargo fmt --check on this repository's own crates (the packages of the Cargo.toml files Git tracks here), each with its own edition as
+# cargo fmt runs it: paddock/ is a submodule, so encore-version's sources are the Paddock repository's to format
+fmt_check() {
+    local pkgs=() m
+    for m in $(git ls-files '*/Cargo.toml'); do
+        pkgs+=(-p "$(sed -n 's/^name *= *"\([^"]*\)".*/\1/p' "$m" | head -n 1)")
+    done
+    cargo fmt --check "${pkgs[@]}"
+}
+
 lane_rust() {
-    run "cargo fmt" cargo fmt --all --check
+    run "cargo fmt" fmt_check
     run "cargo clippy" cargo clippy --workspace --all-targets --locked -- -D warnings
     run "cargo test" cargo test --workspace --locked
 }

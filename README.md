@@ -114,8 +114,8 @@ encore-launcher --xb1               the Xbox One-style dash (or "dash": "xb1" in
 ```
 
 One dash runs per channel (the dev launcher is a channel of its own): starting it again brings the running one to the front.
-Encore updates itself from its own releases (Charelene/Encore, the manifest signed by the Signer with Encore's key; Settings > System >
-Update Encore, then Restart to Update): Windows as Setup installs it from the `encore-app` entry (`Encore-<version>-windows-x64.zip`,
+Encore updates itself from its own releases (Charelene/Encore-Launcher, the manifest signed by the Signer with Encore's key; Settings >
+System > Update Encore, then Restart to Update): Windows as Setup installs it from the `encore-app` entry (`Encore-<version>-windows-x64.zip`,
 unpacked into `versions\<version>\` beside the stub), other Windows copies from the `encore` entry (the installer), the Linux AppImage
 from its `encore-linux` entry (`Encore-<version>-x86_64.AppImage`, which takes the old AppImage's place under its path and name).
 That needs Encore's release key in the build (`selfupdate.rs` `RELEASE_PUBKEY_B64`). A build without it (2.1.0) reads the FH3MP
@@ -161,7 +161,9 @@ key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-
   qiangqiang101 (MIT), PoliceLightbars by suderek22 (MIT), QuickChat by Trinculo54 (GPL-3.0; only its fh2-mods\QuickChat.dll is taken from
   the zip). Each is downloaded from its author's GitHub release (or the FH2MP mirror's
   copy of that file). PoliceLightbars' car pack is installed as an FH2 Extra Options mod (`encore-fh2/src/lightbars.rs`): each car's
-  files that differ from the player's own game, and the release's DLL.
+  files that differ from the player's own game, and the release's DLL. The Guide's mod
+  (`FH2MPGuide.dll`) is built on the FH2 Mod Platform's API header (`fh2mod.h`, Trinculo54, MIT), which lives once in the Paddock submodule
+  (`paddock/third_party/fh2-mod-platform`, with its licence and `VERSION`).
 - The avatar as the Forza Horizon 2 driver (`crates/encore-fh2-driver`, `avatar-driver/`) stands on: FH2 Extra Options by RokkuDayo,
   whose Player Character option and package format (`mod.json`, `database.json`) carry the driver (its options file's layout, field
   names and defaults were read off a copy of EO 0.6.1's `winmm.dll`: `install.rs`); the FH2 Mod Platform by Trinculo54, whose mod
