@@ -20,6 +20,7 @@
 #include "chatlink.h"
 #include "gfx.h"
 #include "json.h"
+#include "lobbykind.h"
 #include "port.h"
 
 namespace {
@@ -244,7 +245,8 @@ Friend card(const JVal& c) {
     f.club = club.type == JVal::Obj ? (club["tag"].str().empty() ? club["name"].str() : club["tag"].str()) : club.str();
     const JVal& lobby = c["lobby"];
     if (lobby.type == JVal::Obj) {
-        f.lobby_id = lobby["id"].str(), f.lobby_kind = lobby["kind"].str(), f.lobby_status = lobby["status"].str();
+        // a Storm Island lobby is Free Roam or Road Trip on the island: the card names the mode (lobbykind.h)
+        f.lobby_id = lobby["id"].str(), f.lobby_kind = lobby_kind_and_map(lobby["kind"].str()).first, f.lobby_status = lobby["status"].str();
         f.lobby_players = int(lobby["players"].i64()), f.lobby_capacity = int(lobby["capacity"].i64());
         f.lobby_private = lobby["private"].type == JVal::Bool && lobby["private"].b;
         f.lobby_leader = strtoull(lobby["leader"].str().c_str(), nullptr, 16);
@@ -271,7 +273,7 @@ bool lobbies_parse(const std::string& body, LobbySet* out) {
     const JVal& res = v["reservation"];
     ls.has_hold = res.type == JVal::Obj && !res["id"].str().empty();
     if (ls.has_hold) {
-        ls.hold.id = res["id"].str(), ls.hold.kind = res["kind"].str();
+        ls.hold.id = res["id"].str(), ls.hold.kind = lobby_kind_and_map(res["kind"].str()).first;
         ls.hold.new_lobby = res["new"].type == JVal::Bool ? res["new"].b : res["session"].type != JVal::Obj;
         ls.hold.expires_at = res["expiresAt"].i64();
     }
@@ -279,7 +281,9 @@ bool lobbies_parse(const std::string& body, LobbySet* out) {
         LobbyRoom room;
         room.id = r["id"].str();
         if (room.id.empty()) continue;
-        room.kind = r["kind"].str(), room.status = r["status"].str(), room.map = r["map"].str();
+        // FH3MP names the map apart; an FH2MP Storm Island kind carries it ("islandroadtrip": Road Trip on Storm Island)
+        auto km = lobby_kind_and_map(r["kind"].str());
+        room.kind = km.first, room.status = r["status"].str(), room.map = r["map"].str().empty() ? km.second : r["map"].str();
         room.event = int(r["event"].i64()), room.events = int(r["events"].i64());
         room.players = int(r["players"].i64()), room.held = int(r["held"].i64()), room.capacity = int(r["capacity"].i64());
         // what the server compares with the capacity; the players when it does not say

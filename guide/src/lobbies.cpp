@@ -30,8 +30,9 @@ std::string mode_words(const std::string& kind, int game) {
     return "Online Free Roam";
 }
 
-// Forza Horizon 3's maps as the FH3MP server names them
+// Forza Horizon 3's maps as the FH3MP server names them, and FH2's Storm Island (lobbykind.h)
 std::string map_words(const std::string& map) {
+    if (map == LOBBY_MAP_STORM_ISLAND) return "Storm Island";
     if (map == "mainland") return "Australia";
     if (map == "blizzard") return "Blizzard Mountain";
     if (map == "hotwheels") return "Hot Wheels";

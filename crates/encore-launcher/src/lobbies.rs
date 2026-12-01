@@ -883,6 +883,13 @@ mod tests {
         let mut s = fh2_page();
         let rooms = s.rooms();
         assert_eq!(s.lobby_lines(&rooms[0]), ["Online Free Roam", "Free roaming", "3 of 12"]);
+        // a Storm Island lobby is the same mode on the island's map; the server's words name the island (game/hub.go lobbyStatus)
+        let mut isle = fh2_room("isle0001", "roadtrip", "Racing on Storm Island", 1, &[(42, "Islander")], 0);
+        isle.map = encore_core::fh2mp_lobbies::MAP_STORM_ISLAND.into();
+        assert_eq!(
+            s.lobby_lines(&isle),
+            ["Online Road Trip", "Event 1 of 4: Racing on Storm Island", "1 of 12"]
+        );
         assert_eq!(
             s.lobby_lines(&rooms[1]),
             ["Online Road Trip", "Event 2 of 4: Voting for a destination", "Full"]

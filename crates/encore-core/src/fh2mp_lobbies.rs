@@ -26,14 +26,28 @@ use crate::api::{Api, ApiError};
 use crate::community::Card;
 use crate::lobbies::{Hold, Lobbies, LobbyServer, Member, Room};
 
+/// The map of Storm Island's lobbies.
+pub const MAP_STORM_ISLAND: &str = "stormisland";
+
+/// A lobby kind of the FH2MP server -> (kind, map), as FH3's lobbies have them. Storm Island's lobbies are Free Roam and Road Trip lobbies
+/// of their own (lobby types 5 and 4; FH2MP xbl/lobbies.go LobbyKind "islandfreeroam", "islandroadtrip"), shown as those modes on the
+/// island's map, as FH3's expansions are; the mainland's have no map ("").
+pub fn kind_and_map(kind: &str) -> (String, String) {
+    match kind.strip_prefix("island") {
+        Some(mode) => (mode.to_string(), MAP_STORM_ISLAND.to_string()),
+        None => (kind.to_string(), String::new()),
+    }
+}
+
 /// A seat held (community.go publicHold), in `/v1/community`, `/v1/community/lobbies` and a reservation's answer: its lobby, kind and
 /// end. One without a `session` is for a new lobby (an xbl.Hold without a lobby key).
 pub fn hold_from_json(v: &Value) -> Option<Hold> {
     let id = v["id"].as_str()?.to_string();
+    let (kind, map) = kind_and_map(v["kind"].as_str().unwrap_or(""));
     Some(Hold {
         id,
-        kind: v["kind"].as_str().unwrap_or("").to_string(),
-        map: String::new(),
+        kind,
+        map,
         new: !v["session"].is_object(),
         expires_at: v["expiresAt"].as_i64().or_else(|| v["expiresAt"].as_f64().map(|t| t as i64)).unwrap_or(0),
     })
@@ -73,11 +87,12 @@ fn room(r: &Value, hold: Option<&Hold>) -> Option<Room> {
                 .collect()
         })
         .unwrap_or_default();
+    let (kind, map) = kind_and_map(r["kind"].as_str().unwrap_or(""));
     Some(Room {
         pending: hold.is_some_and(|h| h.new && h.id == id),
         id,
-        kind: r["kind"].as_str().unwrap_or("").to_string(),
-        map: String::new(),
+        kind,
+        map,
         status: r["status"].as_str().unwrap_or("").to_string(),
         event: r["event"].as_i64().unwrap_or(0),
         events: r["events"].as_i64().unwrap_or(0),
@@ -208,6 +223,24 @@ mod tests {
         let l = lobbies_from_json(&v);
         assert!(!l.hold.as_ref().unwrap().new);
         assert!(l.rooms.iter().all(|r| !r.pending));
+    }
+
+    /// Storm Island's lobbies ("islandfreeroam", "islandroadtrip") are Free Roam and Road Trip lobbies on the island's map, as FH3's
+    /// expansions are lobbies on theirs; a seat held in one is too. The mainland's have no map.
+    #[test]
+    fn storm_islands_lobbies_are_free_roam_and_road_trip_on_its_map() {
+        let v = json!({"lobbies": [
+                {"id": "isle-roam", "kind": "islandfreeroam", "players": 2, "capacity": 12, "status": "Free roaming on Storm Island"},
+                {"id": "isle-trip", "kind": "islandroadtrip", "players": 1, "capacity": 12, "status": "Voting for a championship"},
+                {"id": "main-roam", "kind": "freeroam", "players": 3, "capacity": 12, "status": "Free roaming"}],
+            "reservation": {"id": "isle-trip", "kind": "islandroadtrip", "expiresAt": 1_700_000_300,
+                "session": {"scid": "0d3b0100-0000-0000-0000-00004d4b2a10", "templateName": "Lobby", "name": "isle-trip"}},
+            "time": 1_700_000_000});
+        let l = lobbies_from_json(&v);
+        let kinds: Vec<(&str, &str)> = l.rooms.iter().map(|r| (r.kind.as_str(), r.map.as_str())).collect();
+        assert_eq!(kinds, [("freeroam", MAP_STORM_ISLAND), ("roadtrip", MAP_STORM_ISLAND), ("freeroam", "")]);
+        let h = l.hold.unwrap();
+        assert_eq!((h.kind.as_str(), h.map.as_str()), ("roadtrip", MAP_STORM_ISLAND));
     }
 
     #[test]

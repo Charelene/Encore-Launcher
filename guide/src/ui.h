@@ -13,6 +13,7 @@
 
 #include "activity.h"
 #include "guide.h"
+#include "lobbykind.h"
 
 namespace ui {
 
@@ -459,8 +460,9 @@ inline std::string lobby_words(const Friend& f) {
     std::string act = activity::line(f.act_action, f.act_place);
     if (!act.empty()) return act;
     if (!f.lobby_status.empty()) return f.lobby_status;
-    if (f.lobby_kind == "freeroam") return "Free Roam";
-    if (f.lobby_kind == "roadtrip") return "Road Trip";
+    std::string mode = lobby_kind_and_map(f.lobby_kind).first;  // a Storm Island lobby is the same mode
+    if (mode == "freeroam") return "Free Roam";
+    if (mode == "roadtrip") return "Road Trip";
     return f.lobby_kind;
 }
 
