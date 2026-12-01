@@ -10,8 +10,14 @@
 //!   avatar stands in for the stick where there is no pad.
 //!
 //! The pack is never fetched for this: with no avatar pack in the cache, or no saved avatar, the Me slot keeps its picture.
+//!
+//! Every picture is drawn in software (encore_avatar::shade: the pose, the skinning and the render across a few threads), so the rate is
+//! what that costs: the loop aims at [`FPS`] and rests for what a picture leaves of its period, but never works for more than [`MAX_DUTY`]
+//! of it (a picture that costs more stretches the period: the rate is then what the machine makes at that share of its render threads,
+//! not the render running flat out), and says in the log (`live.rate`, every 30 s the page is shown and when it is left) how many
+//! pictures it made and what they cost, how many the page took, how busy the loop was, and how many cost more than their share.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,8 +33,15 @@ pub const REGION: [usize; 4] = [170, 110, 330, 480];
 pub const BOX: usize = 668;
 /// The texture's name in the dash's art (Art::put).
 pub const NAME: &str = "live-avatar";
-/// Pictures a second while the page is shown.
-const FPS: f32 = 20.0;
+/// Pictures a second the loop aims at while the page is shown: what the dash draws at on a 60 Hz screen.
+const FPS: f32 = 60.0;
+/// The most of its time the loop works: the render's threads rest the rest, so that the picture costs the dash's other threads and the
+/// other programs no more than this share of them. A picture that costs more than this share of 1/[`FPS`] second stretches the period to
+/// what it costs over this: 15 ms of work is made every 25 ms, not every 16.7 ms with 1.7 ms of rest.
+const MAX_DUTY: f32 = 0.6;
+/// How long the page is shown between two lines in the log about the rate, and the least a stretch ends on one (leaving the page).
+const REPORT_EVERY: Duration = Duration::from_secs(30);
+const REPORT_MIN: Duration = Duration::from_secs(3);
 /// Generic Idle 1-12 (toc records) and the weights the library picks them by, which sum to 100 (FUN_9274fbe0).
 const IDLES: [(usize, u32); 12] = [
     (165, 9),
@@ -64,6 +77,8 @@ struct Shared {
     /// The Social page is on screen: drawn only then.
     active: AtomicBool,
     stop: AtomicBool,
+    /// Pictures the page has taken (`Live::take`), for the log's account of how many of those made were shown.
+    taken: AtomicU64,
 }
 
 pub struct Live {
@@ -79,6 +94,7 @@ impl Live {
             frame: Mutex::new(None),
             active: AtomicBool::new(false),
             stop: AtomicBool::new(false),
+            taken: AtomicU64::new(0),
         });
         let s = shared.clone();
         std::thread::Builder::new()
@@ -114,6 +130,7 @@ impl Live {
             return None;
         }
         self.seen = f.seq;
+        self.shared.taken.fetch_add(1, Ordering::Relaxed);
         Some(f)
     }
 }
@@ -160,6 +177,85 @@ fn once(base: &Pose, clip: &Clip, t: f32) -> Pose {
     blend(base, &clip.pose(t), w)
 }
 
+/// When the next picture is due: one `frame` after the one before was, but never before `now`: a picture that ran over its period
+/// starts the next at once, and the schedule begins again from there (it does not hurry to catch up).
+fn next_due(due: Instant, now: Instant, frame: Duration) -> Instant {
+    (due + frame).max(now)
+}
+
+/// The period of the pictures, for what they cost on average: `share` (1/[`FPS`] second), or the cost over [`MAX_DUTY`] when that is longer.
+fn period(cost: Duration, share: Duration) -> Duration {
+    share.max(cost.div_f32(MAX_DUTY))
+}
+
+/// What the pictures cost on average with one more of cost `new` taken in (a tenth of it, so that one slow picture does not change the
+/// pace of the next ones: the period is steady while the cost is).
+fn smoothed(average: Option<Duration>, new: Duration) -> Duration {
+    average.map_or(new, |a| a.mul_f32(0.9) + new.mul_f32(0.1))
+}
+
+/// What the pictures of a stretch of the loop cost, for the one line the log gets about how it is doing.
+#[derive(Default, Debug, PartialEq)]
+struct Window {
+    pictures: u32,
+    /// Pictures that cost more than their share of a second.
+    over: u32,
+    /// The animation's pose, the figure skinned to it, the picture drawn: summed over the pictures.
+    pose: Duration,
+    skin: Duration,
+    render: Duration,
+    /// Everything a picture cost, summed, and the dearest one.
+    cost: Duration,
+    worst: Duration,
+}
+
+/// A stretch of the loop in the numbers the log gives.
+#[derive(Debug, PartialEq)]
+struct Rate {
+    /// Pictures made and pictures the page took, a second.
+    made: f32,
+    shown: f32,
+    /// What a picture cost on average, in milliseconds: all of it, then its parts; and the dearest.
+    cost: f32,
+    pose: f32,
+    skin: f32,
+    render: f32,
+    worst: f32,
+    over: u32,
+    /// The share of the stretch the loop was at work (its pictures' cost over the time they took): the render threads rest the rest.
+    busy: f32,
+}
+
+impl Window {
+    fn add(&mut self, pose: Duration, skin: Duration, render: Duration, cost: Duration, share: Duration) {
+        self.pictures += 1;
+        self.over += u32::from(cost > share);
+        self.pose += pose;
+        self.skin += skin;
+        self.render += render;
+        self.cost += cost;
+        self.worst = self.worst.max(cost);
+    }
+
+    /// The numbers for a stretch of `wall` seconds in which the page took `shown` pictures.
+    fn rate(&self, wall: Duration, shown: u64) -> Rate {
+        let n = self.pictures.max(1) as f32;
+        let ms = |d: Duration| d.as_secs_f32() * 1000.0 / n;
+        let per_second = |c: f32| c / wall.as_secs_f32().max(0.001);
+        Rate {
+            made: per_second(self.pictures as f32),
+            shown: per_second(shown as f32),
+            cost: ms(self.cost),
+            pose: ms(self.pose),
+            skin: ms(self.skin),
+            render: ms(self.render),
+            worst: self.worst.as_secs_f32() * 1000.0,
+            over: self.over,
+            busy: self.cost.as_secs_f32() / wall.as_secs_f32().max(0.001),
+        }
+    }
+}
+
 fn run(dev: bool, xuid: u64, sh: &Shared, wake: &dyn Fn()) -> Result<(), String> {
     // wait until the page is shown once: the pack is some memory
     while !sh.active.load(Ordering::Relaxed) {
@@ -199,13 +295,28 @@ fn run(dev: bool, xuid: u64, sh: &Shared, wake: &dyn Fn()) -> Result<(), String>
     let (mut gaze, mut live_until, mut look_w, mut look_t) = ([0.0f32; 2], f32::MIN, 0.0f32, 0.0f32);
     let mut seq = 0u64;
     let mut last = Instant::now();
+    // the pace: each picture's share of a second, when the next is due, and the stretch the log's next line is about
+    let share = Duration::from_secs_f32(1.0 / FPS);
+    let mut due = last;
+    let mut average: Option<Duration> = None;
+    let mut win = Window::default();
+    let (mut win_start, mut win_taken) = (last, sh.taken.load(Ordering::Relaxed));
+    // the figure skinned to each pose, kept from one picture to the next: without the layers that blend nothing in (an intensity or a decal
+    // texture with no alpha: most garments have one or two), each of which is a texture tap in every sample
+    let mut posing = work::Posing::new(&shade::without_empty_layers(&built.parts));
     loop {
         if sh.stop.load(Ordering::Relaxed) {
             return Ok(());
         }
         if !sh.active.load(Ordering::Relaxed) {
+            // the page was left: how that stretch went (when it was long enough to say), and the next begins afresh
+            if win.pictures > 0 && win_start.elapsed() >= REPORT_MIN {
+                say(&win, win_start.elapsed(), sh.taken.load(Ordering::Relaxed) - win_taken, share, threads);
+            }
             std::thread::sleep(Duration::from_millis(100));
             last = Instant::now();
+            due = last;
+            (win, win_start, win_taken) = (Window::default(), last, sh.taken.load(Ordering::Relaxed));
             continue;
         }
         let tick = Instant::now();
@@ -277,8 +388,11 @@ fn run(dev: bool, xuid: u64, sh: &Shared, wake: &dyn Fn()) -> Result<(), String>
                 pose = blend(&pose, &look(&looks, look_t, gaze[0], gaze[1]), look_w);
             }
         }
-        let parts = work::pose_parts(data, &built.parts, Some(&pose), &sz);
-        let rgba = shade::render_camera_region(&parts, &cam, REGION, 2, threads);
+        let posed = Instant::now();
+        let parts = posing.pose(data, Some(&pose), &sz);
+        let skinned = Instant::now();
+        let rgba = shade::render_camera_region(parts, &cam, REGION, 2, threads);
+        let drawn = Instant::now();
         seq += 1;
         *sh.frame.lock().unwrap_or_else(|e| e.into_inner()) = Some(Frame {
             seq,
@@ -286,10 +400,134 @@ fn run(dev: bool, xuid: u64, sh: &Shared, wake: &dyn Fn()) -> Result<(), String>
             rgba,
         });
         wake();
-        let spent = tick.elapsed();
-        let frame = Duration::from_secs_f32(1.0 / FPS);
-        if spent < frame {
-            std::thread::sleep(frame - spent);
+        let done = Instant::now();
+        win.add(posed - tick, skinned - posed, drawn - skinned, done - tick, share);
+        if done - win_start >= REPORT_EVERY {
+            say(&win, done - win_start, sh.taken.load(Ordering::Relaxed) - win_taken, share, threads);
+            (win, win_start, win_taken) = (Window::default(), done, sh.taken.load(Ordering::Relaxed));
         }
+        // rest for what the picture left of its period (nothing when it used it all)
+        let cost = smoothed(average, done - tick);
+        average = Some(cost);
+        due = next_due(due, done, period(cost, share));
+        let rest = due.saturating_duration_since(done);
+        if !rest.is_zero() {
+            std::thread::sleep(rest);
+        }
+    }
+}
+
+/// One line in the log about a stretch of the loop (`live.rate`): pictures made and taken by the page a second, what a picture cost
+/// (in milliseconds, with the parts of it), the dearest, how many cost more than `share`, and the threads the render has.
+fn say(win: &Window, wall: Duration, shown: u64, share: Duration, threads: usize) {
+    let r = win.rate(wall, shown);
+    tracing::info!(
+        target: "avatar",
+        secs = %format!("{:.0}", wall.as_secs_f32()),
+        pictures = win.pictures,
+        made_per_s = %format!("{:.1}", r.made),
+        shown_per_s = %format!("{:.1}", r.shown),
+        cost_ms = %format!("{:.1}", r.cost),
+        pose_ms = %format!("{:.1}", r.pose),
+        skin_ms = %format!("{:.1}", r.skin),
+        render_ms = %format!("{:.1}", r.render),
+        worst_ms = %format!("{:.1}", r.worst),
+        share_ms = %format!("{:.1}", share.as_secs_f32() * 1000.0),
+        busy_pct = %format!("{:.0}", r.busy * 100.0),
+        over = r.over,
+        threads,
+        "live.rate"
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// The pace: the next picture is due one share after the last was, however early or late the last one finished, and after a picture
+    /// that ran over its share it is due at once, once (the schedule starts again from there, it does not make the pictures up).
+    #[test]
+    fn a_picture_is_due_one_share_after_the_last_and_never_in_the_past() {
+        let share = Duration::from_secs_f32(1.0 / FPS);
+        let t = Instant::now();
+        assert_eq!(next_due(t, t + ms(5), share), t + share, "done early: the next waits for its time");
+        assert_eq!(next_due(t, t + share, share), t + share, "done exactly on time: no rest");
+        assert_eq!(next_due(t, t + ms(40), share), t + ms(40), "done late: the next starts at once");
+        // and from there the pictures are on time again: a slow one does not owe the ones after it a faster pace
+        let late = next_due(t, t + ms(40), share);
+        assert_eq!(next_due(late, t + ms(45), share), late + share);
+        // a thousand early pictures are due a thousand shares on, not a thousand rests of the time each had left
+        let mut due = t;
+        for k in 1..=1000u32 {
+            due = next_due(due, due + ms(2), share);
+            assert_eq!(due, t + share * k);
+        }
+    }
+
+    /// 60 pictures a second is 16.7 ms each: what a picture of the live avatar has to cost to be made at the rate of the screen.
+    #[test]
+    fn the_aim_is_a_picture_every_sixtieth_of_a_second() {
+        let share = Duration::from_secs_f32(1.0 / FPS);
+        assert!((share.as_secs_f32() * 1000.0 - 16.67).abs() < 0.01, "{share:?}");
+    }
+
+    /// The period is the aim while the pictures are cheap enough to be made at it with the render's threads resting for the rest of the
+    /// time, and the cost over the share of the time they may work when they are not: 15 ms of work every 25 ms.
+    #[test]
+    fn the_pictures_never_keep_the_loop_busy_for_more_than_its_duty() {
+        let share = Duration::from_secs_f32(1.0 / FPS);
+        let near = |a: Duration, b: Duration| (a.as_secs_f64() - b.as_secs_f64()).abs() < 1e-6;
+        assert_eq!(period(ms(3), share), share, "cheap pictures are made at the aim");
+        assert_eq!(period(Duration::ZERO, share), share);
+        assert!(
+            near(period(ms(10), share), share),
+            "10 ms of 16.7 is 60 %: the aim, to the last bit of it"
+        );
+        assert!(
+            near(period(ms(15), share), ms(25)),
+            "15 ms of work is made every 25 ms: {:?}",
+            period(ms(15), share)
+        );
+        assert!(near(period(ms(60), share), ms(100)), "60 ms every 100 ms: ten a second");
+        // whatever they cost, the loop works for no more than its duty of the time it takes
+        for cost in 1..200 {
+            let c = ms(cost);
+            assert!(c.as_secs_f32() / period(c, share).as_secs_f32() <= MAX_DUTY + 1e-4, "{cost} ms");
+        }
+    }
+
+    /// The average cost takes a tenth of each new picture, so one slow picture moves the period a little and a steady cost not at all.
+    #[test]
+    fn the_average_cost_moves_a_tenth_of_the_way_to_each_picture() {
+        let in_ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        assert_eq!(smoothed(None, ms(12)), ms(12), "the first picture is the average");
+        assert!((in_ms(smoothed(Some(ms(10)), ms(10))) - 10.0).abs() < 1e-3, "a steady cost is steady");
+        let slow = smoothed(Some(ms(10)), ms(60));
+        assert!((in_ms(slow) - 15.0).abs() < 1e-3, "{slow:?}");
+    }
+
+    #[test]
+    fn a_window_says_what_its_pictures_cost() {
+        let share = ms(17);
+        let mut w = Window::default();
+        // two pictures within their share, one over it
+        w.add(ms(1), ms(2), ms(8), ms(11), share);
+        w.add(ms(1), ms(2), ms(12), ms(15), share);
+        w.add(ms(2), ms(4), ms(30), ms(36), share);
+        assert_eq!((w.pictures, w.over, w.worst), (3, 1, ms(36)));
+        let r = w.rate(Duration::from_secs(2), 5);
+        assert_eq!((r.made, r.shown, r.over), (1.5, 2.5, 1), "made and shown a second");
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        assert!(near(r.cost, (11.0 + 15.0 + 36.0) / 3.0), "{r:?}");
+        assert!(near(r.pose, 4.0 / 3.0) && near(r.skin, 8.0 / 3.0) && near(r.render, 50.0 / 3.0), "{r:?}");
+        assert!(near(r.worst, 36.0), "{r:?}");
+        assert!(near(r.busy, 0.062 / 2.0), "62 ms of work in 2 s is {} of it", r.busy);
+        // an empty stretch is all zeros, not a division by nothing
+        let none = Window::default().rate(Duration::ZERO, 0);
+        assert_eq!((none.made, none.shown, none.cost, none.over, none.busy), (0.0, 0.0, 0.0, 0, 0.0));
     }
 }
