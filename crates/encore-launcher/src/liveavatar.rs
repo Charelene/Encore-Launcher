@@ -8,6 +8,7 @@
 //!   stick, smoothed by min(1, 8 dt) per frame, blends the nine Creator Look clips (records 28-36) while it is held past 10000 of 32768 on
 //!   either axis and for 1 s after, with the editor's look_pose weights; R3 plays Generic Wave (record 7) once. The pointer over the
 //!   avatar stands in for the stick where there is no pad.
+//!
 //! The pack is never fetched for this: with no avatar pack in the cache, or no saved avatar, the Me slot keeps its picture.
 
 use std::sync::atomic::{AtomicBool, Ordering};
