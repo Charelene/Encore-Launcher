@@ -19,8 +19,8 @@ name: ci
 # a push of documentation alone starts no run.
 # The filters are conditions on the jobs, not the workflow's `paths`: a skipped job's check counts as passed where checks are required,
 # while a workflow that never starts leaves a required check waiting. Should `changes` fail, every lane runs.
-# The toolchains are the ones release.yml builds with. Every job times out at 10 minutes, windows (two lanes) at 15 (a warm run of a lane
-# is 3 to 5), so a hung test fails fast; a build from no cache can take longer and is then run again once main has saved its cache.
+# The toolchains are the ones release.yml builds with. Every job times out at 10 minutes, windows (two lanes) at 30 (from no cache it
+# takes about 17; a warm run of a lane is 3 to 5), so a hung test fails fast; a build from no cache is run again once main has saved its cache.
 # Caches (rust-cache, with ccache's objects of the Guide's C++; interop's also with Go's modules, toolchain and build cache; MSYS2's
 # packages for windows) are saved by pushes to main only, one per job: GitHub lets every branch and pull request read main's caches, and it
 # drops the least recently used caches once a repository holds 10 GB, which copies for every release branch (and earlier, every pull
@@ -161,7 +161,7 @@ jobs:
       ${{ !cancelled() && needs.changes.outputs.windows != 'false' && (github.event_name != 'pull_request' ||
       (!github.event.pull_request.draft && (github.base_ref == 'main' || startsWith(github.base_ref, 'release-')))) }}
     runs-on: windows-2022
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       # MSYS2 mingw64's g++ and binutils (the GNU toolchain's linker, dlltool and windres), ccache, and libopus for the Guide
       MSYS2_PACKAGES: mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils mingw-w64-x86_64-ccache mingw-w64-x86_64-opus
