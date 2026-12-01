@@ -71,6 +71,8 @@ jobs:
         with: { submodules: true }
       - name: toolchains
         run: |
+          # the image's package index can name versions the mirror no longer has (a 404 for libasound2-dev): read it anew first
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -q
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y libasound2-dev pkg-config
           rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
           rustup default 1.99.1
