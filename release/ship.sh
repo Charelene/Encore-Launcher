@@ -4,8 +4,8 @@
 # 1. checks that Cargo.toml's workspace version is <version>, the tree is clean and HEAD is pushed;
 # 2. tags v<version> and pushes the tag, which starts release.yml (the unsigned kit);
 # 3. waits for that run, then starts the Signer (Charelene/encore-signer, scrutineering.yml) with it: Authenticode, the manifest signed
-#    with Encore's key, the credits gate, then a pre-release on Charelene/Encore-Launcher (PTR). Live waits for the approval of the
-#    Signer's "live" environment (the one tap, from GitHub's site or app);
+#    with Encore's key, the credits gate, then a pre-release on Charelene/Encore-Launcher (PTR). Live is a separate step, once PTR is
+#    tested: the Signer's promote.yml, started by hand (the one tap, also from GitHub's site or app; the command is printed below);
 # 4. merges the release branch back: a release branch (release-X.Y.Z) is cut from main and merged back after it ships, so once the
 #    Signer has started this makes sure a pull request from release-X.Y.Z into main is open (or names the open one). It never pushes to
 #    main: main takes the pull request with its required checks. It skips a version not shipped from its release-X.Y.Z branch and a
@@ -95,4 +95,5 @@ done
 gh run watch -R "$repo" "$run" --exit-status
 gh workflow run scrutineering.yml -R "$signer" -f product=encore -f run="$run"
 echo "the Signer started for Encore $version (kit from run $run): https://github.com/$signer/actions"
+echo "once PTR is tested, Live: gh workflow run promote.yml -R $signer -f product=encore -f tag=$tag"
 merge_back_or_say
