@@ -1580,7 +1580,7 @@ dependencies = [
 
 [[package]]
 name = "encore-version"
-version = "2.1.6"
+version = "1.0.0"
 
 [[package]]
 name = "encore-winres"

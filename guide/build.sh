@@ -21,11 +21,12 @@ OBJCOPY=${OBJCOPY:-objcopy}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 mkdir -p build/obj
 root=.                  # third_party/ and include/ live inside guide/ (Encore Launcher); FH2MP's copy had them at the repository root
-PLATFORM=$(tr -d '[:space:]' < "$root/third_party/fh2-mod-platform/VERSION")
+# the FH2 Mod Platform header is the Paddock's (the paddock/ submodule), the one master copy of it
+PLATFORM=$(tr -d '[:space:]' < "$root/../paddock/third_party/fh2-mod-platform/VERSION")
 imgui=$root/third_party/imgui
 flags=(-O2 -std=c++17 -DWIDL_EXPLICIT_AGGREGATE_RETURNS -DNOMINMAX
        -Wall -Wno-unused-function -Wno-missing-field-initializers
-       -I src -I include -I "$imgui" -I "$root/third_party/fh2-mod-platform" -I "$root/third_party/stb")
+       -I src -I include -I "$imgui" -I "$root/../paddock/third_party/fh2-mod-platform" -I "$root/third_party/stb")
 link=(-static -static-libgcc -static-libstdc++)
 common=(src/guide.cpp src/theme.cpp src/theme_page.cpp src/voice_page.cpp src/notify_page.cpp src/community.cpp src/lobbies.cpp src/messages.cpp src/achievements.cpp
         src/assets.cpp src/gfx.cpp src/net.cpp src/chatlink.cpp src/port.cpp src/probe.cpp src/join.cpp src/sysui.cpp src/d3dcompile.cpp src/encore_look.cpp
@@ -111,7 +112,7 @@ case "$target" in
     dll)
         icons
         # the platform version is a define of overlay.cpp's, not a file it includes
-        [ "$(obj_of src/overlay.cpp -mod)" -nt "$root/third_party/fh2-mod-platform/VERSION" ] || rm -f "$(obj_of src/overlay.cpp -mod)"
+        [ "$(obj_of src/overlay.cpp -mod)" -nt "$root/../paddock/third_party/fh2-mod-platform/VERSION" ] || rm -f "$(obj_of src/overlay.cpp -mod)"
         compile "${common[@]}" "src/overlay.cpp:-mod:-DFH2MOD_PLATFORM_VERSION=\"$PLATFORM\"" src/voice.cpp src/sfx.cpp
         "$CXX" "${link[@]}" -s -shared -o build/FH2MPGuide.dll "$(obj_of src/overlay.cpp -mod)" "$(obj_of src/voice.cpp)" "$(obj_of src/sfx.cpp)" $(common_objs) \
             "${libs[@]}" -l:libopus.a
