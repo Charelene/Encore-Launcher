@@ -1,20 +1,37 @@
 name: ci
 
 # The checks of release/ci.sh on every pull request (into main, a release-* branch, or another pull request's branch), and on every push
-# to main and release-* branches, so a change shows its checks on the pull request before it merges (until now they ran only inside
-# release.yml, on a tag, after the merge).
-#   rust (windows)   cargo fmt, clippy -D warnings and the workspace's tests on x86_64-pc-windows-gnu, then the launcher and stub exes
-#   rust (linux)     the same lane on Ubuntu 22.04, the system the AppImage is built on
-#   guide            the Guide (guide/build.sh, MSYS2 mingw64 g++ and libopus) and its tests, AvatarDriver.dll and its frame test,
-#                    the Guide's headers against FH2MP's at proto/FH2MP_COMMIT
-#   interop          proto/ and testdata/ against FH2MP's at proto/FH2MP_COMMIT, the Rust chat client against the Go test server
-# Each lane is its own job, so a failure names its lane on the pull request. The toolchains are the ones release.yml builds with.
-# Build caches (rust-cache) are saved by pushes to main and release-* only: GitHub lets a pull request read its base's and main's
-# caches but not another pull request's, so every pull request starts from the last merge instead of from nothing.
+# to main and release-* branches, so a change shows its checks on the pull request before it merges (release.yml runs them again on a tag).
+#   changes          the files the change touches (a pull request's merge commit against its base, a push against the branch before it),
+#                    which decide the jobs below
+#   rust (linux)     cargo fmt, clippy -D warnings and the workspace's tests on Ubuntu 22.04, the system the AppImage is built on, in one
+#                    compile (release/ci.sh lane_rust)
+#   interop          proto/ and testdata/ against FH2MP's at proto/FH2MP_COMMIT, the Rust chat client against the Go test server built
+#                    from that commit; nothing in it is Windows', so it runs on Ubuntu 22.04
+#   windows          the rust lane on x86_64-pc-windows-gnu (its one compile also builds the launcher and stub exes), then the guide lane:
+#                    the Guide (guide/build.sh, MSYS2 mingw64 g++ and libopus) and its tests, AvatarDriver.dll and its frame test, the
+#                    Guide's headers against FH2MP's at proto/FH2MP_COMMIT. One job, so checkout, toolchains and build cache are set up
+#                    once; release/ci.sh runs both lanes and names every one that failed
+# windows runs for pushes to main and release-* branches, runs by hand, and pull requests into main or a release-* branch that are not
+# drafts (a draft marked ready for review runs it), when the change touches what the Windows build reads: crates/, guide/, avatar-driver/,
+# assets/ (the exes' icon), the paddock submodule, Cargo.toml or Cargo.lock, rustfmt.toml, proto/FH2MP_COMMIT, release/ci.sh or .github/.
+# A pull request into another pull request's branch gets the Linux jobs only. A pull request of documentation alone runs only `changes`;
+# a push of documentation alone starts no run.
+# The filters are conditions on the jobs, not the workflow's `paths`: a skipped job's check counts as passed where checks are required,
+# while a workflow that never starts leaves a required check waiting. Should `changes` fail, every lane runs.
+# The toolchains are the ones release.yml builds with. Every job times out at 10 minutes, windows (two lanes) at 30 (from no cache it
+# takes about 17; a warm run of a lane is 3 to 5), so a hung test fails fast; a build from no cache is run again once main has saved its cache.
+# Caches (rust-cache, with ccache's objects of the Guide's C++; interop's also with Go's modules, toolchain and build cache; MSYS2's
+# packages for windows) are saved by pushes to main only, one per job: GitHub lets every branch and pull request read main's caches, and it
+# drops the least recently used caches once a repository holds 10 GB, which copies for every release branch (and earlier, every pull
+# request) reached, so builds started from nothing; a run on main saves what it built even when it fails or times out, so a build from no
+# cache finishes in steps.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main, "release-*"]
+    paths-ignore: ["**.md", "LICENSE", "crowdin.yml"]
   workflow_dispatch:
 
 permissions:
@@ -32,112 +49,181 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
-  rust-windows:
-    name: rust (windows)
-    runs-on: windows-2022
-    timeout-minutes: 75
+  changes:
+    name: changes
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    outputs:
+      code: ${{ steps.paths.outputs.code }}
+      windows: ${{ steps.paths.outputs.windows }}
     steps:
-      # the runner's Git turns LF into CRLF by default; signed manifests and test vectors must stay as committed
-      - name: keep line endings
-        run: git config --global core.autocrlf false
+      # a pull request's merge commit and its parents (the base branch, then the pull request's head)
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { submodules: true }
-      - name: toolchains
-        shell: pwsh
+        with: { fetch-depth: 2 }
+      # code: anything but documentation (the push trigger's paths-ignore); windows: what the windows job's build and checks read.
+      # Anything else (a run by hand, a new branch, a commit before the push that cannot be fetched) counts as touching everything
+      - name: paths
+        id: paths
+        env: { EVENT: "${{ github.event_name }}", BEFORE: "${{ github.event.before }}" }
         run: |
-          C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils"
-          if ($LASTEXITCODE) { throw "pacman failed" }
-          rustup toolchain install 1.99.1-x86_64-pc-windows-gnu --profile minimal --component rustfmt,clippy
-          rustup default 1.99.1-x86_64-pc-windows-gnu
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { shared-key: windows-gnu, save-if: "${{ github.event_name != 'pull_request' }}" }
-      - name: fmt, clippy and tests
-        shell: bash
-        run: |
-          export PATH="/c/msys64/mingw64/bin:$PATH"
-          bash release/ci.sh rust
-      - name: build the launcher and the stub
-        shell: bash
-        run: |
-          export PATH="/c/msys64/mingw64/bin:$PATH"
-          cargo build --locked -p encore-launcher -p encore-stub
+          all() { printf 'code=true\nwindows=true\n' >> "$GITHUB_OUTPUT"; echo "every lane"; exit 0; }
+          case $EVENT in
+            pull_request) from=HEAD^1 ;;
+            push) [ -n "${BEFORE//0/}" ] && git fetch -q --no-tags --depth=1 origin "$BEFORE" || all; from=$BEFORE ;;
+            *) all ;;
+          esac
+          files=$(git diff --name-only "$from" HEAD) || all
+          code=false windows=false
+          while IFS= read -r f; do
+            case $f in
+              "" | *.md | LICENSE | crowdin.yml) continue ;;
+            esac
+            code=true
+            case $f in
+              crates/* | guide/* | avatar-driver/* | assets/* | paddock | Cargo.* | rustfmt.toml | rust-toolchain* | proto/FH2MP_COMMIT | \
+                release/ci.sh | .github/*) windows=true ;;
+            esac
+          done <<< "$files"
+          printf '%s\n' "$files"
+          printf 'code=%s\nwindows=%s\n' "$code" "$windows" | tee -a "$GITHUB_OUTPUT"
 
   rust-linux:
     name: rust (linux)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { submodules: true }
       - name: toolchains
         run: |
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -qq
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y libasound2-dev pkg-config
+          # the image's package index can name versions the mirror no longer has (a 404 for libasound2-dev): read it anew first
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -q
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y libasound2-dev pkg-config ccache
           rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
           rustup default 1.99.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { shared-key: linux, save-if: "${{ github.event_name != 'pull_request' }}" }
-      # the launcher is compiled by clippy --all-targets and cargo test here; release.yml builds the AppImage
+        with:
+          shared-key: linux
+          save-if: "${{ github.ref == 'refs/heads/main' }}"
+          cache-on-failure: true
+          cache-directories: ${{ runner.temp }}/ccache
+      # what the cache holds is enough offline; only crates it lacks are downloaded. The cargo runs below are offline
+      - name: dependencies
+        run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+      # release.yml builds the AppImage
+      # ccache for the Guide's C++, as on Windows
       - name: fmt, clippy and tests
+        env: { CARGO_NET_OFFLINE: "true", CXX: ccache g++, CCACHE_DIR: "${{ runner.temp }}/ccache", CCACHE_COMPILERCHECK: content, CCACHE_MAXSIZE: 500M }
         run: bash release/ci.sh rust
-
-  guide:
-    name: guide
-    runs-on: windows-2022
-    timeout-minutes: 45
-    steps:
-      - name: keep line endings
-        run: git config --global core.autocrlf false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { submodules: true }
-      # FH2MP holds the masters of the Guide's shared headers (public); the lane compares them at proto/FH2MP_COMMIT
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { repository: Charelene/FH2MP, path: FH2MP, fetch-depth: 0 }
-      - name: toolchains
-        shell: pwsh
-        run: |
-          C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils mingw-w64-x86_64-opus"
-          if ($LASTEXITCODE) { throw "pacman failed" }
-          rustup toolchain install 1.99.1-x86_64-pc-windows-gnu --profile minimal
-          rustup default 1.99.1-x86_64-pc-windows-gnu
-      # AvatarDriver.dll's frame test runs encore-fh2-driver (cargo) for its vectors
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { shared-key: windows-gnu-guide, save-if: "${{ github.event_name != 'pull_request' }}" }
-      # Git Bash with MSYS2's mingw64 on PATH, as release.yml's checks job and the maintainer's PC
-      - name: guide lane
-        shell: bash
-        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP" }
-        run: |
-          export PATH="/c/msys64/mingw64/bin:$PATH"
-          bash release/ci.sh guide
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with: { name: guide-dll, path: guide/build/FH2MPGuide.dll, if-no-files-found: error, retention-days: 7 }
 
   interop:
     name: interop
-    runs-on: windows-2022
-    timeout-minutes: 60
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
     steps:
-      - name: keep line endings
-        run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { submodules: true }
       # FH2MP holds the masters of proto/ and testdata/ and the Go chat test server (public)
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { repository: Charelene/FH2MP, path: FH2MP, fetch-depth: 0 }
+      # fh2mp-mtproto and encore-core need no system library (SQLite is built in); Go is the runner's, which fetches the Go release that
+      # FH2MP's go.mod at the pinned commit asks for, as every FH2MP build does
+      - name: toolchains
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-interop
+          save-if: "${{ github.ref == 'refs/heads/main' }}"
+          cache-on-failure: true
+          # Go's modules (with the Go toolchain FH2MP's go.mod asks for) and build cache: about a minute of every run otherwise
+          cache-directories: |
+            ${{ runner.temp }}/gomod
+            ${{ runner.temp }}/gocache
+      # what the cache holds is enough offline; only crates it lacks are downloaded. The cargo runs below are offline
+      - name: dependencies
+        run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+      - name: interop lane
+        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP", CARGO_NET_OFFLINE: "true", GOMODCACHE: "${{ runner.temp }}/gomod", GOCACHE: "${{ runner.temp }}/gocache" }
+        run: |
+          go version
+          bash release/ci.sh interop
+
+  windows:
+    name: windows (rust, guide)
+    needs: changes
+    if: >-
+      ${{ !cancelled() && needs.changes.outputs.windows != 'false' && (github.event_name != 'pull_request' ||
+      (!github.event.pull_request.draft && (github.base_ref == 'main' || startsWith(github.base_ref, 'release-')))) }}
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      # MSYS2 mingw64's g++ and binutils (the GNU toolchain's linker, dlltool and windres), ccache, and libopus for the Guide
+      MSYS2_PACKAGES: mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils mingw-w64-x86_64-ccache mingw-w64-x86_64-opus
+    steps:
+      # the runner's Git turns LF into CRLF by default; signed manifests, test vectors and the byte-compared FH2MP copies must stay as committed
+      - name: keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { submodules: true }
+      # FH2MP holds the masters of the Guide's shared headers (public); the guide lane compares them at proto/FH2MP_COMMIT
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { repository: Charelene/FH2MP, path: FH2MP, fetch-depth: 0 }
+      # pacman's downloads, keyed on the package list and the runner image, whose package database decides the versions pacman installs
+      # (pacman -S without -y); with them in its cache, pacman installs without downloading
+      - name: MSYS2 package cache key
+        id: pacman
+        shell: bash
+        run: echo "key=msys2-pacman-${ImageVersion:-unknown}-$(printf %s "$MSYS2_PACKAGES" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        id: pacman-cache
+        with:
+          path: C:\msys64\var\cache\pacman\pkg
+          key: ${{ steps.pacman.outputs.key }}
       - name: toolchains
         shell: pwsh
         run: |
-          C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils"
+          C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed $env:MSYS2_PACKAGES"
           if ($LASTEXITCODE) { throw "pacman failed" }
-          rustup toolchain install 1.99.1-x86_64-pc-windows-gnu --profile minimal
+          rustup toolchain install 1.99.1-x86_64-pc-windows-gnu --profile minimal --component rustfmt,clippy
           rustup default 1.99.1-x86_64-pc-windows-gnu
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        if: github.ref == 'refs/heads/main' && steps.pacman-cache.outputs.cache-hit != 'true'
+        with:
+          path: C:\msys64\var\cache\pacman\pkg
+          key: ${{ steps.pacman.outputs.key }}
+      # also AvatarDriver.dll's frame test, which runs encore-fh2-driver (cargo) for its vectors
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { shared-key: windows-gnu-interop, save-if: "${{ github.event_name != 'pull_request' }}" }
-      - name: interop lane
+        with:
+          shared-key: windows-gnu
+          save-if: "${{ github.ref == 'refs/heads/main' }}"
+          cache-on-failure: true
+          cache-directories: ${{ runner.temp }}/ccache
+      # what the cache holds is enough offline; only crates it lacks are downloaded. The cargo runs below are offline: cargo would
+      # otherwise ask crates.io about every dependency first (22 s on Windows)
+      - name: dependencies
         shell: bash
-        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP" }
+        run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+      # Git Bash with MSYS2's mingw64 on PATH, as release.yml's checks job and the maintainer's PC.
+      # ccache: encore-guide's build.rs compiles the Guide's C++ (Dear ImGui and the Guide, -O2) on every run, about 40 s of the cores;
+      # by content, since pacman installs g++ anew each run. Named for cc's target only (CXX_<target>): guide/build.sh runs "$CXX" as one
+      # program and compiles with g++
+      - name: rust and guide lanes
+        shell: bash
+        env:
+          FH2MP_SRC: "${{ github.workspace }}/FH2MP"
+          CARGO_NET_OFFLINE: "true"
+          CXX_x86_64_pc_windows_gnu: ccache g++
+          CCACHE_DIR: "${{ runner.temp }}/ccache"
+          CCACHE_COMPILERCHECK: content
+          CCACHE_MAXSIZE: 500M
         run: |
           export PATH="/c/msys64/mingw64/bin:$PATH"
-          go version
-          bash release/ci.sh interop
+          bash release/ci.sh rust guide
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: guide-dll, path: guide/build/FH2MPGuide.dll, if-no-files-found: error, retention-days: 7 }

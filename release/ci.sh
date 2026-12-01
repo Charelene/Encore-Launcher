@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Encore Launcher's checks, by lane. With no lane: rust and guide.
-#   rust     cargo fmt, clippy (warnings are errors) and the tests of the workspace
+#   rust     cargo fmt, clippy (warnings are errors) and the tests of the workspace, in one compile (see lane_rust)
 #   guide    builds the Guide (guide/build.sh) and runs its memory, voice, sound, swap chain and chat link tests; the headers copied
 #            from FH2MP must equal FH2MP's at proto/FH2MP_COMMIT (needs FH2MP_SRC); builds AvatarDriver.dll (avatar-driver/build.sh) and
 #            holds its pose code to encore-fh2-driver's on made-up poses (frame_test)
@@ -52,10 +52,22 @@ fmt_check() {
     cargo fmt --check "${pkgs[@]}"
 }
 
+# One compile for clippy and the tests: clippy-driver is the workspace's rustc (RUSTC_WORKSPACE_WRAPPER, as `cargo clippy` sets it), so
+# building every target (lib, bins, tests, examples, as `cargo clippy --all-targets` checks them) lints them with -D warnings while it
+# compiles them, and `cargo test` then runs what that built. `cargo clippy` would check every dependency once more first (metadata only)
+# before the tests compile them: on a build from no cache, a third of the lane. The dependencies are built as plain rustc builds them.
 lane_rust() {
     run "cargo fmt" fmt_check
-    run "cargo clippy" cargo clippy --workspace --all-targets --locked -- -D warnings
-    run "cargo test" cargo test --workspace --locked
+    local driver
+    if ! driver=$(rustup which clippy-driver 2>/dev/null); then
+        echo "no clippy-driver (rustup component add clippy)" >&2
+        failed+=("cargo clippy")
+        return
+    fi
+    run "cargo clippy and the build of the tests" env RUSTC_WORKSPACE_WRAPPER="$driver" CLIPPY_ARGS="-D__CLIPPY_HACKERY__warnings__CLIPPY_HACKERY__" \
+        cargo build --workspace --all-targets --locked
+    run "cargo test" env RUSTC_WORKSPACE_WRAPPER="$driver" CLIPPY_ARGS="-D__CLIPPY_HACKERY__warnings__CLIPPY_HACKERY__" \
+        cargo test --workspace --locked
 }
 
 lane_guide() {

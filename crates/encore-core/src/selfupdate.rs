@@ -28,9 +28,9 @@ use crate::version::{newer, vkey};
 /// Where Encore's releases are: the releases of its public source repository (the Signer publishes them there).
 pub const RELEASES_REPO: &str = "Charelene/Encore-Launcher";
 /// The public half of Encore's release key. The private half exists only in the Signer's protected environment (encore-signer) and,
-/// offline, in the maintainer's password manager. Empty until the key is made: then no manifest verifies and Encore offers nothing.
-/// `ENCORE_RELEASE_PUBKEY` replaces it for tests.
-pub const RELEASE_PUBKEY_B64: &str = "";
+/// offline, in the maintainer's password manager (made 2026-12-01 with the Signer's `scrutineer keygen`; the same value is the Signer's
+/// products/encore.json publicKey). Builds from 2.1.7 on carry it. `ENCORE_RELEASE_PUBKEY` replaces it for tests.
+pub const RELEASE_PUBKEY_B64: &str = "yc5SkJAZCqiMCuCtKsS7Y1pEjesA/70G7Fj/g3wDLuw=";
 
 /// The key this build trusts for its own updates (what `--cli release-key` prints, for the Signer's check).
 pub fn release_pubkey() -> String {
@@ -44,9 +44,9 @@ pub fn release_pubkey() -> String {
 pub const CARRIER_REPO: &str = "Charelene/FH3MP";
 pub const CARRIER_PUBKEY_B64: &str = "aqlOiXlQwthqMQdpvEIgA+UYgf/QpoOo2a7z6AfTDHo=";
 
-/// Encore updates from its own releases (Charelene/Encore-Launcher, signed by the Signer) once this build trusts a key for them; until
-/// then (2.1.0, shipped before the Signer was set up: the user, 2026-11-20) from the FH3MP releases, as 2.0.x did, and the Signer's
-/// path stays dormant.
+/// Encore updates from its own releases (Charelene/Encore-Launcher, signed by the Signer) when this build trusts a key for them, as
+/// every build from 2.1.7 on does; 2.1.0 to 2.1.6 shipped before the Signer was set up (the user, 2026-11-20), trust none, and update
+/// from the FH3MP releases, as 2.0.x did.
 pub fn own_releases() -> bool {
     !release_pubkey().trim().is_empty()
 }
@@ -898,16 +898,22 @@ mod tests {
         assert_eq!(installer_args(None), INSTALLER_FLAGS);
     }
 
-    /// Without Encore's own release key (2.1.0 before the Signer) the feed is the FH3MP releases with FH3MP's key, and the newest tag
-    /// is kept under 2.0.x's `encore:` key; with it, Charelene/Encore-Launcher and `encore-releases:`.
+    /// With Encore's own release key (every build from 2.1.7) the feed is Charelene/Encore-Launcher with that key, and the newest tag
+    /// is kept under `encore-releases:`; builds without it (2.1.0 to 2.1.6) read the FH3MP releases with FH3MP's key under 2.0.x's
+    /// `encore:` key, and the FH3MP release tool's manifest still offers them Encore's installer and AppImage.
     #[test]
-    fn without_its_own_key_encore_reads_the_fh3mp_releases_as_2_0_did() {
-        assert!(RELEASE_PUBKEY_B64.is_empty(), "this test describes a build without the Signer's key");
+    fn with_its_own_key_encore_reads_its_own_releases_and_older_builds_the_fh3mp_ones() {
+        use base64::Engine;
+        let key = base64::engine::general_purpose::STANDARD
+            .decode(RELEASE_PUBKEY_B64)
+            .expect("the release key is base64");
+        assert_eq!(key.len(), 32, "an Ed25519 public key");
+        assert_ne!(RELEASE_PUBKEY_B64, CARRIER_PUBKEY_B64, "Encore's key is its own, not FH3MP's");
         if std::env::var_os("ENCORE_RELEASE_PUBKEY").is_none() && std::env::var_os("FH3MP_RELEASE_PUBKEY").is_none() {
-            assert!(!own_releases());
+            assert!(own_releases());
             let f = feed();
-            assert_eq!((f.repo.as_str(), f.pubkey.as_str()), (CARRIER_REPO, CARRIER_PUBKEY_B64));
-            assert_eq!(seen_key("stable"), "encore:stable");
+            assert_eq!((f.repo.as_str(), f.pubkey.as_str()), (RELEASES_REPO, RELEASE_PUBKEY_B64));
+            assert_eq!(seen_key("stable"), "encore-releases:stable");
         }
         // 2.0.x's key (cutover's selfupdate.rs seen_key) and the release's own
         assert_eq!(seen_key_for(false, "dev"), "encore:dev");
