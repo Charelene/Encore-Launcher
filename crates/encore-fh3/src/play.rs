@@ -202,10 +202,13 @@ impl Fh3 {
     }
 
     /// The installed shim is the one to play with: the signed release's (with its cloud helper) when one is known, and at least the
-    /// server's minimum.
+    /// server's minimum. The dev launcher with the shim pinned (`pin_shim`, the setting FH2 reads too) keeps any shim of ours, a local
+    /// build as well: the pin passes over the release's shim and helper, never the server's minimum or a missing helper.
     pub fn pack_current(&self, ver: &str) -> bool {
         let wanted = self.manifest.as_ref().and_then(pack::wanted);
-        let release_ok = wanted.is_none_or(|w| w["shimVersion"].as_str() == Some(ver) && pack::cloud_ok(&self.folder(), w["cloudSha256"].as_str()));
+        let pinned = self.dev && self.settings.pin_shim;
+        let release_ok =
+            pinned || wanted.is_none_or(|w| w["shimVersion"].as_str() == Some(ver) && pack::cloud_ok(&self.folder(), w["cloudSha256"].as_str()));
         release_ok && pack::cloud_ok(&self.folder(), None) && pack::shim_at_least(ver, self.status["minShim"].as_str().unwrap_or(""))
     }
 
@@ -745,6 +748,38 @@ mod tests {
         f.fh3.server = "http://127.0.0.1:9".into();
         let b = f.prepare_play(true).unwrap_err();
         assert_eq!(b.code, "unreachable", "{b}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A locally built shim stays on Play in the dev launcher with the shim pinned; the server's minimum and the helper still count.
+    #[test]
+    fn the_dev_pin_keeps_a_local_shim_above_the_minimum() {
+        let d = std::env::temp_dir().join(format!("encore-fh3-pin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let fh3 = |dev: bool, pin: bool| {
+            let s = Settings {
+                azimuth_dir: d.display().to_string(),
+                pin_shim: pin,
+                ..Default::default()
+            };
+            let mut f = Fh3::new(s, dev, d.join("config"), d.join("cache"));
+            f.status = json!({"minShim": "26"});
+            f.manifest =
+                Some(json!({"mod": {"shimVersion": "27", "dllSha256": "00", "cloudSha256": encore_core::download::sha256_bytes(b"MZ cloud")}}));
+            f
+        };
+        // no helper beside azimuth.exe: nothing is current, pinned or not
+        assert!(!fh3(true, true).pack_current("27"));
+        std::fs::write(d.join(pack::CLOUD_EXE), b"MZ cloud").unwrap();
+        for (dev, pin) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert!(fh3(dev, pin).pack_current("27"), "the release's shim, dev {dev} pin {pin}");
+            assert_eq!(fh3(dev, pin).pack_current("28"), dev && pin, "a local build, dev {dev} pin {pin}");
+            assert!(!fh3(dev, pin).pack_current("25"), "below the server's minimum, dev {dev} pin {pin}");
+        }
+        // a locally built helper: the pin keeps it too
+        std::fs::write(d.join(pack::CLOUD_EXE), b"MZ local cloud").unwrap();
+        assert!(fh3(true, true).pack_current("28") && !fh3(true, false).pack_current("27") && !fh3(false, true).pack_current("27"));
         let _ = std::fs::remove_dir_all(&d);
     }
 }
