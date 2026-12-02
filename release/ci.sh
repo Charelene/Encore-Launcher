@@ -50,22 +50,22 @@ run() { # run <name> <command...>
     fi
 }
 
-# `cargo test` writes its output to the lane's results file as well (no colors: verify reads the text); CARGO_LAST_OUT, when set, gets a copy
-# of this one run's output for a check of what ran. Every other cargo command is cargo.
+# `cargo test` writes its output to the lane's results file as well (no colors: verify reads the text). Every other cargo command is cargo.
 cargo() {
     if [ "${1:-}" != test ]; then
         command cargo "$@"
         return
     fi
     local log=${results:+$results/$lane_now.cargo.txt}
-    CARGO_TERM_COLOR=never command cargo "$@" 2>&1 | tee -a "${log:-/dev/null}" "${CARGO_LAST_OUT:-/dev/null}"
+    CARGO_TERM_COLOR=never command cargo "$@" 2>&1 | tee -a "${log:-/dev/null}"
     return "${PIPESTATUS[0]}"
 }
 
 # same_as_fh2mp <file here> <path in FH2MP> [skip first line]: the copy equals FH2MP's file at the pinned commit
 same_as_fh2mp() {
     local here=$1 there=$2 skip=${3:-0}
-    if [ ! -d "$fh2mp/.git" ] && [ ! -f "$fh2mp/.git" ]; then        echo "no FH2MP checkout at $fh2mp (set FH2MP_SRC)" >&2
+    if [ ! -d "$fh2mp/.git" ] && [ ! -f "$fh2mp/.git" ]; then
+        echo "no FH2MP checkout at $fh2mp (set FH2MP_SRC)" >&2
         return 1
     fi
     if ! git -C "$fh2mp" cat-file -e "$commit:$there" 2>/dev/null; then
@@ -78,10 +78,34 @@ same_as_fh2mp() {
     fi
 }
 
+# The Go chat test server, from the pinned FH2MP commit (not from whatever the checkout holds now), built into $server_dir/. The rust lane
+# starts it in the background while cargo compiles; the tests of fh2mp-mtproto (tests/interop.rs) and encore-core (chat.rs) run against it.
+build_test_server() {
+    git -C "$fh2mp" archive "$commit" native | tar -x -C "$server_dir" &&
+        (cd "$server_dir/native" && go build -o "$server_dir/fh2mp-mt-testserver$(go env GOEXE)" ./cmd/fh2mp-mt-testserver)
+}
+
+wait_for_test_server() {
+    local rc
+    wait "$server_pid"
+    rc=$?
+    cat "$server_dir/build.log"
+    [ $rc = 0 ] || echo "the Go chat test server did not build from FH2MP ${commit:0:7} (FH2MP_SRC=$fh2mp)" >&2
+    return $rc
+}
+
 lane_rust() {
+    server_dir=$(mktemp -d)
+    build_test_server > "$server_dir/build.log" 2>&1 &
+    server_pid=$!
     run "cargo fmt" cargo fmt --all --check
     run "cargo clippy" cargo clippy --workspace --all-targets --locked -- -D warnings
+    run "chat test server" wait_for_test_server
+    # a server that did not build fails the lane (and the tests that need it fail too: ENCORE_REQUIRE_INTEROP is set), none is skipped
+    export FH2MP_MT_TESTSERVER="$server_dir/fh2mp-mt-testserver$(go env GOEXE)"
     run "cargo test" cargo test --workspace --locked
+    unset FH2MP_MT_TESTSERVER
+    rm -rf "$server_dir"
 }
 
 guide_test_programs() {
