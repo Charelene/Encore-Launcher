@@ -10,6 +10,8 @@
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
+# no debug info in the test builds, as ci.yml has always set it: the tests need none, and it slows every link (an override still wins)
+export CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG:-0}
 lanes=("$@")
 [ ${#lanes[@]} -eq 0 ] && lanes=(rust guide)
 fh2mp=${FH2MP_SRC:-$root/../FH2MP}
@@ -48,10 +50,21 @@ lane_rust() {
     run "cargo test" cargo test --workspace --locked
 }
 
+guide_test_programs() {
+    local t
+    for t in memtest voicetest sfxtest chaintest linktest; do
+        bash guide/build.sh "$t" &
+    done
+    wait
+}
+
 lane_guide() {
     run "guide header fh2mp_online.h" same_as_fh2mp guide/include/fh2mp_online.h shim/src/fh2mp_online.h 1
     run "guide header chat_link_wire.h" same_as_fh2mp guide/include/chat_link_wire.h shim/src/chat_link_wire.h 1
     run "guide build" bash guide/build.sh
+    # the test programs compile and link side by side (the DLL build compiled every shared object); the steps below then find them up to
+    # date, run each one and report a build that failed
+    run "guide test programs" guide_test_programs
     for t in memtest:memnotice-test voicetest:voice-test sfxtest:sfx-test chaintest:swapchain-test linktest:link-test; do
         run "guide $t" sh -c "bash guide/build.sh ${t%%:*} && guide/build/${t#*:}.exe"
     done
