@@ -766,6 +766,9 @@ impl Fh2 {
             Ok(false) => {}
             Err(e) => tracing::warn!(target: "play", error = %e, "play.guide_look_failed"),
         }
+        // a running Medal (a swap-chain stop at startup, #606) or a GPU with little memory of its own (#496): the player can act on both
+        // before the game starts
+        notes.extend(encore_core::warnings::pre_play());
         tracing::info!(target: "play", name = %acct["gamertag"].as_str().unwrap_or(""), ingame = %shown, gamerpic = %pic, saves = %adopted, azimuth_dir = %folder.display(), "play.prepared");
         Ok(notes.into_iter().filter(|n| !n.is_empty()).collect())
     }
@@ -1433,7 +1436,7 @@ pub const MOD_CRASHES: &str = "fh2-mods/crashes";
 const CRASH_LOG_DIRS: [&str; 3] = ["fh2-mods", "fh2-mods/*", "fh2extra"];
 
 /// The FH2 known causes a crash report names, in the order the FH2MP launcher checked them (Azimuth-level ones included).
-pub const CRASH_CAUSES: [encore_core::crashreport::Cause; 7] = [
+pub const CRASH_CAUSES: [encore_core::crashreport::Cause; 8] = [
     encore_core::crashreport::RTSS,
     encore_core::crashreport::MIXED_AZIMUTH,
     (
@@ -1448,6 +1451,7 @@ pub const CRASH_CAUSES: [encore_core::crashreport::Cause; 7] = [
     ),
     encore_core::crashreport::BINDING_TIER,
     encore_core::crashreport::DEVICE_REMOVED,
+    encore_core::crashreport::SWAP_CHAIN_DENIED,
     encore_core::crashreport::DISK_FULL,
 ];
 

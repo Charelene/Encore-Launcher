@@ -570,6 +570,18 @@ pub fn gpu_check_advice() -> &'static str {
     }
 }
 
+/// The exe names (lower case) of every running process, for the pre-Play notes about other programs (warnings.rs); empty off Windows.
+pub fn process_names() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        win::process_names()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
 #[cfg(windows)]
 mod win {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
@@ -577,6 +589,28 @@ mod win {
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+
+    /// The exe names (lower case) of every running process: the pre-Play notes (warnings.rs) look for a running capture tool by name.
+    pub fn process_names() -> Vec<String> {
+        let mut out = Vec::new();
+        // SAFETY: a process snapshot walked with a properly sized entry; the snapshot handle is closed here.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+                return out;
+            }
+            let mut e: PROCESSENTRY32W = std::mem::zeroed();
+            e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut ok = Process32FirstW(snap, &mut e);
+            while ok != 0 {
+                let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+                out.push(String::from_utf16_lossy(&e.szExeFile[..n]).to_lowercase());
+                ok = Process32NextW(snap, &mut e);
+            }
+            CloseHandle(snap);
+        }
+        out
+    }
 
     /// The ids of azimuth.exe processes whose image is `want` (lower case, absolute) or, when that path spells it another way, the same
     /// file (`want_final`, `final_path`).

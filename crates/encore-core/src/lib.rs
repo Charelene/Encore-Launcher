@@ -44,6 +44,7 @@ pub mod settings;
 pub mod steps;
 pub mod tunnel;
 pub mod version;
+pub mod warnings;
 pub mod x360;
 
 /// This launcher's version, as the server compares it with minLauncher.
