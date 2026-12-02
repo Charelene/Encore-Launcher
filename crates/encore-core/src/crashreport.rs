@@ -498,6 +498,15 @@ pub const DEVICE_REMOVED: Cause = (
     &[r"\bD3D12 device removed\b"],
     "The graphics driver reset while the game ran. Update the graphics driver, remove any GPU overclock and close overlays and other heavy programs, then play again.",
 );
+/// #606 (report `d69b4a45c87ba89f`, FH3): Azimuth stopped at startup because CreateSwapChainForHwnd on its D3D12 queue was denied. Medal's
+/// capture hook (medal-hook64-v2.dll) was loaded in both stopped sessions and absent from the working ones on that PC, so Medal is the
+/// likely trigger (inferred); the advice names the capture tools rather than only the one report's DLL. Detected regardless of the game,
+/// and the text is the crash line, which exists on both titles.
+pub const SWAP_CHAIN_DENIED: Cause = (
+    "crash",
+    &[r"CreateSwapChainForHwnd.*0x80070005"],
+    "Azimuth could not make its window's swap chain because a capture or overlay tool held it. Medal is the likely one (it was loaded in both sessions that stopped this way, #606), but RTSS and other overlays hook the swap chain too. Close Medal and any other capture or overlay tool, check their tray icons are gone, then play again. If it still fails, update the graphics driver and reinstall Azimuth through the launcher.",
+);
 pub const DISK_FULL: Cause = (
     "log",
     &[r"\berror 112\b"],
@@ -949,6 +958,28 @@ mod tests {
         };
         assert!(known_cause(&c, &[RTSS, DEVICE_REMOVED]).starts_with("RivaTuner"));
         assert_eq!(known_cause(&c, &[DEVICE_REMOVED]), "");
+    }
+
+    /// #606: the swap-chain stop names the capture tools (Medal first) and does not fire for another CreateSwapChainForHwnd result.
+    #[test]
+    fn a_denied_swap_chain_names_the_capture_tools() {
+        let mut c = Crash {
+            folder: PathBuf::from("."),
+            line: "410844125 tid=16164 STOPPED CreateSwapChainForHwnd on the D3D12 queue HRESULT=0x80070005 at azimuth+0x4c619 (modified: DWrite.dll; WINMM.dll; the game's code in 45 places)".into(),
+            dump: None,
+            when: 0.0,
+            seen: 0.0,
+            mod_crash: None,
+            game: "Forza Horizon 3".into(),
+            memory: None,
+        };
+        let hint = known_cause(&c, &[RTSS, SWAP_CHAIN_DENIED]);
+        assert!(
+            hint.starts_with("Azimuth could not make its window's swap chain") && hint.contains("Medal"),
+            "{hint}"
+        );
+        c.line = "STOPPED CreateSwapChainForHwnd on the D3D12 queue HRESULT=0x8000000a at azimuth+0x4c619".to_string();
+        assert_eq!(known_cause(&c, &[SWAP_CHAIN_DENIED]), "");
     }
 
     #[test]

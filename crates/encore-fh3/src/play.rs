@@ -69,11 +69,12 @@ impl std::fmt::Display for Blocked {
 
 /// The known causes a Forza Horizon 3 crash report names: the ones of every game under Azimuth (FH3 has no causes of its own yet), in
 /// Forza Horizon 2's order (encore-fh2 CRASH_CAUSES).
-pub const CRASH_CAUSES: [crashreport::Cause; 5] = [
+pub const CRASH_CAUSES: [crashreport::Cause; 6] = [
     crashreport::RTSS,
     crashreport::MIXED_AZIMUTH,
     crashreport::BINDING_TIER,
     crashreport::DEVICE_REMOVED,
+    crashreport::SWAP_CHAIN_DENIED,
     crashreport::DISK_FULL,
 ];
 
@@ -414,6 +415,9 @@ impl Fh3 {
                 "picture not updated".into()
             }
         };
+        // a running Medal (a swap-chain stop at startup, #606) or a GPU with little memory of its own (#496): the player can act on both
+        // before the game starts
+        notes.extend(encore_core::warnings::pre_play());
         tracing::info!(target: "play", game = "fh3", name = %acct["gamertag"].as_str().unwrap_or(""), gamerpic = %gamerpic, azimuth_dir = %folder.display(), "play.prepared");
         Ok(notes)
     }
