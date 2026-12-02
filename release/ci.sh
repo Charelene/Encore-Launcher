@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Encore Launcher's checks, by lane. With no lane: rust and guide.
-#   rust     cargo fmt, clippy (warnings are errors) and the tests of the workspace in ONE `cargo test --workspace`. That includes the
+#   rust     cargo fmt, clippy (warnings are errors; in its own target directory, beside the test build) and the tests of the workspace in ONE `cargo test --workspace`. That includes the
 #            Rust chat client's tests against the Go chat test server (fh2mp-mtproto tests/interop.rs, encore-core chat.rs): the server
 #            is built from FH2MP at proto/FH2MP_COMMIT while cargo compiles (needs FH2MP_SRC and Go; a server that cannot be built
 #            fails the lane, no test is skipped). The tests of the real pinned files (Azimuth's ZIP, the mod zips, the 360 and avatar packs,
@@ -115,19 +115,49 @@ build_ppcdis() (
     go build -o "$server_dir/ppcdis$(go env GOEXE)" .
 )
 
+# clippy builds the whole workspace once more (check mode, every target), and `cargo test` builds it again: the two cannot share a target
+# directory (each waits for the other's lock), so clippy has its own, a subfolder of the usual one, and runs beside the test build.
+# Its output goes to a log that is printed when it is done; the line of its time in summary.tsv is the time clippy itself took.
+clippy_job() {
+    local t0 rc
+    t0=$(date +%s)
+    CARGO_TERM_COLOR=never CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}/clippy" \
+        command cargo clippy --workspace --all-targets --locked -- -D warnings > "$server_dir/clippy.log" 2>&1
+    rc=$?
+    echo "$rc $(( $(date +%s) - t0 ))" > "$server_dir/clippy.rc"
+    return $rc
+}
+
+wait_for_clippy() {
+    local rc secs
+    echo "== cargo clippy (ran beside the test build)"
+    wait "$clippy_pid"
+    cat "$server_dir/clippy.log"
+    read -r rc secs < "$server_dir/clippy.rc" || { rc=1; secs=0; }
+    if [ "$rc" != 0 ]; then
+        failed+=("cargo clippy")
+    fi
+    if [ -n "$results" ]; then
+        printf '%s\t%s\t%s\t%s\n' "cargo clippy" "$([ "$rc" = 0 ] && echo pass || echo FAIL)" "$secs" "$([ "$rc" = 0 ] || echo "exit $rc")" >> "$results/summary.tsv"
+    fi
+    echo "cargo clippy: exit $rc after ${secs}s"
+}
+
 lane_rust() {
     server_dir=$(mktemp -d)
     build_test_server > "$server_dir/build.log" 2>&1 &
     server_pid=$!
+    clippy_job &
+    clippy_pid=$!
     run "cargo fmt" cargo fmt --all --check
-    run "cargo clippy" cargo clippy --workspace --all-targets --locked -- -D warnings
     # a Go module of its own (not reached by any ./...): it has no tests, so what a lane can hold it to is that it vets and builds
-    run "ppcdis vet and build" sh -c 'cd crates/encore-avatar/tools/ppcdis && go vet ./... && go build -o "$(mktemp -d)/ppcdis" .'
+    run "ppcdis vet and build" build_ppcdis
     run "chat test server" wait_for_test_server
     # a server that did not build fails the lane (and the tests that need it fail too: ENCORE_REQUIRE_INTEROP is set), none is skipped
     export FH2MP_MT_TESTSERVER="$server_dir/fh2mp-mt-testserver$(go env GOEXE)"
     run "cargo test" cargo test --workspace --locked
     unset FH2MP_MT_TESTSERVER
+    wait_for_clippy
     rm -rf "$server_dir"
 }
 
