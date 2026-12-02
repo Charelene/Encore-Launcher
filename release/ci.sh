@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Encore Launcher's checks, by lane. With no lane: rust and guide.
-#   rust     cargo fmt, clippy (warnings are errors) and the tests of the workspace
+#   rust     cargo fmt, clippy (warnings are errors) and the tests of the workspace in ONE `cargo test --workspace`. That includes the
+#            Rust chat client's tests against the Go chat test server (fh2mp-mtproto tests/interop.rs, encore-core chat.rs): the server
+#            is built from FH2MP at proto/FH2MP_COMMIT while cargo compiles (needs FH2MP_SRC and Go; a server that cannot be built
+#            fails the lane, no test is skipped)
 #   guide    builds the Guide (guide/build.sh) and runs its memory, voice, sound, swap chain and chat link tests; the headers copied
 #            from FH2MP must equal FH2MP's at proto/FH2MP_COMMIT (needs FH2MP_SRC); builds AvatarDriver.dll (avatar-driver/build.sh) and
 #            holds its pose code to encore-fh2-driver's on made-up poses (frame_test)
-#   interop  the files copied from FH2MP (proto/fh2mp.tl, testdata/) must equal FH2MP's at proto/FH2MP_COMMIT; the Go chat test server is
-#            built from that commit and the Rust chat client is tested against it (needs FH2MP_SRC and Go): the tests behind the
-#            `interop` feature of fh2mp-mtproto (tests/interop.rs) and encore-core (the two chat tests against the demo server). Those
-#            run here and nowhere else; the rust lane's `cargo test --workspace` does not build them.
+#   interop  the files copied from FH2MP (proto/fh2mp.tl, testdata/) must equal FH2MP's at proto/FH2MP_COMMIT (needs FH2MP_SRC). It runs
+#            no cargo test: the chat client's tests are the rust lane's, so every test runs once
 # FH2MP_SRC: an FH2MP checkout (default: ../FH2MP next to this repository). Exit 1 when a lane fails, with every failure listed.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -18,7 +19,8 @@ lanes=("$@")
 [ ${#lanes[@]} -eq 0 ] && lanes=(rust guide)
 fh2mp=${FH2MP_SRC:-$root/../FH2MP}
 commit=$(tr -d '[:space:]' < proto/FH2MP_COMMIT)
-# the files copied from FH2MP must be there and agree (chat_link.txt and e2e_vectors.json are read by tests of the rust lane)
+# the files copied from FH2MP must be there and agree (chat_link.txt and e2e_vectors.json are read by tests of the rust lane), and the
+# tests that need the Go chat server fail without it instead of saying so and passing
 export ENCORE_REQUIRE_INTEROP=1
 failed=()
 lane_now=
@@ -57,7 +59,7 @@ cargo() {
         return
     fi
     local log=${results:+$results/$lane_now.cargo.txt}
-    CARGO_TERM_COLOR=never command cargo "$@" 2>&1 | tee -a "${log:-/dev/null}" "${CARGO_LAST_OUT:-/dev/null}"
+    CARGO_TERM_COLOR=never command cargo "$@" 2>&1 | tee -a "${log:-/dev/null}"
     return "${PIPESTATUS[0]}"
 }
 
@@ -131,25 +133,6 @@ lane_guide() {
     run "avatar driver frame test" bash avatar-driver/build.sh test
 }
 
-# the two chat tests of encore-core that talk to the Go server (the unit tests in src/chat.rs behind the `interop` feature): exactly these,
-# and both must have run and passed (a renamed test would otherwise match nothing and the step would pass)
-interop_core_chat() {
-    local tests=(chat::tests::the_service_against_the_demo_server chat::tests::dms_against_the_demo_peer) t rc bad=0
-    CARGO_LAST_OUT=$(mktemp)
-    export CARGO_LAST_OUT
-    cargo test --locked -p encore-core --features interop --lib -- --exact "${tests[@]}"
-    rc=$?
-    for t in "${tests[@]}"; do
-        if ! grep -q -F "test $t ... ok" "$CARGO_LAST_OUT"; then
-            echo "interop: $t did not run and pass" >&2
-            bad=1
-        fi
-    done
-    rm -f "$CARGO_LAST_OUT"
-    unset CARGO_LAST_OUT
-    [ $rc = 0 ] && [ $bad = 0 ]
-}
-
 lane_interop() {
     run "schema" same_as_fh2mp proto/fh2mp.tl proto/fh2mp.tl
     run "vectors mt" same_as_fh2mp testdata/mt_vectors.json native/testdata/mt_vectors.json
@@ -157,21 +140,6 @@ lane_interop() {
     run "vectors auth" same_as_fh2mp testdata/auth.json native/testdata/auth.json
     run "vectors e2e" same_as_fh2mp testdata/e2e_vectors.json native/testdata/e2e_vectors.json
     run "avatar api" same_as_fh2mp testdata/avatar_api.json native/testdata/avatar_api.json
-    local work
-    work=$(mktemp -d)
-    # the test server from the pinned commit, not from whatever the FH2MP checkout holds now
-    if git -C "$fh2mp" archive "$commit" native | tar -x -C "$work" && (cd "$work/native" && go build -o "$work/fh2mp-mt-testserver$(go env GOEXE)" ./cmd/fh2mp-mt-testserver); then
-        export FH2MP_MT_TESTSERVER="$work/fh2mp-mt-testserver$(go env GOEXE)"
-        # the tests that need the server sit behind the crates' `interop` feature, so the rust lane's `cargo test --workspace` does not
-        # build or run them: every test runs in one lane
-        run "chat interop: fh2mp-mtproto tests/interop.rs" cargo test --locked -p fh2mp-mtproto --features interop --test interop
-        run "chat interop: encore-core chat" interop_core_chat
-        unset FH2MP_MT_TESTSERVER
-    else
-        echo "the Go chat test server did not build from FH2MP ${commit:0:7}" >&2
-        failed+=("chat interop")
-    fi
-    rm -rf "$work"
 }
 
 for lane in "${lanes[@]}"; do

@@ -630,7 +630,7 @@ notice 2900000017000110003235333332373437393033393932333508004465627567466f78080
     }
 
     /// The shared vectors file, once FH2MP's v2 copy is in `testdata/`: the same lines as the contract's. Until then (it still holds v1)
-    /// this says so and passes, except where the interop lane asks for the shared files (ENCORE_REQUIRE_INTEROP).
+    /// this says so and passes, except where release/ci.sh asks for the shared files (ENCORE_REQUIRE_INTEROP).
     #[test]
     fn matches_the_shared_vectors_file() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/chat_link.txt");

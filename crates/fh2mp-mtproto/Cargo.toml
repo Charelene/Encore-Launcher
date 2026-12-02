@@ -29,13 +29,3 @@ tracing = "0.1"
 grammers-crypto = { workspace = true }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
-
-# The tests against the Go chat server (tests/interop.rs) run in release/ci.sh's interop lane only, which turns this on; the rust lane's
-# `cargo test --workspace` does not build them, so no test runs in two lanes.
-[features]
-interop = []
-
-[[test]]
-name = "interop"
-path = "tests/interop.rs"
-required-features = ["interop"]

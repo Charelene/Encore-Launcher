@@ -933,9 +933,7 @@ mod tests {
     //! loaded by the state on its own, a post, a pushed post, a presence change and a refusal. Skipped without Go and without
     //! FH2MP_MT_TESTSERVER, unless ENCORE_REQUIRE_INTEROP is set.
     use super::*;
-    #[cfg(feature = "interop")]
     use std::io::{BufRead, BufReader, Write};
-    #[cfg(feature = "interop")]
     use std::process::{Command, Stdio};
 
     /// A club read reported back (an empty page carrying the read mark) clears the club's unread count at once and keeps its messages.
@@ -979,7 +977,6 @@ mod tests {
     }
 
     /// The test server binary, built once per test run (two tests share it).
-    #[cfg(feature = "interop")]
     fn server() -> Option<std::path::PathBuf> {
         static BUILT: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
         BUILT
@@ -1004,7 +1001,6 @@ mod tests {
             .clone()
     }
 
-    #[cfg(feature = "interop")]
     fn until(s: &mut Service, what: &str, mut f: impl FnMut(&State, &[Shown]) -> bool) {
         let end = std::time::Instant::now() + Duration::from_secs(20);
         while std::time::Instant::now() < end {
@@ -1016,7 +1012,6 @@ mod tests {
         panic!("no {what} in 20 s: {:?}", s.state.status);
     }
 
-    #[cfg(feature = "interop")]
     #[test]
     fn the_service_against_the_demo_server() {
         let Some(bin) = server() else {
@@ -1095,7 +1090,6 @@ mod tests {
     }
 
     /// One demo server for a test, its stdout read on a thread of its own (so a command's answer never blocks it) and its log in a file.
-    #[cfg(feature = "interop")]
     struct Demo {
         child: std::process::Child,
         stdin: std::process::ChildStdin,
@@ -1106,7 +1100,6 @@ mod tests {
         log: std::path::PathBuf,
     }
 
-    #[cfg(feature = "interop")]
     impl Demo {
         fn start(bin: &std::path::Path, name: &str) -> Demo {
             let base = std::env::temp_dir().join(format!("encore-mt-{name}-{}", std::process::id()));
@@ -1172,7 +1165,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "interop")]
     impl Drop for Demo {
         fn drop(&mut self) {
             self.child.kill().ok();
@@ -1181,23 +1173,19 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "interop")]
     const FOX: i64 = 0x9000000000d03;
 
-    #[cfg(feature = "interop")]
     fn texts(st: &State, user: i64) -> Vec<(bool, String, MsgState)> {
         st.dm(user)
             .map(|d| d.messages.iter().map(|m| (m.outgoing, m.text.clone(), m.state)).collect())
             .unwrap_or_default()
     }
 
-    #[cfg(feature = "interop")]
     fn has(st: &State, user: i64, outgoing: bool, text: &str) -> bool {
         texts(st, user).iter().any(|(o, t, _)| *o == outgoing && t == text)
     }
 
     /// Signed in with the friends listed and the chat device answered for; false when this test server has no end-to-end DMs.
-    #[cfg(feature = "interop")]
     fn signed_in_with_dms(s: &mut Service) -> bool {
         until(s, "sign-in with a chat device", |st, _| {
             matches!(st.status, Status::Online { .. }) && st.friends.len() == 3 && st.dm_device != DeviceState::Unknown
@@ -1211,7 +1199,6 @@ mod tests {
     /// server's franking check; a second account requests a chat itself and gets its echo; the texts are sealed on disk; after a restart the
     /// conversation, its chat and numbers are still there. Skipped without the test server, or with one that has no DMs (FH2MP before the
     /// P3 server half), unless ENCORE_REQUIRE_INTEROP is set.
-    #[cfg(feature = "interop")]
     #[test]
     fn dms_against_the_demo_peer() {
         let require = std::env::var_os("ENCORE_REQUIRE_INTEROP").is_some();

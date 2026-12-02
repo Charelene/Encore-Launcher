@@ -3,11 +3,12 @@ name: ci
 # The checks of release/ci.sh on every pull request (into main, a release-* branch, or another pull request's branch), and on every push
 # to main and release-* branches, so a change shows its checks on the pull request before it merges (until now they ran only inside
 # release.yml, on a tag, after the merge).
-#   rust (windows)   cargo fmt, clippy -D warnings and the workspace's tests on x86_64-pc-windows-gnu, then the launcher and stub exes
+#   rust (windows)   cargo fmt, clippy -D warnings and the workspace's tests on x86_64-pc-windows-gnu (the chat client's tests run
+#                    against the Go test server built from FH2MP), then the launcher and stub exes
 #   rust (linux)     the same lane on Ubuntu 22.04, the system the AppImage is built on
 #   guide            the Guide (guide/build.sh, MSYS2 mingw64 g++ and libopus) and its tests, AvatarDriver.dll and its frame test,
 #                    the Guide's headers against FH2MP's at proto/FH2MP_COMMIT
-#   interop          proto/ and testdata/ against FH2MP's at proto/FH2MP_COMMIT, the Rust chat client against the Go test server
+#   interop          proto/ and testdata/ against FH2MP's at proto/FH2MP_COMMIT
 # Each lane is its own job, so a failure names its lane on the pull request. The toolchains are the ones release.yml builds with.
 # Build caches (rust-cache) are saved by pushes to main and release-* only: GitHub lets a pull request read its base's and main's
 # caches but not another pull request's, so every pull request starts from the last merge instead of from nothing.
@@ -41,6 +42,9 @@ jobs:
       - name: keep line endings
         run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # the rust lane's tests include the chat client against the Go test server, built from FH2MP at proto/FH2MP_COMMIT (public)
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { repository: Charelene/FH2MP, path: FH2MP, fetch-depth: 0 }
       - name: toolchains
         shell: pwsh
         run: |
@@ -50,10 +54,13 @@ jobs:
           rustup default 1.99.1-x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { shared-key: windows-gnu, save-if: "${{ github.event_name != 'pull_request' }}" }
+      # Go is the one the runner image carries (the interop lane used it the same way)
       - name: fmt, clippy and tests
         shell: bash
+        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP" }
         run: |
           export PATH="/c/msys64/mingw64/bin:$PATH"
+          go version
           bash release/ci.sh rust
       - name: build the launcher and the stub
         shell: bash
@@ -67,6 +74,9 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # the rust lane's tests include the chat client against the Go test server, built from FH2MP at proto/FH2MP_COMMIT (public)
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { repository: Charelene/FH2MP, path: FH2MP, fetch-depth: 0 }
       - name: toolchains
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y libasound2-dev pkg-config
@@ -75,8 +85,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { shared-key: linux, save-if: "${{ github.event_name != 'pull_request' }}" }
       # the launcher is compiled by clippy --all-targets and cargo test here; release.yml builds the AppImage
+      # Go is the one the runner image carries
       - name: fmt, clippy and tests
-        run: bash release/ci.sh rust
+        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP" }
+        run: |
+          go version
+          bash release/ci.sh rust
 
   guide:
     name: guide

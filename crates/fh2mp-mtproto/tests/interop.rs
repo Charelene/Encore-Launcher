@@ -1,6 +1,6 @@
 //! The Rust client against the Go chat server (native/cmd/fh2mp-mt-testserver: the real internal/mt server with in-memory accounts and
 //! updates). The server binary is FH2MP_MT_TESTSERVER, else it is built with `go build` from the FH2MP checkout in FH2MP_SRC (default: the
-//! FH2MP folder next to this repository); without Go the test is skipped, unless ENCORE_REQUIRE_INTEROP is set (release/ci.sh interop).
+//! FH2MP folder next to this repository); without Go the test is skipped, unless ENCORE_REQUIRE_INTEROP is set (release/ci.sh's rust lane sets it and builds the server).
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
