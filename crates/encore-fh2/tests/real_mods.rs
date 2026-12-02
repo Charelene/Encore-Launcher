@@ -1,16 +1,20 @@
 //! The real pinned files end to end: Azimuth 1.0.4 from its ZIP, then every pinned mod from the zips `encore-launcher --cli pins` put in a
-//! cache, installed into a fresh folder, each read back as complete. Runs when ENCORE_AZIMUTH_ZIP and ENCORE_PIN_CACHE are set.
+//! cache, installed into a fresh folder, each read back as complete. Needs ENCORE_AZIMUTH_ZIP and ENCORE_PIN_CACHE (release/ci.sh sets them
+//! from ENCORE_TEST_DATA and ENCORE_REQUIRE_DATA, so a missing file fails the test; see encore_core::prereq).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use encore_core::prereq;
 use encore_fh2::{addons, extra, pins, shim, upstream};
 
 #[test]
 fn every_pinned_mod_installs_and_reads_back_complete() {
-    let (Some(zip), Some(cache)) = (std::env::var_os("ENCORE_AZIMUTH_ZIP"), std::env::var_os("ENCORE_PIN_CACHE")) else {
+    let name = "real_mods::every_pinned_mod_installs_and_reads_back_complete";
+    let zip = prereq::data(name, "ENCORE_AZIMUTH_ZIP", "the pinned azimuth-windows-1.0.4.zip");
+    let cache = prereq::data(name, "ENCORE_PIN_CACHE", "a folder with the seven pinned mod zips");
+    let (Some(zip), Some(cache)) = (zip, cache) else {
         return;
     };
-    let cache = PathBuf::from(cache);
     let az = std::env::temp_dir().join(format!("encore-real-mods-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&az);
     encore_core::azimuth_install::install(Path::new(&zip), &az, &|| false).unwrap();

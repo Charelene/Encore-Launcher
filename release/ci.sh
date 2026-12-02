@@ -3,8 +3,10 @@
 #   rust     cargo fmt, clippy (warnings are errors) and the tests of the workspace in ONE `cargo test --workspace`. That includes the
 #            Rust chat client's tests against the Go chat test server (fh2mp-mtproto tests/interop.rs, encore-core chat.rs): the server
 #            is built from FH2MP at proto/FH2MP_COMMIT while cargo compiles (needs FH2MP_SRC and Go; a server that cannot be built
-#            fails the lane, no test is skipped)
-#   guide    builds the Guide (guide/build.sh) and runs its memory, voice, sound, swap chain and chat link tests; the headers copied
+#            fails the lane, no test is skipped). The tests of the real pinned files (Azimuth's ZIP, the mod zips, the 360 and avatar packs,
+#            the recorded mod registry) read ENCORE_TEST_DATA (one folder, layout in crates/encore-core/src/prereq.rs) and fail without it.
+#            It also builds the avatar tool tools/ppcdis (a Go module of its own, no tests) so it is checked
+#   guide   builds the Guide (guide/build.sh) and runs its memory, voice, sound, swap chain and chat link tests; the headers copied
 #            from FH2MP must equal FH2MP's at proto/FH2MP_COMMIT (needs FH2MP_SRC); builds AvatarDriver.dll (avatar-driver/build.sh) and
 #            holds its pose code to encore-fh2-driver's on made-up poses (frame_test)
 #   interop  the files copied from FH2MP (proto/fh2mp.tl, testdata/) must equal FH2MP's at proto/FH2MP_COMMIT (needs FH2MP_SRC). It runs
@@ -22,6 +24,17 @@ commit=$(tr -d '[:space:]' < proto/FH2MP_COMMIT)
 # the files copied from FH2MP must be there and agree (chat_link.txt and e2e_vectors.json are read by tests of the rust lane), and the
 # tests that need the Go chat server fail without it instead of saying so and passing
 export ENCORE_REQUIRE_INTEROP=1
+# test data that is not in Git (the pinned Azimuth ZIP, the pinned mod zips, the 360 and avatar packs, a recorded copy of the mod
+# registry): the rust lane's tests of the real pinned files fail without it instead of reporting ok without running. ENCORE_TEST_DATA
+# is the one root (its layout is in crates/encore-core/src/prereq.rs); a variable that is already set wins.
+export ENCORE_REQUIRE_DATA=1
+if [ -n "${ENCORE_TEST_DATA:-}" ]; then
+    export ENCORE_AZIMUTH_ZIP=${ENCORE_AZIMUTH_ZIP:-$ENCORE_TEST_DATA/azimuth/azimuth-windows-1.0.4.zip}
+    export ENCORE_PIN_CACHE=${ENCORE_PIN_CACHE:-$ENCORE_TEST_DATA/pins}
+    export ENCORE_X360_DIR=${ENCORE_X360_DIR:-$ENCORE_TEST_DATA/x360}
+    export ENCORE_AVATAR_DIR=${ENCORE_AVATAR_DIR:-$ENCORE_TEST_DATA/avatar}
+    export ENCORE_REGISTRY_DIR=${ENCORE_REGISTRY_DIR:-$ENCORE_TEST_DATA/registry}
+fi
 failed=()
 lane_now=
 # ENCORE_RESULTS_DIR (an absolute, empty folder) collects what encorectl verify counts: summary.tsv (one line per step: step, pass|FAIL,
@@ -96,12 +109,20 @@ wait_for_test_server() {
     return $rc
 }
 
+build_ppcdis() (
+    cd crates/encore-avatar/tools/ppcdis || exit 1
+    go vet ./... || exit 1
+    go build -o "$server_dir/ppcdis$(go env GOEXE)" .
+)
+
 lane_rust() {
     server_dir=$(mktemp -d)
     build_test_server > "$server_dir/build.log" 2>&1 &
     server_pid=$!
     run "cargo fmt" cargo fmt --all --check
     run "cargo clippy" cargo clippy --workspace --all-targets --locked -- -D warnings
+    # a Go module of its own (not reached by any ./...): it has no tests, so what a lane can hold it to is that it vets and builds
+    run "ppcdis vet and build" sh -c 'cd crates/encore-avatar/tools/ppcdis && go vet ./... && go build -o "$(mktemp -d)/ppcdis" .'
     run "chat test server" wait_for_test_server
     # a server that did not build fails the lane (and the tests that need it fail too: ENCORE_REQUIRE_INTEROP is set), none is skipped
     export FH2MP_MT_TESTSERVER="$server_dir/fh2mp-mt-testserver$(go env GOEXE)"

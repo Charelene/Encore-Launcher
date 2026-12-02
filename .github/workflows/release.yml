@@ -157,6 +157,7 @@ jobs:
       # the AppImage starts on this system: unpacked by its own runtime (the runner has no FUSE), `--cli version` needs no display,
       # network or keyring; it must name this version, and the Guide and AvatarDriver.dll inside the AppImage
       - name: the AppImage starts
+        shell: bash
         run: |
           image=$(ls kit/linux/Encore-*-x86_64.AppImage)
           version=$(basename "$image" | sed -E 's/^Encore-(.*)-x86_64\.AppImage$/\1/')

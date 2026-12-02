@@ -130,7 +130,11 @@ pub fn fetch_screenshot_url(m: &RegistryMod) -> Result<Option<String>, ModError>
 
 /// The registry's list for `game` (its `game` field must match).
 pub fn fetch_registry(url: &str, game: &str) -> Result<Vec<RegistryMod>, ModError> {
-    let v = get_json(url, 8_000_000)?;
+    parse_registry(get_json(url, 8_000_000)?, game)
+}
+
+/// The registry's list as `fetch_registry` reads it from the body it got (a recorded body too).
+pub fn parse_registry(v: Value, game: &str) -> Result<Vec<RegistryMod>, ModError> {
     if v["schemaVersion"] != 1 || v["game"] != game {
         return Err(ModError(format!("the mod registry is not schema 1 for {game}")));
     }
@@ -138,7 +142,12 @@ pub fn fetch_registry(url: &str, game: &str) -> Result<Vec<RegistryMod>, ModErro
 }
 
 pub fn fetch_download_meta(m: &RegistryMod) -> Result<DownloadMeta, ModError> {
-    serde_json::from_value(get_json(&m.links.download_metadata, 100_000)?).map_err(|_| ModError("the download metadata is not readable".into()))
+    parse_download_meta(get_json(&m.links.download_metadata, 100_000)?)
+}
+
+/// A mod's download metadata as `fetch_download_meta` reads it from the body it got (a recorded body too).
+pub fn parse_download_meta(v: Value) -> Result<DownloadMeta, ModError> {
+    serde_json::from_value(v).map_err(|_| ModError("the download metadata is not readable".into()))
 }
 
 /// The entry to download, or why there is none.
@@ -482,16 +491,22 @@ mod tests {
         assert_eq!(fetch_screenshot_url(&RegistryMod::default()), Ok(None), "no record, no request");
     }
 
-    /// The live registry (ENCORE_LIVE_REGISTRY=1): it parses, and HonkHonk's metadata names the file our pin names.
+    /// The registry as recorded (the folder ENCORE_REGISTRY_DIR names: v1.json, and HonkHonk's `download?format=json` as
+    /// mods_honkhonk_download_format_json.json; no request is made, so it never depends on the live site): it parses, and HonkHonk's
+    /// metadata names the file our pin names.
     #[test]
     fn the_live_registry() {
-        if std::env::var_os("ENCORE_LIVE_REGISTRY").is_none() {
+        let Some(dir) = crate::prereq::data("mods::the_live_registry", "ENCORE_REGISTRY_DIR", "the recorded mod registry") else {
             return;
-        }
-        let mods = fetch_registry("https://fh2mods.com/api/registry/v1", "forza-horizon-2-pc").unwrap();
+        };
+        let read = |name: &str| -> Value {
+            serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap_or_else(|e| panic!("{}: {e}", dir.join(name).display()))).unwrap()
+        };
+        let mods = parse_registry(read("v1.json"), "forza-horizon-2-pc").unwrap();
         assert!(mods.len() > 50);
         let honk = mods.iter().find(|m| m.id == "honkhonk").unwrap();
-        let meta = fetch_download_meta(honk).unwrap();
+        assert_eq!(honk.links.download_metadata, "https://fh2mods.com/api/mods/honkhonk/download?format=json");
+        let meta = parse_download_meta(read("mods_honkhonk_download_format_json.json")).unwrap();
         assert_eq!(
             installable(&meta).unwrap().sha256,
             "bb2897d600b1e9f1c27a0d5e6ea51cbd39cf5cefb18bd55aa5f72b368e535338"

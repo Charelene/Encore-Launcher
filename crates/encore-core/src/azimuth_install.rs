@@ -262,10 +262,16 @@ mod tests {
         assert!(!keeps("azimuth.exe") && !keeps("data/bin/avcodec-62.dll"));
     }
 
-    /// The real pinned ZIP from the mirror, when it is in the cache (ENCORE_AZIMUTH_ZIP): passes the checks and installs into a new folder.
+    /// The real pinned ZIP from the mirror (ENCORE_AZIMUTH_ZIP): passes the checks and installs into a new folder.
     #[test]
     fn the_pinned_zip_installs() {
-        let Some(p) = std::env::var_os("ENCORE_AZIMUTH_ZIP") else { return };
+        let Some(p) = crate::prereq::data(
+            "azimuth_install::the_pinned_zip_installs",
+            "ENCORE_AZIMUTH_ZIP",
+            "the pinned azimuth-windows-1.0.4.zip",
+        ) else {
+            return;
+        };
         let dest = std::env::temp_dir().join(format!("encore-az-install-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dest);
         assert_eq!(validate_archive(Path::new(&p)).unwrap(), VERSION);

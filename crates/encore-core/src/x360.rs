@@ -336,11 +336,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// With ENCORE_AVATAR_DIR set (a pack `xurdump avatar-pack` built on this PC), that pack is the pinned one, every file checked
-    /// (nothing to check without it).
+    /// The pack ENCORE_AVATAR_DIR names (one `xurdump avatar-pack` built) is the pinned one, every file checked.
     #[test]
     fn the_avatar_pack_here_is_the_pinned_one() {
-        let Some(d) = std::env::var_os(AVATAR_DIR_ENV) else { return };
+        let Some(d) = crate::prereq::data(
+            "x360::the_avatar_pack_here_is_the_pinned_one",
+            AVATAR_DIR_ENV,
+            "the pinned avatar pack folder",
+        ) else {
+            return;
+        };
         let p = Pack::open_as(Path::new(&d), Some(&AVATAR)).unwrap();
         assert!(p.files.contains_key("AvatarAssetPack.toc") && p.files.contains_key("tables/random.json"));
         let zip = std::fs::metadata(Path::new(&d).join("pack.zip")).map(|m| m.len()).unwrap_or(0);
