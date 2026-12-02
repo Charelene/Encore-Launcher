@@ -57,7 +57,7 @@ cargo() {
         return
     fi
     local log=${results:+$results/$lane_now.cargo.txt}
-    CARGO_TERM_COLOR=never command cargo "$@" 2>&1 | tee -a "${log:-/dev/null}"
+    CARGO_TERM_COLOR=never command cargo "$@" 2>&1 | tee -a "${log:-/dev/null}" "${CARGO_LAST_OUT:-/dev/null}"
     return "${PIPESTATUS[0]}"
 }
 
