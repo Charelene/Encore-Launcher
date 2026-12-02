@@ -503,13 +503,22 @@ mod tests {
     }
 
     /// Writes two accounts of a test service into the Windows Credential Manager the way python-keyring does, reads both back (the first
-    /// one moved to "account@service") and deletes them. Touches the user's credential store, so it runs only when asked:
-    /// `cargo test -p encore-core -- --ignored windows_credential`.
+    /// one moved to "account@service") and deletes them. It writes only under the service `encore-launcher-test-<pid>`, never the real one,
+    /// and a guard made before the first write deletes both seeds (so both credential names) when the test ends, panic or not.
     #[cfg(windows)]
     #[test]
-    #[ignore]
     fn windows_credential_round_trip_as_python_keyring() {
         let service = format!("encore-launcher-test-{}", std::process::id());
+        /// Leaves nothing of the test service in the credential store, whatever happened: not-found is fine.
+        struct Cleanup<'a>(&'a str);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                for user in ["identity-v1", "identity-v1-dev"] {
+                    let _ = delete_seed(self.0, user);
+                }
+            }
+        }
+        let _cleanup = Cleanup(&service);
         let (a, b) = (
             "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA",
