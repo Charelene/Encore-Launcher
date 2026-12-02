@@ -39,3 +39,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 
 [target.'cfg(target_os = "linux")'.dependencies]
 secret-service = { version = "5.2", features = ["rt-tokio-crypto-rust"] }
+
+# The chat tests that need the Go chat server (chat.rs: the_service_against_the_demo_server, dms_against_the_demo_peer) run in
+# release/ci.sh's interop lane only, which turns this on; the rust lane's `cargo test --workspace` leaves them out.
+[features]
+interop = []

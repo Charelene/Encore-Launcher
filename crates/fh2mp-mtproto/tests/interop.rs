@@ -15,23 +15,30 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc::Receiver;
 use tokio::time::timeout;
 
+/// The test server binary, built once per test run: the tests of this file run in one process, and two `go build -o` of the same file
+/// at once make the one that loses (Windows cannot replace a running exe) kill a server a test has already started.
 fn server_binary() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("FH2MP_MT_TESTSERVER") {
-        return Some(p.into());
-    }
-    let src = std::env::var_os("FH2MP_SRC")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../FH2MP"));
-    let native = src.join("native");
-    let out = std::env::temp_dir().join(format!("fh2mp-mt-testserver-{}{}", std::process::id(), std::env::consts::EXE_SUFFIX));
-    let st = std::process::Command::new("go")
-        .args(["build", "-o"])
-        .arg(&out)
-        .arg("./cmd/fh2mp-mt-testserver")
-        .current_dir(native)
-        .status()
-        .ok()?;
-    st.success().then_some(out)
+    static BUILT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            if let Ok(p) = std::env::var("FH2MP_MT_TESTSERVER") {
+                return Some(p.into());
+            }
+            let src = std::env::var_os("FH2MP_SRC")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../FH2MP"));
+            let native = src.join("native");
+            let out = std::env::temp_dir().join(format!("fh2mp-mt-testserver-{}{}", std::process::id(), std::env::consts::EXE_SUFFIX));
+            let st = std::process::Command::new("go")
+                .args(["build", "-o"])
+                .arg(&out)
+                .arg("./cmd/fh2mp-mt-testserver")
+                .current_dir(native)
+                .status()
+                .ok()?;
+            st.success().then_some(out)
+        })
+        .clone()
 }
 
 struct Server {
