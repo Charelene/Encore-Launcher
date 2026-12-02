@@ -8,7 +8,9 @@
 /// The parts of a version: (major, minor, patch, 1 for a release / 0 for a pre-release, rc number, what follows the numbers).
 /// Not a version: all zero and an empty suffix, which sorts below every version.
 pub fn vkey(v: &str) -> (u64, u64, u64, u8, u64, String) {
-    parse(v).map(|p| (p.major, p.minor, p.patch, u8::from(!p.pre()), p.rc, p.suffix)).unwrap_or((0, 0, 0, 0, 0, String::new()))
+    parse(v)
+        .map(|p| (p.major, p.minor, p.patch, u8::from(!p.pre()), p.rc, p.suffix))
+        .unwrap_or((0, 0, 0, 0, 0, String::new()))
 }
 
 struct Parsed {
@@ -55,7 +57,15 @@ fn parse(v: &str) -> Option<Parsed> {
         "" => (0, false),
         r => (number(r.strip_prefix("rc")?)?, true),
     };
-    Some(Parsed { major, minor, patch, rc, has_rc, debug, suffix: suffix.to_string() })
+    Some(Parsed {
+        major,
+        minor,
+        patch,
+        rc,
+        has_rc,
+        debug,
+        suffix: suffix.to_string(),
+    })
 }
 
 /// `v` is a version.
@@ -111,7 +121,12 @@ mod tests {
                 continue;
             }
             let mut col: Vec<&str> = text.split('\t').collect();
-            assert!((2..=4).contains(&col.len()), "vectors.tsv:{}: want 2 to 4 tab-separated fields, got {}", i + 1, col.len());
+            assert!(
+                (2..=4).contains(&col.len()),
+                "vectors.tsv:{}: want 2 to 4 tab-separated fields, got {}",
+                i + 1,
+                col.len()
+            );
             col.resize(4, "");
             let (kind, a, b, want) = (col[0], col[1], col[2], col[3]);
             let got = match kind {
