@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Encore Launcher's checks, by lane. With no lane: rust and guide, one after the other (the lane all runs them and interop side by side).
-#   rust     cargo fmt, clippy (warnings are errors; every target of the workspace, run by the same build that compiles the tests) and the tests of the workspace in ONE `cargo test --workspace`. That includes the
+#   rust     cargo fmt, clippy (warnings are errors; every target of the workspace, run by the same build that compiles the tests) and the tests of the workspace by running every test program of `cargo test --workspace` side by side (see rust_tests). That includes the
 #            Rust chat client's tests against the Go chat test server (fh2mp-mtproto tests/interop.rs, encore-core chat.rs): the server
 #            is built from FH2MP at proto/FH2MP_COMMIT while cargo compiles (needs FH2MP_SRC and Go; a server that cannot be built
 #            fails the lane, no test is skipped). The tests of the real pinned files (Azimuth's ZIP, the mod zips, the 360 and avatar packs,
@@ -81,17 +81,6 @@ run() { # run <name> <command...>
     fi
 }
 
-# `cargo test` writes its output to the lane's results file as well (no colors: verify reads the text). Every other cargo command is cargo.
-cargo() {
-    if [ "${1:-}" != test ]; then
-        command cargo "$@"
-        return
-    fi
-    local log=${results:+$results/$lane_now.cargo.txt}
-    CARGO_TERM_COLOR=never command cargo "$@" 2>&1 | tee -a "${log:-/dev/null}"
-    return "${PIPESTATUS[0]}"
-}
-
 # same_as_fh2mp <file here> <path in FH2MP> [skip first line]: the copy equals FH2MP's file at the pinned commit
 same_as_fh2mp() {
     local here=$1 there=$2 skip=${3:-0}
@@ -139,7 +128,8 @@ build_ppcdis() (
 build_job() {
     local t0 rc
     t0=$(date +%s)
-    command cargo test --workspace --locked --no-run --timings > "$server_dir/build.cargo.log" 2>&1
+    # json on stdout (the test programs, read by rust_tests), the compiler's messages as text on stderr
+    command cargo test --workspace --locked --no-run --timings --message-format=json-render-diagnostics > "$server_dir/tests.json" 2> "$server_dir/build.cargo.log"
     rc=$?
     echo "$rc $(( $(date +%s) - t0 ))" > "$server_dir/build.rc"
     return $rc
@@ -161,28 +151,100 @@ wait_for_build() {
     return $rc
 }
 
-# The first start of a program that was just linked is slow (4 seconds for the launcher's 100 MB test exe on a development PC, the second start 0.15
-# seconds; reading the file first does not help: the virus scanner on execution, most likely), and cargo test starts the 26 test programs one after
-# the other, 27 seconds more than the tests in them take on the host. Here each is started once, all together, with --list (which prints the names
-# of its tests and runs none), so that cargo test finds them started before.
-warm_test_programs() {
-    local exe
-    sed -n 's/^ *Executable .* (\(.*\.exe\))$/\1/p' "$server_dir/build.cargo.log" | {
-        while IFS= read -r exe; do
-            "$exe" --list > /dev/null 2>&1 &
-        done
-        wait
-    }
+# The tests of the workspace. `cargo test` runs the test programs (about 25) one after another, 48 seconds on the host, most of it the slowest few
+# (and the first start of each freshly linked 100 MB program is slow too: the virus scanner on execution, most likely). Here each program is run
+# exactly once, all of them side by side, each with its own output file and exit code, and the doc tests are run once by `cargo test --doc`, also
+# at the same time. The programs come from the build job's own `--message-format=json-render-diagnostics` output (the same build: nothing is
+# listed or compiled again), and each is started the way cargo starts it: in its package's folder, with CARGO_MANIFEST_DIR. The combined output
+# has the `Running ...` line cargo prints before each program's output, in a stable order (package folder, source file), and the
+# `test result:` lines, so what encorectl verify counts is the same. A program that fails fails the lane and is named. The programs bind port 0
+# and name their folders by process id, so none shares a port or a file. ENCORE_TEST_JOBS caps how many run at once (default: all of them).
+rust_tests() {
+    local json=$server_dir/tests.json out=$server_dir/out list=$server_dir/tests.list all=$server_dir/all.txt
+    local mf kind src exe mdir rel hdr rootm n=0 i rc found bad=0 jobs=${ENCORE_TEST_JOBS:-0}
+    local t0=$SECONDS t1
+    mkdir -p "$out"
+    : > "$all"
+    # one line per test program: manifest, target kind, source file, executable (paths with / on every platform)
+    grep -F '"test":true' "$json" | grep -F '"executable":"' |
+        sed -n 's/\\\+/\//g; s/\/\/*/\//g; s/^.*"manifest_path":"\([^"]*\)".*"target":{"kind":\["\([^"]*\)".*"src_path":"\([^"]*\)".*"executable":"\([^"]*\)".*$/\1\t\2\t\3\t\4/p' |
+        sort -u -t$'\t' -k1,1 -k3,3 > "$list"
+    # every executable the build reported must be in the list: a line this parsing missed would be a test program that never ran
+    found=$(grep -F '"test":true' "$json" | grep -o '"executable":"[^"]*"' | sort -u | wc -l)
+    if [ "$found" -eq 0 ] || [ "$(wc -l < "$list")" -ne "$found" ]; then
+        echo "the test programs: the build made $found, $(wc -l < "$list") were read from its json output" >&2
+        return 1
+    fi
+    ( CARGO_TERM_COLOR=never command cargo test --workspace --locked --doc > "$server_dir/doc.txt" 2>&1; echo $? > "$server_dir/doc.rc" ) &
+    rootm=$(cygpath -m "$root" 2>/dev/null || echo "$root")
+    while IFS=$'\t' read -r mf kind src exe; do
+        mdir=${mf%/Cargo.toml}
+        rel=${src#"$mdir/"}
+        hdr=$rel
+        [ "$kind" = test ] || hdr="unittests $rel"
+        n=$((n + 1))
+        printf '%s\t%s\n' "$hdr" "${exe#"$rootm/"}" > "$out/$n.name"
+        while [ "$jobs" -gt 0 ] && [ "$(jobs -pr | wc -l)" -ge "$jobs" ]; do wait -n; done
+        (
+            cd "$mdir" || exit 97
+            CARGO_MANIFEST_DIR=$mdir "$exe" > "$out/$n.txt" 2>&1
+            echo $? > "$out/$n.rc"
+        ) &
+    done < "$list"
+    wait
+    for i in $(seq 1 "$n"); do
+        IFS=$'\t' read -r hdr rel < "$out/$i.name"
+        rc=$(cat "$out/$i.rc" 2>/dev/null || echo 98)
+        {
+            printf '     Running %s (%s)\n' "$hdr" "$rel"
+            cat "$out/$i.txt"
+        } >> "$all"
+        if [ "$rc" != 0 ]; then
+            bad=$((bad + 1))
+            printf 'FAILED test program (exit %s): %s (%s)\n' "$rc" "$hdr" "$rel" >> "$out/failed.txt"
+        fi
+    done
+    cat "$server_dir/doc.txt" >> "$all"
+    cat "$all"
+    rc=$(cat "$server_dir/doc.rc" 2>/dev/null || echo 98)
+    echo "rust tests: $n test programs and the doc tests side by side in $((SECONDS - t0)) s"
+    if [ -n "$results" ]; then
+        cat "$all" >> "$results/$lane_now.cargo.txt"
+    fi
+    awk '/^test result: /{p+=$4; f+=$6; i+=$8} END{print p+0, f+0, i+0}' "$all" > "$server_dir/totals"
+    if [ "$bad" -gt 0 ]; then
+        cat "$out/failed.txt" >&2
+        return 1
+    fi
+    return "$rc"
+}
+
+# rust_totals: the lane's totals, with the tests that did not run (report_not_run) taken out of the passed: libtest calls them ok.
+rust_totals() {
+    local p f i line
+    read -r p f i < "$server_dir/totals" || return 0
+    p=$((p - not_run_count))
+    [ "$p" -ge 0 ] || p=0
+    line="rust: $p passed"
+    [ "$f" -eq 0 ] || line+=", $f failed"
+    [ "$i" -eq 0 ] || line+=", $i ignored"
+    [ "$not_run_count" -eq 0 ] || line+=", $not_run_count NOT RUN (no data)"
+    echo "$line"
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        printf '%s\n' "$line" >> "$GITHUB_STEP_SUMMARY"
+    fi
 }
 
 # report_not_run: each test that did not run for want of data (a line of $not_run_file: test, variable, what it holds) is printed as NOT RUN and
 # is a `not run` step of summary.tsv, once per test. A test is never counted as a pass by this: the lane just does not fail for it.
 report_not_run() {
     local test var what seen=" "
+    not_run_count=0
     while IFS=$'\t' read -r test var what; do
         [ -n "$test" ] || continue
         case $seen in *" $test "*) continue ;; esac
         seen+="$test "
+        not_run_count=$((not_run_count + 1))
         echo "NOT RUN (no data): $test ($var is not set: $what)"
         if [ -n "$results" ]; then
             printf '%s\t%s\t%s\t%s\n' "$test" "not run" 0 "no data: $var is not set ($what)" >> "$results/summary.tsv"
@@ -207,12 +269,12 @@ lane_rust() {
     # a server that did not build fails the lane (and the tests that need it fail too: ENCORE_REQUIRE_INTEROP is set), none is skipped
     export FH2MP_MT_TESTSERVER="$server_dir/fh2mp-mt-testserver$(go env GOEXE)"
     wait_for_build
-    warm_test_programs
     # the tests that found no data (only with ENCORE_REQUIRE_DATA=0) say so in this file, as libtest calls them ok
     not_run_file=$(mktemp)
     export ENCORE_NOT_RUN_FILE=$(cygpath -m "$not_run_file" 2>/dev/null || echo "$not_run_file")
-    run "cargo test" cargo test --workspace --locked
+    run "cargo test" rust_tests
     report_not_run
+    rust_totals
     unset ENCORE_NOT_RUN_FILE
     unset FH2MP_MT_TESTSERVER
     rm -rf "$server_dir"
