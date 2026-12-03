@@ -1,0 +1,10 @@
+[package]
+name = "encore-version"
+version = "1.0.0"
+description = "Version strings as every Encore product reads and compares them ([v]X.Y.Z[-rcN][-debug]); no dependencies, so Encore's stub can use it"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+path = "src/lib.rs"

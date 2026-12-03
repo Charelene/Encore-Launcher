@@ -342,7 +342,13 @@ mod tests {
 
     #[test]
     fn every_mapped_file_reads_from_the_pack() {
-        let Some(dir) = std::env::var_os("ENCORE_X360_DIR") else { return };
+        let Some(dir) = encore_core::prereq::data(
+            "sound::every_mapped_file_reads_from_the_pack",
+            "ENCORE_X360_DIR",
+            "the 360 asset pack folder",
+        ) else {
+            return;
+        };
         let pack = Pack::open(std::path::Path::new(&dir), false).expect("ENCORE_X360_DIR opens");
         for name in crate::sfx::all() {
             let b = pack

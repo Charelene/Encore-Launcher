@@ -40,7 +40,6 @@ jobs:
       - name: keep line endings
         run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { submodules: true }
       # FH2MP holds the masters of proto/, testdata/ and the Guide's headers (public); the lanes compare them at proto/FH2MP_COMMIT
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { repository: Charelene/FH2MP, path: FH2MP, fetch-depth: 0 }
@@ -54,7 +53,8 @@ jobs:
       # Git Bash with MSYS2's mingw64 on PATH, as on the maintainer's PC
       - name: rust, guide and interop lanes
         shell: bash
-        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP" }
+        # the data tests need the game-extracted packs, which must never be in a public repository or artifact: they are listed as NOT RUN, not counted as passes
+        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP", ENCORE_REQUIRE_DATA: "0" }
         run: |
           export PATH="/c/msys64/mingw64/bin:$PATH"
           bash release/ci.sh rust guide interop
@@ -67,7 +67,6 @@ jobs:
       - name: keep line endings
         run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { submodules: true }
       - name: toolchains
         shell: pwsh
         run: |
@@ -143,7 +142,6 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { submodules: true }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: guide, path: guide-dll }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -152,6 +150,7 @@ jobs:
       - name: the AppImage
         env: { GLIBC_MAX: "2.35" }
         run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y libasound2-dev pkg-config
           rustup toolchain install 1.99.1 --profile minimal
           rustup default 1.99.1
@@ -160,6 +159,7 @@ jobs:
       # the AppImage starts on this system: unpacked by its own runtime (the runner has no FUSE), `--cli version` needs no display,
       # network or keyring; it must name this version, and the Guide and AvatarDriver.dll inside the AppImage
       - name: the AppImage starts
+        shell: bash
         run: |
           image=$(ls kit/linux/Encore-*-x86_64.AppImage)
           version=$(basename "$image" | sed -E 's/^Encore-(.*)-x86_64\.AppImage$/\1/')

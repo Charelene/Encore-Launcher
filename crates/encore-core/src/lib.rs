@@ -31,6 +31,7 @@ pub mod memguard;
 pub mod mods;
 pub mod mtbridge;
 pub mod paths;
+pub mod prereq;
 pub mod realm;
 pub mod relay;
 pub mod saves;

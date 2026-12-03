@@ -54,7 +54,9 @@ Forza Motorsport 4, 5 and 6 are listed as not available.
   (`encore-fh2/src/shim.rs` `carried_guide`, `install_guide`; `ENCORE_GUIDE_DLL` names another). Its Xbox 360 theme plays the 360
   Guide's own sounds, which Play puts into `data\bin\guide-360` from the FH2MP mirror (`pins.rs` `GUIDE_360`).
 - `release/ci.sh`: the checks, by lane (`rust`, `guide`, `interop`). `.github/workflows/ci.yml` runs every lane on each pull request (and on
-  pushes to `main` and `release-*` branches): `rust` on Windows and on Linux, `guide` and `interop` on Windows.
+  pushes to `main` and `release-*` branches): `rust` on Windows and on Linux, `guide` and `interop` on Windows. Every test runs once, in
+  the `rust` lane's one `cargo test --workspace`; its chat client tests run against the Go test server, which the lane builds from FH2MP
+  (FH2MP_SRC, Go). `interop` only compares the files copied from FH2MP.
 - `packaging/windows/`: the Windows installer (Inno Setup 6, `encore.iss`) and its build script (`build.ps1`).
 - `packaging/linux/`: the Linux AppImage's build script (`build-appimage.sh`).
 - `assets/`: the logo (`fh2mp-color-E.svg`, `.png`) and the exe's icon `encore.ico`, made from the SVG by `tools/icon`
@@ -159,8 +161,8 @@ key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-
   (`encore-fh2/src/pins.rs`, `addons.rs`, `modpage.rs`): FH2 Mod Platform by Trinculo54 (MIT), FH2 Extra Options by RokkuDayo (GPL-3.0),
   HonkHonk by suderek22 (GPL-3.0), FH2 ANNA by qiangqiang101 (MIT), Achievements by Trinculo54 (GPL-3.0), NitroSystem and Underglow by
   qiangqiang101 (MIT). Each is downloaded from its author's GitHub release (or the FH2MP mirror's copy of that file). The Guide's mod
-  (`FH2MPGuide.dll`) is built on the FH2 Mod Platform's API header (`fh2mod.h`, Trinculo54, MIT), which lives once in the Paddock submodule
-  (`paddock/third_party/fh2-mod-platform`, with its licence and `VERSION`).
+  (`FH2MPGuide.dll`) is built on the FH2 Mod Platform's API header (`fh2mod.h`, Trinculo54, MIT), which lives in this repository
+  (`guide/third_party/fh2-mod-platform`, with its licence and `VERSION`).
 - The avatar as the Forza Horizon 2 driver (`crates/encore-fh2-driver`, `avatar-driver/`) stands on: FH2 Extra Options by RokkuDayo,
   whose Player Character option and package format (`mod.json`, `database.json`) carry the driver (its options file's layout, field
   names and defaults were read off a copy of EO 0.6.1's `winmm.dll`: `install.rs`); the FH2 Mod Platform by Trinculo54, whose mod
