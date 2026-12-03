@@ -8,7 +8,8 @@
 // message-invite, message-request; profile, profile-nogame, profile-personal, profile-request, profile-sent, profile-here; create,
 // exit-session; create-nogame; pick, pick-many, compose, compose-invite, discard, keyboard, keyboard-caps, add-friend; box-accept, box-gone;
 // own-profile, edit-profile, edit-motto; lobbies, lobbies-loading, lobbies-none, lobby, lobby-held, lobby-players, new-lobby (over the
-// dash with Forza Horizon 3's tab too: lobbies-dash, lobbies-fh3, lobby-fh3, new-lobby-fh3); toast-sent,
+// dash with Forza Horizon 3's tab too: lobbies-dash, lobbies-fh3, lobby-fh3, new-lobby-fh3); home-after-dash-lobbies (the menu, over the
+// dash, after a page the dash opened); toast-sent,
 // toast-invite, toast-request, toast-message, toast-online, toast-memory. Sample players, not real ones.
 // seconds: time since the Guide opened or the toast started (default 1.5 and 3.0).
 #define WIN32_LEAN_AND_MEAN
@@ -256,6 +257,15 @@ int main(int argc, char** argv) {
                           &g.fh3_lobbies);
         }
     }
+    if (scene.find("-dash") != std::string::npos) g.over_dash = true;
+    if (scene.find("-server") != std::string::npos) {
+        // this player's own list as the server keeps it (the dash asked for it: GET /v1/community/player/<me>/achievements)
+        ach_parse("[unlocked]\nwelcome_festival=2026-09-01 10:00:00 UTC\nwelcome_sisteron=2026-09-01 11:00:00 UTC\nwelcome_nice=2026-09-02 11:00:00 UTC\n"
+                  "wristband_yellow=2026-09-01 10:30:00 UTC\nwristband_green=2026-09-03 10:30:00 UTC\nnew_car_smell=2026-09-01 10:10:00 UTC\n"
+                  "first_of_many=2026-09-01 10:40:00 UTC\nnumber_one=2026-09-02 10:40:00 UTC\nlicense_to_skill=2026-09-04 10:10:00 UTC\n",
+                  &so.ach_of[1]),
+            so.ach_of[1].known = true;
+    }
     g.set_social(so);
     if (scene.find("noach") == std::string::npos) {
         // the Achievements mod's file, as it writes it
@@ -366,6 +376,14 @@ int main(int argc, char** argv) {
         if (scene == "lobby-players") g.handle(RB, t0);
         if (scene == "lobby-fh3") g.handle(A, t0 - 1);
         if (scene.rfind("new-lobby", 0) == 0) g.handle(PadEvent::Y, t0);
+    } else if (scene == "home-after-dash-lobbies") {
+        // Encore's dash: the Guide's menu opened (Start held) on Games and closed, the Lobbies tile (B closes it), the menu again: the
+        // player's blade open and the others folded. (The Lobbies page once set the blades' widths in the 360's units, and the menu came
+        // up thousands of units wide.)
+        g.over_dash = true;
+        g.toggle(t0 - 30), g.handle(PadEvent::Lb, t0 - 29), g.toggle(t0 - 28);
+        g.open_lobbies(t0 - 20), g.handle(PadEvent::B, t0 - 19);
+        g.toggle(t0);
     } else if (scene == "box-accept") {
         g.toggle(t0 - 5);
         nr.op = NetOp::Accept, nr.ok = true, nr.xuid = 3, nr.name = "NightRunR", nr.kind = "freeroam";
@@ -384,7 +402,7 @@ int main(int argc, char** argv) {
         if (scene == "game-people-full") g.handle(PadEvent::Down, t0), g.handle(PadEvent::Down, t0);
     } else if (scene == "game-keyboard") {
         g.open_keyboard_for_game("APEX", "Club Tag", "Enter a tag for your club.", t0);
-    } else if (scene == "achievements" || scene == "achievements-locked" || scene == "achievements-end") {
+    } else if (scene == "achievements" || scene == "achievements-locked" || scene == "achievements-end" || scene.rfind("achievements-dash", 0) == 0) {
         g.toggle(t0 - 10), g.handle(PadEvent::Lb, t0 - 9), g.handle(D, t0 - 8), g.handle(A, t0);  // Games > Achievements
         if (scene == "achievements-locked") press({PadEvent::Right, PadEvent::Right, PadEvent::Right, D});
         if (scene == "achievements-end") press({D, D, D, D, D, D, D, D});
@@ -407,7 +425,7 @@ int main(int argc, char** argv) {
         g.on_result(nr, assets, t0);
     } else {
         g.toggle(t0 - 10);
-        if (scene == "games") g.handle(PadEvent::Lb, t0 - 5);
+        if (scene == "games" || scene.rfind("games-dash", 0) == 0) g.handle(PadEvent::Lb, t0 - 5);
         if (scene == "settings") settings(t0 - 5);
         if (scene == "messages-blade") g.handle(PadEvent::Rb, t0 - 5);
         if (scene == "down") g.handle(PadEvent::Down, t0 - 5);

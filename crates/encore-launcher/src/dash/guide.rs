@@ -14,7 +14,9 @@ use super::Dash;
 use crate::pad::PadEvent;
 use eframe::egui;
 
-/// What the dash opens the Guide on.
+/// What the dash opens the Guide on. Each is the Guide's only page while the dash has it open (as a gamercard is the game's): B closes
+/// the Guide and the pad is the dash's again; a screen opened from the page goes back to it first. The Guide's menu is what Start held
+/// opens, not what B on one of these shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Open {
     Friends,
@@ -207,7 +209,8 @@ impl Dash {
         self.apply_settings();
     }
 
-    /// Opens the Guide on Friends, Messages, Lobbies or a player's card. -> false when the Guide did not start.
+    /// Opens the Guide on Friends, Messages, Lobbies or a player's card (B on that page closes it again). -> false when the Guide did
+    /// not start.
     pub(super) fn guide_open(&mut self, what: Open) -> bool {
         if let Some(h) = &mut self.guide {
             match what {

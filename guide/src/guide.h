@@ -173,7 +173,8 @@ public:
     // the seat is held and a message box tells the player to go online by hand.
     bool game_joins = false;
     // The Guide runs over Encore's dash, not in the game: a seat held in a lobby is taken by starting the game (PlayGame), not by
-    // handing a running game the session.
+    // handing a running game the session. The pages the dash opens it on (open_community, open_lobbies, open_profile_for_game) are its
+    // only page then: B closes the Guide, back to the dash, and the Guide's menu is what Start held opens.
     bool over_dash = false;
 
     void toggle(double now);
@@ -182,7 +183,8 @@ public:
     // here from the Guide's picture of the player's game, which can be half a minute old (win1 2026-11-11: refused twice right after a
     // private Free Roam started); the server refuses at Send when nobody can be seated.
     void open_invite(double now);
-    // Opens straight on Community's tab (the preview tool).
+    // Opens straight on Community's tab (Encore's dash: Friends and Messages; the preview tool). Over the dash it is the Guide's only
+    // page (over_dash); elsewhere the Guide's menu is behind it.
     void open_community(int tab, double now);
     // Opens straight on Lobbies (lobbies.cpp), as Encore's dash's Lobbies tiles do, on a game's tab (0 Forza Horizon 2, 1 Forza Horizon 3).
     void open_lobbies(double now, int game = 0);
@@ -240,7 +242,8 @@ public:
     void open_theme(double now);
     // Who is talking right now (the voice engine's list: xuids, 0 for this player): the Players tab marks them.
     void set_talking(const uint64_t* ids, int n) { talking_.assign(ids, ids + n); }
-    // This player's unlocked achievements as the Achievements mod's file has them (not known: the Achievements row is greyed).
+    // This player's unlocked achievements as the Achievements mod's file has them (not known: the Achievements row is greyed; over the
+    // dash, with no file on this PC, the list the server keeps for this player stands in: refresh_ach).
     void set_achievements(const AchUnlocks& u);
     // An achievement was unlocked: its toast (they queue). gamerscore -1: none to show (the Mythic Achievement, whose name is the game's);
     // percent -1: not known (a rare one's share of players); index: its place in the list, for opening the Guide on it (-1: none).
@@ -419,8 +422,10 @@ private:
     int draft_row_ = 0;
     Tween draft_bar_;
     Keys keys_;
-    // achievements: this player's, the focused tile and the first row of tiles on screen
-    AchUnlocks ach_;
+    // achievements: this player's (the page lists ach_: the mod's file, ach_file_, or over the dash without one the server's list of this
+    // player, ach_server_), the focused tile and the first row of tiles on screen
+    AchUnlocks ach_, ach_file_, ach_server_;
+    uint64_t ach_server_for_ = 0;  // whose list ach_server_ is
     int ach_focus_ = 0, ach_top_ = 0;
     // the achievement toast: the one showing, the ones waiting
     struct AchToast {
@@ -481,6 +486,7 @@ private:
     void entered(Page p, double now);
     void switch_to(int b, double now);
     void fix_home_focus();
+    void refresh_ach();
     void open_on_toast(double now);
     void show_box(int tag, const char* title, const std::string& body, std::vector<std::string> buttons, double now);
     void box_done(int tag, int button, std::vector<GuideRequest>& out, double now);

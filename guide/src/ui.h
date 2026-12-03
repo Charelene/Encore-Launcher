@@ -490,17 +490,12 @@ inline std::string expires(int secs) {
 // ---- the Encore look (encore_look.cpp): the canvas' own legend and option lists
 
 // The hint bar: a flex row 10 units under the panel, 27 in, 19-unit text, gaps 22 between hints and 7 inside one, a hint without a label
-// sits 8 from the next (LB RB). The keys and the words share one centre line (the words by their capitals).
+// sits 8 from the next (LB RB). The keys and the words share one centre line (the words by their capitals). Nothing is drawn under them:
+// no panel, no strip, no line, only the keys and their words over whatever is behind the Guide (the user, 2026-12-01: "button controls
+// shouldnt have ANY background, on ALL Encore theme guide screens"). It had a foot the page's width (03914e0) while the dash's carousel
+// caption and markers could show beside the keys; the dash draws neither while the Guide is open, and the Guide's dim is over it.
 inline void enc_hint_bar(ImDrawList* dl, const GuideAssets& a, const View& v, float x, float top, const Hint* hints, int n, float op) {
     float cy = top + 12.5f;
-    // over whatever is under the Guide (the dash's own legend and text, with no dim over them): on a foot of the page's darker colour,
-    // from the page's left edge (27 before the first key) to 27 after the last word, 10 under the panel it continues
-    float w = 0;
-    for (int i = 0; i < n; i++) {
-        w += strlen(hints[i].key) > 1 ? 34 : 20;
-        w += hints[i].label ? 7 + text_w(a.text, 19, hints[i].label) + 22 : 8;
-    }
-    if (n) dl->AddRectFilled(v.pt(x - 27, top - 10), v.pt(x + w - 22 + 27, top + 35), alpha(PANE, op));
     for (int i = 0; i < n; i++) {
         float x0 = x;
         ImVec2 p = v.pt(x, cy);

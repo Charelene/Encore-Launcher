@@ -11,6 +11,8 @@
 #   build.sh chaintest guide/build/swapchain-test.exe: finding the game's swap chain parts against this PC's DXGI (tests/swapchain_test.cpp)
 #   build.sh linktest  guide/build/link-test.exe: the chat link client against a fake Encore and a fake FH2MP server on loopback
 #                      (tests/link_test.cpp)
+#   build.sh uitest    guide/build/ui-test.exe: the Guide's screens drawn off screen, read for what is under the Encore look's legend,
+#                      where B goes on a page Encore's dash opened and how the blades lie (tests/ui_test.cpp)
 #   build.sh all       all of the above
 # Every source is compiled once into build/obj/ and again only when it, or a header it includes (the compiler's own -MMD list), changed;
 # the sources compile in parallel (JOBS, default: the number of cores). `rm -rf build` starts from scratch.
@@ -108,6 +110,11 @@ case "$target" in
         compile "${common[@]}" tests/link_test.cpp
         "$CXX" "${link[@]}" -o build/link-test.exe "$(obj_of tests/link_test.cpp)" $(common_objs) "${libs[@]}"
         echo "built: guide/build/link-test.exe" ;;
+    uitest)
+        icons
+        compile "${common[@]}" tests/ui_test.cpp
+        "$CXX" "${link[@]}" -o build/ui-test.exe "$(obj_of tests/ui_test.cpp)" $(common_objs) "${libs[@]}"
+        echo "built: guide/build/ui-test.exe" ;;
     dll)
         icons
         # the platform version is a define of overlay.cpp's, not a file it includes
@@ -116,6 +123,6 @@ case "$target" in
         "$CXX" "${link[@]}" -s -shared -o build/FH2MPGuide.dll "$(obj_of src/overlay.cpp -mod)" "$(obj_of src/voice.cpp)" "$(obj_of src/sfx.cpp)" $(common_objs) \
             "${libs[@]}" -l:libopus.a
         echo "built: guide/build/FH2MPGuide.dll" ;;
-    all) for t in dll preview voicetest sfxtest memtest chaintest linktest; do bash ./build.sh "$t"; done ;;
-    *) echo "usage: build.sh [dll|preview|voicetest|sfxtest|memtest|chaintest|linktest|all]" >&2; exit 2 ;;
+    all) for t in dll preview voicetest sfxtest memtest chaintest linktest uitest; do bash ./build.sh "$t"; done ;;
+    *) echo "usage: build.sh [dll|preview|voicetest|sfxtest|memtest|chaintest|linktest|uitest|all]" >&2; exit 2 ;;
 esac

@@ -41,6 +41,10 @@ int draw_frame(float w, float h, const GhTextures* tex, GhFrame* out, double now
 GuideAssets g_assets;
 double g_last_frame;
 bool g_was_open;
+// the player signed in (0: nobody), and when their own list of achievements was last asked of the server (social)
+uint64_t g_xuid;
+std::string g_tag;
+double g_own_asked = -1e9;
 std::deque<GhCommand> g_commands;
 // the player's picture waiting for a frame to become a texture (g_pic_set: a new one, or none, was given)
 bool g_pic_set;
@@ -243,10 +247,27 @@ void social(double now, const GhTextures* tex) {
     }
     static double last_ach = -10;
     static uint64_t ach_stamp;
+    static bool has_file;  // the Achievements mod's unlock file is here
     if (now - last_ach > 3) {
         last_ach = now;
         AchUnlocks u;
-        if (ach_refresh(g_dir, &ach_stamp, &u)) g_guide.set_achievements(u);
+        if (ach_refresh(g_dir, &ach_stamp, &u)) {
+            has_file = u.known;
+            if (u.known) logf("guide: achievements read from the Achievements mod's unlock file (%d of %d unlocked, %dG)", u.count(), int(ach_defs().size()), u.gamerscore());
+            else logf("guide: the Achievements mod has no unlock file here (fh2-mods\\Achievements\\User_*.ini): the Achievements page lists what the server keeps for this player");
+            g_guide.set_achievements(u);
+        }
+    }
+    // With no unlock file on this PC (the game has not run here yet: a new install, a dash used before its first Play) the player's own list
+    // is the server's, what their Guide reported from wherever they played: asked for at once, when the Guide opens (a minute apart at
+    // most) and every five minutes, and the Guide takes it as Social::ach_of (Guide::refresh_ach).
+    static bool was_open;
+    bool opened = g_guide.open && !was_open;
+    was_open = g_guide.open;
+    if (!has_file && g_xuid && (now - g_own_asked > 300 || (opened && now - g_own_asked > 60))) {
+        if (g_own_asked < 0) logf("guide: no Achievements unlock file on this PC (fh2-mods\\Achievements\\User_*.ini): asking the server for this player's own list");
+        g_own_asked = now;
+        net_achievements(g_xuid, g_tag);
     }
     if (g_pic_set) {
         g_pic_set = false;
@@ -303,6 +324,7 @@ extern "C" int guide_host_start(const GhConfig* cfg) {
 
 extern "C" void guide_host_set_session(int on, const char* server, uint64_t xuid, const char* token, const char* gamertag) {
     if (on && gamertag && *gamertag) g_guide.gamertag = gamertag;
+    g_xuid = on ? xuid : 0, g_tag = on && gamertag ? gamertag : "", g_own_asked = -1e9;
     net_set_session(on != 0, server ? server : "", xuid, token ? token : "");
 }
 

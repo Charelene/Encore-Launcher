@@ -543,20 +543,21 @@ impl Guide {
         unsafe { guide_host_toggle() };
     }
 
-    /// Opens the Guide on Community's Friends tab.
+    /// Opens the Guide on Community's Friends tab, which is then the Guide's only page: B closes the Guide, back to the dash (a screen
+    /// opened from it goes back to it first).
     pub fn open_friends(&mut self) {
         // SAFETY: plain call
         unsafe { guide_host_open_community(1) };
     }
 
-    /// Opens the Guide on Messages.
+    /// Opens the Guide on Messages, its only page: B closes the Guide, back to the dash.
     pub fn open_messages(&mut self) {
         // SAFETY: plain call
         unsafe { guide_host_open_community(2) };
     }
 
     /// Opens the Guide on Lobbies (the dash's Lobbies tiles), on Forza Horizon 3's tab (`fh3`, once its lobbies were given) or Forza
-    /// Horizon 2's.
+    /// Horizon 2's; its only page: B closes the Guide, back to the dash.
     pub fn open_lobbies(&mut self, fh3: bool) {
         // SAFETY: plain call
         unsafe { guide_host_open_lobbies(fh3 as c_int) };
@@ -922,6 +923,66 @@ mod tests {
         );
     }
 
+    /// On a PC the game has not run on there is no Achievements unlock file (the test's folder has none), and the dash's Guide asks the
+    /// server for the signed-in player's own list (GET /v1/community/player/<xuid>/achievements), which its Achievements page then lists;
+    /// a dash used before its first Play showed that row greyed. (The Guide's requests go through the launcher's HTTP client, the crate's
+    /// default feature, or WinHTTP on Windows.)
+    #[test]
+    fn the_guide_asks_for_the_players_own_achievements_when_the_game_has_not_run_here() {
+        let mut g = guide();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let xuid = 0x0009_0000_0000_0d05u64;
+        g.set_session(Some(&Session {
+            server: format!("http://127.0.0.1:{port}"),
+            xuid,
+            token: "ach-token".into(),
+            gamertag: "Tester".into(),
+        }));
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0));
+        let want = format!("get /v1/community/player/{xuid}/achievements http/1.1");
+        let mut seen: Vec<String> = Vec::new();
+        let until = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < until && !seen.iter().any(|l| l.starts_with(&want)) {
+            // a frame: the host asks what it wants of the server as it draws
+            let mut out = ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    let painter = ctx.layer_painter(egui::LayerId::background());
+                    g.paint(ctx, &painter, screen);
+                },
+            );
+            out.textures_delta.clear();
+            let Some(mut s) = accept(&l, 0.3) else { continue };
+            let mut head = Vec::new();
+            let mut b = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && s.read_exact(&mut b).is_ok() {
+                head.push(b[0]);
+            }
+            let head = String::from_utf8_lossy(&head).to_lowercase();
+            let line = head.lines().next().unwrap_or("").to_string();
+            let body = if line.starts_with("get /v1/community ") {
+                r#"{"me":{"xuid":"2533274790399237","gamertag":"Tester"},"friends":[],"chats":[]}"#.to_string()
+            } else if line.contains("/achievements ") {
+                format!(r#"{{"xuid":{xuid},"unlocked":{{"welcome_festival":"2026-09-01 10:00:00 UTC"}},"count":1,"gamerscore":10}}"#)
+            } else {
+                r#"{"invites":[]}"#.to_string()
+            };
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(answer.as_bytes()).unwrap();
+            seen.push(line);
+        }
+        g.set_session(None);
+        assert!(seen.iter().any(|l| l.starts_with(&want)), "the player's own list was asked for: {seen:?}");
+    }
+
     /// The Guide starts once per process with no session, opens on Friends, and a frame of it through egui is meshes on the Guide's own
     /// textures (Dear ImGui's font atlas, made through the texture calls), clipped to the window; it closes again with Start held.
     #[test]
@@ -993,6 +1054,35 @@ mod tests {
                 .iter()
                 .all(|c| matches!(c, DashCommand::Sound(_) | DashCommand::GuideSound(_)))
         );
+    }
+
+    /// The dash opens the Guide on a page (Friends, Messages, Lobbies), and that page is the Guide's only one: B closes the Guide, back to
+    /// the dash, as it does on a gamercard the game asked for. (B used to go to the Guide's menu over the dash, laid out wrong.) The
+    /// Guide's menu is still what Start held opens, and B closes that too. (Not a player's card here: opening one asks the server about
+    /// the player, and with no session yet that request waits for the next test's; the card's B is in guide/tests/ui_test.cpp.)
+    #[test]
+    fn b_on_a_page_the_dash_opened_closes_the_guide() {
+        let mut g = guide();
+        if g.is_open() {
+            g.toggle();
+        }
+        type OpenOn = fn(&mut Guide);
+        let pages: [(&str, OpenOn); 4] = [
+            ("Friends", Guide::open_friends),
+            ("Messages", Guide::open_messages),
+            ("Lobbies", |g| g.open_lobbies(false)),
+            ("Forza Horizon 3's Lobbies", |g| g.open_lobbies(true)),
+        ];
+        for (name, open) in pages {
+            open(&mut g);
+            assert!(g.is_open(), "{name}: the dash opened the Guide");
+            g.pad(Pad::B);
+            assert!(!g.is_open(), "{name}: B closes the Guide, back to the dash");
+        }
+        g.pad(Pad::Toggle);
+        assert!(g.is_open(), "Start held opens the Guide's menu");
+        g.pad(Pad::B);
+        assert!(!g.is_open(), "B on the menu closes it");
     }
 
     /// Start held toward the hold with the Guide closed: the hold ring is drawn in the window's top left corner, on its own (a press too

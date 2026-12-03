@@ -105,9 +105,9 @@ void guide_host_set_gamerpic(const uint8_t* png, size_t len);
 void guide_host_pad(int event);
 void guide_host_char(uint32_t codepoint);
 void guide_host_toggle(void);
-// Opens on Community's tab (CommunityTab: 0 Party, 1 Friends, 2 Messages, 3 Players).
+// Opens on Community's tab (CommunityTab: 0 Party, 1 Friends, 2 Messages, 3 Players). It is the Guide's only page: B closes the Guide.
 void guide_host_open_community(int tab);
-// Opens on Lobbies (the dash's Lobbies tiles), on a game's tab: 0 Forza Horizon 2, 1 Forza Horizon 3.
+// Opens on Lobbies (the dash's Lobbies tiles), on a game's tab: 0 Forza Horizon 2, 1 Forza Horizon 3. Its only page: B closes the Guide.
 void guide_host_open_lobbies(int game);
 // Forza Horizon 3's lobbies as the FH3MP server listed them (its /fh3mp/v1/lobbies JSON), or why they could not be read (json NULL):
 // the Lobbies page then has a tab per game.
