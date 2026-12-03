@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Encore Launcher's checks, by lane. With no lane: rust and guide.
+# Encore Launcher's checks, by lane. With no lane: rust and guide, one after the other (the lane all runs them and interop side by side).
 #   rust     cargo fmt, clippy (warnings are errors; every target of the workspace, run by the same build that compiles the tests) and the tests of the workspace in ONE `cargo test --workspace`. That includes the
 #            Rust chat client's tests against the Go chat test server (fh2mp-mtproto tests/interop.rs, encore-core chat.rs): the server
 #            is built from FH2MP at proto/FH2MP_COMMIT while cargo compiles (needs FH2MP_SRC and Go; a server that cannot be built
@@ -11,6 +11,8 @@
 #            holds its pose code to encore-fh2-driver's on made-up poses (frame_test)
 #   interop  the files copied from FH2MP (proto/fh2mp.tl, testdata/) must equal FH2MP's at proto/FH2MP_COMMIT (needs FH2MP_SRC). It runs
 #            no cargo test: the chat client's tests are the rust lane's, so every test runs once
+#   all      rust, guide and interop side by side (what the verify host runs): each lane exactly once, in a subshell of its own with its own log, results
+#            (<lane>.cargo.txt, summary.tsv lines) and failures; their output is shown in that order. Give it alone, not with other lanes
 # FH2MP_SRC: an FH2MP checkout (default: ../FH2MP next to this repository). Exit 1 when a lane fails, with every failure listed.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -271,13 +273,48 @@ lane_interop() {
     run "avatar api" same_as_fh2mp testdata/avatar_api.json native/testdata/avatar_api.json
 }
 
+# The lane all: rust, guide and interop side by side, each exactly once. A lane runs in a subshell of its own (its own lane_now, failed list, server
+# folder and exported variables) and writes to a log that is shown here in the order rust, guide, interop, each as soon as it and the ones before it have
+# finished. summary.tsv and <lane>.cargo.txt get what they get from one lane at a time (a line is one append), and the guide lane's desktop session
+# is the one of this process tree: nothing new is started for it. The cargo of the guide lane's avatar driver waits for the rust lane's build for
+# cargo's lock on the target folder, then finds its dependencies built.
+lane_all() {
+    local l i f dir pids=() names=(rust guide interop)
+    dir=$(mktemp -d)
+    for l in "${names[@]}"; do
+        (
+            lane_now=$l
+            failed=()
+            "lane_$l"
+            rc=$?
+            printf '%s\n' "${failed[@]}" > "$dir/$l.failed"
+            [ $rc = 0 ] && [ ${#failed[@]} -eq 0 ]
+        ) > "$dir/$l.log" 2>&1 &
+        pids+=($!)
+    done
+    for i in "${!names[@]}"; do
+        l=${names[$i]}
+        echo "== lane $l"
+        wait "${pids[$i]}" || failed+=("lane $l")
+        cat "$dir/$l.log"
+        while IFS= read -r f; do
+            [ -z "$f" ] || [[ " ${failed[*]} " == *" $f "* ]] || failed+=("$f")
+        done < "$dir/$l.failed" 2>/dev/null
+    done
+    rm -rf "$dir"
+}
+
+case " ${lanes[*]} " in
+    *" all "*) [ ${#lanes[@]} -eq 1 ] || { echo "the lane all runs rust, guide and interop: give it alone" >&2; exit 2; } ;;
+esac
 for lane in "${lanes[@]}"; do
     lane_now=$lane
     case $lane in
+        all) lane_all ;;
         rust) lane_rust ;;
         guide) lane_guide ;;
         interop) lane_interop ;;
-        *) echo "unknown lane: $lane (rust, guide, interop)" >&2; exit 2 ;;
+        *) echo "unknown lane: $lane (all, rust, guide, interop)" >&2; exit 2 ;;
     esac
 done
 if [ ${#failed[@]} -gt 0 ]; then
