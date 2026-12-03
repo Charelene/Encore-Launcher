@@ -111,7 +111,17 @@ int main() {
         CHECK(chainfind::queue_in_chain(game, std::vector<long>{0}, queue_vt, &at) == nullptr);
         CHECK(chainfind::queue_in_chain(game, offs, *(void* const*)dev, &at) == nullptr);
         CHECK(chainfind::queue_in_chain(game, offs, nullptr, &at) == nullptr);
-        CHECK(chainfind::queue_offsets(probe, qc).empty());
+        // a queue the probe was not made with is never taken as its queue. The scan reads memory around the swap chain object, where a
+        // neighbouring heap block may hold a pointer to qc (it failed so once in 44 runs on the verify host, job 1d14625a): wherever such a
+        // pointer turns up, queue_in_chain must refuse it (qc is a COMPUTE queue, and only a DIRECT queue on the chain's device is accepted)
+        {
+            std::vector<long> stray = chainfind::queue_offsets(probe, qc);
+            if (!stray.empty()) std::printf("swapchain: a pointer to the compute queue sits near the probe at %zu place(s)\n", stray.size());
+            long sat = -1;
+            ID3D12CommandQueue* sgot = chainfind::queue_in_chain(probe, stray, queue_vt, &sat);
+            CHECK(sgot == nullptr);
+            if (sgot) sgot->Release();
+        }
     }
 
     void** real_vt = *(void***)game;

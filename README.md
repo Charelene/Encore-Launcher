@@ -53,7 +53,10 @@ Forza Motorsport 4, 5 and 6 are listed as not available.
   `usr/lib/encore/`), and Play installs it into the Azimuth folder's `fh2-mods` in place of any Guide a shim package brought
   (`encore-fh2/src/shim.rs` `carried_guide`, `install_guide`; `ENCORE_GUIDE_DLL` names another). Its Xbox 360 theme plays the 360
   Guide's own sounds, which Play puts into `data\bin\guide-360` from the FH2MP mirror (`pins.rs` `GUIDE_360`).
-- `release/ci.sh`: the checks, by lane (`rust`, `guide`, `interop`).
+- `release/ci.sh`: the checks, by lane (`rust`, `guide`, `interop`). `.github/workflows/ci.yml` runs every lane once a pull request is
+  ready for review, on each push to it after that, and on pushes to `main` (a draft runs nothing): `rust` on Windows and on Linux, `guide`
+  and `interop` on Windows. Every test runs once, in the `rust` lane's one `cargo test --workspace`; its chat client tests run against the
+  Go test server, which the lane builds from FH2MP (FH2MP_SRC, Go). `interop` only compares the files copied from FH2MP.
 - `packaging/windows/`: the Windows installer (Inno Setup 6, `encore.iss`) and its build script (`build.ps1`).
 - `packaging/linux/`: the Linux AppImage's build script (`build-appimage.sh`).
 - `assets/`: the logo (`fh2mp-color-E.svg`, `.png`) and the exe's icon `encore.ico`, made from the SVG by `tools/icon`
