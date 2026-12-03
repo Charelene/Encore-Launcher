@@ -27,7 +27,7 @@ flags=(-O2 -std=c++17 -DWIDL_EXPLICIT_AGGREGATE_RETURNS -DNOMINMAX
        -Wall -Wno-unused-function -Wno-missing-field-initializers
        -I src -I include -I "$imgui" -I "$root/third_party/fh2-mod-platform" -I "$root/third_party/stb")
 link=(-static -static-libgcc -static-libstdc++)
-common=(src/guide.cpp src/theme.cpp src/theme_page.cpp src/voice_page.cpp src/notify_page.cpp src/community.cpp src/messages.cpp src/achievements.cpp
+common=(src/guide.cpp src/theme.cpp src/theme_page.cpp src/voice_page.cpp src/notify_page.cpp src/community.cpp src/lobbies.cpp src/messages.cpp src/achievements.cpp
         src/assets.cpp src/gfx.cpp src/net.cpp src/chatlink.cpp src/port.cpp src/probe.cpp src/join.cpp src/sysui.cpp src/d3dcompile.cpp src/encore_look.cpp
         "$imgui/imgui.cpp" "$imgui/imgui_draw.cpp" "$imgui/imgui_tables.cpp" "$imgui/imgui_widgets.cpp" "$imgui/backends/imgui_impl_dx12.cpp")
 libs=(-ld3d12 -ldxgi -ldxguid -luuid -lole32 -luser32 -lgdi32 -lwinhttp -lws2_32)

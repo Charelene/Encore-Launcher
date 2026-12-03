@@ -357,6 +357,16 @@ inline void scroll_marks(ImDrawList* dl, const GuideAssets& a, const View& v, fl
     if (up) icon_mid(dl, a, v.sz(28), p.x - v.sz(42), p.y, alpha(MUTED, op), I_EXPAND_LESS);
 }
 
+// Something is on its way: a faint ring and an arc on it turning about once a second around (cx, cy), r and thick in pixels (Encore's
+// dash draws its own the same way, encore.rs spinner).
+inline void spinner(ImDrawList* dl, float cx, float cy, float r, float thick, ImU32 col, double now) {
+    if (r < 1) return;
+    dl->AddCircle(ImVec2(cx, cy), r, alpha(col, 0.25f), 48, thick);
+    const float turn = float(std::fmod(now, 1.1) / 1.1 * 6.2831853), arc = 1.9f;
+    dl->PathArcTo(ImVec2(cx, cy), r, turn, turn + arc, 32);
+    dl->PathStroke(col, 0, thick);
+}
+
 // The first entry the focus can rest on, or -1 when every entry is greyed.
 inline int first_enabled(const std::vector<Opt>& o) {
     for (size_t i = 0; i < o.size(); i++)

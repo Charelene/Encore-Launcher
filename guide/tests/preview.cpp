@@ -7,7 +7,9 @@
 // Scenes: home (the Guide, the player's blade), games, settings, down; friends, friends-nogame, party, players, messages; message,
 // message-invite, message-request; profile, profile-nogame, profile-personal, profile-request, profile-sent, profile-here; create,
 // exit-session; create-nogame; pick, pick-many, compose, compose-invite, discard, keyboard, keyboard-caps, add-friend; box-accept, box-gone;
-// own-profile, edit-profile, edit-motto; toast-sent, toast-invite, toast-request, toast-message, toast-online, toast-memory. Sample players, not real ones.
+// own-profile, edit-profile, edit-motto; lobbies, lobbies-loading, lobbies-none, lobby, lobby-held, lobby-players, new-lobby (over the
+// dash with Forza Horizon 3's tab too: lobbies-dash, lobbies-fh3, lobby-fh3, new-lobby-fh3); toast-sent,
+// toast-invite, toast-request, toast-message, toast-online, toast-memory. Sample players, not real ones.
 // seconds: time since the Guide opened or the toast started (default 1.5 and 3.0).
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -26,6 +28,7 @@
 #include "backends/imgui_impl_dx12.h"
 #include "gfx.h"
 #include "guide.h"
+#include "port.h"
 #include "ui.h"
 #include "imgui.h"
 
@@ -225,6 +228,34 @@ int main(int argc, char** argv) {
                   "wristband_pink=2026-09-05 10:30:00 UTC\nfirst_of_many=2026-09-01 10:40:00 UTC\nnew_car_smell=2026-09-01 10:10:00 UTC\ncar_lover=2026-10-01 10:10:00 UTC\n",
                   &so.ach_of[3]),
             so.ach_of[3].known = true;
+    if (scene.rfind("lobb", 0) == 0 || scene.rfind("new-lobby", 0) == 0) {
+        // Forza Horizon 2's lobbies as the FH2MP server lists them: a Free Roam with room (DebugFox's own), a full Road Trip, another
+        // Free Roam; lobby-held holds a seat in the third, its time counting down
+        auto room = [&](const char* id, const char* kind, const char* status, int event, int players, int held, std::vector<Friend> who) {
+            LobbyRoom r;
+            r.id = id, r.kind = kind, r.status = status, r.event = event, r.events = event ? 4 : 0;
+            r.players = players, r.held = held, r.occupied = players + held, r.capacity = 12, r.members = who;
+            return r;
+        };
+        so.lobbies.loaded = scene != "lobbies-loading";
+        if (scene != "lobbies-none") {
+            so.lobbies.rooms.push_back(room("L1fbece95a", "freeroam", "Free roaming", 0, 3, 0, {so.me, so.friends[0], card(11, "apex hunter 7", Friend::Playing, "L1", "", "APEX", 44)}));
+            so.lobbies.rooms.push_back(room("77aa3c10-0000", "roadtrip", "Voting for a destination", 2, 12, 0, {}));
+            so.lobbies.rooms.push_back(room("c3d4e5f6-1111", "freeroam", "Free roaming", 0, 5, 1, {so.friends[1], card(12, "Marlowe", Friend::Playing, "c3", "", "", 9)}));
+        }
+        so.lobbies.time = 1000, so.lobbies.tick = tick_ms();
+        if (scene == "lobby-held")
+            so.lobbies.has_hold = true, so.lobbies.hold.id = "c3d4e5f6-1111", so.lobbies.hold.kind = "freeroam", so.lobbies.hold.expires_at = 1000 + 272;
+        if (scene.find("-dash") != std::string::npos || scene.find("fh3") != std::string::npos) {
+            // over Encore's dash: Forza Horizon 3's lobbies too, as the dash gives them (the FH3MP server's JSON)
+            g.over_dash = true, g.fh3_given = true;
+            lobbies_parse("{\"time\":1000,\"lobbies\":[{\"id\":\"9a1f0c22\",\"kind\":\"freeroam\",\"map\":\"mainland\",\"players\":4,"
+                          "\"held\":0,\"occupied\":4,\"capacity\":12,\"members\":[{\"xuid\":\"2\",\"gamertag\":\"NightRunR\"}]},"
+                          "{\"id\":\"5be70d18\",\"kind\":\"roadtrip\",\"map\":\"blizzard\",\"players\":2,\"held\":1,\"occupied\":3,"
+                          "\"capacity\":6,\"members\":[]}]}",
+                          &g.fh3_lobbies);
+        }
+    }
     g.set_social(so);
     if (scene.find("noach") == std::string::npos) {
         // the Achievements mod's file, as it writes it
@@ -328,6 +359,13 @@ int main(int argc, char** argv) {
         g.handle(A, scene == "own-profile" ? t0 : t0 - 5);
         if (scene != "own-profile") g.handle(A, scene == "edit-profile" ? t0 : t0 - 3);
         if (scene == "edit-motto") g.handle(A, t0);
+    } else if (scene.rfind("lobb", 0) == 0 || scene.rfind("new-lobby", 0) == 0) {
+        g.open_lobbies(t0 - 5, scene.find("fh3") != std::string::npos ? 1 : 0);
+        if (scene == "lobby" || scene == "lobby-players") press({D, D}), g.handle(A, t0 - 1);
+        if (scene == "lobby-held") press({D, D}), g.handle(A, t0 - 1);
+        if (scene == "lobby-players") g.handle(RB, t0);
+        if (scene == "lobby-fh3") g.handle(A, t0 - 1);
+        if (scene.rfind("new-lobby", 0) == 0) g.handle(PadEvent::Y, t0);
     } else if (scene == "box-accept") {
         g.toggle(t0 - 5);
         nr.op = NetOp::Accept, nr.ok = true, nr.xuid = 3, nr.name = "NightRunR", nr.kind = "freeroam";
