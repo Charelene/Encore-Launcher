@@ -17,6 +17,14 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 # no debug info in the test builds, as ci.yml has always set it: the tests need none, and it slows every link (an override still wins)
 export CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG:-0}
+# no incremental compilation: the workspace crates are built from another path for every commit verified, so their incremental data is never
+# reused and only adds work (CARGO_INCREMENTAL=1 in the environment wins)
+export CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}
+# clippy runs as the wrapper of the test build (see build_job); the flags are the same for every cargo of every lane so they share one build
+RUSTC_WORKSPACE_WRAPPER=$(command -v clippy-driver) && export RUSTC_WORKSPACE_WRAPPER || unset RUSTC_WORKSPACE_WRAPPER
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings"
+# 16 code generation units per crate, not the dev profile's 256: a build of every dependency from scratch spends less in LLVM, and 16 per crate keep every core busy
+export CARGO_PROFILE_DEV_CODEGEN_UNITS=${CARGO_PROFILE_DEV_CODEGEN_UNITS:-16}
 lanes=("$@")
 [ ${#lanes[@]} -eq 0 ] && lanes=(rust guide)
 fh2mp=${FH2MP_SRC:-$root/../FH2MP}
@@ -115,38 +123,54 @@ build_ppcdis() (
     go build -o "$server_dir/ppcdis$(go env GOEXE)" .
 )
 
-# clippy runs in the build that compiles the tests. `cargo clippy` is `cargo check` through clippy-driver: it compiles every dependency in check mode
-# beside the test build, the dependencies twice over. Here clippy-driver is the RUSTC_WORKSPACE_WRAPPER of the test build (what cargo clippy sets for
-# its check): it lints each crate of the workspace, every target the tests are built from (libs, bins, examples, integration tests, and each
-# also as its test build), the dependencies are compiled once, and -D warnings makes a warning in the workspace's code an error (cargo caps the
-# lints of registry crates). The `cargo test --workspace` that follows has the same flags, so it finds all of it built.
-lint_flags() {
-    local driver
-    driver=$(command -v clippy-driver) || { echo "clippy-driver is not on PATH (rustup component add clippy)" >&2; return 1; }
-    export RUSTC_WORKSPACE_WRAPPER=$driver
-    export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings"
+# The test build, the wrapper and the flags are the same for every cargo of every lane (avatar-driver/build.sh test builds fh2driver too), so
+# the dependencies are compiled once for all of them. `cargo clippy` is `cargo check` through clippy-driver: run beside the test build it compiles every
+# dependency a second time, in check mode. clippy-driver is instead the RUSTC_WORKSPACE_WRAPPER of the test build (what cargo clippy sets for its
+# check): it lints each crate of the workspace, every target the tests are built from (libs, bins, examples, integration tests, and each also as
+# its test build), and -D warnings makes a warning in the workspace's code an error (cargo caps the lints of registry crates).
+build_job() {
+    local t0 rc
+    t0=$(date +%s)
+    command cargo test --workspace --locked --no-run --timings > "$server_dir/build.cargo.log" 2>&1
+    rc=$?
+    echo "$rc $(( $(date +%s) - t0 ))" > "$server_dir/build.rc"
+    return $rc
+}
+
+wait_for_build() {
+    local rc secs name="cargo clippy (warnings are errors) and the test build"
+    echo "== $name (ran beside fmt and the servers)"
+    wait "$build_pid"
+    cat "$server_dir/build.cargo.log"
+    read -r rc secs < "$server_dir/build.rc" || { rc=1; secs=0; }
+    [ "$rc" = 0 ] || failed+=("$name")
+    if [ -n "$results" ]; then
+        printf '%s\t%s\t%s\t%s\n' "$name" "$([ "$rc" = 0 ] && echo pass || echo FAIL)" "$secs" "$([ "$rc" = 0 ] || echo "exit $rc")" >> "$results/summary.tsv"
+        # where the build's time went (cargo --timings), for whoever reads this lane's results
+        cp "${CARGO_TARGET_DIR:-$root/target}"/cargo-timings/cargo-timing.html "$results/cargo-timing.html" 2>/dev/null || true
+    fi
+    echo "$name: exit $rc after ${secs}s"
+    return $rc
 }
 
 lane_rust() {
     server_dir=$(mktemp -d)
     build_test_server > "$server_dir/build.log" 2>&1 &
     server_pid=$!
+    if [ -z "${RUSTC_WORKSPACE_WRAPPER:-}" ]; then
+        failed+=("clippy-driver is not on PATH")
+    fi
+    build_job &
+    build_pid=$!
     run "cargo fmt" cargo fmt --all --check
     # a Go module of its own (not reached by any ./...): it has no tests, so what a lane can hold it to is that it vets and builds
     run "ppcdis vet and build" build_ppcdis
     run "chat test server" wait_for_test_server
     # a server that did not build fails the lane (and the tests that need it fail too: ENCORE_REQUIRE_INTEROP is set), none is skipped
     export FH2MP_MT_TESTSERVER="$server_dir/fh2mp-mt-testserver$(go env GOEXE)"
-    # no incremental compilation: the workspace crates are built from another path for every commit verified, so their incremental data is never
-    # reused and only adds work (CARGO_INCREMENTAL=1 in the environment wins)
-    export CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}
-    rustflags_before=${RUSTFLAGS-}
-    [ -n "${RUSTFLAGS+x}" ] || unset rustflags_before
-    lint_flags || failed+=("clippy-driver")
-    run "cargo clippy (warnings are errors) and the test build" command cargo test --workspace --locked --no-run
+    wait_for_build
     run "cargo test" cargo test --workspace --locked
-    unset FH2MP_MT_TESTSERVER RUSTC_WORKSPACE_WRAPPER
-    if [ -n "${rustflags_before+x}" ]; then RUSTFLAGS=$rustflags_before; else unset RUSTFLAGS; fi
+    unset FH2MP_MT_TESTSERVER
     rm -rf "$server_dir"
 }
 
