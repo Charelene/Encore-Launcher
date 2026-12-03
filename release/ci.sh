@@ -23,8 +23,8 @@ export CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}
 # clippy runs as the wrapper of the test build (see build_job); the flags are the same for every cargo of every lane so they share one build
 RUSTC_WORKSPACE_WRAPPER=$(command -v clippy-driver) && export RUSTC_WORKSPACE_WRAPPER || unset RUSTC_WORKSPACE_WRAPPER
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings"
-# 16 code generation units per crate, not the dev profile's 256: a build of every dependency from scratch spends less in LLVM, and 16 per crate keep every core busy
-export CARGO_PROFILE_DEV_CODEGEN_UNITS=${CARGO_PROFILE_DEV_CODEGEN_UNITS:-16}
+# 8 code generation units per crate, not the dev profile's 256: a build of every dependency from scratch spends less in LLVM, and 8 per crate keep every core busy
+export CARGO_PROFILE_DEV_CODEGEN_UNITS=${CARGO_PROFILE_DEV_CODEGEN_UNITS:-8}
 # no symbol table in the test exes: they are 40 percent smaller (169 MB to 102 MB for the launcher's), which linking and first starting
 # each of the 30 test programs pays for; nothing reads the names (a panic prints its file and line without them)
 export CARGO_PROFILE_DEV_STRIP=${CARGO_PROFILE_DEV_STRIP:-symbols}
