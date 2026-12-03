@@ -40,7 +40,10 @@ export ENCORE_REQUIRE_INTEROP=1
 # test data that is not in Git (the pinned Azimuth ZIP, the pinned mod zips, the 360 and avatar packs, a recorded copy of the mod
 # registry): the rust lane's tests of the real pinned files fail without it instead of reporting ok without running. ENCORE_TEST_DATA
 # is the one root (its layout is in crates/encore-core/src/prereq.rs); a variable that is already set wins.
-export ENCORE_REQUIRE_DATA=1
+# The data is required unless the caller says ENCORE_REQUIRE_DATA=0 (the public workflows do: the packs are extracted from the games and must
+# never be in a public repository or artifact). Then a test without its data still does not pass in silence: the rust lane lists it as
+# NOT RUN and gives it a `not run` line in summary.tsv (see report_not_run); it is never counted as a pass.
+export ENCORE_REQUIRE_DATA=${ENCORE_REQUIRE_DATA:-1}
 if [ -n "${ENCORE_TEST_DATA:-}" ]; then
     export ENCORE_AZIMUTH_ZIP=${ENCORE_AZIMUTH_ZIP:-$ENCORE_TEST_DATA/azimuth/azimuth-windows-1.0.4.zip}
     export ENCORE_PIN_CACHE=${ENCORE_PIN_CACHE:-$ENCORE_TEST_DATA/pins}
@@ -172,6 +175,22 @@ warm_test_programs() {
     }
 }
 
+# report_not_run: each test that did not run for want of data (a line of $not_run_file: test, variable, what it holds) is printed as NOT RUN and
+# is a `not run` step of summary.tsv, once per test. A test is never counted as a pass by this: the lane just does not fail for it.
+report_not_run() {
+    local test var what seen=" "
+    while IFS=$'\t' read -r test var what; do
+        [ -n "$test" ] || continue
+        case $seen in *" $test "*) continue ;; esac
+        seen+="$test "
+        echo "NOT RUN (no data): $test ($var is not set: $what)"
+        if [ -n "$results" ]; then
+            printf '%s\t%s\t%s\t%s\n' "$test" "not run" 0 "no data: $var is not set ($what)" >> "$results/summary.tsv"
+        fi
+    done < "$not_run_file"
+    rm -f "$not_run_file"
+}
+
 lane_rust() {
     server_dir=$(mktemp -d)
     build_test_server > "$server_dir/build.log" 2>&1 &
@@ -189,7 +208,12 @@ lane_rust() {
     export FH2MP_MT_TESTSERVER="$server_dir/fh2mp-mt-testserver$(go env GOEXE)"
     wait_for_build
     warm_test_programs
+    # the tests that found no data (only with ENCORE_REQUIRE_DATA=0) say so in this file, as libtest calls them ok
+    not_run_file=$(mktemp)
+    export ENCORE_NOT_RUN_FILE=$(cygpath -m "$not_run_file" 2>/dev/null || echo "$not_run_file")
     run "cargo test" cargo test --workspace --locked
+    report_not_run
+    unset ENCORE_NOT_RUN_FILE
     unset FH2MP_MT_TESTSERVER
     rm -rf "$server_dir"
 }

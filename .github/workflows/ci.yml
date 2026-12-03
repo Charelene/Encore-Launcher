@@ -57,7 +57,8 @@ jobs:
       # Go is the one the runner image carries (the interop lane used it the same way)
       - name: fmt, clippy and tests
         shell: bash
-        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP" }
+        # the data tests need the game-extracted packs, which must never be in a public repository or artifact: they are listed as NOT RUN, not counted as passes
+        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP", ENCORE_REQUIRE_DATA: "0" }
         run: |
           export PATH="/c/msys64/mingw64/bin:$PATH"
           go version
@@ -87,7 +88,8 @@ jobs:
       # the launcher is compiled by clippy --all-targets and cargo test here; release.yml builds the AppImage
       # Go is the one the runner image carries
       - name: fmt, clippy and tests
-        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP" }
+        # the data tests need the game-extracted packs, which must never be in a public repository or artifact: they are listed as NOT RUN, not counted as passes
+        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP", ENCORE_REQUIRE_DATA: "0" }
         run: |
           go version
           bash release/ci.sh rust
@@ -108,7 +110,7 @@ jobs:
         run: |
           C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils mingw-w64-x86_64-opus"
           if ($LASTEXITCODE) { throw "pacman failed" }
-          rustup toolchain install 1.99.1-x86_64-pc-windows-gnu --profile minimal
+          rustup toolchain install 1.99.1-x86_64-pc-windows-gnu --profile minimal --component clippy
           rustup default 1.99.1-x86_64-pc-windows-gnu
       # AvatarDriver.dll's frame test runs encore-fh2-driver (cargo) for its vectors
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

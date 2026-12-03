@@ -53,7 +53,8 @@ jobs:
       # Git Bash with MSYS2's mingw64 on PATH, as on the maintainer's PC
       - name: rust, guide and interop lanes
         shell: bash
-        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP" }
+        # the data tests need the game-extracted packs, which must never be in a public repository or artifact: they are listed as NOT RUN, not counted as passes
+        env: { FH2MP_SRC: "${{ github.workspace }}/FH2MP", ENCORE_REQUIRE_DATA: "0" }
         run: |
           export PATH="/c/msys64/mingw64/bin:$PATH"
           bash release/ci.sh rust guide interop

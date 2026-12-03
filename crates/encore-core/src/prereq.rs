@@ -1,6 +1,8 @@
 //! Test data that is not in the repository (the pinned Azimuth ZIP, the pinned mod zips, the 360 and avatar packs, a recorded copy of
 //! the mod registry). A test that needs one asks here. With `ENCORE_REQUIRE_DATA` set (release/ci.sh sets it) a missing file fails the
 //! test; without it (a development machine) the test says on stderr that it did not run, so a pass that tested nothing is never silent.
+//! release/ci.sh sets it unless the caller sets `ENCORE_REQUIRE_DATA=0` (public CI, which must not hold the game-extracted packs). A test that
+//! did not run then also appends a line to the file `ENCORE_NOT_RUN_FILE` names, which ci.sh turns into a `NOT RUN` line and a `not run` step.
 //! A variable that is set to a path that is not there is an error either way: it is a mistake, not an absent file.
 //!
 //! release/ci.sh derives every variable from `ENCORE_TEST_DATA`, whose layout is:
@@ -14,6 +16,9 @@ use std::path::PathBuf;
 
 /// Set (and not `0`) when a missing file must fail its test.
 pub const REQUIRE_ENV: &str = "ENCORE_REQUIRE_DATA";
+
+/// The file that gets one line (`test`, the variable and what it holds, tab separated) for each test that did not run for want of data.
+pub const NOT_RUN_ENV: &str = "ENCORE_NOT_RUN_FILE";
 
 /// The decision for one variable, apart from the process environment: the path to use, `Ok(None)` to say the test did not run, or why
 /// it must fail.
@@ -38,9 +43,28 @@ pub fn data(test: &str, var: &str, what: &str) -> Option<PathBuf> {
         Ok(Some(p)) => Some(p),
         Ok(None) => {
             eprintln!("DID NOT RUN {test}: {var} is not set ({what}); set it, or {REQUIRE_ENV}=1 makes this a failure");
+            record_not_run(test, var, what);
             None
         }
         Err(e) => panic!("{test}: {e}"),
+    }
+}
+
+/// Says in `ENCORE_NOT_RUN_FILE` (when set) that `test` did not run: libtest reports such a test as ok, so the caller of cargo test reads this
+/// file to list it as not run. A file that cannot be written is said on stderr; the test still did not run.
+fn record_not_run(test: &str, var: &str, what: &str) {
+    use std::io::Write;
+    let Some(file) = std::env::var_os(NOT_RUN_ENV).filter(|v| !v.is_empty()) else {
+        return;
+    };
+    let line = format!("{test}\t{var}\t{what}\n");
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+        .and_then(|mut f| f.write_all(line.as_bytes()));
+    if let Err(e) = written {
+        eprintln!("cannot write {NOT_RUN_ENV} ({}): {e}", PathBuf::from(file).display());
     }
 }
 
