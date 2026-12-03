@@ -30,6 +30,7 @@ mod guideui;
 mod hub;
 mod hud;
 mod keyboard;
+mod liveavatar;
 mod livetile;
 mod lobbies;
 mod modpage;

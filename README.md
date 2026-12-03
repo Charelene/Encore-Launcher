@@ -204,7 +204,8 @@ key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-
   (`guide/src/sfx.cpp`, carried from FH2MP's branch `feature/guide-360-sounds`), decoded from XMA to WAV. They are Microsoft's: never in
   this repository or a release, Play downloads them from the FH2MP mirror by their pinned SHA-256 (`encore-fh2/src/pins.rs`
   `GUIDE_360`). Encore is not affiliated with Microsoft. The dash's avatar stands as that dashboard's XuiAvatar control shows it: its
-  camera (eye, focus, 45 degree perspective) was read off `dash.xex` 17559 (`encore-avatar/src/shade/camera.rs`, `hub.rs`); nothing of
+  camera (eye, focus, 45 degree perspective) was read off `dash.xex` 17559 (`encore-avatar/src/shade/camera.rs`, `hub.rs`), and so were its
+  animation (the default stand loop, the weighted random idles) and its right-stick look and wave (`liveavatar.rs`); nothing of
   the dashboard is copied.
 - The AppImage project: appimagetool and the type 2 runtime (MIT, github.com/AppImage) build and start the Linux AppImage
   (`packaging/linux/build-appimage.sh` downloads pinned releases of both; the runtime is part of every AppImage).

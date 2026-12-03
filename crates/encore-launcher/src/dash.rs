@@ -128,6 +128,10 @@ struct Dash {
     xuid: u64,
     /// (account, avatar::PICTURE_VERSION) the social page's avatar was last looked up for.
     avatar_seen: Option<(u64, u32)>,
+    /// The social page's live avatar (liveavatar.rs), for the (account, version) in `live_for`; R3 as last read.
+    live: Option<crate::liveavatar::Live>,
+    live_for: Option<(u64, u32)>,
+    r3_down: bool,
     /// The 360's system boxes and notifications over everything, Play's progress, what the servers say (dash/flow.rs).
     flow: flow::Flow,
     /// The `dash` and language settings as last read: the window switches to the Xbox One dash on the one (Both), looks up the
@@ -530,6 +534,9 @@ fn build(
         avatar_up: None,
         xuid: settings.xuid,
         avatar_seen: None,
+        live: None,
+        live_for: None,
+        r3_down: false,
         pic_seen: 0,
         flow: flow::Flow::new(settings.discord_presence),
         community: community::State::default(),
@@ -2128,7 +2135,51 @@ impl Dash {
         }
     }
 
+    /// The social page's live avatar (liveavatar.rs): started once there is a saved avatar, drawn while the page is on screen with the
+    /// window in front; its look is the right stick's (or the pointer's over it, read against its head, 150 units for full tilt) and its
+    /// wave is R3's (or a middle click on it), as XuiAvatar's user control reads them on the 360.
+    fn live_avatar(&mut self, ctx: &egui::Context, over_me: bool) {
+        let want = (self.xuid, crate::avatar::PICTURE_VERSION.load(std::sync::atomic::Ordering::Relaxed));
+        if self.live_for != Some(want) {
+            self.live_for = Some(want);
+            self.live = None;
+            self.hub.me_live = None;
+            if self.screenshot.is_none() && crate::avatar::folder(self.dev, self.xuid).join("avatar.bin").is_file() {
+                let wake = ctx.clone();
+                self.live = Some(crate::liveavatar::Live::start(self.dev, self.xuid, move || wake.request_repaint()));
+            }
+        }
+        let Some(live) = self.live.as_mut() else { return };
+        let social = self.stack.is_empty() && self.hub.focus.page() == 1;
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        live.set_active(social && focused);
+        if let Some(f) = live.take() {
+            self.art.put(ctx, crate::liveavatar::NAME, f.size, &f.rgba);
+            let [x, y, w, h] = crate::liveavatar::REGION;
+            self.hub.me_live = Some([x as f32, y as f32, w as f32, h as f32]);
+        }
+        let pointer = self.hub.pointer.take();
+        if !social {
+            return;
+        }
+        let raw = crate::pad::raw();
+        let mut stick = raw.map(|r| [r.rx as f32 / 32768.0, r.ry as f32 / 32768.0]).unwrap_or([0.0, 0.0]);
+        if over_me
+            && stick == [0.0, 0.0]
+            && let (Some((px, py)), Some((hx, hy))) = (pointer, self.hub.me_head.get())
+        {
+            stick = [((px - hx) / 150.0).clamp(-1.0, 1.0), ((hy - py) / 150.0).clamp(-1.0, 1.0)];
+        }
+        live.set_stick(stick);
+        let r3 = raw.is_some_and(|r| r.buttons & 0x0080 != 0);
+        if (r3 && !self.r3_down) || (over_me && ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Middle))) {
+            live.wave();
+        }
+        self.r3_down = r3;
+    }
+
     fn input(&mut self, ctx: &egui::Context, pointer: Option<egui::Pos2>, hit: Hit, clicked: bool) {
+        self.live_avatar(ctx, matches!(hit, Hit::Hub(Item::Me(_))));
         // the pad reader asks it on Linux, where no system query says which window is in front (pad::in_front)
         crate::pad::window_focused(ctx.input(|i| i.viewport().focused.unwrap_or(true)));
         let mut events: Vec<PadEvent> = self.pad.try_iter().collect();

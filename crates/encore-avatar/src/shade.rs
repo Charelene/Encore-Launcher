@@ -21,7 +21,7 @@
 use std::sync::Arc;
 
 mod camera;
-pub use camera::{render_camera, Camera};
+pub use camera::{render_camera, render_camera_region, Camera};
 
 #[derive(Clone)]
 pub struct Tex {
