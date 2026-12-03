@@ -494,7 +494,7 @@ mod linux {
                 let t0 = Instant::now();
                 let mut reader = Reader::default();
                 let (mut pad, mut next_scan) = (None::<Pad>, Duration::ZERO);
-                let (mut guide_seen, mut told_none) = (false, false);
+                let mut told_none = false;
                 loop {
                     std::thread::sleep(Duration::from_millis(33));
                     let now = t0.elapsed();
@@ -526,14 +526,11 @@ mod linux {
                         tracing::info!(name = %p.name, error = %e, "guide: pad gone");
                         OPEN.store(false, Ordering::Relaxed);
                         crate::pad::set_raw(None);
+                        crate::pad::set_hold(None);
                         (pad, reader, next_scan) = (None, Reader::default(), now);
                         continue;
                     }
                     let r = p.layout.read(&p.state);
-                    if r.buttons & bits::GUIDE != 0 && !guide_seen {
-                        guide_seen = true;
-                        tracing::info!("guide: the pad's Guide button is seen (hold it for {})", crate::pad::GUIDE_HOLD_WORDS);
-                    }
                     let (ms, showing) = (now.as_millis() as u64, open());
                     crate::pad::set_raw(showing.then_some(crate::pad::Raw {
                         buttons: r.buttons,
@@ -548,6 +545,9 @@ mod linux {
                     if showing {
                         events.extend(reader.right_stick(r.rx, ms));
                         events.extend(reader.triggers(r.lt, r.rt));
+                    }
+                    if crate::pad::set_hold(reader.held(ms)) && events.is_empty() {
+                        wake();
                     }
                     if !events.is_empty() {
                         for e in events {
