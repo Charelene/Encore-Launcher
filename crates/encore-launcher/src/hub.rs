@@ -64,6 +64,14 @@ const BADGE_PAD: f32 = 10.0;
 const HERO_BAND_H: f32 = 57.0;
 /// The Encore theme's panel fade instead of the band (canvas A1: `linear-gradient(180deg, transparent 62%, rgba(0,0,0,0.62))`).
 const ENCORE_FADE: &[(f32, Rgba)] = &[(0.0, [0, 0, 0, 0]), (0.62, [0, 0, 0, 0]), (1.0, [0, 0, 0, 158])];
+/// The counts beside the gamertag: 16 pt, 26 left of it, 20 between them, the icons 4 from their numbers.
+const STATUS_PT: f32 = 16.0;
+const STATUS_GAP: f32 = 26.0;
+const STATUS_SPACE: f32 = 20.0;
+/// Material Icons person and mail (the 360's silhouette and envelope).
+const ICON_PERSON: u32 = 0xe7fd;
+const ICON_MAIL: u32 = 0xe158;
+
 /// The Encore theme's carousel markers: bars 24 long (48 for the shown picture) and 3 high, 6 apart, 10 under the panel.
 const METRO_MARK_W: f32 = 24.0;
 const METRO_MARK_H: f32 = 3.0;
@@ -318,6 +326,27 @@ pub struct Hub {
     pub me_picture: Option<String>,
     /// The social page's tile row focus left for the avatar: Left from the avatar goes back to it.
     me_row: usize,
+    /// The counts beside the gamertag (the 360's: friends online, unread messages, Gamerscore), once the community was read.
+    pub status: Option<Status>,
+}
+
+/// What the header says beside the gamertag, as the 360's dash did (the user, 2026-11-27).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Status {
+    pub friends_online: usize,
+    pub unread: i64,
+    /// The player's Gamerscore, when the community says it.
+    pub gamerscore: Option<i64>,
+}
+
+impl Status {
+    pub fn of(s: &encore_core::community::Snapshot) -> Status {
+        Status {
+            friends_online: s.online(),
+            unread: s.chats.iter().map(|c| c.unread.max(0)).sum(),
+            gamerscore: s.me.gamerscore,
+        }
+    }
 }
 
 impl Hub {
@@ -344,6 +373,7 @@ impl Hub {
             carousels: HashMap::new(),
             me_picture: None,
             me_row: 0,
+            status: None,
         }
     }
 
@@ -845,6 +875,21 @@ impl Hub {
         }
         let pic = crate::art::player_picture(gamerpic);
         s.image(&pic, GAMERPIC, rgb(255, 255, 255), alpha);
+        if let Some(st) = self.status {
+            let tag_w = if gamertag.is_empty() {
+                0.0
+            } else {
+                s.measure(gamertag, GAMERTAG_PT, Face::Regular)
+            };
+            status(
+                s,
+                th,
+                &st,
+                GAMERTAG.x + GAMERTAG.w - tag_w - STATUS_GAP,
+                GAMERTAG.y + GAMERTAG.h / 2.0,
+                alpha,
+            );
+        }
 
         // pages in view; on each, everything resting first and then by focus weight, so the one gaining focus grows over its neighbours.
         // While the hub arrives the pages rise into place; the gamertag and the selector only fade (XB360_DASH BuildLayers).
@@ -1140,6 +1185,39 @@ fn markers(s: &Surface, slot: R, c: &Carousel, encore: bool, alpha: f32) {
             ],
             alpha,
         );
+    }
+}
+
+/// The 360's header counts ending at `right`, centred on `cy`, right to left: the Gamerscore with its G, the unread messages by an
+/// envelope, the friends online by a silhouette.
+fn status(s: &Surface, th: &Theme, st: &Status, right: f32, cy: f32, alpha: f32) {
+    let ink = th.text;
+    let mut x = right;
+    let number = |x: f32, n: &str| -> f32 {
+        let w = s.measure(n, STATUS_PT, Face::Regular);
+        s.text(
+            n,
+            r(x - w, cy - STATUS_PT, w, 2.0 * STATUS_PT),
+            STATUS_PT,
+            Face::Regular,
+            ink,
+            [0; 4],
+            Al::End,
+            Al::Center,
+            alpha,
+        );
+        x - w
+    };
+    let d = STATUS_PT * 4.0 / 3.0;
+    if let Some(g) = st.gamerscore {
+        crate::details::g_mark(s, x - d / 2.0, cy, d, ink, alpha);
+        x = number(x - d - 6.0, &g.to_string()) - STATUS_SPACE;
+    }
+    let col = crate::art::colour(ink, alpha);
+    for (n, icon) in [(st.unread.to_string(), ICON_MAIL), (st.friends_online.to_string(), ICON_PERSON)] {
+        x = number(x, &n);
+        crate::guideui::icon_mid(s, d * s.s, x - 4.0 - d / 2.0, cy, col, icon);
+        x -= 4.0 + d + STATUS_SPACE;
     }
 }
 

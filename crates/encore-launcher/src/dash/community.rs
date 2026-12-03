@@ -67,6 +67,7 @@ impl Dash {
         for e in events {
             match e {
                 Event::Snapshot(s) => {
+                    self.hub.status = Some(crate::hub::Status::of(&s));
                     self.community.data = Some(*s);
                     let d = self.community.data.clone();
                     if let Some(p) = self.lobbies_page() {
