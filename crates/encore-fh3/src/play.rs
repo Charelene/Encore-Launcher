@@ -61,6 +61,14 @@ fn blocked(message: impl Into<String>, code: &'static str) -> Blocked {
     }
 }
 
+/// Something Play did by itself that the player needs no word of (an install, a repair): only the log has it, in the words it had as a
+/// notification (the dash showed them at every start until 2026-12-01). What the player must know or act on goes in Play's notes instead.
+fn done_quietly(note: &str) {
+    if !note.trim().is_empty() {
+        tracing::info!(target: "play", game = "fh3", note = %note, "note");
+    }
+}
+
 impl std::fmt::Display for Blocked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
@@ -353,13 +361,16 @@ impl Fh3 {
         Ok(self.account.clone())
     }
 
-    /// Everything up to (not including) starting the process. -> notes for the player.
+    /// Everything up to (not including) starting the process. -> notes for the player: what they must know or act on; what Play did by
+    /// itself (an install, an old shim moved aside) is only in the log (`done_quietly`).
     pub fn prepare_play(&mut self, require_game: bool) -> Result<Vec<String>, Blocked> {
         self.step(steps::AZIMUTH)?;
         let (mut progress, cancel) = (self.steps.progress(), self.steps.cancel_check());
-        let mut notes = self
+        let installed = self
             .ensure_azimuth(&mut progress, &cancel)
             .map_err(|e| self.cancelled_or(blocked(e, "no_azimuth")))?;
+        installed.iter().for_each(|d| done_quietly(d));
+        let mut notes = Vec::new();
         let folder = self.folder();
         self.step(steps::SERVER)?;
         self.refresh_status()?;
@@ -368,7 +379,9 @@ impl Fh3 {
         }
         self.check_azimuth()?;
         self.step(steps::SHIM)?;
-        notes.extend(pack::retire_old_shim(&folder).map_err(|e| blocked(e, "no_shim"))?);
+        if let Some(n) = pack::retire_old_shim(&folder).map_err(|e| blocked(e, "no_shim"))? {
+            done_quietly(&n);
+        }
         match pack::installed(&folder) {
             Installed::Ours(v) if self.pack_current(&v) => {}
             _ => {
@@ -376,7 +389,7 @@ impl Fh3 {
                 let did = self
                     .install_pack(&mut progress, &cancel)
                     .map_err(|e| self.cancelled_or(blocked(format!("The FH3MP files could not be installed: {e}"), "no_shim")))?;
-                notes.extend(did);
+                did.iter().for_each(|d| done_quietly(d));
             }
         }
         self.ensure_game();
@@ -386,7 +399,9 @@ impl Fh3 {
         if let Some(m) = self.status["maintenance"].as_str().filter(|m| !m.is_empty()) {
             return Err(blocked(m, "maintenance"));
         }
-        notes.extend(self.ensure_proton()?);
+        if let Some(n) = self.ensure_proton()? {
+            done_quietly(&n);
+        }
         // the last point Play can be cancelled at: from the sign-in on, the server holds a session for this Play
         self.step(steps::SIGN_IN)?;
         let acct = self.sign_in().map_err(|e| blocked(friendly(&e), sign_in_code(&e)))?;

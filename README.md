@@ -147,6 +147,12 @@ settings folder, as
 DashXB1Native's `tools/sounds_build.py` writes them (`<name>.raw`, 16-bit mono 48 kHz). They come from a console dump and are not shipped;
 without them the dash is silent.
 
+The 360-style dash plays the player's own notification sound for every notification it shows and every regular achievement toast, in
+place of the pack's NotifyPopup and of the downloaded achievement sound: a stereo NotifyPopup saved as `sounds/NotifyPopup_stereo.wav` in
+the settings folder (`%APPDATA%\Encore\sounds`, the dev launcher's `%APPDATA%\Encore-Dev\sounds`). It is a WAV file (PCM of 8, 16, 24 or
+32 bits or 32-bit float, any rate, mono or stereo), the player's own and not shipped; a file that is missing or does not read leaves the
+sound as it was.
+
 Encore keeps its settings in `%APPDATA%\Encore` (`~/.config/encore`); `ENCORE_HOME` puts everything in one folder. `ENCORE_NO_GAMEPAD=1` (or the FH2MP launcher's
 `FH2MP_NO_GAMEPAD=1`) turns the gamepad off. The account
 key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-launcher`), so both launchers use the same account. The chat's own keys

@@ -582,8 +582,11 @@ impl Dash {
                     self.flow.playing = Some((g, crate::presence::now(), self.flow.play_offline));
                     self.flow.doing = None;
                     self.close_progress();
+                    // Play's notes are only what the player must know or act on (a warning, a failure, something that did not install, a
+                    // feature turned off): the Guide's red warning toast, as its own "Online play is off" is. What Play did by itself
+                    // (an install, a setting put right) is in the log and not here (encore-fh2 and encore-fh3 play.rs done_quietly).
                     for n in notes {
-                        self.flow.toasts.push(ToastKind::Info, g.name(), sentence(&n), gui::I_SETTINGS);
+                        self.flow.toasts.push(ToastKind::Warning, g.name(), sentence(&n), gui::I_WARNING);
                     }
                 }
                 PlayMsg::Failed(g, code, message) => {
