@@ -15,11 +15,22 @@ blade-settings = Settings
 
 ## Tiles on the home page
 
-# Starts the selected game
+# Opens the game picker (My Games)
 tile-play-game = Play Game
 # Online sessions (Free Roam lobbies) the player can join
 tile-lobbies = Lobbies
 tile-news = News
+
+## What an item on the home page's carousel is, before its own line ("Rivals · Best: Fox · 1:28.250")
+
+home-kind-rivals = Rivals
+home-kind-record = New record
+home-kind-livery = Livery of the week
+home-kind-photo = Photo of the week
+home-kind-notice = Notice
+home-kind-patch = Patch notes
+home-kind-devlog = Azimuth devlog
+home-kind-news = News
 
 ## Tiles on the social page. The counts sit in the tile's top-left corner.
 

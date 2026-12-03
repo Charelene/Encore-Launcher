@@ -112,6 +112,49 @@ pub fn cover_uv(pic: [f32; 2], box_: [f32; 2], x: f32) -> [f32; 4] {
     [left, (1.0 - v) / 2.0, left + u, (1.0 + v) / 2.0]
 }
 
+/// Whether `img` is a cut-out (a fifth or more of it see-through, as the garage's livery pictures are: the car on nothing) and, if it is,
+/// its main colour: the commonest strong hue among its solid pixels (the livery's paint), averaged; grey-blue when it has no strong one.
+pub fn cutout_colour(img: &image::RgbaImage) -> Option<Rgba> {
+    let step = ((img.width() * img.height()) as f32 / 40_000.0).sqrt().max(1.0) as u32;
+    let (mut clear, mut all) = (0u32, 0u32);
+    let mut bins = [[0u64; 4]; 36];
+    for y in (0..img.height()).step_by(step as usize) {
+        for x in (0..img.width()).step_by(step as usize) {
+            let [r, g, b, a] = img.get_pixel(x, y).0;
+            all += 1;
+            if a < 250 {
+                clear += 1;
+            }
+            if a < 200 {
+                continue;
+            }
+            let (rf, gf, bf) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+            let (mx, mn) = (rf.max(gf).max(bf), rf.min(gf).min(bf));
+            if mx < 0.3 || (mx - mn) / mx < 0.45 {
+                continue;
+            }
+            let d = mx - mn;
+            let h = if mx == rf {
+                ((gf - bf) / d).rem_euclid(6.0)
+            } else if mx == gf {
+                (bf - rf) / d + 2.0
+            } else {
+                (rf - gf) / d + 4.0
+            };
+            let bin = &mut bins[(h * 6.0) as usize % 36];
+            bin[0] += r as u64;
+            bin[1] += g as u64;
+            bin[2] += b as u64;
+            bin[3] += 1;
+        }
+    }
+    if all == 0 || (clear as f32) < all as f32 * 0.2 {
+        return None;
+    }
+    let top = bins.iter().max_by_key(|b| b[3]).filter(|b| b[3] > 0);
+    Some(top.map_or(rgb(110, 130, 190), |b| rgb((b[0] / b[3]) as u8, (b[1] / b[3]) as u8, (b[2] / b[3]) as u8)))
+}
+
 /// The player's own picture: Encore's copy of the one the server shows (`<config>/gamerpic.png`, written by account.rs), drawn as
 /// `OWN_PICTURE_NAME`. `OWN_PICTURE` says it is there; `PICTURE_VERSION` counts its changes, so the dash drops the old texture.
 pub static OWN_PICTURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -161,6 +204,8 @@ pub struct Art {
     /// lower-case file name -> pack path, dash's first, then xam's, the Guide's and the keyboard's
     names: HashMap<String, String>,
     tex: RefCell<HashMap<String, Option<TextureHandle>>>,
+    /// A picture on disk that is a cut-out (a livery's car on nothing): its main colour, read when it loads (`cutout_colour`).
+    cutouts: RefCell<HashMap<String, Option<Rgba>>>,
     pub segoe: bool,
     /// Cover art and key art (`art:<name>`): never in this repository; a folder on this PC (`ENCORE_ART_DIR`, else the cache's `art`).
     pub art_dir: Option<std::path::PathBuf>,
@@ -181,6 +226,7 @@ impl Art {
             pack,
             names,
             tex: RefCell::new(HashMap::new()),
+            cutouts: RefCell::new(HashMap::new()),
             segoe,
             art_dir: None,
         }
@@ -214,6 +260,12 @@ impl Art {
         self.pack.as_ref()?.bytes(p)
     }
 
+    /// A picture on disk (`file:`) that is a cut-out: its main colour, for what is drawn behind it. None for a picture that fills its frame.
+    pub fn cutout(&self, ctx: &egui::Context, name: &str) -> Option<Rgba> {
+        let _ = self.tex(ctx, name)?;
+        self.cutouts.borrow().get(name).copied().flatten()
+    }
+
     /// A picture by file name (any module; case does not matter), or `module/name` for one module's.
     pub fn tex(&self, ctx: &egui::Context, name: &str) -> Option<TextureHandle> {
         if let Some(t) = self.tex.borrow().get(name) {
@@ -236,6 +288,7 @@ impl Art {
                 .and_then(|r| r.decode().ok())
                 .map(|img| {
                     let img = img.to_rgba8();
+                    self.cutouts.borrow_mut().insert(name.to_string(), cutout_colour(&img));
                     let size = [img.width() as usize, img.height() as usize];
                     ctx.load_texture(
                         name,
@@ -660,6 +713,30 @@ pub const FPS: f32 = 60.0;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The livery of the week is a car on nothing: the aurora goes behind it in the car's red; a photo that fills its frame gets none.
+    #[test]
+    fn a_cut_out_gives_its_paint_colour_and_a_full_picture_none() {
+        let mut car = image::RgbaImage::from_pixel(200, 100, image::Rgba([0, 0, 0, 0]));
+        for y in 30..80 {
+            for x in 20..180 {
+                // red paint, with silver and dark glass on it
+                let px = if x < 60 {
+                    [190, 190, 195, 255]
+                } else if y < 45 {
+                    [20, 20, 25, 255]
+                } else {
+                    [150, 28, 27, 255]
+                };
+                car.put_pixel(x, y, image::Rgba(px));
+            }
+        }
+        assert_eq!(cutout_colour(&car), Some(rgb(150, 28, 27)));
+        let photo = image::RgbaImage::from_pixel(200, 100, image::Rgba([150, 28, 27, 255]));
+        assert_eq!(cutout_colour(&photo), None);
+        let grey = image::RgbaImage::from_fn(200, 100, |x, _| image::Rgba([128, 128, 128, if x < 100 { 0 } else { 255 }]));
+        assert_eq!(cutout_colour(&grey), Some(rgb(110, 130, 190)), "no strong hue: the default");
+    }
 
     #[test]
     fn an_icon_finds_its_larger_drawing_by_file_name() {
