@@ -180,8 +180,12 @@ fn rivals(mut c: Card, g: Game) -> Card {
     if !c.rows.is_empty() {
         body.push("**Best times**".into());
         body.extend(c.rows.iter().map(|r| {
-            let car = if r.extra.is_empty() { String::new() } else { format!(" · {}", r.extra) };
-            format!("{}. {} · {}{car}", r.pos, r.name, r.value)
+            let car = if r.extra.is_empty() {
+                String::new()
+            } else {
+                format!(" in a {}", r.extra)
+            };
+            format!("{}. **{}** {}{car}", r.pos, r.name, r.value)
         }));
     }
     c.body = body.join("\n\n");
@@ -195,11 +199,12 @@ fn rivals(mut c: Card, g: Game) -> Card {
 
 /// A garage pick of the week as a card.
 fn pick(f: &Featured, kind: &str, tag: &str) -> Card {
-    let by = [f.author.as_str(), f.car.as_str()]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ");
+    // "Mitsubishi Galant VR-4 by V3NUS"
+    let by = match (f.car.is_empty(), f.author.is_empty()) {
+        (false, false) => format!("{} by {}", f.car, f.author),
+        (true, false) => format!("by {}", f.author),
+        _ => f.car.clone(),
+    };
     let class = if f.class.is_empty() {
         String::new()
     } else {
@@ -568,7 +573,7 @@ mod tests {
             "every item has a picture: Azimuth's devlog stays in News"
         );
         assert_eq!(s[0].game, Some(Game::Fh2));
-        assert_eq!(s[3].card.text, "V3NUS · Mitsubishi Galant VR-4");
+        assert_eq!(s[3].card.text, "Mitsubishi Galant VR-4 by V3NUS");
         assert!(s.len() <= MAX_SPOTS);
     }
 
@@ -622,7 +627,7 @@ mod tests {
             .into_iter()
             .find(|s| s.card.title == "Nice" || s.card.title == "One");
         if let Some(one) = one {
-            assert!(one.card.body.contains("1. Fox · 1:28.250 · Viper"), "{}", one.card.body);
+            assert!(one.card.body.contains("1. **Fox** 1:28.250 in a Viper"), "{}", one.card.body);
             assert_eq!(one.card.url, RIVALS_PAGE);
         }
     }
