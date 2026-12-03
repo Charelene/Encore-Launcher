@@ -161,7 +161,7 @@ wait_for_build() {
 # and name their folders by process id, so none shares a port or a file. ENCORE_TEST_JOBS caps how many run at once (default: all of them).
 rust_tests() {
     local json=$server_dir/tests.json out=$server_dir/out list=$server_dir/tests.list all=$server_dir/all.txt
-    local mf kind src exe mdir rel hdr rootm n=0 i rc found bad=0 jobs=${ENCORE_TEST_JOBS:-0}
+    local mf kind src exe mdir rel hdr rootm n=0 i rc found bad=0 k jobs=${ENCORE_TEST_JOBS:-0}
     local t0=$SECONDS t1
     mkdir -p "$out"
     : > "$all"
@@ -187,6 +187,10 @@ rust_tests() {
         while [ "$jobs" -gt 0 ] && [ "$(jobs -pr | wc -l)" -ge "$jobs" ]; do wait -n; done
         (
             cd "$mdir" || exit 97
+            # each program says in its own file which of its tests found no data, so its own `test result:` line can say it too
+            if [ -n "${ENCORE_NOT_RUN_FILE:-}" ]; then
+                export ENCORE_NOT_RUN_FILE=$(cygpath -m "$out/$n.notrun" 2>/dev/null || echo "$out/$n.notrun")
+            fi
             CARGO_MANIFEST_DIR=$mdir "$exe" > "$out/$n.txt" 2>&1
             echo $? > "$out/$n.rc"
         ) &
@@ -195,6 +199,15 @@ rust_tests() {
     for i in $(seq 1 "$n"); do
         IFS=$'\t' read -r hdr rel < "$out/$i.name"
         rc=$(cat "$out/$i.rc" 2>/dev/null || echo 98)
+        # libtest counts a test that returned early for want of data as passed: its program's result line counts it as NOT RUN instead
+        # (`test result: ok. 177 passed; ...; 5 NOT RUN (no data); finished in ...`), so no line anywhere calls it a pass
+        k=0
+        if [ -s "$out/$i.notrun" ]; then
+            k=$(cut -f1 "$out/$i.notrun" | sort -u | wc -l)
+            cat "$out/$i.notrun" >> "$not_run_file"
+            awk -v k="$k" '/^test result: / && !done { sub(/ [0-9]+ passed;/, " " ($4 - k) " passed;"); sub(/filtered out;/, "filtered out; " k " NOT RUN (no data);"); done = 1 } { print }' \
+                "$out/$i.txt" > "$out/$i.txt.new" && mv "$out/$i.txt.new" "$out/$i.txt"
+        fi
         {
             printf '     Running %s (%s)\n' "$hdr" "$rel"
             cat "$out/$i.txt"
@@ -219,12 +232,10 @@ rust_tests() {
     return "$rc"
 }
 
-# rust_totals: the lane's totals, with the tests that did not run (report_not_run) taken out of the passed: libtest calls them ok.
+# rust_totals: the lane's totals. The result lines already leave the tests that did not run (report_not_run) out of the passed.
 rust_totals() {
     local p f i line
     read -r p f i < "$server_dir/totals" || return 0
-    p=$((p - not_run_count))
-    [ "$p" -ge 0 ] || p=0
     line="rust: $p passed"
     [ "$f" -eq 0 ] || line+=", $f failed"
     [ "$i" -eq 0 ] || line+=", $i ignored"
