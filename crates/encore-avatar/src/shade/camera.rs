@@ -1,6 +1,6 @@
 //! A perspective camera for the avatar renderer, built as the dash builds the one its XuiAvatar control draws with.
 
-use super::{Part, Rig, View, norm, raster};
+use super::{norm, raster, Part, Rig, View};
 
 /// A right-handed look-at camera with a vertical-FOV perspective filling a `w` x `h` image, the way the dash builds the one its
 /// XuiAvatar control draws with (dash.xex 17559, FUN_9276d698: z = normalize(eye - focus), x = normalize(up x z), y = z x x; a

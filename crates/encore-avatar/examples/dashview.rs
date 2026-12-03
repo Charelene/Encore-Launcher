@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use encore_avatar::editor::data::{Clip, Data, LOOKS, Paths, Pose, blend};
+use encore_avatar::editor::data::{blend, Clip, Data, Paths, Pose, LOOKS};
 use encore_avatar::editor::{edit, work};
 use encore_avatar::pack::{Files, Folder};
 use encore_avatar::{avatar, png, shade};
