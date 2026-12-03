@@ -150,6 +150,7 @@ jobs:
       - name: the AppImage
         env: { GLIBC_MAX: "2.35" }
         run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y libasound2-dev pkg-config
           rustup toolchain install 1.99.1 --profile minimal
           rustup default 1.99.1
