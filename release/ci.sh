@@ -156,6 +156,20 @@ wait_for_build() {
     return $rc
 }
 
+# The first start of a program that was just linked is slow (4 seconds for the launcher's 100 MB test exe on a development PC, the second start 0.15
+# seconds; reading the file first does not help: the virus scanner on execution, most likely), and cargo test starts the 26 test programs one after
+# the other, 27 seconds more than the tests in them take on the host. Here each is started once, all together, with --list (which prints the names
+# of its tests and runs none), so that cargo test finds them started before.
+warm_test_programs() {
+    local exe
+    sed -n 's/^ *Executable .* (\(.*\.exe\))$/\1/p' "$server_dir/build.cargo.log" | {
+        while IFS= read -r exe; do
+            "$exe" --list > /dev/null 2>&1 &
+        done
+        wait
+    }
+}
+
 lane_rust() {
     server_dir=$(mktemp -d)
     build_test_server > "$server_dir/build.log" 2>&1 &
@@ -172,17 +186,23 @@ lane_rust() {
     # a server that did not build fails the lane (and the tests that need it fail too: ENCORE_REQUIRE_INTEROP is set), none is skipped
     export FH2MP_MT_TESTSERVER="$server_dir/fh2mp-mt-testserver$(go env GOEXE)"
     wait_for_build
+    warm_test_programs
     run "cargo test" cargo test --workspace --locked
     unset FH2MP_MT_TESTSERVER
     rm -rf "$server_dir"
 }
 
 guide_test_programs() {
-    local t
+    local t pids=() rc=0 pid
     for t in memtest voicetest sfxtest chaintest linktest; do
         bash guide/build.sh "$t" &
+        pids+=($!)
     done
-    wait
+    # each of the five, not every background job of the lane (the avatar driver's steps run beside this one)
+    for pid in "${pids[@]}"; do
+        wait "$pid" || rc=1
+    done
+    return $rc
 }
 
 # Steps that do not depend on each other run side by side: par_start <function> starts a function that calls run (one or more steps) in the
