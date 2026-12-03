@@ -153,7 +153,7 @@ unsafe extern "C" {
     fn guide_host_busy() -> c_int;
     fn guide_host_frame(w: f32, h: f32, tex: *const GhTextures, out: *mut GhFrame) -> c_int;
     fn guide_host_take_command(out: *mut GhCommand) -> c_int;
-    fn guide_host_set_hold(held: f32);
+    fn guide_host_set_hold(held: f32, top: f32);
     fn guide_host_hold_busy() -> c_int;
 }
 
@@ -623,10 +623,10 @@ impl Guide {
     }
 
     /// How long Start has been held toward the Guide's hold, in seconds (None: it is not): the hold ring fills in the window's top
-    /// left corner while it is, at the next `paint`. Call it every frame.
-    pub fn set_hold(&mut self, held: Option<f32>) {
+    /// right corner while it is, at the next `paint`, under the top `clear` points (the window's buttons). Call it every frame.
+    pub fn set_hold(&mut self, ctx: &Context, held: Option<f32>, clear: f32) {
         // SAFETY: plain call
-        unsafe { guide_host_set_hold(held.unwrap_or(-1.0)) };
+        unsafe { guide_host_set_hold(held.unwrap_or(-1.0), clear * ctx.pixels_per_point()) };
     }
 
     /// Something of the Guide is on screen (the Guide, a toast, the hold ring) or still moving.
@@ -1085,7 +1085,7 @@ mod tests {
         assert!(!g.is_open(), "B on the menu closes it");
     }
 
-    /// Start held toward the hold with the Guide closed: the hold ring is drawn in the window's top left corner, on its own (a press too
+    /// Start held toward the hold with the Guide closed: the hold ring is drawn in the window's top right corner, on its own (a press too
     /// short to count draws nothing); let go, it fades and the Guide has nothing to draw again.
     #[test]
     fn start_held_draws_the_hold_ring_in_the_top_left_corner() {
@@ -1120,17 +1120,17 @@ mod tests {
         while g.busy() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(50));
         }
-        g.set_hold(Some(0.05));
+        g.set_hold(&ctx, Some(0.05), 0.0);
         assert!(!g.busy(), "a tap of Start shows nothing");
-        g.set_hold(Some(1.2));
+        g.set_hold(&ctx, Some(1.2), 0.0);
         assert!(g.busy());
         let verts = frame(&mut g);
         assert!(verts.len() > 100, "the ring in triangles ({})", verts.len());
         assert!(
-            verts.iter().all(|v| v.pos.x < 120.0 && v.pos.y < 120.0),
-            "all of it in the top left corner"
+            verts.iter().all(|v| v.pos.x > 1160.0 && v.pos.y < 120.0),
+            "all of it in the top right corner"
         );
-        g.set_hold(None);
+        g.set_hold(&ctx, None, 0.0);
         assert!(g.busy(), "let go: it fades");
         std::thread::sleep(Duration::from_millis(400));
         frame(&mut g);

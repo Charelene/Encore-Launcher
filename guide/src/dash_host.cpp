@@ -450,7 +450,7 @@ extern "C" int guide_host_take_command(GhCommand* out) {
 }
 
 // Start held toward the Guide's hold (the dash's pad reader, pad.rs): the hold ring over the dash, as over the game
-extern "C" void guide_host_set_hold(float held) { g_ring.set(held, now_s()); }
+extern "C" void guide_host_set_hold(float held, float top) { g_ring.set(held, now_s(), top); }
 
 extern "C" int guide_host_hold_busy(void) { return g_ring.busy(now_s()) ? 1 : 0; }
 

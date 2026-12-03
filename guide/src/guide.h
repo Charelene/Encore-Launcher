@@ -30,7 +30,7 @@ constexpr uint16_t Up = 0x0001, Down = 0x0002, Left = 0x0004, Right = 0x0008, St
 // keeps it from the game while it is held: overlay.cpp hold_start_back). Navigation only while open, a held direction repeats after
 // 400 ms then every 80 ms.
 struct PadReader {
-    static constexpr uint64_t HOLD_MS = 2500, REPEAT_DELAY_MS = 400, REPEAT_EVERY_MS = 80;
+    static constexpr uint64_t HOLD_MS = 1500, REPEAT_DELAY_MS = 400, REPEAT_EVERY_MS = 80;  // HOLD_MS was 2500 (the user, 2026-12-01: shorter)
     uint16_t prev = 0;
     bool prev_lt = false, prev_rt = false;
     bool was_open = false, dir_blocked = false;

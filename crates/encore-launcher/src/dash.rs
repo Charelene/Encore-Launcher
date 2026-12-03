@@ -223,6 +223,8 @@ pub struct Options {
     pub maximized: bool,
     /// `--carousel <n>` (screenshots): every carousel on its n-th picture.
     pub carousel: Option<usize>,
+    /// `--hold <seconds>` (screenshots): the Guide's hold ring drawn as Start held that long (pad::hold_for_screenshot).
+    pub hold: Option<f32>,
     /// This Encore is the one of its channel (main.rs): later starts hand their request to it.
     pub instance: Option<Server>,
     /// `--dash 360|xb1|encore` (`--xb1` is `--dash xb1`): that theme whatever the `dash` setting says; xb1 is the Xbox One dash (xb1.rs).
@@ -565,6 +567,9 @@ fn build(
     if let Some(n) = o.carousel {
         dash.hub.carousels.values_mut().for_each(|c| c.show(n));
     }
+    if let Some(s) = o.hold {
+        crate::pad::hold_for_screenshot(s);
+    }
     if o.screen.as_deref() == Some("mygames") {
         let g = dash.my_games(None);
         dash.hub.skip_intro();
@@ -705,6 +710,7 @@ impl Both {
                 hover: None,
                 maximized: false,
                 carousel: None,
+                hold: None,
                 instance: None,
                 dash: None,
                 updater: self.updater.clone(),
@@ -1183,15 +1189,6 @@ impl Dash {
         let all = self.all_titles.iter().map(|(_, a)| splash(a)).collect();
         self.hub.carousels.entry(0).or_default().set_items(home);
         self.hub.carousels.entry(2).or_default().set_items(all);
-    }
-
-    /// Start: the selected game.
-    fn play_selected(&mut self, ctx: &egui::Context) {
-        if self.busy() {
-            return;
-        }
-        let g = self.selected;
-        self.begin_play(g, false, false, ctx);
     }
 
     /// Whether the carousel picture `name` (`file:<path>`, `art:<name>`) is on this PC.
@@ -2349,16 +2346,13 @@ impl Dash {
                         c.turn(e == PadEvent::RsRight);
                     }
                 }
-                // Start plays Home's game from any page of the hub (gamepad.py: Start = Play)
                 // Y opens Friends (gamepad.py: Y = friends panel): the Guide's (where there is no Guide yet, nothing opens)
                 PadEvent::Y if !self.hub.arriving() => {
                     self.sounds.play("cue/snd_buttonselect"); // legend_Y
                     self.guide_open(guide::Open::Friends);
                 }
-                PadEvent::Start if !self.hub.arriving() && !self.busy() => {
-                    self.sounds.play("cue/snd_buttonselect");
-                    self.play_selected(ctx);
-                }
+                // A short Start starts nothing in the dash (the user, 2026-12-01: "it shouldnt start a game at all"; gamepad.py had Start =
+                // Play). Held, it opens the Guide (pad.rs); a game starts from the Play Game tile, whose picker's A launches it
                 _ => {}
             }
         }

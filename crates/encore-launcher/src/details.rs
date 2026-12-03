@@ -1045,7 +1045,7 @@ impl Details {
     }
 
     pub fn pad(&mut self, e: PadEvent) {
-        // the Mods page takes every key but Start (Play from any page); LB and RB past its halves are the pages beside it
+        // the Mods page takes every key but Start (which starts nothing here, below); LB and RB past its halves are the pages beside it
         if e != PadEvent::Start
             && let Some(m) = self.mods_page()
         {
@@ -1072,8 +1072,9 @@ impl Details {
             PadEvent::Lb => self.switch_page(self.page.wrapping_sub(1)),
             PadEvent::Rb => self.switch_page(self.page + 1),
             PadEvent::A => self.press(),
-            // Start plays the game from any page (gamepad.py: Start = Play)
-            PadEvent::Start => self.activated = Some(Act::Play),
+            // a short Start starts no game, from no page (the user, 2026-12-01: "it shouldnt start a game at all"; gamepad.py had Start =
+            // Play): the game starts from the Play tiles, and Start held opens the Guide (pad.rs)
+            PadEvent::Start => {}
             PadEvent::Y if self.pages[self.page] == Page::Setup && self.report.is_some() => {
                 self.sounds.push("cue/snd_buttonselect".into());
                 self.activated = Some(Act::CopySetup);
@@ -2311,15 +2312,30 @@ ok Azimuth       1.0.4
         assert_eq!(f.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["crash-reports"]);
     }
 
-    /// Start plays the game from any page of Game Details (gamepad.py: Start = Play).
+    /// The user (2026-12-01): "if you press the start button in dash it starts a game. it shouldnt start a game at all". A short Start on
+    /// any page of Game Details starts nothing (it was Play, gamepad.py: Start = Play); A on the Play tile still does. Not the Mods page:
+    /// it asks the registry over the network when it is entered, which a test does not do; Start skips its keys and reaches the same arm.
     #[test]
-    fn start_plays_the_game_from_any_page() {
+    fn start_starts_nothing_on_any_page_and_a_on_the_play_tile_still_plays() {
         let strings = Strings::new("en-US");
-        for page in [Page::Overview, Page::Options, Page::Setup] {
-            let mut d = Details::new(Game::Fh3, &strings, true, "", 0, page);
-            d.pad(PadEvent::Start);
-            assert_eq!(d.activated, Some(Act::Play), "{page:?}");
+        for game in [Game::Fh2, Game::Fh3] {
+            let pages = Details::new(game, &strings, true, "", 0, Page::Overview).pages;
+            for page in pages.into_iter().filter(|p| *p != Page::Mods) {
+                let mut d = Details::new(game, &strings, true, "", 0, page);
+                d.pad(PadEvent::Start);
+                assert_eq!(d.activated, None, "{game:?} {page:?}");
+                assert!(
+                    d.sounds.is_empty() && d.open_form.is_none() && d.open_link.is_none(),
+                    "{game:?} {page:?}: nothing happened"
+                );
+            }
         }
+        let mut d = Details::new(Game::Fh3, &strings, true, "", 0, Page::Overview);
+        d.pad(PadEvent::A);
+        for _ in 0..30 {
+            d.tick(1.0 / 60.0);
+        }
+        assert_eq!(d.activated, Some(Act::Play), "the first tile of the Overview is Play");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // The hold ring: while Start (the Menu button, three lines) is held toward the Guide's hold, a small round meter in the screen's top
-// left corner fills over the hold's 2.5 seconds, as Azimuth's own ring does in its corner, with Start's three lines in the middle. Its
-// arc is the Encore theme's purple to orange, a gradient that flows round the ring while it fills. Let go early: it fades out where it
+// right corner fills over the hold's 1.5 seconds (HOLD_S), where Azimuth's own ring is (the user, 2026-11-27), with Start's three lines in the
+// middle. Its arc is the dash's focused tile's gradient (the Encore theme's orange, pink and lavender), flowing round the ring as it fills. Let go early: it fades out where it
 // was; held to the end: the ring is full, swells and fades as the Guide opens (or closes). The game's overlay (overlay.cpp) and the
 // dash's Guide (dash_host.cpp) both draw it, over everything else. Header only: one HoldRing per host.
 #pragma once
@@ -12,14 +12,21 @@
 #include "imgui_internal.h"
 
 struct HoldRing {
-    // How long Start is held to open or close the Guide (PadReader::HOLD_MS, pad.rs GUIDE_HOLD_MS).
-    static constexpr float HOLD_S = 2.5f;
+    // In the game: Azimuth draws its own ring (loading, saving) in the top right corner, centred 54.5 units in from the right and 46.6
+    // down with a radius of 17.5 (the user's 2557 x 1437 capture, 2026-11-27); this one then stands just left of it, centre to centre
+    // level, so the two never overlap when both show.
+    bool beside_azimuth = false;
+
+    // How long Start is held to open or close the Guide (PadReader::HOLD_MS, pad.rs GUIDE_HOLD_MS): the same time, 1.5 s (it was 2.5).
+    static constexpr float HOLD_S = 1.5f;
     // A press shorter than this shows nothing (a tap of Start is the game's pause menu, or the dash's Play), and the ring fades in over
     // the next FADE_IN_S.
     static constexpr float SHOW_AFTER_S = 0.15f, FADE_IN_S = 0.15f, FADE_OUT_S = 0.22f, DONE_S = 0.38f;
 
-    // Each frame: how long Start has been held toward the hold (seconds), or below 0 when it is not.
-    void set(float held, double now) {
+    // Each frame: how long Start has been held toward the hold (seconds), or below 0 when it is not; top: pixels kept clear at the
+    // screen's top (the dash's window buttons), the ring goes under them.
+    void set(float held, double now, float top = 0) {
+        top_ = top;
         if (held >= 0) {
             if (!on_) shown_ = false;  // a new hold: what was shown before is over
             on_ = true, held_ = held;
@@ -33,7 +40,7 @@ struct HoldRing {
     // Something to draw now or in a moment.
     bool busy(double now) const { return (on_ && held_ >= SHOW_AFTER_S) || (end_ > 0 && now - end_ < (done_ ? DONE_S : FADE_OUT_S) && shown_); }
 
-    // Over the w x h screen, in its top left corner.
+    // Over the w x h screen, in its top right corner.
     void draw(ImDrawList* dl, float w, float h, double now) {
         float op, swell = 0;
         if (on_) {
@@ -56,7 +63,9 @@ struct HoldRing {
         s = std::max(s, 0.5f);
         float zoom = 0.86f + 0.14f * ease(op) + 0.18f * swell;
         float R = 22 * s * zoom, thick = 4.2f * s * zoom;
-        ImVec2 c(26 * s + 22 * s, 26 * s + 22 * s);
+        // the corner (under the dash's window buttons), or left of Azimuth's ring: its left edge 72 in, a 12 unit gap, then this disc's
+        // 30 (26 and its shadow)
+        ImVec2 c = beside_azimuth ? ImVec2(w - 114 * s, 46.6f * s) : ImVec2(w - (26 * s + 22 * s), (top_ > 0 ? top_ + 12 * s : 26 * s) + 22 * s);
         float t = float(std::fmod(now, 1000.0));
 
         // the disc behind it, a soft shadow, and the empty track
@@ -88,7 +97,7 @@ struct HoldRing {
 
 private:
     bool on_ = false, done_ = false, shown_ = false;
-    float held_ = 0;
+    float held_ = 0, top_ = 0;
     double end_ = 0;
 
     static float ease(float x) { return 1 - (1 - x) * (1 - x); }
@@ -97,14 +106,14 @@ private:
         int a = int(((col >> IM_COL32_A_SHIFT) & 0xff) * std::clamp(op, 0.0f, 1.0f));
         return (col & ~IM_COL32_A_MASK) | (ImU32(a) << IM_COL32_A_SHIFT);
     }
-    // The gradient at u (0 the arc's start, p its head) at time t: Encore's deep purple, orchid, coral and orange (the FH2MP theme's
-    // C9A0F7 lavender and FF9F6E orange, deepened to read on a bright game), flowing round the ring.
+    // The gradient at u (0 the arc's start, p its head) at time t: the dash's focused tile in the Encore theme (theme.rs FILLS, the
+    // canvas's approved tile): FF9F6E orange, F5BDE6 pink, C78CF7 lavender, flowing round the ring.
     static ImU32 colour(float u, float t, float p) {
-        static const float stops[4][3] = {{124, 77, 255}, {192, 75, 224}, {255, 95, 140}, {255, 159, 70}};
-        // the colours run from purple at the start to orange at the head as it fills, and a slow wave moves along them
+        static const float stops[3][3] = {{255, 159, 110}, {245, 189, 230}, {199, 140, 247}};
+        // the colours run from orange at the start to lavender at the head as it fills, and a slow wave moves along them
         float k = (p > 0 ? u / std::max(p, 0.25f) : 0) * 0.85f + 0.15f * (0.5f + 0.5f * std::sin(t * 3.2f - u * 9.0f));
-        k = std::clamp(k, 0.0f, 1.0f) * 3;
-        int i = std::min(int(k), 2);
+        k = std::clamp(k, 0.0f, 1.0f) * 2;
+        int i = std::min(int(k), 1);
         float f = k - i;
         auto mix = [&](int ch) { return int(stops[i][ch] + (stops[i + 1][ch] - stops[i][ch]) * f); };
         return IM_COL32(mix(0), mix(1), mix(2), 255);

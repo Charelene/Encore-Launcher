@@ -131,9 +131,9 @@ int guide_host_busy(void);
 int guide_host_frame(float w, float h, const GhTextures* tex, GhFrame* out);
 // The next thing the Guide asks of the dash; 0 when there is none.
 int guide_host_take_command(GhCommand* out);
-// Start held toward the Guide's hold, in seconds (below 0: not held): the hold ring (hold_ring.h) fills in the window's top left corner
-// at the next frames; guide_host_hold_busy: the ring is on screen or fading.
-void guide_host_set_hold(float held);
+// Start held toward the Guide's hold, in seconds (below 0: not held): the hold ring (hold_ring.h) fills in the window's top right corner
+// at the next frames, under top pixels kept clear (the window's buttons); guide_host_hold_busy: the ring is on screen or fading.
+void guide_host_set_hold(float held, float top);
 int guide_host_hold_busy(void);
 
 #ifdef __cplusplus

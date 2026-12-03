@@ -1,6 +1,6 @@
 //! The pad and keys that drive the Guide (plan phase 3, Guide v0). On Windows a thread reads the first connected pad through XInput every
-//! 33 ms; holding Start (the Menu button) for two and a half seconds opens or closes the Guide while the dash is in front, and a ring
-//! fills in the window's top left corner while it is held ([`held`]; the user, 2026-11-27: the Guide button is no longer used, it caused
+//! 33 ms; holding Start (the Menu button) for a second and a half opens or closes the Guide while the dash is in front, and a ring
+//! fills in the window's top right corner while it is held ([`held`]; the user, 2026-11-27: the Guide button is no longer used, it caused
 //! too many issues). Home also toggles it while the game or the Guide has the focus. While the Guide is open the thread turns the pad into navigation events
 //! (a held direction repeats after 400 ms, then every 80 ms). On Linux the thread reads the first gamepad's evdev node instead
 //! (pad/evdev.rs) into the same XInput reading, so all of that is shared; there Home is not read (no system-wide key state without the
@@ -71,15 +71,28 @@ pub enum PadEvent {
 }
 
 /// How long Start is held to open or close the Guide, everywhere (the game's Guide has the same: guide/src/guide.h PadReader::HOLD_MS).
-/// A short Start is still Start (Play), given when it is let go rather than when pressed, so that a hold never starts a game first.
-pub const GUIDE_HOLD_MS: u64 = 2500;
+/// A short Start is still Start, given when it is let go rather than when pressed, so that a hold is never also a press. In the dash it
+/// starts nothing (no game: the user, 2026-12-01); the screens that take it (the on-screen keyboard's Done) are not a launch either.
+/// 1500: it was 2500, which the user found too long ("shorten the start hold time by like 1.5-2 times", 2026-12-01), 1.67 times shorter.
+/// It is the same number in guide/src/guide.h (PadReader::HOLD_MS) and guide/src/hold_ring.h (HOLD_S, in seconds: the ring fills over it).
+pub const GUIDE_HOLD_MS: u64 = 1500;
 
 /// Since when Start has been held toward the Guide's hold while the dash is in front (None: it is not), as the reader last saw it.
 static HOLD: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
 /// How long Start has been held toward the Guide's hold, in seconds (None: it is not, or the dash is not in front): the hold ring.
 pub fn held() -> Option<f32> {
+    if let Some(s) = *SHOT_HOLD.lock().unwrap_or_else(|e| e.into_inner()) {
+        return Some(s);
+    }
     HOLD.lock().unwrap_or_else(|e| e.into_inner()).map(|t| t.elapsed().as_secs_f32())
+}
+
+/// `--hold <seconds>` (screenshots): [`held`] answers this, as if Start had been held that long.
+static SHOT_HOLD: std::sync::Mutex<Option<f32>> = std::sync::Mutex::new(None);
+
+pub fn hold_for_screenshot(secs: f32) {
+    *SHOT_HOLD.lock().unwrap_or_else(|e| e.into_inner()) = Some(secs);
 }
 
 /// The reader's hold after a reading: -> whether it started or ended (the dash is woken to draw or clear the ring).
@@ -565,7 +578,7 @@ mod win {
             tracing::warn!("guide: no XInput DLL: the pad cannot open the Guide (Home still does)");
             return;
         };
-        tracing::info!(ex, "guide: pad reader started (hold Start 2.5 s, or press Home in the game)");
+        tracing::info!(ex, "guide: pad reader started (hold Start 1.5 s, or press Home in the game)");
         std::thread::Builder::new()
             .name("guide-pad".into())
             .spawn(move || {
@@ -707,16 +720,16 @@ mod tests {
         assert_eq!(r.feed(0, 30000, 0, 1200, true), vec![PadEvent::Right]);
     }
 
-    /// Start held for two and a half seconds toggles the Guide and gives no Start; a short Start is Start, when it is let go; the hold
+    /// Start held for a second and a half toggles the Guide and gives no Start; a short Start is Start, when it is let go; the hold
     /// ring's time counts up while it is held and stops as the hold fires.
     #[test]
     fn start_held_toggles_the_guide_and_a_short_start_is_start_on_release() {
-        assert_eq!(GUIDE_HOLD_MS, 2500);
+        assert_eq!(GUIDE_HOLD_MS, 1500);
         let mut r = Reader::default();
         let mut got = Vec::new();
         for t in (0..GUIDE_HOLD_MS + 300).step_by(33) {
             if t < GUIDE_HOLD_MS {
-                assert!(got.is_empty(), "nothing before 2.5 s ({t} ms): {got:?}");
+                assert!(got.is_empty(), "nothing before 1.5 s ({t} ms): {got:?}");
             }
             got.extend(r.feed(START, 0, 0, t, true));
             if t == 1254 {

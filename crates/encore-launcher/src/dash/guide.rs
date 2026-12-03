@@ -1,6 +1,6 @@
 //! The Guide in the dash: the in-game Guide's own code (crates/encore-guide: guide/src compiled into Encore), over whatever the dash
 //! shows, as the 360's Guide was one module (hud.xex) over whatever ran, the dashboard included (17559 firmware: GuideMain.xur's Y is
-//! "Xbox Home", Friends and chat are Guide.Friends.xex and Guide.ChatAndMessenger.xex, not dash.xex). Start held for 2.5 s (a ring
+//! "Xbox Home", Friends and chat are Guide.Friends.xex and Guide.ChatAndMessenger.xex, not dash.xex). Start held for 1.5 s (a ring
 //! fills in the window's corner meanwhile, guide/src/hold_ring.h) or Home opens and closes it; while it is open it takes the pad and the
 //! keys. It asks with the session the dash signed in with (encore_core::session, so it never signs in itself) and talks over the chat
 //! link the dash serves, except while a game Encore started runs, whose own Guide has the link then.
@@ -299,7 +299,7 @@ impl Dash {
         {
             let Some(h) = &mut self.guide else { return };
             // Start held toward the Guide's hold: the hold ring (pad.rs keeps it None while the dash is behind the game)
-            h.guide.set_hold(crate::pad::held());
+            h.guide.set_hold(ctx, crate::pad::held(), crate::window::BUTTON_HEIGHT);
             let base = encore_core::api::Api::current().base().to_string();
             let session = encore_core::session::global().kept(&base).and_then(|r| {
                 let token = encore_core::session::token_of(&r);
