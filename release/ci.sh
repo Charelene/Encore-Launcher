@@ -25,6 +25,9 @@ RUSTC_WORKSPACE_WRAPPER=$(command -v clippy-driver) && export RUSTC_WORKSPACE_WR
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings"
 # 16 code generation units per crate, not the dev profile's 256: a build of every dependency from scratch spends less in LLVM, and 16 per crate keep every core busy
 export CARGO_PROFILE_DEV_CODEGEN_UNITS=${CARGO_PROFILE_DEV_CODEGEN_UNITS:-16}
+# no symbol table in the test exes: they are 40 percent smaller (169 MB to 102 MB for the launcher's), which linking and first starting
+# each of the 30 test programs pays for; nothing reads the names (a panic prints its file and line without them)
+export CARGO_PROFILE_DEV_STRIP=${CARGO_PROFILE_DEV_STRIP:-symbols}
 lanes=("$@")
 [ ${#lanes[@]} -eq 0 ] && lanes=(rust guide)
 fh2mp=${FH2MP_SRC:-$root/../FH2MP}
@@ -182,19 +185,61 @@ guide_test_programs() {
     wait
 }
 
+# Steps that do not depend on each other run side by side: par_start <function> starts a function that calls run (one or more steps) in the
+# background, par_wait prints what each one printed, in the order they started, and counts a step that failed. Every step still runs once, with its
+# own line in summary.tsv.
+par_names=()
+par_pids=()
+par_dir=
+par_start() {
+    local n=${#par_pids[@]} before=${#failed[@]}
+    [ -n "$par_dir" ] || par_dir=$(mktemp -d)
+    par_names+=("$*")
+    ( "$@"; [ ${#failed[@]} -eq "$before" ] ) > "$par_dir/$n.log" 2>&1 &
+    par_pids+=($!)
+}
+
+par_wait() {
+    local i
+    for i in "${!par_pids[@]}"; do
+        wait "${par_pids[$i]}" || failed+=("${par_names[$i]}")
+        cat "$par_dir/$i.log"
+    done
+    par_pids=()
+    par_names=()
+    rm -rf "$par_dir"
+    par_dir=
+}
+
+guide_program() { # guide_program <build.sh name>:<exe name>
+    run "guide $1" sh -c "bash guide/build.sh ${1%%:*} && guide/build/${1#*:}.exe"
+}
+
+guide_swapchain() {
+    guide_program chaintest:swapchain-test
+    run "guide chaintest beside a stand-in dxgi.dll" guide/build/proxy/swapchain-test.exe
+}
+
+avatar_driver() {
+    run "avatar driver build" bash avatar-driver/build.sh
+    run "avatar driver frame test" bash avatar-driver/build.sh test
+}
+
 lane_guide() {
     run "guide header fh2mp_online.h" same_as_fh2mp guide/include/fh2mp_online.h shim/src/fh2mp_online.h 1
     run "guide header chat_link_wire.h" same_as_fh2mp guide/include/chat_link_wire.h shim/src/chat_link_wire.h 1
+    # the avatar driver is its own C program and a cargo build of fh2driver: it runs beside everything else of the lane
+    par_start avatar_driver
     run "guide build" bash guide/build.sh
     # the test programs compile and link side by side (the DLL build compiled every shared object); the steps below then find them up to
     # date, run each one and report a build that failed
     run "guide test programs" guide_test_programs
-    for t in memtest:memnotice-test voicetest:voice-test sfxtest:sfx-test chaintest:swapchain-test linktest:link-test; do
-        run "guide $t" sh -c "bash guide/build.sh ${t%%:*} && guide/build/${t#*:}.exe"
-    done
-    run "guide chaintest beside a stand-in dxgi.dll" guide/build/proxy/swapchain-test.exe
-    run "avatar driver build" bash avatar-driver/build.sh
-    run "avatar driver frame test" bash avatar-driver/build.sh test
+    par_start guide_program memtest:memnotice-test
+    par_start guide_program voicetest:voice-test
+    par_start guide_program sfxtest:sfx-test
+    par_start guide_swapchain
+    par_start guide_program linktest:link-test
+    par_wait
 }
 
 lane_interop() {
