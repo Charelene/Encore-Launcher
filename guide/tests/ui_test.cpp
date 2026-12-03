@@ -8,9 +8,13 @@
 //    game, where the Guide's button opens its menu, B on a page goes back to the menu;
 //  - the Guide's menu (Start held) comes up with its blades laid out right after any such page, whichever blade it was left on;
 //  - the Achievements row is greyed in the game without the mod's file, and over the dash without it takes the server's list of this player
-//    (the user, 2026-12-01: "achievements arent working even though they are implemented").
+//    (the user, 2026-12-01: "achievements arent working even though they are implemented");
+//  - over the dash the Achievements row opens a page of the games the launcher knows, each with its logo, its achievements and Gamerscore
+//    (the user, 2026-12-01: "it only accounts for horizon 2. it should show a game picker"): A on Forza Horizon 2 opens its list, the games
+//    with none say "Not available" and A does nothing on them, B goes back to the menu.
 // Exit code 0 when every check held.
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <ctime>
 #include <functional>
@@ -42,6 +46,7 @@ void check(bool ok, const std::string& what) {
 struct Tri {
     ImVec2 lo, hi;
     bool flat;
+    ImTextureID tex;  // the texture it is drawn from: 1 the font atlas' (made here), a game's logo its own
 };
 
 // What the Guide draws at `now`, as triangles. The textures Dear ImGui asks for are taken as made, as a host's renderer would.
@@ -65,6 +70,7 @@ std::vector<Tri> frame(Guide& g, double now) {
                 t.lo = ImVec2(std::min({v[0]->pos.x, v[1]->pos.x, v[2]->pos.x}), std::min({v[0]->pos.y, v[1]->pos.y, v[2]->pos.y}));
                 t.hi = ImVec2(std::max({v[0]->pos.x, v[1]->pos.x, v[2]->pos.x}), std::max({v[0]->pos.y, v[1]->pos.y, v[2]->pos.y}));
                 t.flat = v[0]->uv.x == v[1]->uv.x && v[1]->uv.x == v[2]->uv.x && v[0]->uv.y == v[1]->uv.y && v[1]->uv.y == v[2]->uv.y;
+                t.tex = c.TexRef._TexData ? ImTextureID(1) : c.TexRef._TexID;  // (the atlas is made after this frame: GetTexID would assert)
                 out.push_back(t);
             }
         }
@@ -119,12 +125,24 @@ Social sample() {
     return so;
 }
 
+// The games the launcher gives the dash's Guide (dash/guide.rs games_in): its six titles in its order, the two it runs with a package here.
+std::vector<GameEntry> sample_games() {
+    auto game = [](const char* id, const char* name, bool installed) {
+        GameEntry e;
+        e.id = id, e.name = name, e.installed = installed;
+        return e;
+    };
+    return {game("fh2", "Forza Horizon 2", true),       game("fh3", "Forza Horizon 3", true),       game("fh", "Forza Horizon", false),
+            game("fm4", "Forza Motorsport 4", false),   game("fm5", "Forza Motorsport 5", false),   game("fm6", "Forza Motorsport 6", false)};
+}
+
 // A Guide in a layout (0 the Xbox 360's, 1 the Xbox One's, 2 the Encore look), in the game or over Encore's dash (where Forza Horizon 3's
-// lobbies are the dash's to give), with the sample's players.
+// lobbies are the dash's to give, and so are the games), with the sample's players.
 void make(Guide& g, int layout, bool over_dash) {
     g.set_guide_style(layout);
     g.gamertag = "DebugFox";
     g.over_dash = over_dash, g.fh3_given = over_dash;
+    if (over_dash) g.set_games(sample_games());
     if (over_dash)
         lobbies_parse("{\"time\":1000,\"lobbies\":[{\"id\":\"9a1f0c22\",\"kind\":\"freeroam\",\"map\":\"mainland\",\"players\":4,\"held\":0,\"occupied\":4,"
                       "\"capacity\":12,\"members\":[{\"xuid\":\"2\",\"gamertag\":\"NightRunR\"}]}]}",
@@ -177,7 +195,7 @@ Legend legend_of(const std::vector<Tri>& tris) {
 struct Scene {
     const char* name;
     std::function<void(Guide&, double&)> go;  // from a Guide in the Encore look, closed, to the screen
-    bool dash_only = false;                   // needs Forza Horizon 3's tab of Lobbies (the dash gives it)
+    bool dash_only = false;                   // needs what the dash gives: Forza Horizon 3's tab of Lobbies, the page of games
 };
 
 // Every screen of the Encore look that has a legend, by the way the Guide gets there.
@@ -199,6 +217,7 @@ std::vector<Scene> encore_scenes() {
         {"Compose", [=](Guide& g, double& t) { g.open_community(Messages, t), press(g, t, {A, A, D, D, D, A}); }},
         {"the keyboard", [=](Guide& g, double& t) { g.open_community(Messages, t), press(g, t, {A, A, D, D, D, A, D, D, A}); }},
         {"Achievements", [](Guide& g, double& t) { g.toggle(t), press(g, t, {LB, D, A}); }},
+        {"Achievements, Forza Horizon 2's", [](Guide& g, double& t) { g.toggle(t), press(g, t, {LB, D, A, A}); }, true},  // over the dash: the game's list
         {"Compare Games", [=](Guide& g, double& t) { g.open_community(Friends, t), press(g, t, {D, D, D, A, D, D, D, A}); }},
         {"an achievement", [=](Guide& g, double& t) { g.open_community(Friends, t), press(g, t, {D, D, D, A, D, D, D, A, A}); }},
         {"Profile", [](Guide& g, double& t) { g.toggle(t), press(g, t, {RB, A}); }},
@@ -338,14 +357,15 @@ AchUnlocks ach_list() {
     return u;
 }
 
-// The Games blade's Achievements row, pressed (LB, Down, A): the page opens and the Guide stays open, or the row is greyed, the focus
-// stays on the game's own row and A resumes the game (the Guide closes).
+// The Games blade's Achievements row, pressed (LB, Down, A). In the game the page of the open game's achievements opens and the Guide
+// stays open, or the row is greyed, the focus stays on the game's own row and A resumes the game (the Guide closes). Over the dash the page
+// of games opens, and A on Forza Horizon 2 (its first row) opens its list, or does nothing without one.
 void ach_checks() {
     struct Setup {
         const char* name;
         bool over_dash, file;  // the Achievements mod's unlock file is on this PC
         int server;            // the server's list: 0 none (not asked, not answered, signed out), 1 this player's, 2 another player's only
-        bool opens;
+        bool opens;            // the list of achievements opens (in the game: from the row; over the dash: from Forza Horizon 2's row)
     };
     const Setup setups[] = {
         {"in the game, from the mod's file", false, true, 0, true},
@@ -367,13 +387,20 @@ void ach_checks() {
             double t = 100;
             g.toggle(t), press(g, t, {LB, D, A});
             const std::string where = std::string("Achievements ") + s.name + ", " + LAYOUT[layout] + " layout";
-            check(g.open == s.opens, where + (s.opens ? ": the page opens" : ": the row is greyed"));
+            if (s.over_dash) {
+                check(g.open && g.screen() == Page::Games, where + ": the page of games opens");
+                g.handle(A, t += 1);  // Forza Horizon 2
+                check(g.open && g.screen() == (s.opens ? Page::Achievements : Page::Games),
+                      where + (s.opens ? ": A on Forza Horizon 2 opens its list" : ": Forza Horizon 2 has no list: A does nothing"));
+            } else {
+                check(g.open == s.opens, where + (s.opens ? ": the page opens" : ": the row is greyed"));
+            }
             if (s.opens) {
                 const std::vector<Tri> tris = frame(g, t + 3);
                 check(tris.size() > 200, where + ": the page is drawn (" + std::to_string(tris.size()) + " triangles)");
             }
         }
-    // the player signs out under the page: it goes back to the menu, where B closes the Guide
+    // the player signs out under the list: it goes back to the page of games, then the menu, where B closes the Guide
     Guide g;
     make(g, 2, true);
     g.set_achievements(AchUnlocks());
@@ -381,11 +408,55 @@ void ach_checks() {
     so.ach_of[so.me.xuid] = ach_list();
     g.set_social(so);
     double t = 100;
-    g.toggle(t), press(g, t, {LB, D, A});
-    check(g.open, "Achievements over the dash from the server's list: the page opens");
+    g.toggle(t), press(g, t, {LB, D, A, A});
+    check(g.open && g.screen() == Page::Achievements, "Achievements over the dash from the server's list: the list opens");
     g.set_social(Social());
+    check(g.open && g.screen() == Page::Games, "Achievements over the dash: signed out under the list, it goes back to the games");
     g.handle(B, t += 1);
-    check(!g.open, "Achievements over the dash: signed out under the page, it goes back to the menu");
+    g.handle(B, t += 1);
+    check(!g.open, "Achievements over the dash: and B on the games, then the menu, closes the Guide");
+}
+
+// The page of games (over the dash: LB, Down, A): a row for each of the launcher's six titles, drawn in every layout with the logo a host
+// gave in its icon's place, A on a game with no achievements here (every title but Forza Horizon 2) does nothing, the focus stays inside
+// the list at its ends, B goes back to the menu, and the row is greyed when the dash has given no games.
+void games_checks() {
+    for (int layout : {0, 1, 2}) {
+        const std::string in = std::string(" in the ") + LAYOUT[layout] + " layout";
+        Guide g;
+        make(g, layout, true);
+        double t = 100;
+        g.toggle(t), press(g, t, {LB, D, A});
+        check(g.open && g.screen() == Page::Games, "the page of games over the dash opens" + in);
+        const size_t plain = frame(g, t + 3).size();
+        check(plain > 300, "the page of games is drawn (" + std::to_string(plain) + " triangles)" + in);
+        // a logo given for Forza Horizon 2 is drawn as its own picture: one square, its icon's size, from its own texture
+        g_assets.logos["fh2"] = ImTextureID(5);
+        std::vector<Tri> logo;
+        for (const Tri& q : frame(g, t + 3))
+            if (q.tex == ImTextureID(5)) logo.push_back(q);
+        g_assets.logos.clear();
+        float w = 0, h = 0;
+        for (const Tri& q : logo) w = std::max(w, q.hi.x - q.lo.x), h = std::max(h, q.hi.y - q.lo.y);
+        check(logo.size() == 2 && w > 30 && std::abs(w - h) < 1, "the logo of a game is one square in its row" + in);
+        // down through the six, the focus stays inside at the ends, A does nothing on a game with no achievements
+        for (int i = 1; i < 6; i++) {
+            g.handle(D, t += 1);
+            check(g.handle(A, t += 1).empty() && g.open && g.screen() == Page::Games, "A on game " + std::to_string(i + 1) + " of 6 does nothing: it has no achievements" + in);
+        }
+        press(g, t, {D, D});
+        check(g.open && g.screen() == Page::Games && frame(g, t + 3).size() > 300, "Down past the last game stays on it" + in);
+        g.handle(B, t += 1);
+        check(g.open && g.screen() == Page::Home, "B on the page of games goes back to the menu" + in);
+    }
+    for (int layout : {0, 2}) {
+        Guide g;
+        make(g, layout, true);
+        g.set_games({});
+        double t = 100;
+        g.toggle(t), press(g, t, {LB, D, A});
+        check(!(g.open && g.screen() == Page::Games), std::string("the Achievements row is greyed when the dash has given no games, in the ") + LAYOUT[layout] + " layout");
+    }
 }
 
 }  // namespace
@@ -401,6 +472,7 @@ int main() {
     game_back_checks();
     menu_checks();
     ach_checks();
+    games_checks();
     printf("%s: %d of %d checks held\n", g_failed ? "FAILED" : "all ok", g_checks - g_failed, g_checks);
     return g_failed ? 1 : 0;
 }

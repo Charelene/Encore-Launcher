@@ -9,7 +9,9 @@
 // exit-session; create-nogame; pick, pick-many, compose, compose-invite, discard, keyboard, keyboard-caps, add-friend; box-accept, box-gone;
 // own-profile, edit-profile, edit-motto; lobbies, lobbies-loading, lobbies-none, lobby, lobby-held, lobby-players, new-lobby (over the
 // dash with Forza Horizon 3's tab too: lobbies-dash, lobbies-fh3, lobby-fh3, new-lobby-fh3); home-after-dash-lobbies (the menu, over the
-// dash, after a page the dash opened); toast-sent,
+// dash, after a page the dash opened); games-achievements-dash[-server][-noach] (over the dash, the Games blade's Achievements: the page of
+// games, with GUIDE_FH2_LOGO and GUIDE_FH3_LOGO the logo files; fh3in: Forza Horizon 3 installed) and games-ach-list-dash-... (Forza Horizon
+// 2's list from there); toast-sent,
 // toast-invite, toast-request, toast-message, toast-online, toast-memory. Sample players, not real ones.
 // seconds: time since the Guide opened or the toast started (default 1.5 and 3.0).
 #define WIN32_LEAN_AND_MEAN
@@ -157,6 +159,9 @@ int main(int argc, char** argv) {
     info.SrvDescriptorAllocFn = srv_alloc, info.SrvDescriptorFreeFn = srv_free;
     if (!ImGui_ImplDX12_Init(&info)) return 1;
     if (argc > 4) assets.gamerpic = picture(q, argv[4]);
+    // the games' logos (the package's Mount\Logo.png) for the Games page, from the files GUIDE_FH2_LOGO and GUIDE_FH3_LOGO name
+    if (const char* p = getenv("GUIDE_FH2_LOGO")) assets.logos["fh2"] = picture(q, p);
+    if (const char* p = getenv("GUIDE_FH3_LOGO")) assets.logos["fh3"] = picture(q, p);
     if (scene.rfind("achtoast", 0) == 0 && scene.find("noart") == std::string::npos) {
         // the achievement toast's art, from the Xbox app's own folders on this PC
         const char* dirs[2] = {getenv("GUIDE_XBOX_NOTIFICATIONS"), getenv("GUIDE_GAMEBAR_ASSETS")};
@@ -376,6 +381,21 @@ int main(int argc, char** argv) {
         if (scene == "lobby-players") g.handle(RB, t0);
         if (scene == "lobby-fh3") g.handle(A, t0 - 1);
         if (scene.rfind("new-lobby", 0) == 0) g.handle(PadEvent::Y, t0);
+    } else if (scene.rfind("games-achievements-", 0) == 0 || scene.rfind("games-ach-", 0) == 0) {
+        // Encore's dash: the Games blade's Achievements, the games to choose from (games-achievements-dash[-server][-noach]) and Forza
+        // Horizon 2's list from there (games-ach-list-dash-...), over the six titles of the launcher's My Games
+        g.over_dash = true;
+        std::vector<GameEntry> games;
+        const char* const names[6][2] = {{"fh2", "Forza Horizon 2"},       {"fh3", "Forza Horizon 3"},       {"fh", "Forza Horizon"},
+                                         {"fm4", "Forza Motorsport 4"},    {"fm5", "Forza Motorsport 5"},    {"fm6", "Forza Motorsport 6"}};
+        for (const auto& n : names) {
+            GameEntry e;
+            e.id = n[0], e.name = n[1], e.installed = e.id == "fh2" || (e.id == "fh3" && scene.find("fh3in") != std::string::npos);
+            games.push_back(e);
+        }
+        g.set_games(games);
+        g.toggle(t0 - 10), g.handle(PadEvent::Lb, t0 - 9), g.handle(D, t0 - 8), g.handle(A, t0 - 7);
+        if (scene.rfind("games-ach-list", 0) == 0) g.handle(A, t0 - 6);
     } else if (scene == "home-after-dash-lobbies") {
         // Encore's dash: the Guide's menu opened (Start held) on Games and closed, the Lobbies tile (B closes it), the menu again: the
         // player's blade open and the others folded. (The Lobbies page once set the blades' widths in the 360's units, and the menu came

@@ -40,6 +40,14 @@ typedef struct GhConfig {
     GhFont text, bold, one, one_bold, one_icons;
 } GhConfig;
 
+// A game the launcher knows, for the Guide's Games page (Achievements, over the dash): id ("fh2", "fh3", "fh", "fm4", "fm5", "fm6"), name,
+// and whether its package is on this PC (guide_host_set_game_logo then has its logo).
+typedef struct GhGame {
+    char id[16];
+    char name[64];
+    int installed;
+} GhGame;
+
 // Textures are Encore's: the Guide hands it pixels and keeps the id it gets back (never 0). Pixels are RGBA, 8 bits each, straight
 // alpha, rows of w * 4 bytes. Only called from inside guide_host_frame.
 typedef struct GhTextures {
@@ -118,6 +126,12 @@ void guide_host_set_online(long long fh2, long long fh3);
 int guide_host_wants_fh3_lobbies(void);
 // The end of a GH_LOBBY command: ok, or the server's words; cancel, it was a seat let go; new_lobby, the seat held is in a new lobby.
 void guide_host_fh3_lobby_done(int ok, const char* message, int cancel, int new_lobby);
+// The games the launcher knows (given again when they change): the Games blade's Achievements row then leads to the Games page. None: the
+// row is greyed.
+void guide_host_set_games(const GhGame* games, int n);
+// A game's logo (<game folder>\Mount\Logo.png) as the PNG's bytes, drawn at the next frame as the icon on its row; none (png NULL or len 0)
+// for a game whose package has none, which gets its initials in a tile. The bytes are copied (a PNG that does not decode is none).
+void guide_host_set_game_logo(const char* id, const uint8_t* png, size_t len);
 // Opens on a player's card alone (B closes the Guide); someone the friend list does not have is asked of the server.
 void guide_host_open_profile(uint64_t xuid);
 // The mouse over the frame last drawn (x, y: its pixels): moved, a left click, the wheel's notches (up > 0). Only while open.

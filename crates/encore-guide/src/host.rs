@@ -113,6 +113,13 @@ struct GhFrame {
 }
 
 #[repr(C)]
+struct GhGame {
+    id: [c_char; 16],
+    name: [c_char; 64],
+    installed: c_int,
+}
+
+#[repr(C)]
 struct GhCommand {
     kind: c_int,
     tier: c_int,
@@ -146,6 +153,8 @@ unsafe extern "C" {
     fn guide_host_wants_fh3_lobbies() -> c_int;
     fn guide_host_set_online(fh2: i64, fh3: i64);
     fn guide_host_fh3_lobby_done(ok: c_int, message: *const c_char, cancel: c_int, new_lobby: c_int);
+    fn guide_host_set_games(games: *const GhGame, n: c_int);
+    fn guide_host_set_game_logo(id: *const c_char, png: *const u8, len: usize);
     fn guide_host_open_profile(xuid: u64);
     fn guide_host_pointer(x: f32, y: f32, moved: c_int, click: c_int, wheel: c_int);
     fn guide_host_is_open() -> c_int;
@@ -286,6 +295,19 @@ pub enum DashCommand {
     Fh3Lobby(Fh3LobbyAsk),
     /// A layout was chosen on the Guide's Settings > System: the dash's Theme.
     Layout(Layout),
+}
+
+/// A game the launcher knows, for the Guide's Games page (Achievements, over the dash).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GameEntry {
+    /// The launcher's game ids: "fh2", "fh3", "fh", "fm4", "fm5", "fm6".
+    pub id: String,
+    pub name: String,
+    /// The package is on this PC.
+    pub installed: bool,
+    /// The package's logo, `<game folder>\Mount\Logo.png`, as the PNG's bytes: None when the package has none (the Guide draws the game's
+    /// initials in a tile instead).
+    pub logo: Option<Vec<u8>>,
 }
 
 /// What the Guide's Lobbies asks of Forza Horizon 3's lobby server.
@@ -593,6 +615,37 @@ impl Guide {
         let msg = CString::new(r.err().unwrap_or("")).unwrap_or_default();
         // SAFETY: a NUL-terminated string, read during the call
         unsafe { guide_host_fh3_lobby_done(r.is_ok() as c_int, msg.as_ptr(), cancel as c_int, new_lobby as c_int) };
+    }
+
+    /// The games the launcher knows (give them again when they change): the Guide's Games blade then has Achievements lead to the Games
+    /// page, which lists them with their logos (drawn at the next frame); without any that row is greyed.
+    pub fn set_games(&mut self, games: &[GameEntry]) {
+        /// `text` into `out`, cut to leave a NUL at its end.
+        fn fill<T: Copy>(out: &mut [T], text: impl IntoIterator<Item = T>) {
+            let room = out.len() - 1;
+            for (slot, c) in out.iter_mut().take(room).zip(text) {
+                *slot = c;
+            }
+        }
+        let list: Vec<GhGame> = games
+            .iter()
+            .map(|g| {
+                // SAFETY: GhGame is plain data (integers and arrays of them): all zero is valid, and empty
+                let mut e: GhGame = unsafe { std::mem::zeroed() };
+                fill(&mut e.id, g.id.bytes().map(|b| b as c_char));
+                fill(&mut e.name, g.name.bytes().map(|b| b as c_char));
+                e.installed = c_int::from(g.installed);
+                e
+            })
+            .collect();
+        // SAFETY: the array lives for the call; the host copies what it keeps
+        unsafe { guide_host_set_games(list.as_ptr(), list.len() as c_int) };
+        for g in games {
+            let Ok(id) = CString::new(g.id.as_str()) else { continue };
+            let png = g.logo.as_deref().unwrap_or_default();
+            // SAFETY: a NUL-terminated id and the bytes, both read during the call (the host decodes the PNG at once)
+            unsafe { guide_host_set_game_logo(id.as_ptr(), png.as_ptr(), png.len()) };
+        }
     }
 
     /// Opens the Guide on a player's card alone (B closes the Guide), as the 360's gamercard was the Guide's; a player the friend list
@@ -920,6 +973,50 @@ mod tests {
         assert!(
             seen.get(1).is_some_and(|l| l.starts_with("get /v1/community/invites http/1.1")),
             "{seen:?}"
+        );
+    }
+
+    /// The launcher gives the Guide its games with their logos (the PNG's bytes, none for a game without a package, and one that is not a
+    /// PNG is none, not a crash), and the Games blade's Achievements row, over the dash, opens the page that lists them: B on that page
+    /// goes back to the blade (the Guide stays open), where B closes it, as it closes the Guide on any page the dash opened it on. (What
+    /// the page lists and how it draws is the C++ ui test's; here it is the C interface: the games, the logos, the page reached.)
+    #[test]
+    fn achievements_over_the_dash_opens_the_page_of_the_games_given() {
+        let mut g = guide();
+        if g.is_open() {
+            g.toggle();
+        }
+        let game = |id: &str, name: &str, installed: bool, logo: Option<&[u8]>| GameEntry {
+            id: id.into(),
+            name: name.into(),
+            installed,
+            logo: logo.map(<[u8]>::to_vec),
+        };
+        let long = "Forza Motorsport 6 Apex with a name that is far longer than the 63 bytes the Guide keeps of one";
+        g.set_games(&[
+            game("fh2", "Forza Horizon 2", true, Some(b"\x89PNG not really a PNG")),
+            game("fh3", "Forza Horizon 3", true, None),
+            game("fh", "Forza Horizon", false, None),
+            game("fm4", "Forza Motorsport 4", false, None),
+            game("fm5", "Forza Motorsport 5", false, None),
+            game("fm6", long, false, None),
+        ]);
+        let _ = g.take_commands();
+        g.pad(Pad::Toggle);
+        // the Games blade (a Guide another test left on a blade further right is taken left by the extra presses), then Achievements
+        for p in [Pad::Lb, Pad::Lb, Pad::Lb, Pad::Up, Pad::Up, Pad::Down, Pad::A, Pad::B] {
+            g.pad(p);
+        }
+        assert!(
+            g.is_open(),
+            "A on Achievements opens the page of games, and B on it goes back to the blade, not out of the Guide"
+        );
+        g.pad(Pad::B);
+        assert!(!g.is_open(), "B on the blade closes the Guide the dash opened");
+        let asked = g.take_commands();
+        assert!(
+            !asked.iter().any(|c| matches!(c, DashCommand::Resume | DashCommand::JoinGame { .. })),
+            "{asked:?}"
         );
     }
 

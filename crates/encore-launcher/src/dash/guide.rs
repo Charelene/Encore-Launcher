@@ -37,6 +37,9 @@ pub(super) struct Host {
     theme: String,
     /// None: to be given again (a choice on the Guide may have left it out of step with what was last given).
     layout: Option<encore_guide::Layout>,
+    /// The games last given to the Guide's Games page (None: never) and whether the Guide was open then.
+    games: Option<Vec<encore_guide::GameEntry>>,
+    was_open: bool,
     /// Where the Guide was last painted (the window, in points), for the mouse.
     rect: Option<egui::Rect>,
     /// The mouse wheel's travel not yet a notch (points).
@@ -100,7 +103,45 @@ pub(super) fn start(dev: bool, s: &encore_core::settings::Settings, dash: &str, 
         rect: None,
         wheel: 0.0,
         online: None,
+        games: None,
+        was_open: false,
     })
+}
+
+/// The games the Guide's Games page lists (Achievements opens the page of them): the six titles of the launcher's My Games, in its order,
+/// each with its package's logo, `<game folder>\Mount\Logo.png` (the extracted Xbox One package's own), when the Azimuth folder's
+/// azimuth.ini names a game folder that holds the package (the one Play starts it from). The titles the launcher cannot run (and Forza
+/// Horizon 2 while details::FH2_ON is off) have no package to look in: listed, not installed, no logo.
+fn games_now(dev: bool) -> Vec<encore_guide::GameEntry> {
+    games_in(&crate::screens::settings_of(dev), dev)
+}
+
+/// `games_now` for these settings.
+fn games_in(s: &encore_core::settings::Settings, dev: bool) -> Vec<encore_guide::GameEntry> {
+    use crate::details::Game;
+    use encore_core::azimuth;
+    crate::games::titles()
+        .into_iter()
+        .map(|t| {
+            let package = t.game.and_then(|g| {
+                let folder = match g {
+                    Game::Fh2 => std::path::PathBuf::from(&s.azimuth_dir),
+                    Game::Fh3 => encore_fh3::play::Fh3::new(s.clone(), dev, Default::default(), Default::default()).folder(),
+                };
+                let ini = azimuth::Ini::read(&folder).ok()?;
+                let wanted = azimuth::title_folder(&ini, g.title());
+                (!wanted.is_empty())
+                    .then(|| azimuth::game_dir(&wanted))
+                    .filter(|d| azimuth::is_game_dir(g.title(), d))
+            });
+            encore_guide::GameEntry {
+                id: t.art.into(),
+                name: t.name.into(),
+                installed: package.is_some(),
+                logo: package.and_then(|d| std::fs::read(d.join("Mount").join("Logo.png")).ok()),
+            }
+        })
+        .collect()
 }
 
 /// How far the mouse wheel turns for one row (points), as the dash's lists have it (dash.rs).
@@ -298,6 +339,17 @@ impl Dash {
     pub(super) fn guide_logic(&mut self, ctx: &egui::Context) {
         {
             let Some(h) = &mut self.guide else { return };
+            // the games of the Games page: asked of the disk when the Guide opens (the folders do not move meanwhile), and given again only
+            // when they differ
+            let open = h.guide.is_open();
+            if h.games.is_none() || (open && !h.was_open) {
+                let games = games_now(self.dev);
+                if h.games.as_ref() != Some(&games) {
+                    h.guide.set_games(&games);
+                    h.games = Some(games);
+                }
+            }
+            h.was_open = open;
             // Start held toward the Guide's hold: the hold ring (pad.rs keeps it None while the dash is behind the game)
             h.guide.set_hold(ctx, crate::pad::held(), crate::window::BUTTON_HEIGHT);
             let base = encore_core::api::Api::current().base().to_string();
@@ -467,5 +519,48 @@ mod tests {
         assert_eq!(layout_of("360"), Layout::X360);
         assert_eq!(layout_of("xb1"), Layout::XboxOne);
         assert_eq!(layout_of("encore"), Layout::Encore);
+    }
+
+    /// The Games page lists the launcher's six titles in its order, with the package's logo (`Mount\Logo.png`) of the one azimuth.ini
+    /// names a folder for (Forza Horizon 2 here), Forza Horizon 3, which it does not, and the four the launcher cannot run listed without.
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn the_games_page_lists_the_six_titles_with_their_package_logos() {
+        let dir = std::env::temp_dir().join(format!("encore-guide-games-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (az, game) = (dir.join("azimuth"), dir.join("ForzaHorizon2"));
+        std::fs::create_dir_all(game.join("Mount")).unwrap();
+        std::fs::write(game.join("Mount").join(encore_fh2::TITLE.exe), b"MZ").unwrap();
+        std::fs::write(game.join("Mount").join("Logo.png"), b"the logo").unwrap();
+        encore_core::azimuth::configure_game(&az, &encore_fh2::TITLE, &game.display().to_string(), false).unwrap();
+        let mut s = encore_core::settings::Settings::default();
+        s.azimuth_dir = az.display().to_string();
+
+        let games = games_in(&s, true);
+        let ids: Vec<&str> = games.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, ["fh2", "fh3", "fh", "fm4", "fm5", "fm6"]);
+        let names: Vec<&str> = games.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Forza Horizon 2",
+                "Forza Horizon 3",
+                "Forza Horizon",
+                "Forza Motorsport 4",
+                "Forza Motorsport 5",
+                "Forza Motorsport 6"
+            ]
+        );
+        // Forza Horizon 2 is the launcher's only while details::FH2_ON: off, it is listed like the titles it cannot run
+        let fh2_runs = crate::details::fh2_on();
+        assert_eq!(games[0].installed, fh2_runs);
+        assert_eq!(games[0].logo, fh2_runs.then(|| b"the logo".to_vec()));
+        assert!(games[1..].iter().all(|g| !g.installed && g.logo.is_none()), "{games:?}");
+
+        // a package with no Logo.png: still installed, no logo
+        std::fs::remove_file(game.join("Mount").join("Logo.png")).unwrap();
+        let games = games_in(&s, true);
+        assert!(games[0].installed == fh2_runs && games[0].logo.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

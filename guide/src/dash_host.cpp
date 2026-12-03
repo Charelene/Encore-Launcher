@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,12 @@ uint64_t g_xuid;
 std::string g_tag;
 double g_own_asked = -1e9;
 std::deque<GhCommand> g_commands;
+// the games' logos waiting for a frame to become textures (g_assets.logos), by game id; no pixels: the game has none now
+struct PendingLogo {
+    std::vector<unsigned char> rgba;
+    int w = 0, h = 0;
+};
+std::map<std::string, PendingLogo> g_logo_pending;
 // the player's picture waiting for a frame to become a texture (g_pic_set: a new one, or none, was given)
 bool g_pic_set;
 std::vector<unsigned char> g_pic_rgba;
@@ -232,6 +239,17 @@ void textures(ImDrawData* dd, const GhTextures* tex) {
     }
 }
 
+// The games' logos (the Games page) the dash gave since the last frame become textures under the game's id: a new one replaces the one
+// there was, none drops it.
+void load_logos(const GhTextures* tex) {
+    for (const auto& p : g_logo_pending) {
+        if (ImTextureID old = g_assets.logo(p.first)) tex->destroy(tex->user, uint64_t(old));
+        g_assets.logos.erase(p.first);
+        if (!p.second.rgba.empty()) g_assets.logos[p.first] = ImTextureID(tex->create(tex->user, p.second.w, p.second.h, p.second.rgba.data()));
+    }
+    g_logo_pending.clear();
+}
+
 // The server's side, as overlay.cpp's social_and_toasts has it: the friend list (read twice a second at most), this player's
 // achievements for the Guide's Achievements page, pictures that arrived, and what came of the player's actions.
 void social(double now, const GhTextures* tex) {
@@ -269,6 +287,7 @@ void social(double now, const GhTextures* tex) {
         g_own_asked = now;
         net_achievements(g_xuid, g_tag);
     }
+    load_logos(tex);
     if (g_pic_set) {
         g_pic_set = false;
         if (g_assets.gamerpic) tex->destroy(tex->user, uint64_t(g_assets.gamerpic));
@@ -349,6 +368,25 @@ extern "C" void guide_host_set_layout(int layout) {
 extern "C" void guide_host_set_gamerpic(const uint8_t* png, size_t len) {
     g_pic_set = true, g_pic_rgba.clear();
     if (png && len && !decode_png(png, len, &g_pic_rgba, &g_pic_w, &g_pic_h)) g_pic_rgba.clear();
+}
+
+extern "C" void guide_host_set_games(const GhGame* games, int n) {
+    std::vector<GameEntry> list;
+    for (int i = 0; games && i < n; i++) {
+        const GhGame& g = games[i];
+        GameEntry e;
+        e.id = std::string(g.id, strnlen(g.id, sizeof g.id)), e.name = std::string(g.name, strnlen(g.name, sizeof g.name));
+        e.installed = g.installed != 0;
+        list.push_back(e);
+    }
+    g_guide.set_games(list);
+}
+
+extern "C" void guide_host_set_game_logo(const char* id, const uint8_t* png, size_t len) {
+    if (!id) return;
+    PendingLogo& p = g_logo_pending[id];
+    p = PendingLogo();
+    if (png && len && !decode_png(png, len, &p.rgba, &p.w, &p.h)) p = PendingLogo();
 }
 
 extern "C" void guide_host_pad(int event) {

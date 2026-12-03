@@ -310,6 +310,8 @@ void Guide::entered(Page p, double now) {
         std::vector<Opt> o = draft_options();
         if (draft_row_ < 0 || draft_row_ >= int(o.size()) || !o[draft_row_].enabled) draft_row_ = first_enabled(o);
         draft_bar_.set(float(std::max(0, draft_row_)));
+    } else if (p == Page::Games) {
+        games_list_.clamp(int(games_.size()), GAME_ROWS);
     }
 }
 
@@ -580,7 +582,7 @@ Guide::UiSnap Guide::snap() const {
     Mix f;
     for (int v : focus_) f.add(uint64_t(v));
     for (int v : {friends_.row, messages_.row, players_.row, party_.row, lobbies_.row, lobby_row_[0], lobby_players_.row, prof_row_[0], prof_row_[1], theme_row_[0], theme_row_[1], voice_row_,
-                  voice_volume_, notify_row_, edit_row_, msg_opt_, new_row_, pick_.row, draft_row_, ach_focus_, cmp_list_.row, ach_detail_,
+                  voice_volume_, notify_row_, edit_row_, msg_opt_, new_row_, pick_.row, draft_row_, ach_focus_, cmp_list_.row, ach_detail_, games_list_.row,
                   box_.focus})
         f.add(uint64_t(v));
     s.focus = f.h;
@@ -722,6 +724,7 @@ std::vector<GuideRequest> Guide::handle_event(PadEvent e, double now) {
     case Page::Recipients: handle_pick(e, out, now); break;
     case Page::Compose: handle_compose(e, out, now); break;
     case Page::Keyboard: handle_keyboard(e, out, now); break;
+    case Page::Games: handle_games(e, out, now); break;
     case Page::Achievements: handle_achievements(e, now); break;
     case Page::Compare: handle_compare(e, now); break;
     case Page::AchDetail: handle_ach_detail(e, now); break;
@@ -738,7 +741,11 @@ std::vector<GuideRequest> Guide::handle_event(PadEvent e, double now) {
 // with no screen behind it yet is greyed.
 std::vector<Opt> Guide::home_rows(int blade) const {
     if (blade == 0)
-        return {{"Forza Horizon 2", HomeResume, true, I_GAMES}, {"Achievements", HomeAchievements, ach_.known, I_TROPHY}, {"Game Library", HomeNone, false, I_APPS}};
+        // Achievements: in the game, the open game's list (greyed until the mod's file has one); over the dash, the page of games to choose
+        // one from (greyed until the dash has given the games).
+        return {{"Forza Horizon 2", HomeResume, true, I_GAMES},
+                {"Achievements", HomeAchievements, over_dash ? !games_.empty() : ach_.known, I_TROPHY},
+                {"Game Library", HomeNone, false, I_APPS}};
     if (blade == 1)
         return {{"Leave Game", HomeNone, false, 0},          {"Friends", HomeFriends, true, I_PERSON},  {"Party", HomeParty, true, I_GROUPS},
                 {"Players", HomePlayers, true, I_GAMES},     {"Beacons & Activity", HomeNone, false, I_SENSORS},
@@ -797,6 +804,8 @@ void Guide::handle_home(PadEvent e, std::vector<GuideRequest>& out, double now) 
             GuideRequest r;
             r.action = GuideAction::Resume;
             out.push_back(r);
+        } else if (cmd == HomeAchievements && over_dash) {
+            open_games(now);
         } else if (cmd == HomeAchievements) {
             ach_focus_ = ach_top_ = 0;
             push(Page::Achievements, now);
@@ -1029,7 +1038,7 @@ bool Guide::draw(ImDrawList* dl, const GuideAssets& a, float w, float h, double 
         float zoom = 0.92f + 0.08f * k, op = k;
         // the Xbox One guide: its dim is lighter (0.45), and its own screens stand in its panel, not in the 360's frame
         const bool one = guide_style_ == 1, one_screen = one && page() != Page::Keyboard && page() != Page::Achievements && page() != Page::Compare &&
-                                               page() != Page::AchDetail;  // those four have no Xbox One layout: they keep the 360's frame
+                                               page() != Page::AchDetail && page() != Page::Games;  // those five have no Xbox One layout: they keep the 360's frame
         dl->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), IM_COL32(0, 0, 0, int((one ? 115 : 178) * op)));
         // a message box takes the frame over, as the 360's does: what the Guide was showing fades out under it
         if (box_.on) op *= 1 - ease_guide(std::clamp(float((now - box_.at) / 0.2), 0.0f, 1.0f));
@@ -1069,6 +1078,7 @@ bool Guide::draw(ImDrawList* dl, const GuideAssets& a, float w, float h, double 
         case Page::Recipients: draw_pick(dl, a, origin, s, zoom, op, now); break;
         case Page::Compose: draw_compose(dl, a, origin, s, zoom, op, now); break;
         case Page::Keyboard: draw_keyboard(dl, a, po, s, zoom, op, now); break;
+        case Page::Games: draw_games(dl, a, po, s, zoom, op, now); break;
         case Page::Achievements: draw_achievements(dl, a, po, s, zoom, op, now); break;
         case Page::Compare: draw_compare(dl, a, po, s, zoom, op, now); break;
         case Page::AchDetail: draw_ach_detail(dl, a, po, s, zoom, op, now); break;
@@ -1129,7 +1139,7 @@ void Guide::draw_home(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float
     if (social_.loaded) snprintf(friends_meta, sizeof friends_meta, "%d", online);
     if (waiting) snprintf(messages_meta, sizeof messages_meta, "%d", waiting);
     char ach_meta[32] = "";
-    if (ach_.known) snprintf(ach_meta, sizeof ach_meta, "%d of %d", ach_.count(), int(ach_defs().size()));
+    if (ach_.known && !over_dash) snprintf(ach_meta, sizeof ach_meta, "%d of %d", ach_.count(), int(ach_defs().size()));
 
     // the open blade's left edge stays put while the others' widths move
     float left[BLADES], x = BLADE_X;
@@ -1322,6 +1332,7 @@ void Guide::draw_encore(ImDrawList* dl, const GuideAssets& a, float w, float h, 
     case Page::Recipients: draw_pick_encore(dl, a, origin, s, zoom, op, now); break;
     case Page::Compose: draw_compose_encore(dl, a, origin, s, zoom, op, now); break;
     case Page::Keyboard: draw_keyboard_encore(dl, a, origin, s, zoom, op, now); break;
+    case Page::Games: draw_games(dl, a, origin, s, zoom, op, now); break;
     case Page::Achievements: draw_achievements_encore(dl, a, origin, s, zoom, op, now); break;
     case Page::Compare: draw_compare_encore(dl, a, origin, s, zoom, op, now); break;
     case Page::AchDetail: draw_ach_detail_encore(dl, a, origin, s, zoom, op, now); break;
@@ -1370,7 +1381,7 @@ void Guide::draw_home_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin
     if (social_.loaded) snprintf(friends_meta, sizeof friends_meta, "%d", online);
     if (waiting) snprintf(messages_meta, sizeof messages_meta, "%d", waiting);
     char ach_meta[32] = "";
-    if (ach_.known) snprintf(ach_meta, sizeof ach_meta, "%d of %d", ach_.count(), int(ach_defs().size()));
+    if (ach_.known && !over_dash) snprintf(ach_meta, sizeof ach_meta, "%d of %d", ach_.count(), int(ach_defs().size()));
 
     float x = 205 + pslide;
     float since = float(now - switched_);
@@ -1501,7 +1512,7 @@ void Guide::draw_home_one(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, f
     char friends_meta[24] = "", messages_meta[24] = "", ach_meta[32] = "";
     if (social_.loaded) snprintf(friends_meta, sizeof friends_meta, "%d online", online);
     if (waiting) snprintf(messages_meta, sizeof messages_meta, "%d new", waiting);
-    if (ach_.known) snprintf(ach_meta, sizeof ach_meta, "%d of %d", ach_.count(), int(ach_defs().size()));
+    if (ach_.known && !over_dash) snprintf(ach_meta, sizeof ach_meta, "%d of %d", ach_.count(), int(ach_defs().size()));
     std::vector<Opt> rows = home_rows(blade_);
     const float top = PY + LIST;
     if (focus_[blade_] >= 0) p.focus(top + bar_[blade_].value(now) * LINE_H, LINE_H);

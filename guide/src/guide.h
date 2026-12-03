@@ -90,10 +90,24 @@ struct GuideAssets {
     std::unordered_map<uint64_t, ImTextureID> pics;  // other players' pictures by xuid, as they arrive from the server
     AchToastArt ach;              // the achievement toast's art, when the player has the Xbox app
 
+    // The games' logos by game id (the package's Mount\Logo.png, which Encore's dash turns into textures: dash_host.cpp)
+    std::unordered_map<std::string, ImTextureID> logos;
+
     ImTextureID pic(uint64_t xuid) const {
         auto it = pics.find(xuid);
         return it == pics.end() ? 0 : it->second;
     }
+    ImTextureID logo(const std::string& id) const {
+        auto it = logos.find(id);
+        return it == logos.end() ? 0 : it->second;
+    }
+};
+
+// A game the launcher knows (Guide::set_games), for the Games page over the dash. id: "fh2", "fh3", "fh", "fm4", "fm5", "fm6" (the key
+// of GuideAssets::logos); installed: its package is on this PC (the logo is its Mount\Logo.png).
+struct GameEntry {
+    std::string id, name;
+    bool installed = false;
 };
 
 // Loads Segoe UI, Segoe UI Bold and the embedded Material Icons into ImGui's atlas with CSS sizing (assets.cpp). Needs an ImGui context.
@@ -157,7 +171,7 @@ struct Opt {
 };
 
 enum class Page { Home, Community, Profile, EditProfile, Message, CreateNew, Recipients, Compose, Keyboard, Achievements, Compare, AchDetail, Theme, Voice, Notifications,
-                  Lobbies, Lobby };
+                  Lobbies, Lobby, Games };
 enum CommunityTab { TabParty = 0, TabFriends = 1, TabMessages = 2, TabPlayers = 3 };
 // What a message box was shown for: just to tell (OK), or the question before a written message is dropped.
 // BoxThenClose: told from a closed Guide (the game's own Invite Friends), so OK closes it again.
@@ -176,6 +190,9 @@ public:
     // handing a running game the session. The pages the dash opens it on (open_community, open_lobbies, open_profile_for_game) are its
     // only page then: B closes the Guide, back to the dash, and the Guide's menu is what Start held opens.
     bool over_dash = false;
+    // Over the dash: the games the launcher knows, for the Games page (Achievements: A opens a game's achievements). Their logos are
+    // GuideAssets::logos'. The Achievements row on the Games blade is greyed without them.
+    void set_games(const std::vector<GameEntry>& games);
 
     void toggle(double now);
     // The game's own Invite Friends: the Guide opens on a game invite's recipients; sending it closes the Guide again.
@@ -188,6 +205,8 @@ public:
     void open_community(int tab, double now);
     // Opens straight on Lobbies (lobbies.cpp), as Encore's dash's Lobbies tiles do, on a game's tab (0 Forza Horizon 2, 1 Forza Horizon 3).
     void open_lobbies(double now, int game = 0);
+    // The screen on top (the tests' look at where the Guide is).
+    Page screen() const { return stack_.back(); }
     // The Lobbies page or a lobby is on screen: the lobbies are read while it is (net_watch_lobbies).
     bool lobbies_open() const { return open && (page() == Page::Lobbies || page() == Page::Lobby); }
     // Forza Horizon 3's lobbies, which the host reads and gives (Encore's dash, from the FH3MP server). With fh3_given the Lobbies page
@@ -427,6 +446,10 @@ private:
     AchUnlocks ach_, ach_file_, ach_server_;
     uint64_t ach_server_for_ = 0;  // whose list ach_server_ is
     int ach_focus_ = 0, ach_top_ = 0;
+    // the Games page (games_page.cpp): the games the dash gave and its list's focus
+    static constexpr int GAME_ROWS = 7;  // 69-unit rows under the header
+    std::vector<GameEntry> games_;
+    ListFocus games_list_;
     // the achievement toast: the one showing, the ones waiting
     struct AchToast {
         AchTier tier = AchTier::Normal;
@@ -543,6 +566,16 @@ private:
     void handle_pick(PadEvent e, std::vector<GuideRequest>& out, double now);
     void handle_compose(PadEvent e, std::vector<GuideRequest>& out, double now);
     void handle_keyboard(PadEvent e, std::vector<GuideRequest>& out, double now);
+    void handle_games(PadEvent e, std::vector<GuideRequest>& out, double now);
+    void draw_games(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void open_games(double now);  // the Games page, from the Achievements row of the Games blade
+    // what the Games page says of a game: the line under its name, whether its list opens, and the Gamerscore earned (-1: none)
+    struct GameAch {
+        std::string line;
+        bool opens = false;
+        int score = -1;
+    };
+    GameAch game_ach(const GameEntry& g) const;
     void handle_achievements(PadEvent e, double now);
     void open_compare(const Friend& them, std::vector<GuideRequest>& out, double now);
     void handle_compare(PadEvent e, double now);
