@@ -103,7 +103,7 @@ pub fn categories() -> Vec<Category> {
                             options: || {
                                 vec![
                                     ("360".into(), "setting-dash-360".into()),
-                                    ("xb1".into(), "setting-dash-xb1".into()),
+                                    // the Xbox One dash is hidden for now (very WIP, 2026-11-26)
                                     ("encore".into(), "setting-dash-encore".into()),
                                 ]
                             },
@@ -738,8 +738,6 @@ mod tests {
         assert_eq!(s.dash, "encore", "Encore by default");
         assert!(st.nav(&cats, Nav::A, &mut s).changed);
         assert_eq!(s.dash, "360");
-        st.nav(&cats, Nav::A, &mut s);
-        assert_eq!(s.dash, "xb1");
         st.nav(&cats, Nav::A, &mut s);
         assert_eq!(s.dash, "encore", "round again");
 

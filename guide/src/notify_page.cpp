@@ -1,8 +1,9 @@
 // The Settings blade's pages of one choice. Notifications: how an unlocked achievement is shown (Guide is the Guide's own toast,
 // achievements.cpp, the default; Xbox One the same toast as the console and the Xbox app draw it; Xbox 360 the 360's own notification
 // with a rare and a mythic version made for it). System: how the Guide itself is laid out (Xbox 360, its blades, the default; Xbox One,
-// its panel, one.h). A choice applies at once; the overlay keeps it for the next start (data\bin\fh2mp-guide-notify.txt and
-// fh2mp-guide-layout.txt).
+// its panel, one.h; Encore, the design canvas' own, encore_look.cpp), the same three as the dash's Theme. A choice applies at once; the
+// overlay keeps it for the next start (data\bin\fh2mp-guide-notify.txt and fh2mp-guide-layout.txt), and the dash, which writes those
+// from its own settings, takes the layout as its Theme.
 #include <algorithm>
 
 #include "one.h"
@@ -26,7 +27,9 @@ const Choice STYLES[] = {{"Guide", 0, "Guide is the Guide's own achievement toas
                          {"Xbox One", 2, "Xbox One is the Xbox One's achievement toast, in the console's colours, with laurels on its rare and mythic versions."},
                          {"Xbox 360", 1, "Xbox 360 is the Xbox 360's achievement notification, with rare and mythic versions made for it."}};
 const Choice LAYOUTS[] = {{"Xbox 360", 0, "Xbox 360 is the Xbox 360's Guide: blades side by side, and pages in its frame."},
-                          {"Xbox One", 1, "Xbox One is the Xbox One's guide: a panel at the left of the screen with tabs along its top."}};
+                          // Xbox One (1, the Xbox One's guide: a panel at the left of the screen with tabs along its top) is hidden for
+                          // now, as the dash's Xbox One Theme is (very WIP, 2026-11-26); a layout file that says 1 still draws it
+                          {"Encore", 2, "Encore is Encore's own Guide: its blades and pages, flat, in your theme's colour."}};
 const ChoicePage PAGES[2] = {{"Notifications", "Achievements", "Choose how an achievement is shown when you unlock one.", STYLES, 3},
                              {"System", "Guide", "Choose how the Guide is laid out.", LAYOUTS, 2}};
 

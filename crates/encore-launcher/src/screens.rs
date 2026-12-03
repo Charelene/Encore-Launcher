@@ -152,9 +152,10 @@ fn opens_list(key: &str) -> bool {
         )
 }
 
-/// Preferences > Theme's choices: the dash's three looks (the `dash` setting), by their own names.
+/// Preferences > Theme's choices: the dash's looks (the `dash` setting), by their own names. The Xbox One dash is hidden for now (the
+/// user, 2026-11-26: "hide xb1 setting for now everywhere, it's very WIP"); `--dash xb1` still opens it.
 fn theme_choices(c: &Ctx) -> Vec<(String, String)> {
-    ["360", "xb1", "encore"]
+    ["360", "encore"]
         .into_iter()
         .map(|d| (d.to_string(), c.tr(&format!("setting-dash-{d}"))))
         .collect()
@@ -1676,8 +1677,8 @@ mod tests {
         assert!(!prefs.rows[1].enabled, "Encore comes in no plastic");
 
         let theme = theme_form(&c, &s, "theme");
-        assert_eq!(labels(&theme), ["Xbox 360", "Xbox One", "Encore"]);
-        assert_eq!((theme.focus, theme.setting.as_deref()), (2, Some("Encore")), "Encore by default");
+        assert_eq!(labels(&theme), ["Xbox 360", "Encore"]);
+        assert_eq!((theme.focus, theme.setting.as_deref()), (1, Some("Encore")), "Encore by default");
         assert!(
             theme.rows.iter().all(|r| r.icon.is_none() && r.value.is_none() && !r.checked),
             "no check, no per-row value"
