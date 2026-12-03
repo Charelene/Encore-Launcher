@@ -197,8 +197,15 @@ pub fn zip_files(path: &Path) -> Result<BTreeMap<String, Vec<u8>>, ModError> {
         if total > 1024 * 1024 * 1024 || out.len() >= 20_000 {
             return Err(ModError("the mod's zip is larger than expected".into()));
         }
+        // the header's size, which the total above counted, is what is read: an entry that unpacks to more is refused
+        let declared = e.size();
         let mut v = Vec::new();
-        e.read_to_end(&mut v).map_err(|e| ModError(e.to_string()))?;
+        Read::take(&mut e, declared + 1)
+            .read_to_end(&mut v)
+            .map_err(|e| ModError(e.to_string()))?;
+        if v.len() as u64 > declared {
+            return Err(ModError("the mod's zip is larger than expected".into()));
+        }
         out.insert(name, v);
     }
     Ok(out)
@@ -376,6 +383,27 @@ mod tests {
             w.write_all(d).unwrap();
         }
         w.finish().unwrap();
+    }
+
+    /// an entry whose header says less than it unpacks to (a zip bomb counts its total from the headers) is refused, not read
+    /// to its end.
+    #[test]
+    fn an_entry_larger_than_its_header_says_is_refused() {
+        let dir = std::env::temp_dir().join(format!("encore-zipcap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("bomb.zip");
+        zip_of(&p, &[("pkg/a.dll", &vec![0u8; 64 * 1024])]);
+        assert_eq!(zip_files(&p).unwrap()["pkg/a.dll"].len(), 64 * 1024, "an honest zip reads whole");
+        // the uncompressed size in the local header (offset 22) and the central directory's (offset 24): 16 bytes
+        let mut z = std::fs::read(&p).unwrap();
+        for (sig, at) in [(&b"PK\x03\x04"[..], 22), (&b"PK\x01\x02"[..], 24)] {
+            let i = z.windows(4).position(|w| w == sig).unwrap();
+            z[i + at..i + at + 4].copy_from_slice(&16u32.to_le_bytes());
+        }
+        std::fs::write(&p, &z).unwrap();
+        assert!(zip_files(&p).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

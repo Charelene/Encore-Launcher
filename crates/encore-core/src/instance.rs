@@ -91,7 +91,8 @@ pub fn claim_named(config: &Path, name: &str) -> io::Result<Claim> {
     getrandom::fill(&mut secret).map_err(|e| io::Error::other(e.to_string()))?;
     let port = listener.local_addr()?.port();
     let info = serde_json::json!({"v": 1, "port": port, "secret": hex(&secret), "pid": std::process::id()});
-    std::fs::write(&info_path, info.to_string())?;
+    // the secret is the local RPC's key: the player's alone (0600), and a second Encore never reads half a file
+    crate::paths::atomic_write(&info_path, info.to_string().as_bytes(), 0o600, false)?;
     Ok(Claim::First(Server {
         _lock: lock,
         listener,

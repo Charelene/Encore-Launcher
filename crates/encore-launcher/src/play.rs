@@ -319,15 +319,17 @@ fn running(set: &impl Fn(PlayState), send: &impl Fn(PlayMsg), game: Game, notes:
     run
 }
 
-/// Which game a crash belongs to, by the package its session's game folder holds (Anthem: Forza Horizon 2, Opus: Forza Horizon 3). A
-/// folder whose manifest cannot be read (a Proton prefix's path, a folder since moved) goes to the game Encore saw end last. None: not
-/// Encore's to report: another game (#470), or Forza Horizon 2 while the FH2MP launcher keeps it (details::FH2_ON).
-pub fn crash_owner(package: &str, fh2_on: bool, last_fh2: f64, last_fh3: f64) -> Option<Game> {
-    match package {
-        p if p == encore_fh3::PACKAGE => Some(Game::Fh3),
-        p if p == encore_fh2::PACKAGE => fh2_on.then_some(Game::Fh2),
-        "" if fh2_on && last_fh2 > last_fh3 => Some(Game::Fh2),
-        "" => Some(Game::Fh3),
+/// Which game a crash belongs to: the game the FH2 Mod Platform saw Azimuth start (`started`, "" when it did not log one), else the
+/// package of the session's game folder (Anthem: Forza Horizon 2, Opus: Forza Horizon 3). Azimuth started outside Encore can run another
+/// title than the one Encore last played (#550, #571), so with neither known the crash is not offered while Encore reports both games.
+/// None: not Encore's to report: another game (#470), Forza Horizon 2 while the FH2MP launcher keeps it (details::FH2_ON), or unknown.
+pub fn crash_owner(started: &str, package: &str, fh2_on: bool) -> Option<Game> {
+    match (started, package) {
+        ("Forza Horizon 3", _) => Some(Game::Fh3),
+        ("Forza Horizon 2", _) => fh2_on.then_some(Game::Fh2),
+        ("", p) if p == encore_fh3::PACKAGE => Some(Game::Fh3),
+        ("", p) if p == encore_fh2::PACKAGE => fh2_on.then_some(Game::Fh2),
+        ("", "") => (!fh2_on).then_some(Game::Fh3),
         _ => None,
     }
 }
@@ -353,8 +355,8 @@ pub fn crash_offer(dev: bool, now: f64) -> Option<(Game, Crash, Report)> {
             continue;
         };
         let package = encore_core::azimuth::package_identity(&encore_core::azimuth::game_dir(&crash.game)).0;
-        let last = |g| crate::details::last_played(&f3.settings, g).unwrap_or(0.0);
-        let owner = crash_owner(&package, fh2_on, last(Game::Fh2), last(Game::Fh3));
+        let started = encore_fh2::play::platform_started(folder, crash.when);
+        let owner = crash_owner(&started, &package, fh2_on);
         let line: String = crash.line.chars().take(160).collect();
         match owner {
             Some(Game::Fh3) => {
@@ -371,7 +373,7 @@ pub fn crash_offer(dev: bool, now: f64) -> Option<(Game, Crash, Report)> {
                 return Some((Game::Fh2, crash, report));
             }
             None => {
-                tracing::info!(target: "crash", package = %package, line = %line, then = "not offered", "crash.other_game");
+                tracing::info!(target: "crash", started = %started, package = %package, line = %line, then = "not offered", "crash.other_game");
                 crashreport::handled(&mut f3.settings, &config, dev_run, &crash);
             }
         }
@@ -602,21 +604,36 @@ mod tests {
     /// for another game's (#470) and counted it as answered: no FH3 crash was ever offered.
     #[test]
     fn a_crash_goes_to_the_game_whose_session_crashed() {
-        assert_eq!(crash_owner("Opus", false, 0.0, 0.0), Some(Game::Fh3));
-        assert_eq!(crash_owner("Opus", true, 9.0, 1.0), Some(Game::Fh3));
-        assert_eq!(crash_owner("Anthem", true, 0.0, 0.0), Some(Game::Fh2));
+        assert_eq!(crash_owner("", "Opus", false), Some(Game::Fh3));
+        assert_eq!(crash_owner("", "Opus", true), Some(Game::Fh3));
+        assert_eq!(crash_owner("", "Anthem", true), Some(Game::Fh2));
         assert_eq!(
-            crash_owner("Anthem", false, 0.0, 0.0),
+            crash_owner("", "Anthem", false),
             None,
             "the FH2MP launcher reports Forza Horizon 2's crashes"
         );
+        assert_eq!(crash_owner("", "", false), Some(Game::Fh3), "Encore reports only Forza Horizon 3");
+        assert_eq!(crash_owner("", "SomeOtherGame", true), None);
+    }
+
+    /// #550, #571 (report bbdc69392c1c1642): Azimuth started outside Encore ran Forza Horizon 3 in the folder Encore had last played
+    /// Forza Horizon 2 from, and the session left no settings line. The platform's line decides; with no evidence nothing is offered.
+    #[test]
+    fn the_platform_line_decides_and_last_played_never_does() {
+        let log = "05:18:48.955 game folder I:\\Games\\Forza Horizon 2\\Anthem_1.0.0.64_x64__8wekyb3d8bbwe\\Mount\n\
+                   05:18:51.392 game: Azimuth started Forza Horizon 3 (title 4ce1dfab), not Forza Horizon 2. The platform and its mods leave it alone\n";
+        let started = encore_fh2::play::started_in(log);
+        assert_eq!(started, "Forza Horizon 3");
+        assert_eq!(crash_owner(&started, "", true), Some(Game::Fh3));
         assert_eq!(
-            crash_owner("", true, 9.0, 1.0),
-            Some(Game::Fh2),
-            "an unreadable folder: the game that ended last"
+            crash_owner(&started, "Anthem", true),
+            Some(Game::Fh3),
+            "the platform saw the game that ran"
         );
-        assert_eq!(crash_owner("", true, 1.0, 9.0), Some(Game::Fh3));
-        assert_eq!(crash_owner("", false, 9.0, 1.0), Some(Game::Fh3));
-        assert_eq!(crash_owner("SomeOtherGame", true, 0.0, 0.0), None);
+        let fh2 = encore_fh2::play::started_in("05:03:36.719 game: Azimuth started Forza Horizon 2 (the 24 Nov 2015 exe the mods are made for)");
+        assert_eq!(crash_owner(&fh2, "", true), Some(Game::Fh2));
+        assert_eq!(crash_owner(&fh2, "", false), None);
+        assert_eq!(crash_owner("", "", true), None, "no evidence while Encore reports both games");
+        assert_eq!(crash_owner("Forza Motorsport 5", "Anthem", true), None);
     }
 }

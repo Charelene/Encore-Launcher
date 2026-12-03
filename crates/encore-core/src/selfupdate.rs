@@ -373,12 +373,16 @@ pub fn check(feed: &dyn Feed, channel: &str, seen: Option<&str>, have: &str, kin
 /// for this system's [`Kind`].
 pub fn check_saved(feed: &dyn Feed, dev: bool, have: &str) -> Result<Option<Update>, String> {
     let config = crate::paths::config_dir(dev);
-    let mut s = crate::settings::Settings::load(&config, Some(&crate::keystore::config_dir(dev)), dev);
+    let s = crate::settings::Settings::load(&config, Some(&crate::keystore::config_dir(dev)), dev);
     let key = seen_key(&s.channel);
     let c = check(feed, &s.channel, s.seen_release.get(&key).map(String::as_str), have, Kind::here())?;
     if s.seen_release.get(&key) != Some(&c.seen) {
-        s.seen_release.insert(key, c.seen);
-        if let Err(e) = s.save(&config) {
+        // the check took seconds on the network: only this tag is written into the settings as they are now, so a setting the player
+        // changed meanwhile stays
+        let seen = c.seen.clone();
+        if let Err(e) = crate::settings::Settings::edit(&config, dev, |now| {
+            now.seen_release.insert(key, seen);
+        }) {
             tracing::warn!(target: "settings", error = %e, "settings.not_saved");
         }
     }

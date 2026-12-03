@@ -8,6 +8,7 @@
 # builds it on Windows with MSYS2 and hands it to this job). Without one the script stops. AvatarDriver.dll goes in beside it as
 # usr/lib/encore/AvatarDriver.dll, which Save in the avatar editor installs with the avatar's driver (encore-fh2 avatar_driver.rs
 # carried_dll): AVATAR_DRIVER_DLL=<file>, else avatar-driver/build/AvatarDriver.dll (avatar-driver/build.sh, a mingw-w64 gcc).
+# THIRD-PARTY-NOTICES.txt goes in as usr/share/licenses/encore/: NOTICES=<file>, else encore-notice makes it for the Linux target.
 # Runs on x86_64 Linux. Needs: cargo (stable), a C compiler and pkg-config, ALSA's headers (Debian/Ubuntu: libasound2-dev; Fedora:
 # alsa-lib-devel), curl and sha256sum. CARGO_TARGET_DIR is used when set, else <repo>/target. The glibc of the build system is the
 # oldest one the AppImage starts on: build on Ubuntu 22.04 (glibc 2.35) so SteamOS, Debian 12, Fedora and Arch all run it.
@@ -112,6 +113,13 @@ install -m 0644 avatar-driver/third_party/fh2-mod-platform/LICENSE "$app/usr/sha
 install -m 0644 crates/encore-fh2-driver/third_party/go/LICENSE "$app/usr/share/licenses/encore/Go"
 # Selawik (Microsoft, SIL OFL 1.1): the dash's and the Guide's words where the player has no Segoe UI, embedded in the binary
 install -m 0644 assets/selawik/LICENSE "$app/usr/share/licenses/encore/Selawik"
+# the Rust crates compiled into the binary and their licences (tools/notice), as Setup and the portable zip carry them: NOTICES=<file>,
+# else made here for the Linux target
+if [ -n "${NOTICES:-}" ]; then
+    install -m 0644 "$NOTICES" "$app/usr/share/licenses/encore/THIRD-PARTY-NOTICES.txt"
+else
+    cargo run --release --locked -p encore-notice -- "$app/usr/share/licenses/encore/THIRD-PARTY-NOTICES.txt" --target x86_64-unknown-linux-gnu
+fi
 cat > "$app/usr/share/applications/encore.desktop" <<'DESK'
 [Desktop Entry]
 Type=Application

@@ -192,8 +192,31 @@ pub struct Info {
     /// Read from the exe, for display; support is decided by the hash.
     pub version: String,
     pub supported: bool,
+    /// azimuth.exe is the supported version with FH3MP's expansions list added (expansions_patched): its hash is not the released one,
+    /// but its code and the other games' records are, so every game plays on it as on the released build.
+    pub expansions: bool,
     /// Azimuth's own DLLs that are not the supported build's (relative paths): Azimuth would stop at start.
     pub runtime_bad: Vec<String>,
+}
+
+impl Info {
+    /// The games play on this Azimuth: the supported build, as released or with the FH3 expansions list, and its own DLLs.
+    pub fn playable(&self) -> bool {
+        self.supported || (self.expansions && self.runtime_bad.is_empty())
+    }
+}
+
+/// The section FH3MP's expansions installer (FH3MP tools/azimuth-dlc) appends to azimuth.exe 1.0.4: data only, Forza Horizon 3's
+/// content-package list pointed at it (the code, and the other titles' records, stay as released).
+pub const EXPANSIONS_SECTION: &[u8] = b".fh3dlc\0";
+
+/// azimuth.exe in `folder` carries the FH3 expansions installer's section (its hash is then not the released one).
+pub fn expansions_patched(folder: &Path) -> bool {
+    use std::io::Read;
+    let mut head = vec![0u8; 4096];
+    std::fs::File::open(folder.join(EXE))
+        .and_then(|mut f| f.read(&mut head))
+        .is_ok_and(|n| head[..n].windows(EXPANSIONS_SECTION.len()).any(|w| w == EXPANSIONS_SECTION))
 }
 
 /// Looks at an Azimuth folder: is azimuth.exe there, is it the supported build, are its own DLLs that build's.
@@ -209,9 +232,10 @@ pub fn inspect(folder: &Path) -> Info {
     info.found = true;
     info.sha256 = sha256_file(&exe).unwrap_or_default();
     info.version = exe_version(&exe);
-    if info.sha256 == EXE_SHA256 {
+    info.expansions = info.sha256 != EXE_SHA256 && info.version == VERSION && expansions_patched(folder);
+    if info.sha256 == EXE_SHA256 || info.expansions {
         info.runtime_bad = runtime_mismatches(folder);
-        info.supported = info.runtime_bad.is_empty();
+        info.supported = info.sha256 == EXE_SHA256 && info.runtime_bad.is_empty();
     }
     info
 }
@@ -999,7 +1023,36 @@ mod tests {
         assert!(!inspect(&az).found);
         std::fs::write(az.join(EXE), b"not azimuth").unwrap();
         let i = inspect(&az);
-        assert!(i.found && !i.supported);
+        assert!(i.found && !i.supported && !i.expansions && !i.playable());
+        std::fs::remove_dir_all(&az).ok();
+    }
+
+    /// the FH3 expansions installer's azimuth.exe (the supported version, the `.fh3dlc` section added) is the one Azimuth folder
+    /// both games play from; its own DLLs are still checked, as for the released build.
+    #[test]
+    fn the_fh3_expansions_exe_is_playable_with_its_own_dlls() {
+        let az = tmp("expansions");
+        let mut exe: Vec<u8> = b"MZ".to_vec();
+        exe.extend_from_slice(EXPANSIONS_SECTION);
+        exe.extend("FileVersion".encode_utf16().flat_map(u16::to_le_bytes));
+        exe.extend([0, 0]);
+        exe.extend(VERSION.encode_utf16().flat_map(u16::to_le_bytes));
+        exe.extend([0, 0]);
+        std::fs::write(az.join(EXE), &exe).unwrap();
+        let i = inspect(&az);
+        assert!(i.found && i.expansions && !i.supported, "{i:?}");
+        assert!(!i.runtime_bad.is_empty() && !i.playable(), "Azimuth's own DLLs are missing here: {i:?}");
+        let with_dlls = Info { runtime_bad: vec![], ..i };
+        assert!(with_dlls.playable());
+        // another version with the section is not the build the section was made for
+        let mut other: Vec<u8> = b"MZ".to_vec();
+        other.extend_from_slice(EXPANSIONS_SECTION);
+        other.extend("FileVersion".encode_utf16().flat_map(u16::to_le_bytes));
+        other.extend([0, 0]);
+        other.extend("1.0.3".encode_utf16().flat_map(u16::to_le_bytes));
+        other.extend([0, 0]);
+        std::fs::write(az.join(EXE), &other).unwrap();
+        assert!(!inspect(&az).expansions);
         std::fs::remove_dir_all(&az).ok();
     }
 

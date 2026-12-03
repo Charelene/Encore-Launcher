@@ -84,7 +84,16 @@ impl<S: Read + Write> Client<S> {
         let body = json!({"cmd": "SET_ACTIVITY", "args": {"pid": pid, "activity": activity}, "nonce": self.nonce.to_string()});
         self.s.write_all(&encode(OP_FRAME, &body))?;
         self.s.flush()?;
-        let v = self.answer()?;
+        // the answer to this command: an event Discord sends unasked (a DISPATCH), or the answer to an earlier command (another nonce),
+        // is not it
+        let nonce = self.nonce.to_string();
+        let v = loop {
+            let v = self.answer()?;
+            let another = v["nonce"].as_str().is_some_and(|n| n != nonce);
+            if v["cmd"] != "DISPATCH" && !another {
+                break v;
+            }
+        };
         Ok(if v["evt"] == "ERROR" {
             Answer::Refused(
                 v["data"]["code"].as_i64().unwrap_or(0),
@@ -148,15 +157,67 @@ pub fn endpoints() -> Vec<std::path::PathBuf> {
     }
 }
 
+/// How long Discord may take to answer before the link is given up (a frozen client must not hold the presence thread for good).
+const ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Discord's named pipe with a read timeout, which a pipe opened as a file has not: a read waits for bytes (PeekNamedPipe) up to
+/// ANSWER_TIMEOUT, then is TimedOut, as the Unix socket's read timeout is.
+#[cfg(windows)]
+struct Pipe(std::fs::File);
+
+#[cfg(windows)]
+impl Read for Pipe {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+        let deadline = std::time::Instant::now() + ANSWER_TIMEOUT;
+        loop {
+            let mut avail = 0u32;
+            // SAFETY: the handle is this open pipe's; no buffer is passed, only the count of bytes waiting is written.
+            let ok = unsafe {
+                PeekNamedPipe(
+                    self.0.as_raw_handle(),
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    &mut avail,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if avail > 0 {
+                // bytes are waiting: this read returns them without blocking
+                return self.0.read(b);
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "Discord did not answer"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Write for Pipe {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        self.0.write(b)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
 fn open(path: &std::path::Path) -> io::Result<Box<dyn Stream>> {
     #[cfg(windows)]
     {
-        Ok(Box::new(std::fs::OpenOptions::new().read(true).write(true).open(path)?))
+        Ok(Box::new(Pipe(std::fs::OpenOptions::new().read(true).write(true).open(path)?)))
     }
     #[cfg(unix)]
     {
         let s = std::os::unix::net::UnixStream::connect(path)?;
-        s.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+        s.set_read_timeout(Some(ANSWER_TIMEOUT))?;
         Ok(Box::new(s))
     }
 }
@@ -256,6 +317,22 @@ mod tests {
         assert_ne!(told[1].1["nonce"], told[2].1["nonce"]);
         // the ping before the second answer got its pong, with the ping's own data
         assert_eq!(told[3], (OP_PONG, json!({"p": 1})));
+    }
+
+    /// an event Discord sends unasked, or a late answer to an earlier command, comes before this command's answer: each
+    /// answer still goes to its own command, never one behind for the rest of the link.
+    #[test]
+    fn an_unasked_event_is_not_the_answer() {
+        let dispatch = (OP_FRAME, json!({"cmd": "DISPATCH", "evt": "ACTIVITY_JOIN", "data": {}, "nonce": null}));
+        let late = (
+            OP_FRAME,
+            json!({"cmd": "SET_ACTIVITY", "evt": "ERROR", "nonce": "1", "data": {"code": 4000, "message": "old"}}),
+        );
+        let first = (OP_FRAME, json!({"cmd": "SET_ACTIVITY", "evt": null, "nonce": "1", "data": {}}));
+        let second = (OP_FRAME, json!({"cmd": "SET_ACTIVITY", "evt": null, "nonce": "2", "data": {}}));
+        let mut c = Client::handshake(Fake::new(&[ready(), dispatch, first, late, second]), "1").unwrap();
+        assert_eq!(c.set_activity(1, Some(&json!({}))).unwrap(), Answer::Set);
+        assert_eq!(c.set_activity(1, None).unwrap(), Answer::Set, "the late refusal was for the first");
     }
 
     #[test]

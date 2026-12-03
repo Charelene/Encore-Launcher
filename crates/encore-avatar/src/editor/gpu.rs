@@ -273,6 +273,8 @@ pub struct Gpu {
     /// Render targets by slot: 0 the avatar, 1 its reflection in the mirror.
     targets: [Option<Target>; 2],
     textures: [Option<egui::TextureId>; 2],
+    /// One avatar's constants as they go to its buffer, kept between draws (the live avatar draws 60 a second).
+    frame_buf: Vec<u8>,
     /// The floor shadow: its pipeline, its quad, its picture and one matrix buffer per avatar of a draw.
     shadow_pipe: wgpu::RenderPipeline,
     shadow_ulayout: wgpu::BindGroupLayout,
@@ -290,6 +292,21 @@ pub const MIRROR: usize = 1;
 fn push_f32(b: &mut Vec<u8>, v: &[f32]) {
     for x in v {
         b.extend_from_slice(&x.to_le_bytes());
+    }
+}
+
+impl Drop for Gpu {
+    /// The render targets' textures are egui's to draw until freed: an editor closed or a live avatar restarted (another account, a saved
+    /// avatar) would leave them registered, with their views, until Encore ends.
+    fn drop(&mut self) {
+        let ids: Vec<egui::TextureId> = self.textures.iter_mut().filter_map(Option::take).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let mut r = self.rs.renderer.write();
+        for id in &ids {
+            r.free_texture(id);
+        }
     }
 }
 
@@ -561,6 +578,7 @@ impl Gpu {
             tick: 0,
             targets: [None, None],
             textures: [None, None],
+            frame_buf: Vec::with_capacity(FRAME_BYTES as usize),
             shadow_pipe,
             shadow_ulayout,
             shadow_tlayout,
@@ -853,8 +871,8 @@ impl Gpu {
             self.frames.push((buf, bind));
         }
         for (k, it) in items.iter().enumerate() {
-            let u = frame_bytes(data, it);
-            self.rs.queue.write_buffer(&self.frames[k].0, 0, &u);
+            frame_bytes(data, it, &mut self.frame_buf);
+            self.rs.queue.write_buffer(&self.frames[k].0, 0, &self.frame_buf);
         }
         while self.shadow_frames.len() < items.len() {
             let device = &self.rs.device;
@@ -955,7 +973,7 @@ pub struct Item<'a> {
 }
 
 /// The per-avatar constants: matrices (by column, as WGSL stores them), lights, eye, face slices and the bones.
-fn frame_bytes(data: &Data, it: &Item) -> Vec<u8> {
+fn frame_bytes(data: &Data, it: &Item, u: &mut Vec<u8>) {
     let n = data.bones.len();
     let mut rot = vec![[0.0, 0.0, 0.0, 1.0]; n];
     let mut dt = vec![[0.0; 3]; n];
@@ -964,39 +982,38 @@ fn frame_bytes(data: &Data, it: &Item) -> Vec<u8> {
         rot[i] = r;
     }
     let posed = skeleton::pose_scaled(&data.bones, &rot, &dt, &it.size.scale, it.size.root);
-    let mut u = Vec::with_capacity(FRAME_BYTES as usize);
+    u.clear();
     for m in [&it.mvp, &it.nrm] {
         for c in 0..4 {
-            push_f32(&mut u, &[m[0][c], m[1][c], m[2][c], m[3][c]]);
+            push_f32(u, &[m[0][c], m[1][c], m[2][c], m[3][c]]);
         }
     }
     let rig = &it.rig;
     for d in rig.dirs {
-        push_f32(&mut u, &[d[0], d[1], d[2], 0.0]);
+        push_f32(u, &[d[0], d[1], d[2], 0.0]);
     }
     for d in rig.cols {
-        push_f32(&mut u, &[d[0], d[1], d[2], 0.0]);
+        push_f32(u, &[d[0], d[1], d[2], 0.0]);
     }
-    push_f32(&mut u, &[rig.ambient[0], rig.ambient[1], rig.ambient[2], 0.0]);
-    push_f32(&mut u, &[it.eye[0], it.eye[1], it.eye[2], 1.0]);
+    push_f32(u, &[rig.ambient[0], rig.ambient[1], rig.ambient[2], 0.0]);
+    push_f32(u, &[it.eye[0], it.eye[1], it.eye[2], 1.0]);
     let face = it.face;
-    push_f32(&mut u, &[face[0] as f32, face[1] as f32, face[2] as f32, face[3] as f32]);
-    push_f32(&mut u, &[face[4] as f32, 0.0, 0.0, 0.0]);
+    push_f32(u, &[face[0] as f32, face[1] as f32, face[2] as f32, face[3] as f32]);
+    push_f32(u, &[face[4] as f32, 0.0, 0.0, 0.0]);
     // Per bone the affine v -> M (v - P) + T, column by column.
     for b in 0..72 {
         match (posed.get(b), data.bind.get(b)) {
             (Some((m, t)), Some(p)) => {
                 let mp = [0, 1, 2].map(|i| m[i][0] * p[0] + m[i][1] * p[1] + m[i][2] * p[2]);
                 push_f32(
-                    &mut u,
+                    u,
                     &[
                         m[0][0], m[1][0], m[2][0], 0.0, m[0][1], m[1][1], m[2][1], 0.0, m[0][2], m[1][2], m[2][2], 0.0,
                     ],
                 );
-                push_f32(&mut u, &[t[0] - mp[0], t[1] - mp[1], t[2] - mp[2], 1.0]);
+                push_f32(u, &[t[0] - mp[0], t[1] - mp[1], t[2] - mp[2], 1.0]);
             }
-            _ => push_f32(&mut u, &[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
+            _ => push_f32(u, &[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
         }
     }
-    u
 }

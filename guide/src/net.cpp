@@ -25,14 +25,15 @@
 
 namespace {
 
-GuidePath g_dir;
+// Every object the worker uses is never destroyed (`*new T()`, value-initialized as a static would be): the worker is detached and still
+// runs while the process exits or the DLL unloads, so a static destructor would free what it reads or locks. glibc's pthread_cond_destroy,
+// for one, waits for a waiter that never leaves (a test binary on Linux stayed up for half an hour after its tests had passed).
+GuidePath& g_dir = *new GuidePath();
 void (*g_log)(const char*);
 NetHttp g_http_given;  // Encore's dash: its HTTP client (net_start_given)
-std::mutex g_mu;
-// never destroyed: the worker is detached and still waits on it while the process exits, and glibc's pthread_cond_destroy in the
-// static destructors then waits for that waiter (a test binary on Linux stayed up for half an hour after its tests had passed)
-std::condition_variable& g_cv = *new std::condition_variable;
-Social g_social;
+std::mutex& g_mu = *new std::mutex();
+std::condition_variable& g_cv = *new std::condition_variable();
+Social& g_social = *new Social();
 bool g_open, g_wake, g_lobbies, g_lobbies_due;  // g_lobbies: the Lobbies page is open; g_lobbies_due: read them at the next pass
 struct Op {
     NetOp op;
@@ -42,15 +43,17 @@ struct Op {
     std::string text;  // Invite, SendText: the words; Join: the lobby's id
     std::string kind;  // Join: the lobby's kind
 };
-std::deque<Op> g_ops;
-std::deque<NetResult> g_results;
-std::deque<PicReady> g_pics;
-std::map<uint64_t, Friend> g_others;  // players looked up by xuid
-std::map<uint64_t, AchUnlocks> g_ach_of;  // other players' achievements, as read for Compare Games
-std::string g_ach_report;  // this player's achievements as the body to tell the server, and whether it still has to be told
-std::map<std::string, float> g_ach_rare;  // id -> share of players, for the rare ones (the server's rarity, its last answer)
+std::deque<Op>& g_ops = *new std::deque<Op>();
+std::deque<NetResult>& g_results = *new std::deque<NetResult>();
+std::deque<PicReady>& g_pics = *new std::deque<PicReady>();
+std::map<uint64_t, Friend>& g_others = *new std::map<uint64_t, Friend>();  // players looked up by xuid
+std::map<uint64_t, AchUnlocks>& g_ach_of = *new std::map<uint64_t, AchUnlocks>();  // other players' achievements, as read for Compare Games
+// this player's achievements as the body to tell the server, and whether it still has to be told
+std::string& g_ach_report = *new std::string();
+// id -> share of players, for the rare ones (the server's rarity, its last answer)
+std::map<std::string, float>& g_ach_rare = *new std::map<std::string, float>();
 bool g_ach_pending;
-std::set<int64_t> g_hidden;  // messages deleted in the Message Center (data/bin/fh2mp-guide-hidden.txt)
+std::set<int64_t>& g_hidden = *new std::set<int64_t>();  // messages deleted in the Message Center (data/bin/fh2mp-guide-hidden.txt)
 bool g_hidden_dirty;
 
 void logf(const char* fmt, ...) {
@@ -105,7 +108,8 @@ struct Conn {
 
 // Encore's dash (net_start_given): the session it gave instead of the files, under g_mu; g_given_gen counts every change.
 bool g_given_mode, g_given_on;
-std::string g_given_base, g_given_token;
+std::string& g_given_base = *new std::string();
+std::string& g_given_token = *new std::string();
 uint64_t g_given_xuid, g_given_gen;
 
 // A server URL into the connection's base, scheme, host and port. False: not an http(s) URL.

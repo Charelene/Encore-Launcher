@@ -20,6 +20,7 @@ namespace {
 
 const int kRate = 44100, kBlock = 441, kBlocks = 4;  // 10 ms blocks, 40 ms queued
 const int kVoices = 8, kQuietBlocks = 300;           // eight at once; closed after 3 s of silence
+const ULONGLONG kStallMs = 2000;                     // no block played for this long: the device is gone
 
 struct Player {
     std::vector<int16_t> pcm[int(Sfx::Count)];
@@ -38,7 +39,10 @@ struct Player {
     decltype(&waveOutWrite) write;
     decltype(&waveOutReset) reset;
     decltype(&waveOutClose) close;
-} g;
+};
+// never destroyed (value-initialized as a static would be): play_thread is detached and still locks g.mu and reads the voices while the
+// process exits or the DLL unloads
+Player& g = *new Player();
 
 void logf(const char* fmt, ...) {
     char buf[256];
@@ -128,7 +132,7 @@ bool mix(int16_t* outp) {
 void play_thread() {
     HANDLE done = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     static int16_t mem[kBlocks][kBlock];
-    bool told = false;
+    bool told = false, told_lost = false;
     for (;;) {
         WaitForSingleObject(g.kick, INFINITE);
         {
@@ -152,14 +156,28 @@ void play_thread() {
             g.write(out, &hdr[i], sizeof hdr[i]);
         }
         int next = 0, quiet = 0;
-        while (quiet < kQuietBlocks) {
+        bool lost = false;
+        ULONGLONG moved = GetTickCount64();
+        while (quiet < kQuietBlocks && !lost) {
             WaitForSingleObject(done, 100);
             while (hdr[next].dwFlags & WHDR_DONE) {
                 quiet = mix(mem[next]) ? 0 : quiet + 1;
                 hdr[next].dwFlags &= ~WHDR_DONE;
-                g.write(out, &hdr[next], sizeof hdr[next]);
+                moved = GetTickCount64();
+                if (g.write(out, &hdr[next], sizeof hdr[next]) != MMSYSERR_NOERROR) {
+                    lost = true;
+                    break;
+                }
                 next = (next + 1) % kBlocks;
             }
+            // 40 ms are queued: a device that plays none of it for kStallMs is gone (unplugged, its driver stopped), and its blocks are
+            // never marked done
+            if (GetTickCount64() - moved > kStallMs) lost = true;
+        }
+        if (lost) {
+            if (!told_lost) logf("guide: 360 sounds: the playback device stopped playing (removed?): opened again at the next sound"), told_lost = true;
+            std::lock_guard<std::mutex> l(g.mu);
+            g.voices.clear();
         }
         g.reset(out);
         for (auto& h : hdr) g.unprepare(out, &h, sizeof h);

@@ -38,11 +38,26 @@ impl Sounds {
         #[cfg(windows)]
         if let Some(w) = self.wavs.get(name) {
             use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
-            // SAFETY: with SND_MEMORY the first argument is the WAV image, which `self` keeps alive while it plays.
+            // SAFETY: with SND_MEMORY | SND_ASYNC the first argument is the WAV image, which Windows reads on its own thread after this
+            // returns, until the sound ends or another PlaySound replaces it. It is a Vec in `self.wavs`, never changed after load;
+            // `Drop` stops the sound before the Vecs are freed.
             unsafe { PlaySoundW(w.as_ptr().cast(), std::ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT) };
         }
         #[cfg(not(windows))]
         let _ = (&self.wavs, name);
+    }
+}
+
+impl Drop for Sounds {
+    /// The dash goes (another theme in Settings) while a sound may still play from `wavs`: it is stopped first.
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if !self.wavs.is_empty() {
+            use windows_sys::Win32::Media::Audio::PlaySoundW;
+            // SAFETY: no pointer is passed; a null sound stops any waveform sound playing (PlaySound's documented way to stop one), so
+            // the WAV image in `wavs` is not read after it.
+            unsafe { PlaySoundW(std::ptr::null(), std::ptr::null_mut(), 0) };
+        }
     }
 }
 

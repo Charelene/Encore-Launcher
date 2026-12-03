@@ -103,7 +103,7 @@ pub fn game_running(azimuth: &Path) -> bool {
 }
 
 /// Under Wine the process's own path is a Windows one: any azimuth.exe counts.
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn game_running(_azimuth: &Path) -> bool {
     let Ok(rd) = std::fs::read_dir("/proc") else { return false };
     for e in rd.flatten() {
@@ -116,6 +116,18 @@ pub fn game_running(_azimuth: &Path) -> bool {
         }
     }
     false
+}
+
+/// macOS has no /proc: any azimuth.exe in ps's command lines (CrossOver's wine runs it), as encore-core launch.rs reads them. When ps
+/// cannot be run, the game counts as running: nothing is written under it.
+#[cfg(target_os = "macos")]
+pub fn game_running(_azimuth: &Path) -> bool {
+    let Ok(out) = std::process::Command::new("/bin/ps").args(["-axww", "-o", "args="]).output() else {
+        return true;
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .any(|l| l.to_lowercase().split(' ').any(|a| a.ends_with("azimuth.exe")))
 }
 
 #[cfg(windows)]
@@ -139,10 +151,23 @@ fn read_order(path: &Path) -> (Vec<String>, &'static str) {
     (text.split('\n').filter(|l| !l.trim().is_empty()).map(|l| l.to_string()).collect(), eol)
 }
 
+/// `data` to `path` through `<path>.avatardriver-tmp<pid>-<n>` (the whole name kept: foo.txt and foo.dat have temporary files of their
+/// own), on disk before the rename, and the temporary file gone when anything fails.
 fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("avatardriver-tmp");
-    std::fs::write(&tmp, data).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    use std::io::Write;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".avatardriver-tmp{}-{n}", std::process::id()));
+    let tmp = std::path::PathBuf::from(name);
+    let r = std::fs::File::create(&tmp)
+        .and_then(|mut f| f.write_all(data).and_then(|()| f.sync_all()))
+        .map_err(|e| format!("{}: {e}", tmp.display()))
+        .and_then(|()| std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display())));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
 }
 
 /// The DriverModels Ids the other packages of the load order insert.

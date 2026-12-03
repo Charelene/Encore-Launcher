@@ -234,7 +234,12 @@ fn read_credential(target: &str) -> Option<(String, Zeroizing<Vec<u8>>)> {
             }
             user = String::from_utf16_lossy(std::slice::from_raw_parts(c.UserName, n));
         }
-        let blob = Zeroizing::new(std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize).to_vec());
+        // a credential with an empty blob can have CredentialBlob null, which from_raw_parts never takes (even for 0 bytes)
+        let blob = Zeroizing::new(if c.CredentialBlob.is_null() || c.CredentialBlobSize == 0 {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize).to_vec()
+        });
         CredFree(cred as *const _);
         Some((user, blob))
     }
@@ -325,7 +330,11 @@ pub fn delete(dev: bool) {
 /// "Stored using python-keyring", persisted for the user's logon sessions everywhere (CRED_PERSIST_ENTERPRISE).
 #[cfg(windows)]
 fn write_seed(service: &str, user: &str, seed: &str) -> Result<(), String> {
-    if let Some((old_user, blob)) = read_credential(service) {
+    // the same account's entry is replaced, not kept: a copy under "user@service" would keep the old private seed, and read_seed looks
+    // at the plain target first, so nothing would read it
+    if let Some((old_user, blob)) = read_credential(service)
+        && old_user != user
+    {
         write_credential(&format!("{old_user}@{service}"), &old_user, &blob)?;
     }
     let blob: Zeroizing<Vec<u8>> = Zeroizing::new(seed.encode_utf16().flat_map(u16::to_le_bytes).collect());
@@ -529,6 +538,10 @@ mod tests {
         assert_eq!(*read_seed(&service, "identity-v1-dev").unwrap().unwrap(), *decode_seed(b).unwrap());
         assert_eq!(read_credential(&service).unwrap().0, "identity-v1-dev");
         assert_eq!(read_credential(&format!("identity-v1@{service}")).unwrap().0, "identity-v1");
+        // a new key for the same account replaces the old one: no copy of the old seed is kept under "account@service"
+        write_seed(&service, "identity-v1-dev", a).unwrap();
+        assert_eq!(*read_seed(&service, "identity-v1-dev").unwrap().unwrap(), *decode_seed(a).unwrap());
+        assert!(read_credential(&format!("identity-v1-dev@{service}")).is_none());
         delete_seed(&service, "identity-v1").unwrap();
         delete_seed(&service, "identity-v1-dev").unwrap();
         assert!(read_seed(&service, "identity-v1").unwrap().is_none());

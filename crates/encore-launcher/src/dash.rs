@@ -1144,10 +1144,10 @@ impl Dash {
         }
         self.selected = g;
         *self.play.lock().unwrap_or_else(|e| e.into_inner()) = PlayState::Idle;
+        // only this setting changes: what another part of Encore saved since stays (Settings::edit reads the file again)
         let config = encore_core::paths::config_dir(self.dev);
-        let mut s = encore_core::settings::Settings::load(&config, Some(&encore_core::keystore::config_dir(self.dev)), self.dev);
-        s.selected_game = self.selected.id().into();
-        if let Err(e) = s.save(&config) {
+        let id = self.selected.id();
+        if let Err(e) = encore_core::settings::Settings::edit(&config, self.dev, |s| s.selected_game = id.into()) {
             tracing::warn!(target: "settings", error = %e, "settings.not_saved");
         }
     }

@@ -13,7 +13,7 @@
 //! 8. the relay of the game's UDP when the server asks for it (encore_core::relay), then azimuth.exe
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Child;
 
 use encore_core::api::{Api, ApiError, friendly, sign_in_code};
@@ -77,17 +77,15 @@ impl std::fmt::Display for Blocked {
 
 /// The known causes a Forza Horizon 3 crash report names: the ones of every game under Azimuth (FH3 has no causes of its own yet), in
 /// Forza Horizon 2's order (encore-fh2 CRASH_CAUSES).
-pub const CRASH_CAUSES: [crashreport::Cause; 6] = [
+pub const CRASH_CAUSES: [crashreport::Cause; 7] = [
     crashreport::RTSS,
     crashreport::MIXED_AZIMUTH,
     crashreport::BINDING_TIER,
     crashreport::DEVICE_REMOVED,
     crashreport::SWAP_CHAIN_DENIED,
     crashreport::DISK_FULL,
+    crashreport::FILE_READS,
 ];
-
-/// The section the FH3 expansions installer adds to azimuth.exe (FH3MP tools/azimuth-dlc).
-const EXPANSIONS_SECTION: &[u8] = b".fh3dlc\0";
 
 /// The launcher's state for FH3.
 pub struct Fh3 {
@@ -281,7 +279,7 @@ impl Fh3 {
                 "azimuth_unsupported",
             ));
         }
-        if !info.supported && !(info.version == azimuth::VERSION && expansions_patched(&folder)) {
+        if !info.playable() {
             return Err(blocked(format!("FH3MP requires Azimuth {}.", azimuth::VERSION), "azimuth_unsupported"));
         }
         Ok(())
@@ -726,14 +724,9 @@ impl Fh3 {
     }
 }
 
-/// azimuth.exe carries the FH3 expansions installer's section (its hash is then not the released one).
-pub fn expansions_patched(folder: &Path) -> bool {
-    use std::io::Read;
-    let mut head = vec![0u8; 4096];
-    std::fs::File::open(folder.join(azimuth::EXE))
-        .and_then(|mut f| f.read(&mut head))
-        .is_ok_and(|n| head[..n].windows(EXPANSIONS_SECTION.len()).any(|w| w == EXPANSIONS_SECTION))
-}
+/// azimuth.exe carries the FH3 expansions installer's section (encore-core azimuth.rs, which Forza Horizon 2's Play reads too: one Azimuth
+/// folder serves both games).
+pub use encore_core::azimuth::expansions_patched;
 
 #[cfg(test)]
 mod tests {

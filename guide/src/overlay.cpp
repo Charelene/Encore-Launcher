@@ -119,7 +119,6 @@ struct WgiReading {
 static_assert(sizeof(WgiReading) == 64, "Windows.Gaming.Input.GamepadReading");
 typedef HRESULT(STDMETHODCALLTYPE* GetReadingFn)(void*, WgiReading*);
 GetReadingFn o_get_reading;
-std::atomic<UINT32> g_hidden{0};
 // When Start went down toward the Guide's hold (GetTickCount64), 0 when it is not held toward it: the pad thread's, for the hold ring
 std::atomic<ULONGLONG> g_hold_since{0};
 HoldRing g_ring = [] {
@@ -133,34 +132,61 @@ HoldRing g_ring = [] {
 // reading thread, from the readings it asks for, so no frame of Start slips through before the pad thread sees it.
 constexpr UINT32 WGI_MENU = 0x1;
 constexpr ULONGLONG START_TAP_MS = 100;
-static void hold_start_back(WgiReading* r) {
-    static ULONGLONG since = 0, tap_until = 0;
-    static bool down = false;
+
+// One pad's readings, by its IGamepad: with two pads, one pad's reading (Start up) must not end the other's hold or give back what the
+// other still holds. `hidden`: the buttons held while the Guide was open, kept from the game until they are let go.
+struct PadHold {
+    void* pad = nullptr;
+    UINT32 hidden = 0;
+    ULONGLONG since = 0, tap_until = 0;
+    bool down = false;
+};
+constexpr int MAX_PADS = 8;  // Windows.Gaming.Input's most
+// never destroyed: the game's reading threads can still call in while the process exits
+std::mutex& g_pads_mu = *new std::mutex();
+PadHold g_pads[MAX_PADS];
+int g_pads_next;
+
+// `self`'s state (a new pad takes a free slot, else the oldest one's); under g_pads_mu.
+static PadHold& pad_hold(void* self) {
+    for (auto& p : g_pads)
+        if (p.pad == self) return p;
+    for (auto& p : g_pads)
+        if (!p.pad) return p.pad = self, p;
+    PadHold& p = g_pads[g_pads_next++ % MAX_PADS];
+    p = PadHold{};
+    p.pad = self;
+    return p;
+}
+
+static void hold_start_back(PadHold& p, WgiReading* r) {
     ULONGLONG now = GetTickCount64();
     if (r->buttons & WGI_MENU) {
-        if (!down) down = true, since = now;
+        if (!p.down) p.down = true, p.since = now;
         r->buttons &= ~WGI_MENU;
-    } else if (down) {
-        down = false;
-        if (now - since < PadReader::HOLD_MS) tap_until = now + START_TAP_MS;
+    } else if (p.down) {
+        p.down = false;
+        if (now - p.since < PadReader::HOLD_MS) p.tap_until = now + START_TAP_MS;
     }
-    if (now < tap_until) r->buttons |= WGI_MENU;
+    if (now < p.tap_until) r->buttons |= WGI_MENU;
 }
 
 HRESULT STDMETHODCALLTYPE hk_get_reading(void* self, WgiReading* r) {
     HRESULT hr = o_get_reading(self, r);
     if (FAILED(hr) || !r) return hr;
+    std::lock_guard<std::mutex> l(g_pads_mu);
+    PadHold& p = pad_hold(self);
     if (g_open.load()) {
-        g_hidden.fetch_or(r->buttons);
+        p.hidden |= r->buttons;
         UINT64 ts = r->timestamp;
         *r = WgiReading{};
         r->timestamp = ts;
     } else {
-        if (UINT32 h = g_hidden.load()) {
-            g_hidden.fetch_and(r->buttons);  // released ones reach the game again
-            r->buttons &= ~h;
+        if (p.hidden) {
+            p.hidden &= r->buttons;  // released ones reach the game again
+            r->buttons &= ~p.hidden;
         }
-        hold_start_back(r);
+        hold_start_back(p, r);
     }
     return hr;
 }

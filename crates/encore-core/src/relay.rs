@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,8 @@ struct Upstream {
     sock: Arc<UdpSocket>,
     last: Instant,
     stop: Arc<AtomicBool>,
+    /// Its thread, joined when the relay stops: then no socket of the relay's is still open (a restart binds the address again).
+    thread: JoinHandle<()>,
 }
 
 pub struct UdpRelay {
@@ -103,14 +105,17 @@ impl Drop for UdpRelay {
 }
 
 fn run(local: Arc<UdpSocket>, server: SocketAddr, stop: Arc<AtomicBool>, stats: Arc<Stats>) {
-    let ups: Arc<Mutex<HashMap<SocketAddr, Upstream>>> = Arc::new(Mutex::new(HashMap::new()));
+    // this thread's alone: the upstream threads hold their own socket and the local one
+    let mut ups: HashMap<SocketAddr, Upstream> = HashMap::new();
+    // the threads of sources gone idle, joined at the end
+    let mut ended: Vec<JoinHandle<()>> = Vec::new();
     let mut buf = [0u8; MAX_DATAGRAM];
     let mut last_sweep = Instant::now();
     while !stop.load(Ordering::SeqCst) {
         match local.recv_from(&mut buf) {
             Ok((n, src)) => {
                 let sock = {
-                    let mut m = ups.lock().unwrap_or_else(|e| e.into_inner());
+                    let m = &mut ups;
                     if let Some(u) = m.get_mut(&src) {
                         u.last = Instant::now();
                         Some(u.sock.clone())
@@ -146,19 +151,23 @@ fn run(local: Arc<UdpSocket>, server: SocketAddr, stop: Arc<AtomicBool>, stats: 
         }
         if last_sweep.elapsed() > Duration::from_secs(5) {
             last_sweep = Instant::now();
-            let mut m = ups.lock().unwrap_or_else(|e| e.into_inner());
-            m.retain(|src, u| {
-                let keep = u.last.elapsed() < IDLE;
-                if !keep {
+            let idle: Vec<SocketAddr> = ups.iter().filter(|(_, u)| u.last.elapsed() >= IDLE).map(|(s, _)| *s).collect();
+            for src in idle {
+                if let Some(u) = ups.remove(&src) {
                     u.stop.store(true, Ordering::SeqCst);
                     tracing::info!(target: "relay", game = %src, "relay.source_idle");
+                    ended.push(u.thread);
                 }
-                keep
-            });
+            }
+            ended.retain(|t| !t.is_finished());
         }
     }
-    for u in ups.lock().unwrap_or_else(|e| e.into_inner()).values() {
+    for u in ups.values() {
         u.stop.store(true, Ordering::SeqCst);
+    }
+    // each ends within a TICK (its receive timeout); stop() returns once they have
+    for t in ups.into_values().map(|u| u.thread).chain(ended) {
+        let _ = t.join();
     }
 }
 
@@ -170,7 +179,7 @@ fn open_upstream(server: SocketAddr, game: SocketAddr, local: Arc<UdpSocket>, st
     sock.set_read_timeout(Some(TICK))?;
     let stop = Arc::new(AtomicBool::new(false));
     let (s2, st2) = (sock.clone(), stop.clone());
-    std::thread::Builder::new().name("udp-relay-up".into()).spawn(move || {
+    let thread = std::thread::Builder::new().name("udp-relay-up".into()).spawn(move || {
         let mut buf = [0u8; MAX_DATAGRAM];
         while !st2.load(Ordering::SeqCst) {
             match s2.recv(&mut buf) {
@@ -195,6 +204,7 @@ fn open_upstream(server: SocketAddr, game: SocketAddr, local: Arc<UdpSocket>, st
         sock,
         last: Instant::now(),
         stop,
+        thread,
     })
 }
 
@@ -243,6 +253,9 @@ mod tests {
         }
         assert_eq!(relay.stats.to_server.load(Ordering::Relaxed), 2);
         relay.stop();
+        // stopped is stopped: no thread of it still holds the address (a Play right after binds it again)
+        let again = UdpRelay::start(&listen.to_string(), &saddr.to_string());
+        assert!(again.is_ok(), "{:?}", again.err());
     }
 
     #[test]

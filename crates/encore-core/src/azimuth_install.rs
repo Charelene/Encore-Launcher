@@ -73,10 +73,13 @@ pub fn archive_files(path: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let mut files = BTreeMap::new();
     for (n, i) in names.iter().filter(|(n, _)| n.starts_with(root.as_str())) {
         let mut data = Vec::new();
-        z.by_index(*i)
-            .map_err(|e| e.to_string())?
-            .read_to_end(&mut data)
-            .map_err(|e| e.to_string())?;
+        let mut e = z.by_index(*i).map_err(|e| e.to_string())?;
+        // the header's size, which the total above was counted from, is what is read: an entry that unpacks to more is refused
+        let declared = e.size();
+        Read::take(&mut e, declared + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
+        if data.len() as u64 > declared {
+            return Err("The Azimuth ZIP is larger than expected.".into());
+        }
         files.insert(n[root.len()..].to_string(), data);
     }
     if !files.get(EXE).is_some_and(|x| x.starts_with(b"MZ")) {
@@ -124,14 +127,37 @@ fn keeps(name: &str) -> bool {
         || n.ends_with(".dat")
         || n.ends_with(".png")
         || n.starts_with("data/saves/")
+        || n.starts_with("data/titles/")
         || n.starts_with("mods/")
         || n.starts_with("fh2-mods/")
 }
 
-/// The Azimuth folder Encore installs into when the player has none: `<data>/Azimuth` beside the cache (`%LOCALAPPDATA%\Encore\Azimuth`).
+/// The Azimuth folder Encore installs into when the player has none, with the player's saves and mods: `Azimuth` in the data folder
+/// (`%LOCALAPPDATA%\Encore\Azimuth`, `~/.local/share/encore/Azimuth`, `~/Library/Application Support/Encore/Azimuth`; the dev
+/// launcher's its own).
+/// An Azimuth that an earlier Encore installed at the former default (former_default_folder) and none at today's: that one, so its saves
+/// and mods are played from rather than a fresh install beside them (nothing is moved).
 pub fn default_folder(dev: bool) -> PathBuf {
+    let now = crate::paths::data_dir(dev).join("Azimuth");
+    let before = former_default_folder(dev);
+    if before != now && !now.join(EXE).is_file() && before.join(EXE).is_file() {
+        return before;
+    }
+    now
+}
+
+/// The default Azimuth folder before 2.1.7: beside the cache folder, which on Linux and macOS is in the system's cache (`~/.cache/Azimuth`,
+/// `~/Library/Caches/Azimuth`, the same for the dev launcher). On Windows it is today's.
+fn former_default_folder(dev: bool) -> PathBuf {
     let cache = crate::paths::cache_dir(dev);
     cache.parent().map_or_else(|| cache.join("Azimuth"), |p| p.join("Azimuth"))
+}
+
+/// Whether `dir` (a setting) is Encore's default Azimuth folder, today's or the former one. A folder already in use stays (the setting
+/// names it); only a new install goes to the data folder.
+pub fn is_default_folder(dev: bool, dir: &str) -> bool {
+    let is = |p: PathBuf| dir == p.display().to_string();
+    !dir.is_empty() && (is(crate::paths::data_dir(dev).join("Azimuth")) || is(former_default_folder(dev)))
 }
 
 /// Azimuth in `folder` when it has no azimuth.exe yet: the pinned ZIP from the mirror (size and SHA-256 checked) into `cache`, then
@@ -259,6 +285,8 @@ mod tests {
     #[test]
     fn players_files_are_kept_on_an_update() {
         assert!(keeps("data/azimuth.ini") && keeps("Gamerpic.png") && keeps("fh2-mods/HonkHonk.dll") && keeps("data/saves/x"));
+        // Azimuth 0.9.10 and later keep each title's saves in data/titles/<TITLE>/saves (saves.rs)
+        assert!(keeps("data/titles/1A96545B/saves/player-1/User_900008637393B/revisions/00000000000006cf"));
         assert!(!keeps("azimuth.exe") && !keeps("data/bin/avcodec-62.dll"));
     }
 
