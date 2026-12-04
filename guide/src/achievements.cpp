@@ -207,7 +207,21 @@ std::string ach_date(const std::string& when) {
 // ---- the Guide's page
 
 void Guide::set_achievements(const AchUnlocks& u) {
-    ach_ = u;
+    ach_file_ = u;
+    refresh_ach();
+}
+
+// What the page lists: the Achievements mod's file when there is one. Over the dash, on a PC the game has not run on (a new install, a
+// profile that has not played yet) there is none, and the list the server keeps for this player stands in: what their Guide reported
+// from wherever they played (the dash asks for it, social_.ach_of; the header's Gamerscore is that list's). In the game, no file is
+// nothing to show: the row is greyed.
+void Guide::refresh_ach() {
+    if (!ach_file_.known && over_dash) {
+        if (social_.me.xuid != ach_server_for_) ach_server_ = AchUnlocks(), ach_server_for_ = social_.me.xuid;  // another player signed in
+        auto it = social_.me.xuid ? social_.ach_of.find(social_.me.xuid) : social_.ach_of.end();
+        if (it != social_.ach_of.end()) ach_server_ = it->second;  // (kept: the host drops answers for others as it asks about more)
+    }
+    ach_ = ach_file_.known || !over_dash ? ach_file_ : ach_server_;
     fix_home_focus();
     // the list went away under the page (the mod's file was removed): back to where it was opened from
     if (open && page() == Page::Achievements && !ach_.known) stack_.pop_back(), page_at_ = -10;

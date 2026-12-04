@@ -20,6 +20,15 @@ pub const FOREIGN_BACKUP: &str = "bcrypt.dll.before-fh3mp";
 pub const OLD_SHIM: &str = "DWrite.dll";
 pub const OLD_SHIM_BACKUP: &str = "DWrite.dll.fh3mp-before-v24";
 
+/// `backup` less `file` and its dot: what move_aside puts after the file's name ("before-fh3mp" of "bcrypt.dll.before-fh3mp").
+fn backup_suffix<'a>(file: &str, backup: &'a str) -> &'a str {
+    &backup[file.len() + 1..]
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 fn marker() -> &'static Regex {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?-u)FH3MP-SHIM-VERSION:([0-9A-Za-z.+-]{1,32}):END").expect("pattern"))
@@ -81,8 +90,10 @@ pub fn retire_old_shim(folder: &Path) -> Result<Option<String>, String> {
     if !is_fh3mp_shim(&d) {
         return Ok(None);
     }
-    std::fs::rename(&p, folder.join(OLD_SHIM_BACKUP)).map_err(|e| format!("could not move the old FH3MP DWrite.dll aside: {e}"))?;
-    Ok(Some(format!("moved the old FH3MP shim (DWrite.dll) aside as {OLD_SHIM_BACKUP}")))
+    // DWrite.dll.fh3mp-before-v24, or -2, -3 when an earlier one is kept there (a rename onto it fails on Windows, replaces it elsewhere)
+    let kept = encore_core::paths::move_aside(&p, backup_suffix(OLD_SHIM, OLD_SHIM_BACKUP))
+        .map_err(|e| format!("could not move the old FH3MP DWrite.dll aside: {e}"))?;
+    Ok(Some(format!("moved the old FH3MP shim (DWrite.dll) aside as {}", file_name(&kept))))
 }
 
 /// The cloud helper is there and is the one the release names (by SHA-256; None = any).
@@ -120,12 +131,14 @@ pub fn install(folder: &Path, dll: &[u8], cloud: &[u8]) -> Result<Vec<String>, S
     let mut did = Vec::new();
     let path = dll_path(folder);
     if installed(folder) == Installed::Foreign {
-        std::fs::rename(&path, folder.join(FOREIGN_BACKUP)).map_err(|e| format!("could not move the other bcrypt.dll away: {e}"))?;
-        did.push(format!("kept the bcrypt.dll that was there as {FOREIGN_BACKUP}"));
+        let kept = encore_core::paths::move_aside(&path, backup_suffix(SHIM_DLL, FOREIGN_BACKUP))
+            .map_err(|e| format!("could not move the other bcrypt.dll away: {e}"))?;
+        did.push(format!("kept the bcrypt.dll that was there as {}", file_name(&kept)));
     }
     did.extend(retire_old_shim(folder)?);
     atomic_write(&folder.join(CLOUD_EXE), cloud, 0o755, false).map_err(|e| format!("{CLOUD_EXE}: {e}"))?;
-    atomic_write(&path, dll, 0o644, false).map_err(|e| format!("{SHIM_DLL}: {e}"))?;
+    // busy_ok: a game still running holds the old shim loaded, which Windows lets be renamed but not replaced (as FH2's shim install)
+    atomic_write(&path, dll, 0o644, true).map_err(|e| format!("{SHIM_DLL}: {e}"))?;
     did.push(format!("installed FH3MP shim {}", shim_version(dll)));
     Ok(did)
 }
@@ -185,6 +198,14 @@ mod tests {
         assert!(!d.join(OLD_SHIM).exists());
         assert!(did.iter().any(|x| x.contains("installed FH3MP shim 24")), "{did:?}");
         assert!(cloud_ok(&d, Some(&sha256_bytes(b"MZ cloud"))) && !cloud_ok(&d, Some("00")));
+
+        // another bcrypt.dll comes back over ours while the first one's backup is still there: it is kept beside it, the
+        // earlier backup untouched (a rename onto it failed on Windows and replaced it elsewhere)
+        std::fs::write(dll_path(&d), b"MZ a second other bcrypt").unwrap();
+        let did = install(&d, b"MZ FH3MP-SHIM-VERSION:24:END", b"MZ cloud").unwrap();
+        assert_eq!(std::fs::read(d.join(FOREIGN_BACKUP)).unwrap(), b"MZ some other bcrypt");
+        assert_eq!(std::fs::read(d.join(format!("{FOREIGN_BACKUP}-2"))).unwrap(), b"MZ a second other bcrypt");
+        assert!(did.iter().any(|x| x.contains("bcrypt.dll.before-fh3mp-2")), "{did:?}");
 
         write_session(&d, 0x900004a770bbf, "fh2.token", "FH3Rig2").unwrap();
         assert_eq!(

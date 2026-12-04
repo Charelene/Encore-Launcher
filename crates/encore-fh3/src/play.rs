@@ -13,7 +13,7 @@
 //! 8. the relay of the game's UDP when the server asks for it (encore_core::relay), then azimuth.exe
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Child;
 
 use encore_core::api::{Api, ApiError, friendly, sign_in_code};
@@ -61,6 +61,14 @@ fn blocked(message: impl Into<String>, code: &'static str) -> Blocked {
     }
 }
 
+/// Something Play did by itself that the player needs no word of (an install, a repair): only the log has it, in the words it had as a
+/// notification (the dash showed them at every start until 2026-12-01). What the player must know or act on goes in Play's notes instead.
+fn done_quietly(note: &str) {
+    if !note.trim().is_empty() {
+        tracing::info!(target: "play", game = "fh3", note = %note, "note");
+    }
+}
+
 impl std::fmt::Display for Blocked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
@@ -69,16 +77,15 @@ impl std::fmt::Display for Blocked {
 
 /// The known causes a Forza Horizon 3 crash report names: the ones of every game under Azimuth (FH3 has no causes of its own yet), in
 /// Forza Horizon 2's order (encore-fh2 CRASH_CAUSES).
-pub const CRASH_CAUSES: [crashreport::Cause; 5] = [
+pub const CRASH_CAUSES: [crashreport::Cause; 7] = [
     crashreport::RTSS,
     crashreport::MIXED_AZIMUTH,
     crashreport::BINDING_TIER,
     crashreport::DEVICE_REMOVED,
+    crashreport::SWAP_CHAIN_DENIED,
     crashreport::DISK_FULL,
+    crashreport::FILE_READS,
 ];
-
-/// The section the FH3 expansions installer adds to azimuth.exe (FH3MP tools/azimuth-dlc).
-const EXPANSIONS_SECTION: &[u8] = b".fh3dlc\0";
 
 /// The launcher's state for FH3.
 pub struct Fh3 {
@@ -202,10 +209,13 @@ impl Fh3 {
     }
 
     /// The installed shim is the one to play with: the signed release's (with its cloud helper) when one is known, and at least the
-    /// server's minimum.
+    /// server's minimum. The dev launcher with the shim pinned (`pin_shim`, the setting FH2 reads too) keeps any shim of ours, a local
+    /// build as well: the pin passes over the release's shim and helper, never the server's minimum or a missing helper.
     pub fn pack_current(&self, ver: &str) -> bool {
         let wanted = self.manifest.as_ref().and_then(pack::wanted);
-        let release_ok = wanted.is_none_or(|w| w["shimVersion"].as_str() == Some(ver) && pack::cloud_ok(&self.folder(), w["cloudSha256"].as_str()));
+        let pinned = self.dev && self.settings.pin_shim;
+        let release_ok =
+            pinned || wanted.is_none_or(|w| w["shimVersion"].as_str() == Some(ver) && pack::cloud_ok(&self.folder(), w["cloudSha256"].as_str()));
         release_ok && pack::cloud_ok(&self.folder(), None) && pack::shim_at_least(ver, self.status["minShim"].as_str().unwrap_or(""))
     }
 
@@ -269,7 +279,7 @@ impl Fh3 {
                 "azimuth_unsupported",
             ));
         }
-        if !info.supported && !(info.version == azimuth::VERSION && expansions_patched(&folder)) {
+        if !info.playable() {
             return Err(blocked(format!("FH3MP requires Azimuth {}.", azimuth::VERSION), "azimuth_unsupported"));
         }
         Ok(())
@@ -350,13 +360,16 @@ impl Fh3 {
         Ok(self.account.clone())
     }
 
-    /// Everything up to (not including) starting the process. -> notes for the player.
+    /// Everything up to (not including) starting the process. -> notes for the player: what they must know or act on; what Play did by
+    /// itself (an install, an old shim moved aside) is only in the log (`done_quietly`).
     pub fn prepare_play(&mut self, require_game: bool) -> Result<Vec<String>, Blocked> {
         self.step(steps::AZIMUTH)?;
         let (mut progress, cancel) = (self.steps.progress(), self.steps.cancel_check());
-        let mut notes = self
+        let installed = self
             .ensure_azimuth(&mut progress, &cancel)
             .map_err(|e| self.cancelled_or(blocked(e, "no_azimuth")))?;
+        installed.iter().for_each(|d| done_quietly(d));
+        let mut notes = Vec::new();
         let folder = self.folder();
         self.step(steps::SERVER)?;
         self.refresh_status()?;
@@ -365,7 +378,9 @@ impl Fh3 {
         }
         self.check_azimuth()?;
         self.step(steps::SHIM)?;
-        notes.extend(pack::retire_old_shim(&folder).map_err(|e| blocked(e, "no_shim"))?);
+        if let Some(n) = pack::retire_old_shim(&folder).map_err(|e| blocked(e, "no_shim"))? {
+            done_quietly(&n);
+        }
         match pack::installed(&folder) {
             Installed::Ours(v) if self.pack_current(&v) => {}
             _ => {
@@ -373,7 +388,7 @@ impl Fh3 {
                 let did = self
                     .install_pack(&mut progress, &cancel)
                     .map_err(|e| self.cancelled_or(blocked(format!("The FH3MP files could not be installed: {e}"), "no_shim")))?;
-                notes.extend(did);
+                did.iter().for_each(|d| done_quietly(d));
             }
         }
         self.ensure_game();
@@ -383,7 +398,9 @@ impl Fh3 {
         if let Some(m) = self.status["maintenance"].as_str().filter(|m| !m.is_empty()) {
             return Err(blocked(m, "maintenance"));
         }
-        notes.extend(self.ensure_proton()?);
+        if let Some(n) = self.ensure_proton()? {
+            done_quietly(&n);
+        }
         // the last point Play can be cancelled at: from the sign-in on, the server holds a session for this Play
         self.step(steps::SIGN_IN)?;
         let acct = self.sign_in().map_err(|e| blocked(friendly(&e), sign_in_code(&e)))?;
@@ -411,6 +428,9 @@ impl Fh3 {
                 "picture not updated".into()
             }
         };
+        // a running Medal (a swap-chain stop at startup, #606) or a GPU with little memory of its own (#496): the player can act on both
+        // before the game starts
+        notes.extend(encore_core::warnings::pre_play());
         tracing::info!(target: "play", game = "fh3", name = %acct["gamertag"].as_str().unwrap_or(""), gamerpic = %gamerpic, azimuth_dir = %folder.display(), "play.prepared");
         Ok(notes)
     }
@@ -704,14 +724,9 @@ impl Fh3 {
     }
 }
 
-/// azimuth.exe carries the FH3 expansions installer's section (its hash is then not the released one).
-pub fn expansions_patched(folder: &Path) -> bool {
-    use std::io::Read;
-    let mut head = vec![0u8; 4096];
-    std::fs::File::open(folder.join(azimuth::EXE))
-        .and_then(|mut f| f.read(&mut head))
-        .is_ok_and(|n| head[..n].windows(EXPANSIONS_SECTION.len()).any(|w| w == EXPANSIONS_SECTION))
-}
+/// azimuth.exe carries the FH3 expansions installer's section (encore-core azimuth.rs, which Forza Horizon 2's Play reads too: one Azimuth
+/// folder serves both games).
+pub use encore_core::azimuth::expansions_patched;
 
 #[cfg(test)]
 mod tests {
@@ -745,6 +760,38 @@ mod tests {
         f.fh3.server = "http://127.0.0.1:9".into();
         let b = f.prepare_play(true).unwrap_err();
         assert_eq!(b.code, "unreachable", "{b}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A locally built shim stays on Play in the dev launcher with the shim pinned; the server's minimum and the helper still count.
+    #[test]
+    fn the_dev_pin_keeps_a_local_shim_above_the_minimum() {
+        let d = std::env::temp_dir().join(format!("encore-fh3-pin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let fh3 = |dev: bool, pin: bool| {
+            let s = Settings {
+                azimuth_dir: d.display().to_string(),
+                pin_shim: pin,
+                ..Default::default()
+            };
+            let mut f = Fh3::new(s, dev, d.join("config"), d.join("cache"));
+            f.status = json!({"minShim": "26"});
+            f.manifest =
+                Some(json!({"mod": {"shimVersion": "27", "dllSha256": "00", "cloudSha256": encore_core::download::sha256_bytes(b"MZ cloud")}}));
+            f
+        };
+        // no helper beside azimuth.exe: nothing is current, pinned or not
+        assert!(!fh3(true, true).pack_current("27"));
+        std::fs::write(d.join(pack::CLOUD_EXE), b"MZ cloud").unwrap();
+        for (dev, pin) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert!(fh3(dev, pin).pack_current("27"), "the release's shim, dev {dev} pin {pin}");
+            assert_eq!(fh3(dev, pin).pack_current("28"), dev && pin, "a local build, dev {dev} pin {pin}");
+            assert!(!fh3(dev, pin).pack_current("25"), "below the server's minimum, dev {dev} pin {pin}");
+        }
+        // a locally built helper: the pin keeps it too
+        std::fs::write(d.join(pack::CLOUD_EXE), b"MZ local cloud").unwrap();
+        assert!(fh3(true, true).pack_current("28") && !fh3(true, false).pack_current("27") && !fh3(false, true).pack_current("27"));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

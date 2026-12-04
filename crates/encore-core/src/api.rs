@@ -73,6 +73,24 @@ const JSON_LIMIT: u64 = 4_000_000;
 
 static USE_BUNDLED: AtomicBool = AtomicBool::new(false);
 
+/// How long a call may take: a call to the server as a whole; a download (get_stream) per phase and per read, so a large file on a slow
+/// line finishes while a stalled one still ends.
+#[derive(Clone, Copy)]
+enum Timeout {
+    Whole(Duration),
+    Idle(Duration),
+}
+
+/// The header the session token goes in, only to this server (`ours`): the server's own header when it names one (`token_header`), else
+/// `Authorization: Bearer`. An absolute address (the website, a picture's host) never gets the token.
+fn token_header(custom: Option<&str>, ours: bool, token: Option<&str>) -> Option<(String, String)> {
+    let t = token.filter(|_| ours)?;
+    Some(match custom {
+        Some(h) => (h.to_string(), t.to_string()),
+        None => ("Authorization".to_string(), format!("Bearer {t}")),
+    })
+}
+
 /// Why a call gave no usable answer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ApiError {
@@ -249,16 +267,25 @@ impl Api {
         self.realm.as_deref()
     }
 
-    fn agent(timeout: Duration, bundled: bool, proxy: Option<&str>) -> Result<ureq::Agent, ureq::Error> {
+    fn agent(timeout: Timeout, bundled: bool, proxy: Option<&str>) -> Result<ureq::Agent, ureq::Error> {
         let roots = if bundled { RootCerts::WebPki } else { RootCerts::PlatformVerifier };
         let proxy = match proxy {
             Some(p) => Some(ureq::Proxy::new(p)?),
             None => None,
         };
-        Ok(ureq::Agent::config_builder()
-            .ip_family(IpFamily::Ipv4Only)
-            .http_status_as_error(false)
-            .timeout_global(Some(timeout))
+        let config = ureq::Agent::config_builder().ip_family(IpFamily::Ipv4Only).http_status_as_error(false);
+        let config = match timeout {
+            Timeout::Whole(t) => config.timeout_global(Some(t)),
+            // a download of any length: each phase up to the answer, then each read of the body, at most `t`; never the whole
+            Timeout::Idle(t) => config
+                .timeout_resolve(Some(t))
+                .timeout_connect(Some(t))
+                .timeout_send_request(Some(t))
+                .timeout_recv_response(Some(t))
+                .timeout_per_read(Some(t))
+                .timeout_per_write(Some(t)),
+        };
+        Ok(config
             .tls_config(TlsConfig::builder().root_certs(roots).build())
             .proxy(proxy)
             .build()
@@ -395,13 +422,10 @@ impl Api {
         if ours && !self.run.is_empty() {
             req = req.header("X-FH2MP-Run", &self.run);
         }
-        if let Some(t) = token {
-            req = match (&self.token_header, ours) {
-                (Some(h), true) => req.header(h.as_str(), t),
-                _ => req.header("Authorization", format!("Bearer {t}")),
-            };
+        if let Some((name, value)) = token_header(self.token_header.as_deref(), ours, token) {
+            req = req.header(name, value);
         }
-        let agent = Self::agent(timeout, bundled, proxy)?;
+        let agent = Self::agent(Timeout::Whole(timeout), bundled, proxy)?;
         let resp = match body {
             Some((data, ctype)) => agent.run(req.header("Content-Type", ctype).body(data.to_vec())?)?,
             None => agent.run(req.body(())?)?,
@@ -662,7 +686,7 @@ pub fn get_stream(url: &str, timeout: Duration) -> Result<ureq::http::Response<u
             None => vec![None],
         };
         for route in routes {
-            let attempt = Api::agent(timeout, bundled, route).and_then(|a| {
+            let attempt = Api::agent(Timeout::Idle(timeout), bundled, route).and_then(|a| {
                 a.run(
                     ureq::http::Request::builder()
                         .uri(url)
@@ -670,6 +694,10 @@ pub fn get_stream(url: &str, timeout: Duration) -> Result<ureq::http::Response<u
                         .body(())?,
                 )
             });
+            if attempt.is_ok() && bundled && !USE_BUNDLED.swap(true, Ordering::Relaxed) {
+                // the bundled roots worked where the system's did not: later downloads (and calls) start with them, as call_status does
+                tracing::info!(target: "download", url = %url, "call.bundled_roots");
+            }
             match attempt {
                 Ok(r) if r.status().is_success() => return Ok(r),
                 Ok(r) => return Err(format!("{} answered {}", host_of(url), r.status().as_u16())),
@@ -811,7 +839,7 @@ fn windows_proxy() -> Option<String> {
 /// answer carries a Date header, which needs no certificate, so it is compared with the local time.
 pub fn clock_hint(base: &str) -> String {
     let url = format!("http://{}/", host_of(base));
-    let Ok(agent) = Api::agent(Duration::from_secs(6), true, None) else {
+    let Ok(agent) = Api::agent(Timeout::Whole(Duration::from_secs(6)), true, None) else {
         return String::new();
     };
     let Ok(resp) = agent.run(ureq::http::Request::builder().method("HEAD").uri(&url).body(()).expect("request")) else {
@@ -851,6 +879,21 @@ pub fn skew_text(now: chrono::DateTime<chrono::Utc>, server: chrono::DateTime<ch
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The session token goes only to this server, in its own header when it names one; an absolute address (the website, a picture's
+    /// host) never gets it, Bearer or otherwise.
+    #[test]
+    fn the_token_goes_only_to_this_server() {
+        let bearer = ("Authorization".to_string(), "Bearer t0k".to_string());
+        assert_eq!(token_header(None, true, Some("t0k")), Some(bearer));
+        assert_eq!(
+            token_header(Some("X-FH2MP-Token"), true, Some("t0k")),
+            Some(("X-FH2MP-Token".into(), "t0k".into()))
+        );
+        assert_eq!(token_header(None, false, Some("t0k")), None);
+        assert_eq!(token_header(Some("X-FH2MP-Token"), false, Some("t0k")), None);
+        assert_eq!(token_header(None, true, None), None);
+    }
 
     /// The avatar calls against FH2MP's contract (testdata/avatar_api.json, copied at proto/FH2MP_COMMIT): every save the contract's run
     /// makes is the body avatar_request builds from its parts, and every avatar it reads back reads.

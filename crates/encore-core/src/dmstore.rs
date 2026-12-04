@@ -198,6 +198,10 @@ impl Store {
     }
 
     /// Runs `f` as one transaction (a savepoint, so it nests): everything it wrote stays, or nothing.
+    ///
+    /// The lock on the connection is not held across `f` (its writes take it each), so this holds while one task owns the store, as
+    /// chat.rs's dm_task owns the Manager that owns it: a second user of the store during `f` would write inside this savepoint. The
+    /// one name nests: RELEASE and ROLLBACK TO take the newest savepoint of that name (SQLite's savepoint stack).
     pub fn atomically<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         self.db().execute_batch("SAVEPOINT dm").map_err(e)?;
         match f() {

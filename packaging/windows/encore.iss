@@ -256,7 +256,8 @@ end;
 { Replaces the FH2MP Launcher: finds its uninstall entry (HKCU for a per-user install, HKLM for an admin one) and runs its uninstaller
   silently. Its uninstaller removes only the files its Setup installed, the shortcuts and the entry (fh2mp.iss has no [UninstallDelete]
   and no [Code]), so %APPDATA%\FH2MP, %LOCALAPPDATA%\FH2MP and the account key in the Credential Manager stay, and Encore imports them.
-  When the uninstaller is missing, the program folder goes only if it still holds the old exe, then the per-user entry.
+  When the uninstaller is missing and the folder still holds the old exe, only the old launcher's own files go (RemoveOldLauncherFiles),
+  then the per-user entry.
   A running FH2MP Launcher is never ended: an interactive run asks to close it; a silent run its updater started waits up to a minute
   for it to exit (it exits right after starting Setup); any other silent run leaves the old install for the next run. }
 procedure WaitForOldLauncherExit;
@@ -269,6 +270,40 @@ begin
     N := N + 1;
   end;
   Log(Format('old launcher: waited %d ms for it to exit (its updater started this Setup)', [N * 250]));
+end;
+
+{ The FH2MP Launcher's own files in Location when its uninstaller is gone: what fh2mp.iss installed (PyInstaller's one-folder build:
+  the exe and its _internal folder) and Inno Setup's uninstaller files, nothing else. The folder itself goes only when that leaves it
+  empty: an uninstall entry can name a folder the player keeps other files in (a portable Encore, Downloads), which stay.
+  -> the old exe is gone. }
+function RemoveOldLauncherFiles(Location: String): Boolean;
+var
+  Dir, Name: String;
+  I: Integer;
+begin
+  Dir := AddBackslash(Location);
+  { a portable Encore there (the FH2MP Launcher's updater unpacks it over its folder): its fh2mp-launcher.exe is Encore's stub }
+  if FileExists(Dir + 'Encore.exe') then begin
+    Log(Format('old launcher: %s holds a portable Encore, left alone', [Location]));
+    Result := False;
+    Exit;
+  end;
+  DeleteFile(Dir + '{#OldExe}');
+  if DirExists(Dir + '_internal') then
+    DelTree(Dir + '_internal', True, True, True);
+  { Inno Setup's own uninstaller files only (unins000.exe, .dat, .msg; unins001 and on after reinstalls into another AppId), never
+    a player's file that starts the same }
+  for I := 0 to 9 do begin
+    Name := Format('unins%.3d', [I]);
+    DeleteFile(Dir + Name + '.exe');
+    DeleteFile(Dir + Name + '.dat');
+    DeleteFile(Dir + Name + '.msg');
+  end;
+  if RemoveDir(Location) then
+    Log(Format('old launcher: folder %s was left empty and removed', [Location]))
+  else
+    Log(Format('old launcher: folder %s keeps other files', [Location]));
+  Result := not FileExists(Dir + '{#OldExe}');
 end;
 
 procedure RemoveOldLauncher;
@@ -303,8 +338,8 @@ begin
     if FileExists(Uninstaller) then
       Removed := RunOldUninstaller(Uninstaller)
     else if (Location <> '') and FileExists(AddBackslash(Location) + '{#OldExe}') then begin
-      Removed := DelTree(Location, True, True, True);
-      Log(Format('old launcher: no uninstaller, folder %s deleted=%d', [Location, Ord(Removed)]));
+      Removed := RemoveOldLauncherFiles(Location);
+      Log(Format('old launcher: no uninstaller, its files in %s removed=%d', [Location, Ord(Removed)]));
       if Roots[I] = HKCU then
         RegDeleteKeyIncludingSubkeys(HKCU, OldUninstallKey);
     end;

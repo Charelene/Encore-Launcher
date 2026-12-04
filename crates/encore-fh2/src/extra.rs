@@ -23,6 +23,29 @@ fn err(what: &str, e: std::io::Error) -> ShimError {
     ShimError(format!("could not {what}: {e}. Is the game still running?"))
 }
 
+/// Extra Options plugins known to hook the game's winsock imports themselves: the FH2MP shim leaves their hooks in place (#577), so
+/// FH2MP's online play goes through them.
+pub const WINSOCK_PLUGINS: [(&str, &str); 1] = [("Horizon Connect", "HorizonConnect.dll")];
+
+/// The names of the WINSOCK_PLUGINS installed in an Extra Options package that mods\Forza Horizon 2\loadorder.txt lists (every package
+/// when there is no list).
+pub fn winsock_plugins(folder: &Path) -> Vec<String> {
+    let mods = folder.join(EXTRA_MODS_DIR);
+    let order = std::fs::read_to_string(mods.join("loadorder.txt")).ok();
+    let listed = |pkg: &str| order.as_deref().is_none_or(|o| o.lines().any(|l| l.trim().eq_ignore_ascii_case(pkg)));
+    let Ok(rd) = std::fs::read_dir(&mods) else { return vec![] };
+    let mut out = Vec::new();
+    for e in rd.flatten().filter(|e| e.path().is_dir()) {
+        let pkg = e.file_name().to_string_lossy().into_owned();
+        for (name, dll) in WINSOCK_PLUGINS {
+            if listed(&pkg) && !ci_paths(&e.path().join("plugins"), dll).is_empty() && !out.iter().any(|n| n == name) {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
+}
+
 /// Extra Options' winmm.dll next to azimuth.exe (any letter case), or None when what is there is missing or our old shim.
 pub fn dll(folder: &Path) -> Option<PathBuf> {
     ci_paths(folder, EXTRA_OPTIONS_DLL).into_iter().find(|p| inspect_dll(p) == Dll::Foreign)
@@ -675,6 +698,23 @@ mod tests {
         assert_eq!(std::fs::read(dir.join(EXTRA_INI)).unwrap(), b"[Experiments]\r\nUnlockAeroTuning = 1\r\n");
         assert!(!aero_unlock_restore(&dir, "1").unwrap(), "a value the player set is kept");
         assert!(dir.join("FH2_ExtraOptions.ini.before-fh2mp-aero").is_file());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// #577: Horizon Connect 1.3.0 in mods\Forza Horizon 2\Horizon Connect\plugins is named before an online Play while listed.
+    #[test]
+    fn a_plugin_that_hooks_winsock_is_named_while_listed() {
+        let dir = std::env::temp_dir().join(format!("encore-eo-winsock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let plugins = dir.join(EXTRA_MODS_DIR).join("Horizon Connect").join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        assert!(winsock_plugins(&dir).is_empty());
+        std::fs::write(plugins.join("HorizonConnect.dll"), b"MZ").unwrap();
+        assert_eq!(winsock_plugins(&dir), ["Horizon Connect"], "no list: every package loads");
+        std::fs::write(dir.join(EXTRA_MODS_DIR).join("loadorder.txt"), "Other Pack\r\n").unwrap();
+        assert!(winsock_plugins(&dir).is_empty(), "not in the list: not loaded");
+        std::fs::write(dir.join(EXTRA_MODS_DIR).join("loadorder.txt"), "Other Pack\r\nhorizon connect\r\n").unwrap();
+        assert_eq!(winsock_plugins(&dir), ["Horizon Connect"]);
         std::fs::remove_dir_all(&dir).ok();
     }
 

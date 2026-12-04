@@ -4,7 +4,7 @@
 //! their franking commitments, the range check's edges and the TL encodings of the end-to-end part of the schema must come out
 //! byte-identical here.
 //!
-//! Without the file the test says so and passes, unless ENCORE_REQUIRE_INTEROP is set (release/ci.sh interop).
+//! Without the file the test says so and passes, unless ENCORE_REQUIRE_INTEROP is set (release/ci.sh sets it).
 
 use ed25519_dalek::SigningKey;
 use fh2mp_mtproto::secret::{self, ChatKey, Parties, Role, Secret};

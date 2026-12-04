@@ -1,5 +1,6 @@
 //! Encore's own update, whichever dash shows (the 360 one or the Xbox One one): a thread checks Encore's releases
-//! (encore-core selfupdate.rs) at start and every six hours, and gets a newer version ready without a press, Battle.net's way. Installed
+//! (encore-core selfupdate.rs) at start and every six hours (15 minutes after a check or download that failed: offline at start, GitHub
+//! down), and gets a newer version ready without a press, Battle.net's way. Installed
 //! by Setup, a ready version is already where the stub starts it, so the next start runs it even without Restart to Update; the 360
 //! dash's Update Encore row shows the download and restarts into it.
 
@@ -11,6 +12,8 @@ use encore_core::selfupdate::{self, InstallError, Prepared};
 
 /// How often a running Encore looks again.
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// How soon after a round that failed.
+const RETRY: Duration = Duration::from_secs(15 * 60);
 
 /// Where Encore's update is.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -41,8 +44,8 @@ impl Updater {
         let me = u.clone();
         let spawned = std::thread::Builder::new().name("encore-update".into()).spawn(move || {
             loop {
-                me.round(dev, &wake);
-                std::thread::sleep(EVERY);
+                let done = me.round(dev, &wake);
+                std::thread::sleep(if done { EVERY } else { RETRY });
             }
         });
         if let Err(e) = spawned {
@@ -60,14 +63,19 @@ impl Updater {
         wake.request_repaint();
     }
 
-    /// One check, and the newer version made ready.
-    fn round(&self, dev: bool, wake: &egui::Context) {
+    /// One check, and the newer version made ready. -> false when the check or the download failed (tried again sooner).
+    fn round(&self, dev: bool, wake: &egui::Context) -> bool {
         let feed = selfupdate::feed();
-        let Ok(Some(u)) = selfupdate::check_saved(&feed, dev, encore_core::VERSION) else {
-            return;
+        let u = match selfupdate::check_saved(&feed, dev, encore_core::VERSION) {
+            Ok(Some(u)) => u,
+            Ok(None) => return true,
+            Err(e) => {
+                tracing::info!(target: "update", error = %e, then = "again in 15 minutes", "update.check_failed");
+                return false;
+            }
         };
         if matches!(self.status(), Status::Ready(p) if p.update.version == u.version) {
-            return;
+            return true;
         }
         let version = u.version.clone();
         self.set(
@@ -100,6 +108,7 @@ impl Updater {
             },
             &|| false,
         );
+        let done = r.is_ok();
         self.set(
             match r {
                 Ok(p) => Status::Ready(p),
@@ -110,6 +119,7 @@ impl Updater {
             },
             wake,
         );
+        done
     }
 
     /// Restarts into the ready version (selfupdate::restart): the caller closes the window next. Not while `game_running`.

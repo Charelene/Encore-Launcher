@@ -7,9 +7,9 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,8 @@ pub const KEEPALIVE: Duration = Duration::from_secs(15);
 /// The server accepts three per address.
 pub const MAX_CONNECTIONS: usize = 3;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
+/// A frame the server does not take for this long ends the link (its datagrams are dropped meanwhile, as when it falls behind).
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// After a failed connect, datagrams are dropped for this long before the next attempt.
 const RETRY: Duration = Duration::from_secs(3);
 pub const PROBE_MAGIC: &[u8; 8] = b"FH2MPPN1";
@@ -85,59 +87,124 @@ impl Drop for UdpOverTcp {
     }
 }
 
+/// A source whose connection is being made (on a thread of its own, up to CONNECT_TIMEOUT, so the linked sources' datagrams keep going):
+/// the connect's answer, and the source's first datagrams as frames, carried once it is up.
+struct Connecting {
+    rx: Receiver<std::io::Result<TcpStream>>,
+    held: Vec<Vec<u8>>,
+}
+
+/// The datagrams a connecting source may have waiting (the game's first ones: a hello it would otherwise send again).
+const HELD: usize = 16;
+
+fn frame_of(d: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(d.len() + 2);
+    frame.extend_from_slice(&(d.len() as u16).to_be_bytes());
+    frame.extend_from_slice(d);
+    frame
+}
+
+/// `frame` onto `l`'s connection. -> why it was dropped instead.
+fn carry(l: &Link, frame: Vec<u8>, stats: &Stats) -> Option<String> {
+    let backlog = l.backlog.load(Ordering::Relaxed);
+    if backlog > SEND_BACKLOG {
+        return Some(format!("send backlog {backlog} bytes"));
+    }
+    l.backlog.fetch_add(frame.len(), Ordering::Relaxed);
+    match l.tx.try_send(frame) {
+        Ok(()) => {
+            stats.sent.fetch_add(1, Ordering::Relaxed);
+            None
+        }
+        Err(TrySendError::Full(f) | TrySendError::Disconnected(f)) => {
+            l.backlog.fetch_sub(f.len(), Ordering::Relaxed);
+            Some("the connection is not keeping up".into())
+        }
+    }
+}
+
+fn dropped(stats: &Stats, port: u16, why: &str) {
+    let d = stats.dropped.fetch_add(1, Ordering::Relaxed) + 1;
+    if crate::logs::every(Duration::from_secs(10), "tunnel.dropped").is_some() {
+        tracing::warn!(target: "tunnel", port, why = %why, dropped = d, sent = stats.sent.load(Ordering::Relaxed), "tunnel.dropped");
+    }
+}
+
 fn run(udp: UdpSocket, host: String, tcp_port: u16, stop: Arc<AtomicBool>, stats: Arc<Stats>) {
     let udp = Arc::new(udp);
     let mut links: HashMap<SocketAddr, Link> = HashMap::new();
+    let mut connecting: HashMap<SocketAddr, Connecting> = HashMap::new();
     let mut retry_at = Instant::now();
     let mut buf = vec![0u8; 65535];
     while !stop.load(Ordering::Relaxed) {
         links.retain(|_, l| l.alive.load(Ordering::Relaxed));
+        connecting.retain(|addr, c| match c.rx.try_recv() {
+            Ok(Ok(tcp)) => {
+                stats.connects.fetch_add(1, Ordering::Relaxed);
+                tracing::info!(target: "tunnel", server = %format!("{host}:{tcp_port}"), game_port = addr.port(), held = c.held.len(), "tunnel.connected");
+                let link = open(tcp, *addr, udp.clone(), stats.clone(), stop.clone());
+                for frame in c.held.drain(..) {
+                    if let Some(why) = carry(&link, frame, &stats) {
+                        dropped(&stats, addr.port(), &why);
+                    }
+                }
+                links.insert(*addr, link);
+                false
+            }
+            Ok(Err(e)) => {
+                stats.failed.fetch_add(1, Ordering::Relaxed);
+                retry_at = Instant::now() + RETRY;
+                tracing::warn!(target: "tunnel", server = %format!("{host}:{tcp_port}"), error = %e, "tunnel.connect_failed");
+                for _ in c.held.drain(..) {
+                    dropped(&stats, addr.port(), "no connection");
+                }
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+        });
         let (n, addr) = match udp.recv_from(&mut buf) {
             Ok(x) => x,
             Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
             // e.g. ICMP "port unreachable" echoed back on Windows
             Err(_) => continue,
         };
-        if !links.contains_key(&addr) && links.len() < MAX_CONNECTIONS && Instant::now() >= retry_at {
-            match connect(&host, tcp_port) {
-                Ok(tcp) => {
-                    stats.connects.fetch_add(1, Ordering::Relaxed);
-                    tracing::info!(target: "tunnel", server = %format!("{host}:{tcp_port}"), game_port = addr.port(), "tunnel.connected");
-                    links.insert(addr, open(tcp, addr, udp.clone(), stats.clone(), stop.clone()));
-                }
-                Err(e) => {
-                    stats.failed.fetch_add(1, Ordering::Relaxed);
-                    retry_at = Instant::now() + RETRY;
-                    tracing::warn!(target: "tunnel", server = %format!("{host}:{tcp_port}"), error = %e, "tunnel.connect_failed");
-                }
+        let why = if n > MAX_FRAME {
+            Some(format!("frame of {n} bytes"))
+        } else if let Some(l) = links.get(&addr) {
+            carry(l, frame_of(&buf[..n]), &stats)
+        } else if let Some(c) = connecting.get_mut(&addr) {
+            if c.held.len() < HELD {
+                c.held.push(frame_of(&buf[..n]));
+                None
+            } else {
+                Some("connecting".to_string())
             }
-        }
-        let why = match links.get(&addr) {
-            None => Some("no connection".to_string()),
-            Some(_) if n > MAX_FRAME => Some(format!("frame of {n} bytes")),
-            Some(l) if l.backlog.load(Ordering::Relaxed) > SEND_BACKLOG => Some(format!("send backlog {} bytes", l.backlog.load(Ordering::Relaxed))),
-            Some(l) => {
-                let mut frame = Vec::with_capacity(n + 2);
-                frame.extend_from_slice(&(n as u16).to_be_bytes());
-                frame.extend_from_slice(&buf[..n]);
-                l.backlog.fetch_add(frame.len(), Ordering::Relaxed);
-                match l.tx.try_send(frame) {
-                    Ok(()) => {
-                        stats.sent.fetch_add(1, Ordering::Relaxed);
-                        None
-                    }
-                    Err(TrySendError::Full(f) | TrySendError::Disconnected(f)) => {
-                        l.backlog.fetch_sub(f.len(), Ordering::Relaxed);
-                        Some("the connection is not keeping up".into())
-                    }
+        } else if links.len() + connecting.len() < MAX_CONNECTIONS && Instant::now() >= retry_at {
+            let (tx, rx) = sync_channel(1);
+            let h = host.clone();
+            let spawned = std::thread::Builder::new().name("udp-over-tcp-connect".into()).spawn(move || {
+                // a proxy stopped meanwhile has no receiver: the connection just closes
+                let _ = tx.send(connect(&h, tcp_port));
+            });
+            match spawned {
+                Ok(_) => {
+                    connecting.insert(
+                        addr,
+                        Connecting {
+                            rx,
+                            held: vec![frame_of(&buf[..n])],
+                        },
+                    );
+                    None
                 }
+                Err(e) => Some(format!("no thread to connect with: {e}")),
             }
+        } else {
+            Some("no connection".to_string())
         };
         if let Some(why) = why {
-            let d = stats.dropped.fetch_add(1, Ordering::Relaxed) + 1;
-            if crate::logs::every(Duration::from_secs(10), "tunnel.dropped").is_some() {
-                tracing::warn!(target: "tunnel", port = addr.port(), why = %why, dropped = d, sent = stats.sent.load(Ordering::Relaxed), "tunnel.dropped");
-            }
+            dropped(&stats, addr.port(), &why);
         }
     }
 }
@@ -159,8 +226,9 @@ fn open(tcp: TcpStream, game: SocketAddr, udp: Arc<UdpSocket>, stats: Arc<Stats>
     let alive = Arc::new(AtomicBool::new(true));
     let reader = tcp.try_clone();
     let (b2, a2, s2) = (backlog.clone(), alive.clone(), stop.clone());
-    let writer = Arc::new(Mutex::new(tcp));
-    let w = writer.clone();
+    // the writer thread owns the stream; a server that stops reading ends the link instead of holding the thread
+    let _ = tcp.set_write_timeout(Some(WRITE_TIMEOUT));
+    let mut w = tcp;
     std::thread::spawn(move || {
         while a2.load(Ordering::Relaxed) && !s2.load(Ordering::Relaxed) {
             let frame = match rx.recv_timeout(KEEPALIVE) {
@@ -169,7 +237,7 @@ fn open(tcp: TcpStream, game: SocketAddr, udp: Arc<UdpSocket>, stats: Arc<Stats>
                 Err(_) => break,
             };
             let len = frame.len();
-            let r = w.lock().unwrap_or_else(|e| e.into_inner()).write_all(&frame);
+            let r = w.write_all(&frame);
             if frame != [0, 0] {
                 b2.fetch_sub(len.min(b2.load(Ordering::Relaxed)), Ordering::Relaxed);
             }
@@ -179,7 +247,7 @@ fn open(tcp: TcpStream, game: SocketAddr, udp: Arc<UdpSocket>, stats: Arc<Stats>
                 break;
             }
         }
-        let _ = w.lock().unwrap_or_else(|e| e.into_inner()).shutdown(std::net::Shutdown::Both);
+        let _ = w.shutdown(std::net::Shutdown::Both);
     });
     let a3 = alive.clone();
     std::thread::spawn(move || {
@@ -204,21 +272,24 @@ fn open(tcp: TcpStream, game: SocketAddr, udp: Arc<UdpSocket>, stats: Arc<Stats>
                 }
             };
             buf.extend_from_slice(&chunk[..n]);
-            while buf.len() >= 2 {
-                let len = u16::from_be_bytes([buf[0], buf[1]]) as usize;
+            // every whole frame of this read, then what was used taken off the front once (not once a frame)
+            let mut at = 0;
+            while buf.len() - at >= 2 {
+                let len = u16::from_be_bytes([buf[at], buf[at + 1]]) as usize;
                 if len > MAX_FRAME {
                     tracing::warn!(target: "tunnel", game_port = game.port(), frame = len, "tunnel.out_of_step");
                     a3.store(false, Ordering::Relaxed);
                     return;
                 }
-                if buf.len() < 2 + len {
+                if buf.len() - at < 2 + len {
                     break;
                 }
-                if len > 0 && udp.send_to(&buf[2..2 + len], game).is_ok() {
+                if len > 0 && udp.send_to(&buf[at + 2..at + 2 + len], game).is_ok() {
                     stats.received.fetch_add(1, Ordering::Relaxed);
                 }
-                buf.drain(..2 + len);
+                at += 2 + len;
             }
+            buf.drain(..at);
         }
         a3.store(false, Ordering::Relaxed);
     });

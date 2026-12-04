@@ -152,9 +152,10 @@ fn opens_list(key: &str) -> bool {
         )
 }
 
-/// Preferences > Theme's choices: the dash's three looks (the `dash` setting), by their own names.
+/// Preferences > Theme's choices: the dash's looks (the `dash` setting), by their own names. The Xbox One dash is hidden for now (the
+/// user, 2026-11-26: "hide xb1 setting for now everywhere, it's very WIP"); `--dash xb1` still opens it.
 fn theme_choices(c: &Ctx) -> Vec<(String, String)> {
-    ["360", "xb1", "encore"]
+    ["360", "encore"]
         .into_iter()
         .map(|d| (d.to_string(), c.tr(&format!("setting-dash-{d}"))))
         .collect()
@@ -305,7 +306,7 @@ fn toggle_note(c: &Ctx, key: &str) -> String {
         lines.push(c.tr("note-experimental"));
     }
     if let Some((_, p)) = ADDONS.iter().find(|(k, _)| *k == key) {
-        lines.push(format!("{} · {}", p.author, p.license));
+        lines.push(format!("By {}, {} licence", p.author, p.license));
     }
     lines.join("\n")
 }
@@ -859,10 +860,13 @@ pub fn news_form(c: &Ctx, items: &[Card], now: f64) -> Form {
         .iter()
         .enumerate()
         .map(|(i, it)| {
-            let head = match (kind_words(&it.tag), it.at.map(|t| dated(t, now)[2].clone())) {
-                (k, Some(ago)) if !ago.is_empty() => format!("{k} · {ago}"),
-                (k, _) => k,
-            };
+            // which game it is from, what it is, how long ago
+            let ago = it.at.map(|t| dated(t, now)[2].clone()).unwrap_or_default();
+            let head = [it.game.clone(), kind_words(&it.tag), ago]
+                .into_iter()
+                .filter(|x| !x.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
             let icon = if it.kind == "notice" {
                 "ico_32x_info.png"
             } else {
@@ -888,7 +892,8 @@ pub fn reader(c: &Ctx, it: &Card, now: f64) -> Form {
     };
     let empty = rows.is_empty();
     let mut f = Form::new(format!("read:{}", it.url), it.title.clone(), rows, "", 0).kind(Kind::Reader);
-    f.facts = std::iter::once(kind_words(&it.tag))
+    f.facts = std::iter::once(it.game.clone())
+        .chain(std::iter::once(kind_words(&it.tag)))
         .chain(it.at.into_iter().flat_map(|t| dated(t, now)))
         .filter(|l| !l.is_empty())
         .collect();
@@ -1672,8 +1677,8 @@ mod tests {
         assert!(!prefs.rows[1].enabled, "Encore comes in no plastic");
 
         let theme = theme_form(&c, &s, "theme");
-        assert_eq!(labels(&theme), ["Xbox 360", "Xbox One", "Encore"]);
-        assert_eq!((theme.focus, theme.setting.as_deref()), (2, Some("Encore")), "Encore by default");
+        assert_eq!(labels(&theme), ["Xbox 360", "Encore"]);
+        assert_eq!((theme.focus, theme.setting.as_deref()), (1, Some("Encore")), "Encore by default");
         assert!(
             theme.rows.iter().all(|r| r.icon.is_none() && r.value.is_none() && !r.checked),
             "no check, no per-row value"
@@ -1868,7 +1873,7 @@ mod tests {
             row(1),
             (
                 "FH2MP v1.4.4 (hotfix)",
-                Some("Patch Notes · 3 h ago"),
+                Some("Patch Notes\n3 h ago"),
                 Some("The game freezing right after joining an online Free Roam")
             ),
             "what it is, when it came, its first lines"
@@ -1956,9 +1961,9 @@ mod tests {
                 "User_ABC",
                 "Azimuth",
                 "User_DEF",
-                "Azimuth Backup · Azimuth",
-                "Copied Save · 2026-11-18 21:05",
-                "Replaced Save · 2026-11-18 21:05"
+                "Azimuth Backup (Azimuth)",
+                "Copied Save from 2026-11-18 21:05",
+                "Replaced Save from 2026-11-18 21:05"
             ]
         );
         assert_eq!(from.rows[1].key, format!("from:{}", slot.join("User_ABC").display()));
@@ -2006,7 +2011,10 @@ mod tests {
         let Some(Outcome::SaveCopy(a)) = copy_pick(&c, &s, &to, 0) else {
             panic!()
         };
-        assert_eq!((a.from_name.as_str(), a.to_name.as_str()), ("Replaced Save · 2026-11-18 21:05", "Tester"));
+        assert_eq!(
+            (a.from_name.as_str(), a.to_name.as_str()),
+            ("Replaced Save from 2026-11-18 21:05", "Tester")
+        );
         assert_eq!(a.to, slot.join("User_123"));
         assert!(
             copy_pick(&c, &s, &build(&c, &s, "folders").unwrap(), 0).is_none(),

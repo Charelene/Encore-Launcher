@@ -138,6 +138,13 @@ void Guide::delete_message(const MessageItem& m, std::vector<GuideRequest>& out,
 }
 
 void Guide::handle_community(PadEvent e, std::vector<GuideRequest>& out, double now) {
+    if (ENCORE && (e == PadEvent::Left || e == PadEvent::Lb || e == PadEvent::Right || e == PadEvent::Rb)) {
+        // the Encore look: the canvas' four tabs, Party, Friends, Messages and Players, side by side
+        int d = (e == PadEvent::Left || e == PadEvent::Lb) ? -1 : 1;
+        int t = std::clamp(comm_tab_ + d, 0, 3);
+        if (t != comm_tab_) comm_dir_ = d, comm_tab_ = t, comm_at_ = now;
+        return;
+    }
     if (e == PadEvent::Left || e == PadEvent::Lb || e == PadEvent::Right || e == PadEvent::Rb) {
         // Party, Friends and Players are the page's lists; Messages (the Guide's Messages blade) has the page to itself
         static const int ORDER[3] = {TabParty, TabFriends, TabPlayers};
@@ -676,7 +683,7 @@ void Guide::profile_side(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, fl
         bool on = p.state != Friend::Offline || me;
         std::string pres = on ? "Online" : p.last_seen >= 0 ? ago(p.last_seen, "Last online ") : "Offline";
         std::string waiting = me ? "" : waiting_words(p, relation(p.xuid));
-        if (!waiting.empty()) pres += " \xC2\xB7 " + waiting;
+        if (!waiting.empty()) pres += ", " + waiting;
         ImVec2 ip = v.pt(ix + 12, pb - 13), tp = v.pt(ix + 32, pb - 13);
         icon_mid(dl, a, v.sz(24), ip.x, ip.y, alpha(on ? SIDE_TEXT : OFFLINE, fade), I_PERSON);
         text_fit(dl, a.text, a.text_m, v.sz(22), tp.x, tp.y, v.sz(iw - 32), alpha(SIDE_TEXT, fade), pres);

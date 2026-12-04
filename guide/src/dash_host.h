@@ -40,6 +40,14 @@ typedef struct GhConfig {
     GhFont text, bold, one, one_bold, one_icons;
 } GhConfig;
 
+// A game the launcher knows, for the Guide's Games page (Achievements, over the dash): id ("fh2", "fh3", "fh", "fm4", "fm5", "fm6"), name,
+// and whether its package is on this PC (guide_host_set_game_logo then has its logo).
+typedef struct GhGame {
+    char id[16];
+    char name[64];
+    int installed;
+} GhGame;
+
 // Textures are Encore's: the Guide hands it pixels and keeps the id it gets back (never 0). Pixels are RGBA, 8 bits each, straight
 // alpha, rows of w * 4 bytes. Only called from inside guide_host_frame.
 typedef struct GhTextures {
@@ -71,9 +79,13 @@ typedef struct GhFrame {
 
 // What the Guide asks of the dash: Resume, the game's row on the Guide's first blade (the Guide has closed); JoinGame, a place held in
 // a player's game (an accepted invite or Join Session In Progress: the dash starts Play); Sound, a toast's sound (tier: 0 a toast,
-// 1 a rare achievement, 2 the mythic one).
+// 1 a rare achievement, 2 the mythic one) or the Guide's own (tier: 10 + its Sfx, sfx.h: opening, closing, a blade, focus, select, back).
 // Theme: a theme chosen on the Guide's Theme page (name: its key), which is the dash's colour.
-enum { GH_RESUME = 1, GH_JOIN_GAME = 2, GH_SOUND = 3, GH_THEME = 4 };
+// JoinGame's tier is the game the seat is in (0 Forza Horizon 2, 1 Forza Horizon 3). Lobby: a seat in Forza Horizon 3's lobbies,
+// which the dash asks of the FH3MP server (tier 0: hold one, in the lobby session names or, with session empty, a new lobby of kind_of;
+// 1: let it go), answering with guide_host_fh3_lobby_done.
+// Layout: a layout chosen on the Guide's Settings > System (tier: 0 Xbox 360, 1 Xbox One, 2 Encore), which is the dash's Theme.
+enum { GH_RESUME = 1, GH_JOIN_GAME = 2, GH_SOUND = 3, GH_THEME = 4, GH_LOBBY = 5, GH_LAYOUT = 6 };
 typedef struct GhCommand {
     int kind;
     int tier;
@@ -92,16 +104,38 @@ void guide_host_set_session(int on, const char* server, uint64_t xuid, const cha
 void guide_host_set_chat_link(int on, unsigned port, const uint8_t* secret);
 // The Guide's theme (a theme.cpp key): the dash's colour, which the Guide over the dash wears whatever the game's Guide has chosen.
 void guide_host_set_theme(const char* key);
+// How the Guide is laid out (0 the Xbox 360's blades, 1 the Xbox One's panel, 2 the Encore look): the dash's Theme, which the Guide over
+// the dash follows whatever the game's Guide has chosen.
+void guide_host_set_layout(int layout);
 // The player's own picture as a PNG (len 0: none); made a texture at the next frame.
 void guide_host_set_gamerpic(const uint8_t* png, size_t len);
 // PadEvent (guide.h): 0 Toggle .. 14 Start. While closed only Toggle opens it.
 void guide_host_pad(int event);
 void guide_host_char(uint32_t codepoint);
 void guide_host_toggle(void);
-// Opens on Community's tab (CommunityTab: 0 Party, 1 Friends, 2 Messages, 3 Players).
+// Opens on Community's tab (CommunityTab: 0 Party, 1 Friends, 2 Messages, 3 Players). It is the Guide's only page: B closes the Guide.
 void guide_host_open_community(int tab);
+// Opens on Lobbies (the dash's Lobbies tiles), on a game's tab: 0 Forza Horizon 2, 1 Forza Horizon 3. Its only page: B closes the Guide.
+void guide_host_open_lobbies(int game);
+// Forza Horizon 3's lobbies as the FH3MP server listed them (its /fh3mp/v1/lobbies JSON), or why they could not be read (json NULL):
+// the Lobbies page then has a tab per game.
+void guide_host_set_fh3_lobbies(const char* json, const char* error);
+// Players online by game (Forza Horizon 2, Forza Horizon 3), -1 unknown: the Lobbies page's tabs say them.
+void guide_host_set_online(long long fh2, long long fh3);
+// Forza Horizon 3's tab is on screen: the dash reads its lobbies while it is.
+int guide_host_wants_fh3_lobbies(void);
+// The end of a GH_LOBBY command: ok, or the server's words; cancel, it was a seat let go; new_lobby, the seat held is in a new lobby.
+void guide_host_fh3_lobby_done(int ok, const char* message, int cancel, int new_lobby);
+// The games the launcher knows (given again when they change): the Games blade's Achievements row then leads to the Games page. None: the
+// row is greyed.
+void guide_host_set_games(const GhGame* games, int n);
+// A game's logo (<game folder>\Mount\Logo.png) as the PNG's bytes, drawn at the next frame as the icon on its row; none (png NULL or len 0)
+// for a game whose package has none, which gets its initials in a tile. The bytes are copied (a PNG that does not decode is none).
+void guide_host_set_game_logo(const char* id, const uint8_t* png, size_t len);
 // Opens on a player's card alone (B closes the Guide); someone the friend list does not have is asked of the server.
 void guide_host_open_profile(uint64_t xuid);
+// The mouse over the frame last drawn (x, y: its pixels): moved, a left click, the wheel's notches (up > 0). Only while open.
+void guide_host_pointer(float x, float y, int moved, int click, int wheel);
 int guide_host_is_open(void);
 int guide_host_typing(void);
 // Something is on screen or about to be (the Guide, a toast).
@@ -111,6 +145,10 @@ int guide_host_busy(void);
 int guide_host_frame(float w, float h, const GhTextures* tex, GhFrame* out);
 // The next thing the Guide asks of the dash; 0 when there is none.
 int guide_host_take_command(GhCommand* out);
+// Start held toward the Guide's hold, in seconds (below 0: not held): the hold ring (hold_ring.h) fills in the window's top right corner
+// at the next frames, under top pixels kept clear (the window's buttons); guide_host_hold_busy: the ring is on screen or fading.
+void guide_host_set_hold(float held, float top);
+int guide_host_hold_busy(void);
 
 #ifdef __cplusplus
 }

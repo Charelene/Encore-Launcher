@@ -220,7 +220,11 @@ pub fn proton_target(s: &Settings, config_dir: &Path) -> Result<Option<(PathBuf,
 pub fn build_command(s: &Settings, folder: &Path, extra_args: &[String], skip_launcher: bool, config_dir: &Path) -> Result<Launch, LaunchError> {
     let exe = folder.join(EXE).to_string_lossy().into_owned();
     let mut args: Vec<String> = if skip_launcher { vec!["--skip-launcher".into()] } else { vec![] };
-    args.extend(shlex::split(&s.extra_args).unwrap_or_default());
+    // a quote left open: the game would start without the player's arguments, or with half of them
+    let Some(own) = shlex::split(&s.extra_args) else {
+        return Err(LaunchError("The game arguments in Settings have a quote that is not closed.".into()));
+    };
+    args.extend(own);
     args.extend(extra_args.iter().cloned());
     let mut env = BTreeMap::new();
     if cfg!(windows) {
@@ -233,11 +237,13 @@ pub fn build_command(s: &Settings, folder: &Path, extra_args: &[String], skip_la
             return Err(LaunchError("Set the launch command in Settings, or pick Proton/Wine.".into()));
         }
         let dir = folder.to_string_lossy();
-        let argv = shlex::split(tpl)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|a| a.replace("{exe}", &exe).replace("{dir}", &dir))
-            .collect();
+        // a quote left open (or only a # comment): nothing to start, said as such rather than a command that cannot run
+        let Some(words) = shlex::split(tpl).filter(|w| !w.is_empty()) else {
+            return Err(LaunchError(
+                "The launch command in Settings could not be read: is a quote not closed?".into(),
+            ));
+        };
+        let argv = words.into_iter().map(|a| a.replace("{exe}", &exe).replace("{dir}", &dir)).collect();
         env.insert("WINEDLLOVERRIDES".into(), WINE_DLL_OVERRIDES.into());
         return Ok((argv, env, folder.to_path_buf()));
     }
@@ -308,6 +314,9 @@ pub fn start(
 ) -> Result<Child, LaunchError> {
     let (config_dir, cache_dir) = dirs;
     let (argv, env_add, cwd) = build_command(s, folder, &[], skip_launcher, config_dir)?;
+    if argv.is_empty() {
+        return Err(LaunchError("could not start the game: no command".into()));
+    }
     let mut env = host_env();
     env.extend(env_add.clone());
     env.extend(extra_env.clone());
@@ -570,6 +579,18 @@ pub fn gpu_check_advice() -> &'static str {
     }
 }
 
+/// The exe names (lower case) of every running process, for the pre-Play notes about other programs (warnings.rs); empty off Windows.
+pub fn process_names() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        win::process_names()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
 #[cfg(windows)]
 mod win {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
@@ -577,6 +598,28 @@ mod win {
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+
+    /// The exe names (lower case) of every running process: the pre-Play notes (warnings.rs) look for a running capture tool by name.
+    pub fn process_names() -> Vec<String> {
+        let mut out = Vec::new();
+        // SAFETY: a process snapshot walked with a properly sized entry; the snapshot handle is closed here.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+                return out;
+            }
+            let mut e: PROCESSENTRY32W = std::mem::zeroed();
+            e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut ok = Process32FirstW(snap, &mut e);
+            while ok != 0 {
+                let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+                out.push(String::from_utf16_lossy(&e.szExeFile[..n]).to_lowercase());
+                ok = Process32NextW(snap, &mut e);
+            }
+            CloseHandle(snap);
+        }
+        out
+    }
 
     /// The ids of azimuth.exe processes whose image is `want` (lower case, absolute) or, when that path spells it another way, the same
     /// file (`want_final`, `final_path`).
@@ -621,6 +664,8 @@ mod win {
 mod tests {
     use super::*;
 
+    // Windows only: off Windows the default mode needs a Proton installed on the machine the tests run on
+    #[cfg(windows)]
     #[test]
     fn windows_starts_azimuth_itself() {
         let s = Settings {
@@ -628,11 +673,9 @@ mod tests {
             ..Settings::default()
         };
         let (argv, env, cwd) = build_command(&s, Path::new("S:/Az"), &[], true, Path::new("S:/cfg")).unwrap();
-        if cfg!(windows) {
-            assert_eq!(argv, vec!["S:/Az\\azimuth.exe", "--skip-launcher", "--fps", "60", "--name=a b"]);
-            assert!(env.is_empty());
-            assert_eq!(cwd, PathBuf::from("S:/Az"));
-        }
+        assert_eq!(argv, vec!["S:/Az\\azimuth.exe", "--skip-launcher", "--fps", "60", "--name=a b"]);
+        assert!(env.is_empty());
+        assert_eq!(cwd, PathBuf::from("S:/Az"));
         let (argv, ..) = build_command(&s, Path::new("S:/Az"), &[], false, Path::new("S:/cfg")).unwrap();
         assert!(!argv.contains(&"--skip-launcher".to_string()));
     }
@@ -733,6 +776,31 @@ mod tests {
                 "proton-cachyos-native"
             ]
         );
+    }
+
+    /// A quote left open in the game arguments or the launch command is said, never a game started without them or a command of
+    /// nothing (which panicked at its first word).
+    #[test]
+    fn an_unclosed_quote_in_the_settings_is_said() {
+        let (folder, cfg) = (Path::new("/games/az"), Path::new("/cfg"));
+        let args = Settings {
+            extra_args: "-windowed \"-name=My Rig".into(),
+            ..Settings::default()
+        };
+        assert!(build_command(&args, folder, &[], false, cfg).unwrap_err().0.contains("quote"));
+        if !cfg!(windows) {
+            for command in ["gamescope -- \"wine {exe}", "# only a comment"] {
+                let s = Settings {
+                    launch_mode: "custom".into(),
+                    custom_command: command.into(),
+                    ..Settings::default()
+                };
+                assert!(
+                    build_command(&s, folder, &[], false, cfg).unwrap_err().0.contains("could not be read"),
+                    "{command}"
+                );
+            }
+        }
     }
 
     #[test]

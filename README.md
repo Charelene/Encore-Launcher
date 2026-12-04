@@ -53,7 +53,10 @@ Forza Motorsport 4, 5 and 6 are listed as not available.
   `usr/lib/encore/`), and Play installs it into the Azimuth folder's `fh2-mods` in place of any Guide a shim package brought
   (`encore-fh2/src/shim.rs` `carried_guide`, `install_guide`; `ENCORE_GUIDE_DLL` names another). Its Xbox 360 theme plays the 360
   Guide's own sounds, which Play puts into `data\bin\guide-360` from the FH2MP mirror (`pins.rs` `GUIDE_360`).
-- `release/ci.sh`: the checks, by lane (`rust`, `guide`, `interop`).
+- `release/ci.sh`: the checks, by lane (`rust`, `guide`, `interop`). `.github/workflows/ci.yml` runs every lane once a pull request is
+  ready for review, on each push to it after that, and on pushes to `main` (a draft runs nothing): `rust` on Windows and on Linux, `guide`
+  and `interop` on Windows. Every test runs once, in the `rust` lane's one `cargo test --workspace`; its chat client tests run against the
+  Go test server, which the lane builds from FH2MP (FH2MP_SRC, Go). `interop` only compares the files copied from FH2MP.
 - `packaging/windows/`: the Windows installer (Inno Setup 6, `encore.iss`) and its build script (`build.ps1`).
 - `packaging/linux/`: the Linux AppImage's build script (`build-appimage.sh`).
 - `assets/`: the logo (`fh2mp-color-E.svg`, `.png`) and the exe's icon `encore.ico`, made from the SVG by `tools/icon`
@@ -147,6 +150,12 @@ settings folder, as
 DashXB1Native's `tools/sounds_build.py` writes them (`<name>.raw`, 16-bit mono 48 kHz). They come from a console dump and are not shipped;
 without them the dash is silent.
 
+The 360-style dash plays the player's own notification sound for every notification it shows and every regular achievement toast, in
+place of the pack's NotifyPopup and of the downloaded achievement sound: a stereo NotifyPopup saved as `sounds/NotifyPopup_stereo.wav` in
+the settings folder (`%APPDATA%\Encore\sounds`, the dev launcher's `%APPDATA%\Encore-Dev\sounds`). It is a WAV file (PCM of 8, 16, 24 or
+32 bits or 32-bit float, any rate, mono or stereo), the player's own and not shipped; a file that is missing or does not read leaves the
+sound as it was.
+
 Encore keeps its settings in `%APPDATA%\Encore` (`~/.config/encore`); `ENCORE_HOME` puts everything in one folder. `ENCORE_NO_GAMEPAD=1` (or the FH2MP launcher's
 `FH2MP_NO_GAMEPAD=1`) turns the gamepad off. The account
 key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-launcher`), so both launchers use the same account. The chat's own keys
@@ -204,7 +213,8 @@ key stays where the FH2MP launcher keeps it (the system keyring, service `fh2mp-
   (`guide/src/sfx.cpp`, carried from FH2MP's branch `feature/guide-360-sounds`), decoded from XMA to WAV. They are Microsoft's: never in
   this repository or a release, Play downloads them from the FH2MP mirror by their pinned SHA-256 (`encore-fh2/src/pins.rs`
   `GUIDE_360`). Encore is not affiliated with Microsoft. The dash's avatar stands as that dashboard's XuiAvatar control shows it: its
-  camera (eye, focus, 45 degree perspective) was read off `dash.xex` 17559 (`encore-avatar/src/shade/camera.rs`, `hub.rs`); nothing of
+  camera (eye, focus, 45 degree perspective) was read off `dash.xex` 17559 (`encore-avatar/src/shade/camera.rs`, `hub.rs`), and so were its
+  animation (the default stand loop, the weighted random idles) and its right-stick look and wave (`liveavatar.rs`); nothing of
   the dashboard is copied.
 - The AppImage project: appimagetool and the type 2 runtime (MIT, github.com/AppImage) build and start the Linux AppImage
   (`packaging/linux/build-appimage.sh` downloads pinned releases of both; the runtime is part of every AppImage).

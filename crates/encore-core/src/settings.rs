@@ -170,7 +170,7 @@ impl Settings {
                     // Encore's own default folder (azimuth_install::default_folder) only stands in when the player had no Azimuth: with
                     // the folder empty, Play installed a fresh one there (2026-11-16); the FH2MP launcher's folder, holding the player's
                     // Azimuth, mods and saves, wins over it
-                    let stand_in = s.azimuth_dir == crate::azimuth_install::default_folder(dev).display().to_string();
+                    let stand_in = crate::azimuth_install::is_default_folder(dev, &s.azimuth_dir);
                     if (s.azimuth_dir.is_empty() || stand_in || (s.gamertag.is_empty() && s.xuid == 0))
                         && let Some(old) = legacy_dir.and_then(|d| import_legacy(d, &base))
                     {

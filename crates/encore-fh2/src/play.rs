@@ -314,8 +314,10 @@ impl Fh2 {
         Ok(did.into_iter().collect())
     }
 
+    /// An add-on's download, with Play's progress bar and its Cancel (steps).
     fn fetch(&self, pin: &pins::Upstream) -> Result<upstream::Files, String> {
-        upstream::fetch(pin, &self.cache_dir, &mut |_, _| {}, &|| false).map_err(|e| e.to_string())
+        let (mut progress, cancel) = (self.steps.progress(), self.steps.cancel_check());
+        upstream::fetch(pin, &self.cache_dir, &mut progress, &cancel).map_err(|e| e.to_string())
     }
 
     /// The signed hotfix document (the kept copy without an answer): what it asks of this setup; its mods go off now.
@@ -405,7 +407,9 @@ impl Fh2 {
         if !info.found {
             return Err(blocked("azimuth.exe not found.", "no_azimuth"));
         }
-        if !info.supported {
+        // the FH3 expansions installer's azimuth.exe plays Forza Horizon 2 as the released one does (its list is data, FH2's record and
+        // the code are as released): one Azimuth folder serves both games
+        if !info.playable() {
             return Err(blocked(
                 if info.runtime_bad.is_empty() {
                     format!(
@@ -462,18 +466,22 @@ impl Fh2 {
             ));
         }
         match extra::layout_repair(&folder) {
-            Ok((did, note)) => notes.extend(if note.is_empty() { did } else { vec![note] }),
+            // the two lists left for the player to sort out is told; the one renamed out of the way is not
+            Ok((did, note)) => {
+                did.iter().for_each(|d| done_quietly(d));
+                notes.extend(Some(note).filter(|n| !n.is_empty()));
+            }
             Err(e) => tracing::warn!(target: "play", error = %e, "play.extra_layout_failed"),
         }
         if !addons::honk_complete(&folder) {
             self.fetch(&pins::HONK_HONK)
                 .and_then(|f| logged(&pins::HONK_HONK, addons::install_honk(&folder, &f).map_err(|e| e.0)))
-                .map_err(|e| fail(&format!("HonkHonk {}", pins::HONK_HONK.version), &e, "honk"))?;
+                .map_err(|e| self.cancelled_or(fail(&format!("HonkHonk {}", pins::HONK_HONK.version), &e, "honk")))?;
         }
         if !addons::anna_complete(&folder) {
             self.fetch(&pins::ANNA)
                 .and_then(|f| logged(&pins::ANNA, addons::install_anna(&folder, &f).map_err(|e| e.0)))
-                .map_err(|e| fail(&format!("FH2 ANNA {}", pins::ANNA.version), &e, "anna"))?;
+                .map_err(|e| self.cancelled_or(fail(&format!("FH2 ANNA {}", pins::ANNA.version), &e, "anna")))?;
         }
         if !self.fh2.anna_bindings_moved
             && let Ok((found, _)) = extra::anna_bindings(&folder)
@@ -506,7 +514,9 @@ impl Fh2 {
             let pin = &pins::POLICE_LIGHTBARS;
             let own = Ini::read(&folder).map(|i| title_folder(&i, &TITLE)).unwrap_or_default();
             let mount = azimuth::game_dir(&own).join("Mount");
-            let r = upstream::fetch_zip(pin, &self.cache_dir, &mut |_, _| {}, &|| false)
+            // 639 MiB: Play's progress bar moves and its Cancel stops it
+            let (mut progress, cancel) = (self.steps.progress(), self.steps.cancel_check());
+            let r = upstream::fetch_zip(pin, &self.cache_dir, &mut progress, &cancel)
                 .map_err(|e| e.to_string())
                 .and_then(|zip| logged(pin, lightbars::install(&folder, &mount, &zip).map_err(|e| e.0)));
             if r.is_err() {
@@ -526,6 +536,10 @@ impl Fh2 {
             }
             tracing::info!(target: "game", was = %was, why = "it raises a car's PI, online events refuse such cars", "eo.aero_unlock_off");
             notes.push("Extra Options' aero unlock is off for online play (it raises a car's PI); it comes back for offline play".into());
+        }
+        for name in extra::winsock_plugins(&folder) {
+            tracing::info!(target: "play", plugin = %name, why = "it hooks the game's network functions; the shim leaves its hooks in place", "mods.winsock_plugin");
+            notes.push(format!("{name} is on: online play may not work while it is"));
         }
         if let Ok((written, note)) = addons::nitro_online(&folder, &self.fh2.nitro_online_written) {
             self.fh2.nitro_online_written = written;
@@ -569,7 +583,8 @@ impl Fh2 {
                 sha256: sha.to_string(),
                 size: *size,
             };
-            if let Err(err) = encore_core::download::fetch(&format!("{base}{name}"), &e, &dest, &mut |_, _| {}, &|| false) {
+            let (mut progress, cancel) = (self.steps.progress(), self.steps.cancel_check());
+            if let Err(err) = encore_core::download::fetch(&format!("{base}{name}"), &e, &dest, &mut progress, &cancel) {
                 tracing::warn!(target: "play", file = name, error = %err, "{failed}");
                 return;
             }
@@ -618,7 +633,9 @@ impl Fh2 {
         Ok(self.account.clone())
     }
 
-    /// Everything up to (not including) starting the process. -> notes for the player.
+    /// Everything up to (not including) starting the process. -> notes for the player: what they must know or act on (a warning, a
+    /// failure, something that did not install, a feature turned off). What Play did by itself (an install, a repair, a setting put right)
+    /// is only in the log (`done_quietly`).
     pub fn prepare_play(&mut self, require_game: bool) -> Result<Vec<String>, Blocked> {
         self.step(steps::AZIMUTH)?;
         let (mut progress, cancel) = (self.steps.progress(), self.steps.cancel_check());
@@ -643,7 +660,8 @@ impl Fh2 {
             ));
         }
         self.check_azimuth()?;
-        let mut notes = installed;
+        installed.iter().for_each(|d| done_quietly(d));
+        let mut notes = Vec::new();
         self.step(steps::SHIM)?;
         let state = shim::installed(&folder);
         let shim_ver = if let Installed::Ours(v) = &state { v.clone() } else { String::new() };
@@ -656,26 +674,26 @@ impl Fh2 {
                 let did = self
                     .install_shim(&mut progress, &cancel)
                     .map_err(|e| self.cancelled_or(blocked(format!("The FH2MP shim could not be installed: {e}"), "no_shim")))?;
-                notes.push(did.last().cloned().unwrap_or_default());
+                done_quietly(did.last().map_or("", String::as_str));
             }
         }
-        // the Guide Encore carries, also when the shim was current already (a new Encore brings a new Guide)
+        // the Guide Encore carries, also when the shim was current already (a new Encore brings a new Guide); one that could not go in is told
         match self.ensure_guide() {
-            Ok(did) => notes.extend(did),
+            Ok(did) => did.iter().for_each(|d| done_quietly(d)),
             Err(e) => {
                 tracing::warn!(target: "play", error = %e, why = "the Guide in fh2-mods stays as it was", "guide.not_installed");
                 notes.push(format!("the Guide was not updated: {e}"));
             }
         }
         if shim::enable(&folder).unwrap_or(false) {
-            notes.push("turned FH2MP back on in the MODS tab".into());
+            done_quietly("turned FH2MP back on in the MODS tab");
         }
         shim::restore_tls_helper(&folder).map_err(|e| blocked(e.0, "tls_helper"))?;
         self.step(steps::ADDONS)?;
         notes.extend(self.ensure_mods()?);
         self.ensure_game();
         if azimuth::aspect_to_display(&folder, &TITLE).unwrap_or(false) {
-            notes.push("set the aspect ratio to the screen's".into());
+            done_quietly("set the aspect ratio to the screen's");
         }
         if require_game && !azimuth::has_game_configured(&folder, &TITLE) {
             return Err(self.no_game_blocked());
@@ -683,7 +701,9 @@ impl Fh2 {
         if let Some(m) = self.server["maintenance"].as_str().filter(|m| !m.is_empty()) {
             return Err(blocked(m, "maintenance"));
         }
-        notes.extend(self.ensure_proton()?);
+        if let Some(n) = self.ensure_proton()? {
+            done_quietly(&n);
+        }
         // the last point Play can be cancelled at: from the sign-in on, the server holds a session for this Play
         self.step(steps::SIGN_IN)?;
         tracing::info!(target: "auth", why = "play", "auth.sign_in_needed");
@@ -695,9 +715,7 @@ impl Fh2 {
             .collect();
         let adopted = saves::adopt_saves(&folder, TITLE_DIR, xuid, &others, &saves::copy_profile).map_err(|e| blocked(e.to_string(), "saves"))?;
         self.steps.begin(steps::CARS);
-        if let Some(n) = self.car_database()? {
-            notes.push(n);
-        }
+        notes.extend(self.car_database()?);
         let lsp = self.login["lsp"]["url"]
             .as_str()
             .or(self.server["lsp"]["url"].as_str())
@@ -742,16 +760,26 @@ impl Fh2 {
             notes.push(n);
         }
         if !adopted.is_empty() {
-            notes.push(format!("kept your progress: {adopted}"));
+            done_quietly(&format!("kept your progress: {adopted}"));
         }
         let shown = azimuth::ingame_name(acct["gamertag"].as_str().unwrap_or(""));
         if azimuth::set_player_name(&folder, &shown).unwrap_or(false) {
-            notes.push(format!("set the in-game name to {shown}"));
+            done_quietly(&format!("set the in-game name to {shown}"));
         }
         if Ini::read(&folder).ok().and_then(|i| i.get("launcher", "player_name")) != Some(shown.clone()) {
             notes.push("could not set the in-game name".into());
         }
         let pic = self.sync_gamerpic(xuid);
+        // the game's Guide looks as the dash does (its Theme and Color, read now: they may have changed since this Play was made)
+        let look = Settings::load(&self.config_dir, None, self.dev);
+        match encore_core::guide_look::write(&folder, &look.dash, &look.theme) {
+            Ok(true) => tracing::info!(target: "play", dash = %look.dash, colour = %look.theme, "play.guide_look"),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(target: "play", error = %e, "play.guide_look_failed"),
+        }
+        // a running Medal (a swap-chain stop at startup, #606) or a GPU with little memory of its own (#496): the player can act on both
+        // before the game starts
+        notes.extend(encore_core::warnings::pre_play());
         tracing::info!(target: "play", name = %acct["gamertag"].as_str().unwrap_or(""), ingame = %shown, gamerpic = %pic, saves = %adopted, azimuth_dir = %folder.display(), "play.prepared");
         Ok(notes.into_iter().filter(|n| !n.is_empty()).collect())
     }
@@ -763,7 +791,8 @@ impl Fh2 {
     /// the shim then put back the database another mod had left in mediaoverride (or the platform's build stayed there), and Extra Options
     /// skips a package whose policy.id_conflicts is "error" on any id that database already has, with every package that depends on it
     /// (ZS Extra Tyres Common and ZS FH3/FM5/FM6 Extra Upgrades, FH2MP Discord reports of 2026-11-20). Their custom cars still go to the
-    /// server as stand-in candidates. -> a note.
+    /// server as stand-in candidates. -> a note for the player when the server has no database for an add-on they have; what was done
+    /// is only logged.
     fn car_database(&mut self) -> Result<Option<String>, Blocked> {
         let folder = self.folder();
         let api = self.api()?;
@@ -815,15 +844,14 @@ impl Fh2 {
                 }
             }
         }
-        let n: Vec<&str> = [
-            if on { "turned on Extra Options media overrides" } else { "" },
-            synced.as_str(),
-            lightbars_note,
-        ]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect();
-        Ok((!n.is_empty()).then(|| n.join(", ")))
+        // what was done (the database in place, the media overrides turned on) is only logged; that the server has no database for an
+        // add-on the player has is told
+        let done: Vec<&str> = [if on { "turned on Extra Options media overrides" } else { "" }, synced.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect();
+        done_quietly(&done.join(", "));
+        Ok((!lightbars_note.is_empty()).then(|| lightbars_note.to_string()))
     }
 
     /// The account's picture into Azimuth's picture file; the copy kept on this PC (Encore's, else the FH2MP launcher's) when the server
@@ -848,6 +876,7 @@ impl Fh2 {
     }
 
     /// The TCP fallback: always with the setting, automatically when the server answers probes, offers TCP and the probe gets no answer.
+    /// -> a note for the player when it could not be had (UDP is used); that it runs is only logged.
     fn start_tunnel(&mut self, game: &Value) -> Option<String> {
         if let Some(mut t) = self.tunnel.take() {
             t.stop();
@@ -879,11 +908,13 @@ impl Fh2 {
                 self.tunnel = Some(t);
                 self.game_env.insert("FH2MP_TUNNEL".into(), "1".into());
                 self.game_env.insert("FH2MP_SERVER_PORT".into(), port.to_string());
-                Some(if automatic {
-                    "your network blocks UDP: connecting over TCP".into()
+                // working as it should: only logged (a TCP connection that was not possible is told, below and above)
+                done_quietly(if automatic {
+                    "your network blocks UDP: connecting over TCP"
                 } else {
-                    "connecting over TCP".into()
-                })
+                    "connecting over TCP"
+                });
+                None
             }
             Err(e) => Some(format!("the TCP connection could not start ({e}); using UDP")),
         }
@@ -925,7 +956,11 @@ impl Fh2 {
         let folder = self.folder();
         let carried = avatar_driver::carried_dll().and_then(|p| std::fs::read(p).ok());
         match avatar_driver::install_kept(&folder, &self.cache_dir, pins::EXTRA_OPTIONS.dll_sha256, carried.as_deref()) {
-            Ok(Some(avatar_driver::Outcome::Selected(_))) => Some("your avatar is your driver now".into()),
+            Ok(Some(avatar_driver::Outcome::Selected(_))) => {
+                done_quietly("your avatar is your driver now");
+                None
+            }
+            // in the list, the choice left to the player: that is theirs to act on
             Ok(Some(avatar_driver::Outcome::Listed(_))) => Some("your avatar is in Extra Options' Player Character list".into()),
             Ok(_) => None,
             Err(e) => {
@@ -1276,7 +1311,7 @@ impl Fh2 {
             "Azimuth",
             if info.found { info.version.clone() } else { "not found".into() },
             azimuth::VERSION.into(),
-            Some(info.found && info.supported),
+            Some(info.found && info.playable()),
         ));
         let (shim_have, shim_ok) = match shim::installed(&folder) {
             Installed::Ours(v) => (v.clone(), self.shim_current(&v)),
@@ -1408,11 +1443,46 @@ pub fn mod_hashes(folder: &Path) -> HashMap<String, String> {
 /// The FH2 Mod Platform's own crash reports (fh2-mods/crashes/crash-*.txt), relative to the Azimuth folder.
 pub const MOD_CRASHES: &str = "fh2-mods/crashes";
 
+/// The game the FH2 Mod Platform saw Azimuth start in its last session ("Forza Horizon 3" from `game: Azimuth started Forza Horizon 3
+/// (title 4ce1dfab), not ...`), or "". Only the crashed session's platform log counts (platform_log_of_crash).
+pub fn platform_started(folder: &Path, near: f64) -> String {
+    let log = folder.join(shim::MODS_DIR).join("platform.log");
+    let t = std::fs::metadata(&log)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0.0, |d| d.as_secs_f64());
+    if !platform_log_of_crash(t, near) {
+        return String::new();
+    }
+    started_in(&crashreport::read_tail(&log, crashreport::MAX_FILE))
+}
+
+/// Whether a platform log last written at `written` is the one of the session that crashed at `crash` (epoch seconds): that session
+/// wrote it last at about the crash, and up to 6 h before (a long session); one written later than a moment after the crash is a later
+/// session's (Azimuth started again, maybe for the other game), which says nothing about this crash.
+pub fn platform_log_of_crash(written: f64, crash: f64) -> bool {
+    const BEFORE: f64 = 6.0 * 3600.0;
+    const AFTER: f64 = 120.0;
+    written > 0.0 && written >= crash - BEFORE && written <= crash + AFTER
+}
+
+/// The game named by the last `game: Azimuth started <game> (` line of a platform log, or "".
+pub fn started_in(text: &str) -> String {
+    text.lines()
+        .rev()
+        .find_map(|l| {
+            let rest = &l[l.find("game: Azimuth started ")? + "game: Azimuth started ".len()..];
+            Some(rest[..rest.find(" (")?].trim().to_string())
+        })
+        .unwrap_or_default()
+}
+
 /// FH2's log folders a crash report takes logs from (crashreport.py diagnostic_logs: fh2-mods/*.log, fh2-mods/*/*.log, fh2extra/*.log).
 const CRASH_LOG_DIRS: [&str; 3] = ["fh2-mods", "fh2-mods/*", "fh2extra"];
 
 /// The FH2 known causes a crash report names, in the order the FH2MP launcher checked them (Azimuth-level ones included).
-pub const CRASH_CAUSES: [encore_core::crashreport::Cause; 7] = [
+pub const CRASH_CAUSES: [encore_core::crashreport::Cause; 9] = [
     encore_core::crashreport::RTSS,
     encore_core::crashreport::MIXED_AZIMUTH,
     (
@@ -1427,8 +1497,19 @@ pub const CRASH_CAUSES: [encore_core::crashreport::Cause; 7] = [
     ),
     encore_core::crashreport::BINDING_TIER,
     encore_core::crashreport::DEVICE_REMOVED,
+    encore_core::crashreport::SWAP_CHAIN_DENIED,
     encore_core::crashreport::DISK_FULL,
+    encore_core::crashreport::FILE_READS,
 ];
+
+/// Something Play did by itself that the player needs no word of (an install, a repair, a setting put right): only the log has it, in the
+/// words it had as a notification (the dash showed five of them at every start until 2026-12-01). What the player must know or act on
+/// goes in Play's notes instead.
+fn done_quietly(note: &str) {
+    if !note.trim().is_empty() {
+        tracing::info!(target: "play", note = %note, "note");
+    }
+}
 
 /// Logs what installing a pinned add-on did (`mods.installed`, nothing when it was already in place) or why it failed.
 fn logged(pin: &pins::Upstream, r: Result<Vec<String>, String>) -> Result<Vec<String>, String> {
@@ -1442,6 +1523,31 @@ fn logged(pin: &pins::Upstream, r: Result<Vec<String>, String>) -> Result<Vec<St
 
 #[cfg(test)]
 mod tests {
+    /// a Forza Horizon 3 crash, then Forza Horizon 2 started within hours: the platform log is the later session's and must
+    /// not name the crash's game. The crashed session's own log (written up to the crash, or a moment after) still does.
+    #[test]
+    fn only_the_crashed_sessions_platform_log_names_its_game() {
+        use super::platform_log_of_crash as of;
+        let crash = 1_700_000_000.0;
+        assert!(of(crash, crash) && of(crash - 5.0 * 3600.0, crash) && of(crash + 60.0, crash));
+        assert!(!of(crash + 3600.0, crash), "a later session's");
+        assert!(!of(crash - 7.0 * 3600.0, crash), "an older session's");
+        assert!(!of(0.0, crash), "no log");
+
+        let dir = std::env::temp_dir().join(format!("encore-platform-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(super::shim::MODS_DIR)).unwrap();
+        let log = dir.join(super::shim::MODS_DIR).join("platform.log");
+        let line = "05:03:36.719 game: Azimuth started Forza Horizon 2 (the 24 Nov 2015 exe the mods are made for)\n";
+        std::fs::write(&log, line).unwrap();
+        let written = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::options().write(true).open(&log).unwrap().set_modified(written).unwrap();
+        assert_eq!(super::platform_started(&dir, crash), "Forza Horizon 2");
+        let earlier = super::platform_started(&dir, crash - 3600.0);
+        assert_eq!(earlier, "", "the crash came an hour before this log's session");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// core.py status_lines' Hotfix line, word for word: the serial, the rules, then the switches and what was turned off in brackets.
     #[test]
     fn the_hotfix_line_says_the_serial_rules_switches_and_what_it_turned_off() {

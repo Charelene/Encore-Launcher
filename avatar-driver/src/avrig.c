@@ -66,7 +66,12 @@ static R rot_to(V u, V v) {
     double c = dot(u, v);
     V ax = cross(u, v);
     double s = len(ax);
-    if (s < 1e-9) return IDENT;
+    if (s < 1e-9) {
+        if (c > 0) return IDENT;
+        /* opposite: half a turn about an axis across u (the cross with the basis axis u is least along), as math.rs rot_to */
+        V o = fabs(u.x[0]) < 0.9 ? cross(u, vmk(1, 0, 0)) : cross(u, vmk(0, 1, 0));
+        return axis_angle(mul(o, 1 / len(o)), atan2(0.0, -1.0));
+    }
     return axis_angle(mul(ax, 1 / s), atan2(s, c));
 }
 

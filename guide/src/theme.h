@@ -28,6 +28,7 @@ std::string theme_name(const std::string& key);
 void theme_apply(const std::string& key);
 // The key now in use.
 const std::string& theme_current();
-// How the Guide is laid out (0 the Xbox 360's blades, 1 the Xbox One's panel): in the Xbox One layout every theme has that guide's own
-// dark surfaces and gives only its accent. Applies at once to the theme in use.
+// How the Guide is laid out (0 the Xbox 360's blades, 1 the Xbox One's panel, 2 the Encore look, the design canvas' own): in the Xbox
+// One layout every theme has that guide's own dark surfaces and gives only its accent; the Xbox 360 theme's light skin is the 360
+// layout's alone. Applies at once to the theme in use. The dash's Theme (Xbox 360, Xbox One, Encore) is this, the dash's Color the theme.
 void theme_layout(int layout);

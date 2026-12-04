@@ -246,28 +246,13 @@ pub fn installed(folder: &Path) -> Installed {
     }
 }
 
-/// `path` renamed to `path.<suffix>[-n]` (first free name). -> the new name.
-pub fn move_aside(path: &Path, suffix: &str) -> std::io::Result<PathBuf> {
-    let dest = free_name(&with_suffix(path, &format!(".{suffix}")));
-    std::fs::rename(path, &dest)?;
-    Ok(dest)
-}
+/// `path` renamed to `path.<suffix>[-n]` (first free name; encore-core paths.rs, which FH3's install uses too). -> the new name.
+pub use encore_core::paths::{free_name, move_aside};
 
 pub fn with_suffix(p: &Path, s: &str) -> PathBuf {
     let mut o = p.as_os_str().to_owned();
     o.push(s);
     PathBuf::from(o)
-}
-
-/// `path`, or path-2, path-3, ...: the first name nothing is at yet.
-pub fn free_name(path: &Path) -> PathBuf {
-    let mut n = 1;
-    let mut dest = path.to_path_buf();
-    while std::fs::symlink_metadata(&dest).is_ok() {
-        n += 1;
-        dest = with_suffix(path, &format!("-{n}"));
-    }
-    dest
 }
 
 /// A copy of `path` as `path<suffix>` (-2, -3 ... when taken).

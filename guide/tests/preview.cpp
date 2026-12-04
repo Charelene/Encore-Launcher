@@ -7,7 +7,12 @@
 // Scenes: home (the Guide, the player's blade), games, settings, down; friends, friends-nogame, party, players, messages; message,
 // message-invite, message-request; profile, profile-nogame, profile-personal, profile-request, profile-sent, profile-here; create,
 // exit-session; create-nogame; pick, pick-many, compose, compose-invite, discard, keyboard, keyboard-caps, add-friend; box-accept, box-gone;
-// own-profile, edit-profile, edit-motto; toast-sent, toast-invite, toast-request, toast-message, toast-online, toast-memory. Sample players, not real ones.
+// own-profile, edit-profile, edit-motto; lobbies, lobbies-loading, lobbies-none, lobby, lobby-held, lobby-players, new-lobby (over the
+// dash with Forza Horizon 3's tab too: lobbies-dash, lobbies-fh3, lobby-fh3, new-lobby-fh3); home-after-dash-lobbies (the menu, over the
+// dash, after a page the dash opened); games-achievements-dash[-server][-noach] (over the dash, the Games blade's Achievements: the page of
+// games, with GUIDE_FH2_LOGO and GUIDE_FH3_LOGO the logo files; fh3in: Forza Horizon 3 installed) and games-ach-list-dash-... (Forza Horizon
+// 2's list from there); toast-sent,
+// toast-invite, toast-request, toast-message, toast-online, toast-memory. Sample players, not real ones.
 // seconds: time since the Guide opened or the toast started (default 1.5 and 3.0).
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -26,6 +31,7 @@
 #include "backends/imgui_impl_dx12.h"
 #include "gfx.h"
 #include "guide.h"
+#include "port.h"
 #include "ui.h"
 #include "imgui.h"
 
@@ -153,6 +159,9 @@ int main(int argc, char** argv) {
     info.SrvDescriptorAllocFn = srv_alloc, info.SrvDescriptorFreeFn = srv_free;
     if (!ImGui_ImplDX12_Init(&info)) return 1;
     if (argc > 4) assets.gamerpic = picture(q, argv[4]);
+    // the games' logos (the package's Mount\Logo.png) for the Games page, from the files GUIDE_FH2_LOGO and GUIDE_FH3_LOGO name
+    if (const char* p = getenv("GUIDE_FH2_LOGO")) assets.logos["fh2"] = picture(q, p);
+    if (const char* p = getenv("GUIDE_FH3_LOGO")) assets.logos["fh3"] = picture(q, p);
     if (scene.rfind("achtoast", 0) == 0 && scene.find("noart") == std::string::npos) {
         // the achievement toast's art, from the Xbox app's own folders on this PC
         const char* dirs[2] = {getenv("GUIDE_XBOX_NOTIFICATIONS"), getenv("GUIDE_GAMEBAR_ASSETS")};
@@ -167,7 +176,7 @@ int main(int argc, char** argv) {
 
     if (const char* theme = getenv("GUIDE_THEME")) theme_apply(theme);
     Guide g;
-    if (const char* style = getenv("GUIDE_STYLE")) g.set_guide_style(atoi(style));  // 1: the Xbox One guide's layout
+    if (const char* style = getenv("GUIDE_STYLE")) g.set_guide_style(atoi(style));  // 1: the Xbox One guide's layout, 2: the Encore look
     g.gamertag = "DebugFox";
     const double t0 = 100.0;
     // sample players for the pages (not real ones)
@@ -225,6 +234,43 @@ int main(int argc, char** argv) {
                   "wristband_pink=2026-09-05 10:30:00 UTC\nfirst_of_many=2026-09-01 10:40:00 UTC\nnew_car_smell=2026-09-01 10:10:00 UTC\ncar_lover=2026-10-01 10:10:00 UTC\n",
                   &so.ach_of[3]),
             so.ach_of[3].known = true;
+    if (scene.rfind("lobb", 0) == 0 || scene.rfind("new-lobby", 0) == 0) {
+        // Forza Horizon 2's lobbies as the FH2MP server lists them: a Free Roam with room (DebugFox's own), a full Road Trip, another
+        // Free Roam; lobby-held holds a seat in the third, its time counting down
+        auto room = [&](const char* id, const char* kind, const char* status, int event, int players, int held, std::vector<Friend> who) {
+            LobbyRoom r;
+            r.id = id, r.kind = kind, r.status = status, r.event = event, r.events = event ? 4 : 0;
+            r.players = players, r.held = held, r.occupied = players + held, r.capacity = 12, r.members = who;
+            return r;
+        };
+        so.lobbies.loaded = scene != "lobbies-loading";
+        if (scene != "lobbies-none") {
+            so.lobbies.rooms.push_back(room("L1fbece95a", "freeroam", "Free roaming", 0, 3, 0, {so.me, so.friends[0], card(11, "apex hunter 7", Friend::Playing, "L1", "", "APEX", 44)}));
+            so.lobbies.rooms.push_back(room("77aa3c10-0000", "roadtrip", "Voting for a destination", 2, 12, 0, {}));
+            so.lobbies.rooms.push_back(room("c3d4e5f6-1111", "freeroam", "Free roaming", 0, 5, 1, {so.friends[1], card(12, "Marlowe", Friend::Playing, "c3", "", "", 9)}));
+        }
+        so.lobbies.time = 1000, so.lobbies.tick = tick_ms();
+        if (scene == "lobby-held")
+            so.lobbies.has_hold = true, so.lobbies.hold.id = "c3d4e5f6-1111", so.lobbies.hold.kind = "freeroam", so.lobbies.hold.expires_at = 1000 + 272;
+        if (scene.find("-dash") != std::string::npos || scene.find("fh3") != std::string::npos) {
+            // over Encore's dash: Forza Horizon 3's lobbies too, as the dash gives them (the FH3MP server's JSON)
+            g.over_dash = true, g.fh3_given = true;
+            lobbies_parse("{\"time\":1000,\"lobbies\":[{\"id\":\"9a1f0c22\",\"kind\":\"freeroam\",\"map\":\"mainland\",\"players\":4,"
+                          "\"held\":0,\"occupied\":4,\"capacity\":12,\"members\":[{\"xuid\":\"2\",\"gamertag\":\"NightRunR\"}]},"
+                          "{\"id\":\"5be70d18\",\"kind\":\"roadtrip\",\"map\":\"blizzard\",\"players\":2,\"held\":1,\"occupied\":3,"
+                          "\"capacity\":6,\"members\":[]}]}",
+                          &g.fh3_lobbies);
+        }
+    }
+    if (scene.find("-dash") != std::string::npos) g.over_dash = true;
+    if (scene.find("-server") != std::string::npos) {
+        // this player's own list as the server keeps it (the dash asked for it: GET /v1/community/player/<me>/achievements)
+        ach_parse("[unlocked]\nwelcome_festival=2026-09-01 10:00:00 UTC\nwelcome_sisteron=2026-09-01 11:00:00 UTC\nwelcome_nice=2026-09-02 11:00:00 UTC\n"
+                  "wristband_yellow=2026-09-01 10:30:00 UTC\nwristband_green=2026-09-03 10:30:00 UTC\nnew_car_smell=2026-09-01 10:10:00 UTC\n"
+                  "first_of_many=2026-09-01 10:40:00 UTC\nnumber_one=2026-09-02 10:40:00 UTC\nlicense_to_skill=2026-09-04 10:10:00 UTC\n",
+                  &so.ach_of[1]),
+            so.ach_of[1].known = true;
+    }
     g.set_social(so);
     if (scene.find("noach") == std::string::npos) {
         // the Achievements mod's file, as it writes it
@@ -328,6 +374,36 @@ int main(int argc, char** argv) {
         g.handle(A, scene == "own-profile" ? t0 : t0 - 5);
         if (scene != "own-profile") g.handle(A, scene == "edit-profile" ? t0 : t0 - 3);
         if (scene == "edit-motto") g.handle(A, t0);
+    } else if (scene.rfind("lobb", 0) == 0 || scene.rfind("new-lobby", 0) == 0) {
+        g.open_lobbies(t0 - 5, scene.find("fh3") != std::string::npos ? 1 : 0);
+        if (scene == "lobby" || scene == "lobby-players") press({D, D}), g.handle(A, t0 - 1);
+        if (scene == "lobby-held") press({D, D}), g.handle(A, t0 - 1);
+        if (scene == "lobby-players") g.handle(RB, t0);
+        if (scene == "lobby-fh3") g.handle(A, t0 - 1);
+        if (scene.rfind("new-lobby", 0) == 0) g.handle(PadEvent::Y, t0);
+    } else if (scene.rfind("games-achievements-", 0) == 0 || scene.rfind("games-ach-", 0) == 0) {
+        // Encore's dash: the Games blade's Achievements, the games to choose from (games-achievements-dash[-server][-noach]) and Forza
+        // Horizon 2's list from there (games-ach-list-dash-...), over the six titles of the launcher's My Games
+        g.over_dash = true;
+        std::vector<GameEntry> games;
+        const char* const names[6][2] = {{"fh2", "Forza Horizon 2"},       {"fh3", "Forza Horizon 3"},       {"fh", "Forza Horizon"},
+                                         {"fm4", "Forza Motorsport 4"},    {"fm5", "Forza Motorsport 5"},    {"fm6", "Forza Motorsport 6"}};
+        for (const auto& n : names) {
+            GameEntry e;
+            e.id = n[0], e.name = n[1], e.installed = e.id == "fh2" || (e.id == "fh3" && scene.find("fh3in") != std::string::npos);
+            games.push_back(e);
+        }
+        g.set_games(games);
+        g.toggle(t0 - 10), g.handle(PadEvent::Lb, t0 - 9), g.handle(D, t0 - 8), g.handle(A, t0 - 7);
+        if (scene.rfind("games-ach-list", 0) == 0) g.handle(A, t0 - 6);
+    } else if (scene == "home-after-dash-lobbies") {
+        // Encore's dash: the Guide's menu opened (Start held) on Games and closed, the Lobbies tile (B closes it), the menu again: the
+        // player's blade open and the others folded. (The Lobbies page once set the blades' widths in the 360's units, and the menu came
+        // up thousands of units wide.)
+        g.over_dash = true;
+        g.toggle(t0 - 30), g.handle(PadEvent::Lb, t0 - 29), g.toggle(t0 - 28);
+        g.open_lobbies(t0 - 20), g.handle(PadEvent::B, t0 - 19);
+        g.toggle(t0);
     } else if (scene == "box-accept") {
         g.toggle(t0 - 5);
         nr.op = NetOp::Accept, nr.ok = true, nr.xuid = 3, nr.name = "NightRunR", nr.kind = "freeroam";
@@ -346,7 +422,7 @@ int main(int argc, char** argv) {
         if (scene == "game-people-full") g.handle(PadEvent::Down, t0), g.handle(PadEvent::Down, t0);
     } else if (scene == "game-keyboard") {
         g.open_keyboard_for_game("APEX", "Club Tag", "Enter a tag for your club.", t0);
-    } else if (scene == "achievements" || scene == "achievements-locked" || scene == "achievements-end") {
+    } else if (scene == "achievements" || scene == "achievements-locked" || scene == "achievements-end" || scene.rfind("achievements-dash", 0) == 0) {
         g.toggle(t0 - 10), g.handle(PadEvent::Lb, t0 - 9), g.handle(D, t0 - 8), g.handle(A, t0);  // Games > Achievements
         if (scene == "achievements-locked") press({PadEvent::Right, PadEvent::Right, PadEvent::Right, D});
         if (scene == "achievements-end") press({D, D, D, D, D, D, D, D});
@@ -369,7 +445,7 @@ int main(int argc, char** argv) {
         g.on_result(nr, assets, t0);
     } else {
         g.toggle(t0 - 10);
-        if (scene == "games") g.handle(PadEvent::Lb, t0 - 5);
+        if (scene == "games" || scene.rfind("games-dash", 0) == 0) g.handle(PadEvent::Lb, t0 - 5);
         if (scene == "settings") settings(t0 - 5);
         if (scene == "messages-blade") g.handle(PadEvent::Rb, t0 - 5);
         if (scene == "down") g.handle(PadEvent::Down, t0 - 5);

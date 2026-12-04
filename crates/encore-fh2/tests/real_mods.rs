@@ -1,16 +1,20 @@
 //! The real pinned files end to end: Azimuth 1.0.4 from its ZIP, then every pinned mod from the zips `encore-launcher --cli pins` put in a
-//! cache, installed into a fresh folder, each read back as complete. Runs when ENCORE_AZIMUTH_ZIP and ENCORE_PIN_CACHE are set.
+//! cache, installed into a fresh folder, each read back as complete. Needs ENCORE_AZIMUTH_ZIP and ENCORE_PIN_CACHE (release/ci.sh sets them
+//! from ENCORE_TEST_DATA and ENCORE_REQUIRE_DATA, so a missing file fails the test; see encore_core::prereq).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use encore_core::prereq;
 use encore_fh2::{addons, extra, pins, shim, upstream};
 
 #[test]
 fn every_pinned_mod_installs_and_reads_back_complete() {
-    let (Some(zip), Some(cache)) = (std::env::var_os("ENCORE_AZIMUTH_ZIP"), std::env::var_os("ENCORE_PIN_CACHE")) else {
+    let name = "real_mods::every_pinned_mod_installs_and_reads_back_complete";
+    let zip = prereq::data(name, "ENCORE_AZIMUTH_ZIP", "the pinned azimuth-windows-1.0.4.zip");
+    let cache = prereq::data(name, "ENCORE_PIN_CACHE", "a folder with the seven pinned mod zips");
+    let (Some(zip), Some(cache)) = (zip, cache) else {
         return;
     };
-    let cache = PathBuf::from(cache);
     let az = std::env::temp_dir().join(format!("encore-real-mods-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&az);
     encore_core::azimuth_install::install(Path::new(&zip), &az, &|| false).unwrap();
@@ -50,16 +54,14 @@ fn every_pinned_mod_installs_and_reads_back_complete() {
 }
 
 /// QuickChat's release zip as pinned: the download checks out and only its DLL comes out of it (its own platform DLLs stay in the zip).
-/// Runs when ENCORE_PIN_CACHE holds QuickChat-v0.4.1.zip.
+/// Needs ENCORE_PIN_CACHE with QuickChat-v0.4.1.zip in it.
 #[test]
 fn quick_chat_release_gives_its_dll_only() {
-    let Some(cache) = std::env::var_os("ENCORE_PIN_CACHE") else {
+    let name = "real_mods::quick_chat_release_gives_its_dll_only";
+    let Some(cache) = prereq::data(name, "ENCORE_PIN_CACHE", "a folder with the pinned QuickChat-v0.4.1.zip") else {
         return;
     };
-    let zip = PathBuf::from(cache).join(pins::QUICK_CHAT.zip_name());
-    if !zip.is_file() {
-        return;
-    }
+    let zip = cache.join(pins::QUICK_CHAT.zip_name());
     let files = upstream::read_zip(&pins::QUICK_CHAT, &zip).unwrap();
     assert_eq!(files.keys().collect::<Vec<_>>(), vec!["fh2-mods/QuickChat.dll"]);
     let az = std::env::temp_dir().join(format!("encore-quickchat-{}", std::process::id()));

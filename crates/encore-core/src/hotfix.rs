@@ -385,13 +385,17 @@ fn read_lines(path: &Path) -> Vec<String> {
 pub fn apply_mods(mods_dir: &Path, mods_rel: &str, list: &str, res: &Outcome, mods: &HashMap<String, String>) -> std::io::Result<Vec<String>> {
     let listed = read_lines(&mods_dir.join(list));
     let ours = read_lines(&mods_dir.join(OURS_FILE));
-    let prefix = format!("{}/", mods_rel.to_lowercase());
+    let prefix = format!("{mods_rel}/");
+    // the folder's part compared without case on the same bytes it is cut at (lowercasing can change a string's length, so the lowered
+    // name's prefix length is not always the name's)
     let mut want: Vec<String> = res
         .disable
         .keys()
         .filter_map(|sha| mods.get(sha))
-        .filter(|rel| rel.to_lowercase().starts_with(&prefix))
-        .map(|rel| rel[prefix.len()..].to_string())
+        .filter_map(|rel| {
+            let head = rel.get(..prefix.len())?;
+            head.eq_ignore_ascii_case(&prefix).then(|| rel[prefix.len()..].to_string())
+        })
         .collect();
     want.sort();
     want.dedup();
@@ -408,13 +412,10 @@ pub fn apply_mods(mods_dir: &Path, mods_rel: &str, list: &str, res: &Outcome, mo
     let mut new_ours: Vec<String> = ours.into_iter().filter(|n| !released.contains(n)).collect();
     new_ours.extend(added.iter().cloned());
     std::fs::create_dir_all(mods_dir)?;
-    crate::paths::atomic_write(&mods_dir.join(list), format!("{}\n", new_list.join("\n")).as_bytes(), 0o644, false)?;
-    let ours_text = if new_ours.is_empty() {
-        String::new()
-    } else {
-        format!("{}\n", new_ours.join("\n"))
-    };
-    crate::paths::atomic_write(&mods_dir.join(OURS_FILE), ours_text.as_bytes(), 0o644, false)?;
+    // one name a line; an empty list is an empty file, not one blank line
+    let lines = |v: &[String]| if v.is_empty() { String::new() } else { format!("{}\n", v.join("\n")) };
+    crate::paths::atomic_write(&mods_dir.join(list), lines(&new_list).as_bytes(), 0o644, false)?;
+    crate::paths::atomic_write(&mods_dir.join(OURS_FILE), lines(&new_ours).as_bytes(), 0o644, false)?;
     for n in &added {
         tracing::warn!(target: "hotfix", m = %n, serial = res.serial, rules = %res.rules.join(","), "hotfix.mod_disabled");
     }
@@ -531,6 +532,17 @@ mod tests {
         assert!(apply_mods(&dir, "fh2-mods", "platform-disabled.txt", &r, &mods).unwrap().is_empty());
         apply_mods(&dir, "fh2-mods", "platform-disabled.txt", &Outcome::default(), &mods).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("platform-disabled.txt")).unwrap(), "Mine.dll\n");
+
+        // a list that ends empty is an empty file, not a blank line; the folder's part of a mod's path is matched without case
+        std::fs::write(dir.join("platform-disabled.txt"), "").unwrap();
+        let mods = HashMap::from([(SHA.to_string(), "FH2-MODS/HonkHonk.dll".to_string())]);
+        let r = evaluate(Some(&d), "2.0.0", "1.1.5", &mods, "windows", 0, None);
+        assert_eq!(
+            apply_mods(&dir, "fh2-mods", "platform-disabled.txt", &r, &mods).unwrap(),
+            vec!["HonkHonk.dll"]
+        );
+        apply_mods(&dir, "fh2-mods", "platform-disabled.txt", &Outcome::default(), &mods).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("platform-disabled.txt")).unwrap(), "");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

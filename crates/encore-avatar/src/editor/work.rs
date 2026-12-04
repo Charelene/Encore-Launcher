@@ -188,9 +188,9 @@ impl Size {
     }
 }
 
-/// The parts skinned to a pose (None: the bind pose) and body size.
-pub fn pose_parts(data: &Data, parts: &[shade::Part], pose: Option<&Pose>, size: &Size) -> Vec<shade::Part> {
-    let n = data.bones.len();
+/// Every bone's rotation and position (the skeleton in `pose`, None: the bind pose, at body `size`).
+fn posed_bones(bones: &[skeleton::Bone], pose: Option<&Pose>, size: &Size) -> Vec<([[f32; 3]; 3], [f32; 3])> {
+    let n = bones.len();
     let mut rot = vec![[0.0, 0.0, 0.0, 1.0]; n];
     let mut dt = vec![[0.0; 3]; n];
     if let Some(p) = pose {
@@ -199,7 +199,12 @@ pub fn pose_parts(data: &Data, parts: &[shade::Part], pose: Option<&Pose>, size:
             rot[i] = r;
         }
     }
-    let posed = skeleton::pose_scaled(&data.bones, &rot, &dt, &size.scale, size.root);
+    skeleton::pose_scaled(bones, &rot, &dt, &size.scale, size.root)
+}
+
+/// The parts skinned to a pose (None: the bind pose) and body size.
+pub fn pose_parts(data: &Data, parts: &[shade::Part], pose: Option<&Pose>, size: &Size) -> Vec<shade::Part> {
+    let posed = posed_bones(&data.bones, pose, size);
     parts
         .iter()
         .map(|p| {
@@ -212,6 +217,41 @@ pub fn pose_parts(data: &Data, parts: &[shade::Part], pose: Option<&Pose>, size:
             q
         })
         .collect()
+}
+
+/// An avatar's parts skinned to one pose after another, as the live avatar does sixty times a second: `pose_parts` copies every part
+/// each time (a texture coordinate list for each vertex too), where this copies them once and a pose only writes each vertex's position
+/// and normal again, from its bind-pose ones.
+pub struct Posing {
+    parts: Vec<shade::Part>,
+    /// Every vertex's position and normal in the bind pose, part by part.
+    bind: Vec<Vec<([f32; 3], [f32; 3])>>,
+}
+
+impl Posing {
+    /// `parts`: the avatar's parts in the bind pose (`Built::parts`).
+    pub fn new(parts: &[shade::Part]) -> Posing {
+        Posing {
+            parts: parts.to_vec(),
+            bind: parts.iter().map(|p| p.verts.iter().map(|v| (v.pos, v.nrm)).collect()).collect(),
+        }
+    }
+
+    /// The parts skinned to `pose` (None: the bind pose) and body `size`, as `pose_parts` has them.
+    pub fn pose(&mut self, data: &Data, pose: Option<&Pose>, size: &Size) -> &[shade::Part] {
+        self.pose_bones(&data.bones, &data.bind, pose, size)
+    }
+
+    /// `pose` for a skeleton and its bind positions given as they are.
+    pub fn pose_bones(&mut self, bones: &[skeleton::Bone], bind: &[[f32; 3]], pose: Option<&Pose>, size: &Size) -> &[shade::Part] {
+        let posed = posed_bones(bones, pose, size);
+        for (part, from) in self.parts.iter_mut().zip(&self.bind) {
+            for (v, &(pos, nrm)) in part.verts.iter_mut().zip(from) {
+                (v.pos, v.nrm) = skeleton::skin_m(bind, &posed, &v.skin, pos, nrm);
+            }
+        }
+        &self.parts
+    }
 }
 
 /// Where a bone ends up at rest with a body size (the camera follows the head this way).
@@ -545,5 +585,98 @@ mod tests {
         l.close();
         assert!(w.join().unwrap().len() <= 1, "the worker ends once closed");
         assert_eq!(l.take(), None);
+    }
+
+    /// A figure of a three-bone chain with a part of five vertices, each tied to two bones.
+    fn chain() -> (Vec<skeleton::Bone>, Vec<[f32; 3]>, Vec<shade::Part>, Size) {
+        let bones = vec![
+            skeleton::Bone {
+                parent: None,
+                t: [0.0, 0.9, 0.0],
+                r: [0.0; 3],
+            },
+            skeleton::Bone {
+                parent: Some(0),
+                t: [0.0, 1.2, 0.0],
+                r: [0.0; 3],
+            },
+            skeleton::Bone {
+                parent: Some(1),
+                t: [0.0, 1.5, 0.1],
+                r: [0.0; 3],
+            },
+        ];
+        let bind = skeleton::bind_positions(&bones);
+        let vert = |k: usize| shade::Vert {
+            pos: [0.1 * k as f32, 1.0 + 0.1 * k as f32, 0.05 * k as f32],
+            nrm: [0.0, 0.6, 0.8],
+            uv: vec![[0.1 * k as f32, 0.5]],
+            col: [1.0; 3],
+            alpha: 1.0,
+            skin: [(k as u8 % 3, 0.7), ((k as u8 + 1) % 3, 0.3), (0, 0.0), (0, 0.0)],
+        };
+        let part = shade::Part {
+            verts: (0..5).map(vert).collect(),
+            tris: vec![[0, 1, 2], [2, 3, 4]],
+            mat: shade::Mat::Body {
+                colour: None,
+                intensity: None,
+                decal: None,
+                cc: [[1.0; 3]; 3],
+                reflect: None,
+                transparency: None,
+                env: None,
+                rim: [0.0; 4],
+            },
+            mask: 0,
+        };
+        let size = Size::new(0.3, -0.2, false);
+        (bones, bind, vec![part], size)
+    }
+
+    /// What `pose_parts` does to a figure, for a skeleton and its bind positions given as they are.
+    fn skinned(bones: &[skeleton::Bone], bind: &[[f32; 3]], parts: &[shade::Part], pose: Option<&Pose>, size: &Size) -> Vec<shade::Part> {
+        let posed = posed_bones(bones, pose, size);
+        let mut out = parts.to_vec();
+        for p in out.iter_mut() {
+            for v in p.verts.iter_mut() {
+                (v.pos, v.nrm) = skeleton::skin_m(bind, &posed, &v.skin, v.pos, v.nrm);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_figure_posed_in_place_is_the_one_posed_by_copying_pose_after_pose() {
+        let (bones, bind, parts, size) = chain();
+        let pose = |a: f32, b: f32| -> Pose {
+            (0..3)
+                .map(|i| ([0.0, 0.01 * i as f32, 0.0], skeleton::exp([a * (i + 1) as f32, b, 0.0])))
+                .collect()
+        };
+        let (p1, p2) = (pose(0.2, 0.1), pose(-0.3, 0.25));
+        let mut posing = Posing::new(&parts);
+        // each pose is made from the bind pose, not from the one before it: going back to a pose gives that pose again
+        for want in [Some(&p1), Some(&p2), None, Some(&p1), Some(&p1)] {
+            let got = posing.pose_bones(&bones, &bind, want, &size).to_vec();
+            let expect = skinned(&bones, &bind, &parts, want, &size);
+            for (g, e) in got.iter().zip(&expect) {
+                for (gv, ev) in g.verts.iter().zip(&e.verts) {
+                    assert_eq!((gv.pos, gv.nrm), (ev.pos, ev.nrm));
+                }
+            }
+        }
+        assert!(
+            posing.pose_bones(&bones, &bind, Some(&p2), &size)[0].verts[3].pos != parts[0].verts[3].pos,
+            "a pose moves the vertices"
+        );
+        // what a pose does not move is the part as it was made
+        let posed = posing.pose_bones(&bones, &bind, Some(&p2), &size);
+        assert_eq!(posed[0].tris, parts[0].tris);
+        assert_eq!(posed[0].verts[2].uv, parts[0].verts[2].uv);
+        assert_eq!(posed[0].verts[2].skin, parts[0].verts[2].skin);
+        // the figure it was made from is untouched
+        let k = 3.0f32;
+        assert_eq!(parts[0].verts[3].pos, [0.1 * k, 1.0 + 0.1 * k, 0.05 * k]);
     }
 }

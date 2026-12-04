@@ -107,7 +107,9 @@ impl Card {
         let lobby = match &c["lobby"] {
             l @ Value::Object(_) => Some(Lobby {
                 id: s(&l["id"]),
-                kind: s(&l["kind"]),
+                // a Storm Island lobby is Free Roam or Road Trip on the island (fh2mp_lobbies kind_and_map): the card says the mode
+                // (dash/flow.rs), as the Guide's does
+                kind: crate::fh2mp_lobbies::kind_and_map(&s(&l["kind"])).0,
                 status: s(&l["status"]),
                 players: l["players"].as_i64().unwrap_or(0),
                 capacity: l["capacity"].as_i64().unwrap_or(0),
@@ -192,7 +194,8 @@ pub struct Snapshot {
     pub chats: Vec<Chat>,
     /// The players in this player's game now, without this player (absent from servers before 2026-11-12: empty).
     pub players: Vec<Card>,
-    /// Lobbies open now: (Free Roam, Road Trip); None when the game server did not answer.
+    /// Lobbies open now: (Free Roam, Road Trip), Storm Island's counted with the mainland's ("islandfreeroam", "islandroadtrip"); None
+    /// when the game server did not answer.
     pub lobby_counts: Option<(i64, i64)>,
 }
 
@@ -221,9 +224,10 @@ impl Snapshot {
             outgoing: cards("outgoing"),
             chats,
             players: cards("players"),
-            lobby_counts: lc
-                .is_object()
-                .then(|| (lc["freeroam"].as_i64().unwrap_or(0), lc["roadtrip"].as_i64().unwrap_or(0))),
+            lobby_counts: lc.is_object().then(|| {
+                let n = |k: &str| lc[k].as_i64().unwrap_or(0);
+                (n("freeroam") + n("islandfreeroam"), n("roadtrip") + n("islandroadtrip"))
+            }),
         }
     }
 
@@ -413,6 +417,10 @@ mod tests {
             (l.kind.as_str(), l.players, l.capacity, l.private, l.leader),
             ("freeroam", 5, 12, true, 0x0009_0000_0000_0002)
         );
+        // a friend in a Storm Island Road Trip: the card says Road Trip, as the Guide's card does (guide/src/lobbykind.h)
+        let mut isle = v.clone();
+        isle["lobby"]["kind"] = json!("islandroadtrip");
+        assert_eq!(Card::from_json(&isle).lobby.unwrap().kind, "roadtrip");
         assert_eq!((c.gamerscore, c.last_seen_ago, c.gamerpic_version), (Some(450), Some(3600), 3.0));
         assert_eq!(c.avatar_version, 7.5);
         // a card from an older server: no club, no texts, no presence word
@@ -442,6 +450,10 @@ mod tests {
         assert_eq!(s.chats[1].last_incoming, 41);
         assert_eq!(s.lobby_counts, Some((2, 1)));
         assert!(s.players.is_empty(), "a server before 2026-11-12 sends no players");
+        // a server with Storm Island online counts the island's lobbies apart; they are Free Roam and Road Trip lobbies all the same
+        let mut v = v;
+        v["lobbyCounts"] = json!({"freeroam": 2, "roadtrip": 1, "islandfreeroam": 3, "islandroadtrip": 1});
+        assert_eq!(Snapshot::from_json(&v).lobby_counts, Some((5, 2)));
     }
 
     /// One HTTP exchange of the fake server: (method, path, body).

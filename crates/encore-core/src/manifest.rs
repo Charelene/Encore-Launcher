@@ -120,7 +120,8 @@ impl Releases {
         Ok(format!("{}/{}/releases/download/{tag}/{name}", self.base, self.repo))
     }
 
-    /// The newest published releases (no drafts), for the patch-notes card: [{tag, name, body, url, prerelease}].
+    /// The newest published releases (no drafts), for the patch-notes card and Home > News: [{tag, name, body, url, prerelease,
+    /// published}].
     pub fn list(&self, n: u32) -> Result<Vec<Value>, ManifestError> {
         let raw = get_bytes(&format!("{}/repos/{}/releases?per_page={n}", self.api, self.repo), 1_000_000)?;
         let rels: Vec<Value> = serde_json::from_slice(&raw).map_err(|_| ManifestError("GitHub sent something unexpected".into()))?;
@@ -130,7 +131,8 @@ impl Releases {
             .map(|r| {
                 serde_json::json!({"tag": r["tag_name"].as_str().unwrap_or(""), "name": r["name"].as_str().unwrap_or(""),
                     "body": r["body"].as_str().unwrap_or(""), "url": r["html_url"].as_str().unwrap_or(""),
-                    "prerelease": r["prerelease"].as_bool().unwrap_or(false)})
+                    "prerelease": r["prerelease"].as_bool().unwrap_or(false),
+                    "published": r["published_at"].as_str().unwrap_or("")})
             })
             .collect())
     }

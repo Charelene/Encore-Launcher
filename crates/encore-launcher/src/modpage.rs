@@ -762,7 +762,7 @@ impl Mods {
             _ => None,
         };
         let licence = (!it.licence.is_empty()).then(|| it.licence.clone());
-        version.into_iter().chain(size).chain(licence).collect::<Vec<_>>().join(" · ")
+        version.into_iter().chain(size).chain(licence).collect::<Vec<_>>().join(", ")
     }
 
     /// The registry's entry whose screenshot `it` shows.
@@ -1476,7 +1476,7 @@ pub(crate) mod tests {
         }
         assert!(matches!(m.state(&m.installed[4]), State::Optional(Optional::Achievements, _)));
         let platform = &m.installed[0];
-        assert_eq!(m.meta_line(platform), format!("Version {} · MIT", pins::PLATFORM.version));
+        assert_eq!(m.meta_line(platform), format!("Version {}, MIT", pins::PLATFORM.version));
         assert_eq!(
             (platform.author.as_str(), platform.page.as_str()),
             ("Trinculo54", "https://github.com/Trinculo54/fh2-mod-platform")
@@ -1504,7 +1504,7 @@ pub(crate) mod tests {
         let state = |m: &Mods, slug: &str| m.state(m.browse.iter().find(|i| i.slug == slug).unwrap());
         assert_eq!(state(&m, "honkhonk"), State::Pinned);
         // the registry lists HonkHonk 1.0.0; FH2MP keeps it at its pin, and that is the version shown
-        assert_eq!(m.meta_line(&m.browse[0]), format!("Version {} · GPL-3.0", pins::HONK_HONK.version));
+        assert_eq!(m.meta_line(&m.browse[0]), format!("Version {}, GPL-3.0", pins::HONK_HONK.version));
         assert_eq!(state(&m, "azimuth"), State::Pinned);
         assert!(matches!(state(&m, "fh2underglow"), State::Optional(Optional::Underglow, _)));
         assert_eq!(state(&m, "fh2-car-sound-tuner"), State::Get);
@@ -1616,7 +1616,7 @@ pub(crate) mod tests {
         focus_row(&mut m, Tab::Browse, "FH2 Car Sound Tuner");
         assert_eq!(
             m.meta_line(m.focused().unwrap()),
-            format!("Version 1.0.1 · {}", size_words(m.metas["fh2-car-sound-tuner"].as_ref().unwrap().size))
+            format!("Version 1.0.1, {}", size_words(m.metas["fh2-car-sound-tuner"].as_ref().unwrap().size))
         );
         press_tile(&mut m);
         assert!(m.job.is_some());

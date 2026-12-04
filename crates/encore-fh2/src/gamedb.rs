@@ -150,14 +150,40 @@ pub fn sync(api: &Api, token: &str, m: &Value, folder: &Path) -> Result<String, 
     Ok("car database updated".into())
 }
 
-/// xz -> at most `size` + 1 bytes (a larger result is refused by the caller's size check).
+/// xz -> at most `size` + 1 bytes (a larger result is refused by the caller's size check). The decompression stops there: a small
+/// download that unpacks to far more than the database never takes that memory.
 fn unxz(blob: &[u8], size: u64) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    lzma_rs::xz_decompress(&mut std::io::BufReader::new(blob), &mut out).ok()?;
-    if out.len() as u64 > size + 1 {
-        out.truncate(size as usize + 1);
+    /// A writer that takes `cap` bytes, then refuses (which ends the decompression).
+    struct Capped {
+        out: Vec<u8>,
+        cap: usize,
+        full: bool,
     }
-    Some(out)
+    impl std::io::Write for Capped {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            let room = self.cap - self.out.len();
+            if b.len() > room {
+                self.out.extend_from_slice(&b[..room]);
+                self.full = true;
+                return Err(std::io::Error::other("larger than the database"));
+            }
+            self.out.extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut w = Capped {
+        out: Vec::new(),
+        cap: usize::try_from(size).ok()?.saturating_add(1),
+        full: false,
+    };
+    match lzma_rs::xz_decompress(&mut std::io::BufReader::new(blob), &mut w) {
+        Ok(()) => Some(w.out),
+        Err(_) if w.full => Some(w.out),
+        Err(_) => None,
+    }
 }
 
 /// Before the copy is replaced: its size and date (100 ns ticks since 1601, as Windows keeps it) go last in fh2mp/gamedb-placed.txt, which
@@ -369,6 +395,22 @@ pub fn custom_standins(folder: &Path) -> Result<String, GameDbError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The database as the server sends it unpacks whole; one that unpacks to more stops one byte past the size (refused after), without
+    /// unpacking the rest; a damaged download is None.
+    #[test]
+    fn unxz_stops_one_byte_past_the_size() {
+        let xz = |d: &[u8]| {
+            let mut out = Vec::new();
+            lzma_rs::xz_compress(&mut std::io::BufReader::new(d), &mut out).unwrap();
+            out
+        };
+        let data = vec![7u8; 100_000];
+        assert_eq!(unxz(&xz(&data), 100_000), Some(data.clone()));
+        let big = vec![0u8; 4 * 1024 * 1024];
+        assert_eq!(unxz(&xz(&big), 1000).map(|d| d.len()), Some(1001));
+        assert_eq!(unxz(b"not xz at all", 1000), None);
+    }
 
     fn tmp(n: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("encore-gamedb-{n}-{}", std::process::id()));
