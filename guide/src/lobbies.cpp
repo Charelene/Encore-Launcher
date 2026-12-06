@@ -316,7 +316,7 @@ void Guide::draw_lobbies(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, fl
         text_fit(dl, a.text, a.text_m, v.sz(22), c.x, c.y, v.sz(W - 54), alpha(MUTED, pop), why);
     };
     if (!social_.session) {
-        empty("Not signed in");
+        empty(signed_out_text(social_));
     } else if (waiting) {
         ImVec2 c = v.pt(x + W / 2, (138 + PAGE_B) / 2);
         spinner(dl, c.x, c.y, v.sz(22), v.sz(4), alpha(TEXT, pop), now);
@@ -460,7 +460,7 @@ void Guide::draw_lobbies_one(ImDrawList* dl, const GuideAssets& a, ImVec2 origin
     auto empty = [&](const std::string& why) { p.para(PX + 32, top + 20, 23, p.lcol(GREY1), why, PW - 64); };
     dl->PushClipRect(p.P(PX, top - 6), p.P(PX + PW, PY + PH - 6), true);
     if (!social_.session) {
-        empty("Not signed in");
+        empty(signed_out_text(social_));
     } else if (!lobby_set().loaded && lobby_set().error.empty()) {
         ImVec2 c = p.L(PX + PW / 2, PY + PH / 2);
         spinner(dl, c.x, c.y, 30 * p.U, 5 * p.U, p.lcol(WHITE), now);
@@ -607,7 +607,7 @@ void Guide::draw_lobbies_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 ori
         text_fit(dl, a.text, a.text_m, v.sz(22), c.x, c.y, v.sz(W - 54), alpha(MUTED, cop), why);
     };
     if (!social_.session) {
-        empty("Not signed in");
+        empty(signed_out_text(social_));
     } else if (waiting) {
         ImVec2 c = v.pt(cx + W / 2, mid);
         spinner(dl, c.x, c.y, v.sz(22), v.sz(4), alpha(WHITE, cop), now);

@@ -373,7 +373,7 @@ void Guide::draw_pick(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float
     panel_fill(dl, p0, p1, pop);
     dl->PushClipRect(p0, p1, true);
     if (!n) {
-        const char* why = !social_.session ? "Not signed in" : !social_.loaded && !social_.error.empty() ? "Server unavailable" : g.on ? "" : social_.loaded ? "No friends" : "";
+        const char* why = !social_.session ? signed_out_text(social_) : !social_.loaded && !social_.error.empty() ? "Server unavailable" : g.on ? "" : social_.loaded ? "No friends" : "";
         float ww = a.text->CalcTextSizeA(22, FLT_MAX, 0, why).x;
         ImVec2 c = v.pt(x + (W - ww) / 2, 324);
         text_mid(dl, a.text, a.text_m, v.sz(22), c.x, c.y, alpha(MUTED, pop), why);
@@ -848,7 +848,7 @@ void Guide::draw_pick_one(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, f
     const int n = int(rows.size());
     const float top = PY + LIST;
     if (!n) {
-        const char* why = !social_.session ? "Not signed in" : !social_.loaded && !social_.error.empty() ? "Server unavailable" : g.on ? "" : social_.loaded ? "No friends" : "";
+        const char* why = !social_.session ? signed_out_text(social_) : !social_.loaded && !social_.error.empty() ? "Server unavailable" : g.on ? "" : social_.loaded ? "No friends" : "";
         p.text(p.L(PX + 32, top + 40), 23, p.lcol(GREY1), why);
     } else {
         if (!(pick_.row < n && grey(*rows[pick_.row]))) p.focus(top + pick_.bar.value(now) * TWO_H, TWO_H);

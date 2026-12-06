@@ -192,7 +192,7 @@ void Guide::draw_community_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 o
     };
     switch (comm_tab_) {
     case TabFriends: {
-        if (!social_.session) { empty("Not signed in"); break; }
+        if (!social_.session) { empty(signed_out_text(social_)); break; }
         if (!social_.loaded && !social_.error.empty()) { empty("Server unavailable"); break; }
         int n = 1 + int(friends.size());
         bar(friends_.bar.value(now), 69);
@@ -484,7 +484,7 @@ void Guide::draw_pick_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin
     dl->AddRectFilled(p0, p1, alpha(PANEL, pop));
     dl->PushClipRect(p0, p1, true);
     if (!n) {
-        const char* why = !social_.session ? "Not signed in" : !social_.loaded && !social_.error.empty() ? "Server unavailable" : g.on ? "" : social_.loaded ? "No friends" : "";
+        const char* why = !social_.session ? signed_out_text(social_) : !social_.loaded && !social_.error.empty() ? "Server unavailable" : g.on ? "" : social_.loaded ? "No friends" : "";
         float ww = a.text->CalcTextSizeA(22, FLT_MAX, 0, why).x;
         ImVec2 c = v.pt(x + (W - ww) / 2, 324);
         text_mid(dl, a.text, a.text_m, v.sz(22), c.x, c.y, alpha(MUTED, pop), why);

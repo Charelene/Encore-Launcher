@@ -6,7 +6,7 @@
 #            fails the lane, no test is skipped). The tests of the real pinned files (Azimuth's ZIP, the mod zips, the 360 and avatar packs,
 #            the recorded mod registry) read ENCORE_TEST_DATA (one folder, layout in crates/encore-core/src/prereq.rs) and fail without it.
 #            It also builds the avatar tool tools/ppcdis (a Go module of its own, no tests) so it is checked
-#   guide   builds the Guide (guide/build.sh) and runs its memory, lobby kind, voice, sound, swap chain, chat link and screen tests; the headers copied
+#   guide   builds the Guide (guide/build.sh) and runs its memory, session file, lobby kind, voice, sound, swap chain, chat link and screen tests; the headers copied
 #            from FH2MP must equal FH2MP's at proto/FH2MP_COMMIT (needs FH2MP_SRC); builds AvatarDriver.dll (avatar-driver/build.sh) and
 #            holds its pose code to encore-fh2-driver's on made-up poses (frame_test)
 #   interop  the files copied from FH2MP (proto/fh2mp.tl, testdata/) must equal FH2MP's at proto/FH2MP_COMMIT (needs FH2MP_SRC). It runs
@@ -261,7 +261,7 @@ lane_rust() {
 
 guide_test_programs() {
     local t pids=() rc=0 pid
-    for t in memtest jsontest voicetest sfxtest chaintest linktest uitest; do
+    for t in memtest sessiontest jsontest voicetest sfxtest chaintest linktest uitest; do
         bash guide/build.sh "$t" &
         pids+=($!)
     done
@@ -321,6 +321,7 @@ lane_guide() {
     # date, run each one and report a build that failed
     run "guide test programs" guide_test_programs
     par_start guide_program memtest:memnotice-test
+    par_start guide_program sessiontest:session-gate-test
     par_start guide_program jsontest:json-test
     par_start guide_program voicetest:voice-test
     par_start guide_program sfxtest:sfx-test

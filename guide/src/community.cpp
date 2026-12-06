@@ -322,7 +322,7 @@ void Guide::draw_community(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, 
     };
     switch (comm_tab_) {
     case TabFriends: {
-        if (!social_.session) { empty("Not signed in"); break; }
+        if (!social_.session) { empty(signed_out_text(social_)); break; }
         if (!social_.loaded && !social_.error.empty()) { empty("Server unavailable"); break; }
         int n = 1 + int(friends.size());
         bar(friends_.bar.value(now), 69);
@@ -834,7 +834,7 @@ void Guide::draw_community_one(ImDrawList* dl, const GuideAssets& a, ImVec2 orig
     dl->PushClipRect(p.P(PX, top - 6), p.P(PX + PW, PY + PH - 6), true);
     switch (comm_tab_) {
     case TabFriends: {
-        if (!social_.session) { empty("Not signed in"); break; }
+        if (!social_.session) { empty(signed_out_text(social_)); break; }
         if (!social_.loaded && !social_.error.empty()) { empty("Server unavailable"); break; }
         int n = 1 + int(friends.size());
         p.focus(top + friends_.bar.value(now) * TWO_H, TWO_H);

@@ -22,6 +22,7 @@
 #include "json.h"
 #include "lobbykind.h"
 #include "port.h"
+#include "session_gate.h"
 
 namespace {
 
@@ -65,10 +66,12 @@ void logf(const char* fmt, ...) {
     if (g_log) g_log(buf);
 }
 
-// The whole file (nothing of one of 1 MB or more), shared with whoever writes or replaces it.
-bool read_file(const GuidePath& path, std::string* out) {
+// The whole file (nothing of one of 1 MB or more), shared with whoever writes or replaces it. written: when it was last written (port.h
+// file_written), when asked.
+bool read_file(const GuidePath& path, std::string* out, uint64_t* written = nullptr) {
     GuideFile* f = file_open(path);
     if (!f) return false;
+    if (written) *written = file_written(f);
     uint64_t size = file_size(f);
     size_t got = 0;
     out->assign(size < (1u << 20) ? size_t(size) : 0, '\0');
@@ -128,8 +131,10 @@ bool parse_base(std::string url, Conn* n) {
     return true;
 }
 
-// gen: Encore's dash's session count when it was read (0 for the files).
-bool load_conn(Conn* c, std::string* why, uint64_t* gen) {
+// gen: Encore's dash's session count when it was read (0 for the files). The files' session is used only as gate allows (session_gate.h):
+// use says why not (Use for Encore's dash and for a file that is missing or unreadable).
+bool load_conn(Conn* c, std::string* why, uint64_t* gen, const SessionGate& gate, SessionUse* use) {
+    *use = SessionUse::Use;
     {
         std::lock_guard<std::mutex> l(g_mu);
         if (g_given_mode) {
@@ -145,7 +150,8 @@ bool load_conn(Conn* c, std::string* why, uint64_t* gen) {
     }
     *gen = 0;
     std::string session, url;
-    if (!read_file(path_in(g_dir, "data/bin/fh2mp-session.txt"), &session)) return *why = "no session file (the game was not started with Play)", false;
+    uint64_t written = 0;
+    if (!read_file(path_in(g_dir, "data/bin/fh2mp-session.txt"), &session, &written)) return *why = "no session file (the game was not started with Play)", false;
     if (!read_file(path_in(g_dir, "data/bin/fh2mp-lsp.txt"), &url)) return *why = "no fh2mp-lsp.txt", false;
     Conn n;
     size_t at = 0;
@@ -158,6 +164,15 @@ bool load_conn(Conn* c, std::string* why, uint64_t* gen) {
     }
     if (!parse_base(url, &n)) return *why = "fh2mp-lsp.txt holds no http(s) URL", false;
     if (n.token.empty() || n.host.empty()) return *why = "the session file has no token", false;
+    uint64_t now = system_ticks(), max_age = session_max_age(std::getenv("FH2MP_SESSION_MAX_AGE_S"));
+    *use = gate.check(n.token, written, now, max_age);
+    if (*use == SessionUse::Refused)
+        return *why = "the server refused the session file's token (401): nothing is asked with it; restart the game from Play (the file is read again every minute)", false;
+    if (*use == SessionUse::Stale) {
+        int64_t minutes = now >= written ? int64_t((now - written) / 600000000ull) : -int64_t((written - now) / 600000000ull);
+        return *why = "the session file is " + std::to_string(minutes) + " minutes old (limit " + std::to_string(max_age / 600000000ull) +
+                      "), a leftover of an earlier Play: restart the game from Play", false;
+    }
     *c = n;
     return true;
 }
@@ -361,6 +376,7 @@ void worker() {
     std::map<uint64_t, uint64_t> online_told;
     std::set<uint64_t> seen_requests;
     uint64_t conn_gen = 0, last_xuid = 0;  // Encore's dash: the session given that conn holds; the player the caches above are for
+    SessionGate gate;  // the files' session: the token the server refused (Encore's dash gives a new session itself)
     load_hidden();
     for (;;) {
         Op op{};
@@ -369,8 +385,9 @@ void worker() {
             std::unique_lock<std::mutex> l(g_mu);
             uint64_t now = tick_ms();
             uint64_t due = std::min(next_comm, next_inv);
-            // Encore's dash signed out: nothing is asked until it gives a session (net_set_session wakes the worker)
-            if (g_given_mode && !have) due = next_session;
+            // signed out: nothing is asked until the next read of the session (Encore's dash: until it gives one, net_set_session wakes the
+            // worker; the files: SessionGate's wait). The files' worker used to go round without waiting while it had no session.
+            if (!have) due = next_session;
             if (g_lobbies && have) due = std::min<uint64_t>(due, g_lobbies_due ? now : next_lobbies);
             if (g_ops.empty() && !g_wake && due > now) g_cv.wait_for(l, std::chrono::milliseconds(std::min<uint64_t>(due - now, 2000)));
             if (g_wake) next_comm = next_inv = 0, g_wake = false;
@@ -381,9 +398,10 @@ void worker() {
         }
         uint64_t now = tick_ms();
         if (!have && now >= next_session) {
-            next_session = now + 10000;
             std::string why;
-            have = load_conn(&conn, &why, &conn_gen);
+            SessionUse use;
+            have = load_conn(&conn, &why, &conn_gen, gate, &use);
+            next_session = now + SessionGate::wait_ms(use);
             if (given && have && conn.xuid != last_xuid) {
                 // another player than before (the dash signed in as someone else): what was seen is theirs no longer
                 seen_invites.clear(), threads.clear(), was_state.clear(), online_told.clear(), seen_requests.clear();
@@ -398,7 +416,8 @@ void worker() {
                 why_none = why;
             }
             std::lock_guard<std::mutex> l(g_mu);
-            if (g_social.session != have) g_social.session = have, g_social.version++;
+            std::string signed_out = use == SessionUse::Use ? "" : SESSION_RESTART;
+            if (g_social.session != have || g_social.signed_out != signed_out) g_social.session = have, g_social.signed_out = signed_out, g_social.version++;
         }
         if (has_op) {
             NetResult r;
@@ -635,9 +654,10 @@ void worker() {
                 std::lock_guard<std::mutex> l(g_mu);
                 g_social.error = refusal(status, out, err);
                 if (reachable) logf("guide: friends could not be read: %s", g_social.error.c_str()), reachable = false;
-                // the launcher may have written a new session; Encore's dash gives a new one itself (net_set_session), so its refused
-                // token is not tried again meanwhile
-                if (status == 401) have = false, next_session = g_given_mode ? now + 60000 : 0;
+                // Encore's dash gives a new session itself (net_set_session), so its refused token is not tried again meanwhile; the
+                // files' token is not tried again while the file still holds it (SessionGate)
+                if (status == 401 && given) have = false, next_session = now + 60000;
+                if (status == 401 && !given) have = false, next_session = 0, gate.refuse(conn.token);
             }
             std::set<int64_t> to_save;
             {
@@ -678,8 +698,13 @@ void worker() {
                 g_social.version++;
             } else if (status == 404) {
                 next_inv = now + 600000;  // a server without invites: ask again in ten minutes
+            } else if (status == 401 && !given) {
+                // the files' token, refused here as on /v1/community (Encore's dash's session is dropped there only, as it always was)
+                logf("guide: game invites could not be read: %s", refusal(status, out, err).c_str());
+                have = false, next_session = 0, gate.refuse(conn.token);
             }
         }
+        if (!have && !given) continue;  // the files' token was refused just now: the lobbies and pictures are not asked with it
         // the lobbies, while the Lobbies page is open: every 5 s, and at once when it opens or a seat was held or let go
         bool lobbies_now = false;
         {

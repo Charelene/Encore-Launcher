@@ -8,6 +8,7 @@
 #   build.sh voicetest guide/build/voice-test.exe: the voice engine in a loopback without a game (tests/voice_test.cpp)
 #   build.sh sfxtest   guide/build/sfx-test.exe: the Xbox 360 theme's Guide sounds for a walk through the Guide (tests/sfx_test.cpp)
 #   build.sh memtest   guide/build/memnotice-test.exe: the memory notice's rule (tests/memnotice_test.cpp)
+#   build.sh sessiontest guide/build/session-gate-test.exe: when the launcher's session file is used (tests/session_gate_test.cpp)
 #   build.sh jsontest  guide/build/json-test.exe: the FH2MP lobby kinds, Storm Island's (tests/json_test.cpp)
 #   build.sh chaintest guide/build/swapchain-test.exe: finding the game's swap chain parts against this PC's DXGI (tests/swapchain_test.cpp)
 #   build.sh linktest  guide/build/link-test.exe: the chat link client against a fake Encore and a fake FH2MP server on loopback
@@ -88,6 +89,7 @@ single() {
 target=${1:-dll}
 case "$target" in
     memtest) single tests/memnotice_test.cpp build/memnotice-test.exe ;;
+    sessiontest) single tests/session_gate_test.cpp build/session-gate-test.exe ;;
     jsontest) single tests/json_test.cpp build/json-test.exe ;;
     chaintest)
         single tests/swapchain_test.cpp build/swapchain-test.exe -ld3d12 -ldxgi -ldxguid -luuid -luser32
@@ -125,6 +127,6 @@ case "$target" in
         "$CXX" "${link[@]}" -s -shared -o build/FH2MPGuide.dll "$(obj_of src/overlay.cpp -mod)" "$(obj_of src/voice.cpp)" "$(obj_of src/sfx.cpp)" $(common_objs) \
             "${libs[@]}" -l:libopus.a
         echo "built: guide/build/FH2MPGuide.dll" ;;
-    all) for t in dll preview voicetest sfxtest memtest jsontest chaintest linktest uitest; do bash ./build.sh "$t"; done ;;
-    *) echo "usage: build.sh [dll|preview|voicetest|sfxtest|memtest|jsontest|chaintest|linktest|uitest|all]" >&2; exit 2 ;;
+    all) for t in dll preview voicetest sfxtest memtest sessiontest jsontest chaintest linktest uitest; do bash ./build.sh "$t"; done ;;
+    *) echo "usage: build.sh [dll|preview|voicetest|sfxtest|memtest|sessiontest|jsontest|chaintest|linktest|uitest|all]" >&2; exit 2 ;;
 esac

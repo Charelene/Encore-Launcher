@@ -89,6 +89,7 @@ struct Social {
     bool session = false;  // a session file was found
     bool loaded = false;   // the server answered at least once
     std::string error;     // why the last refresh failed, empty when it worked
+    std::string signed_out;  // without a session: why, for the player (session_gate.h SESSION_RESTART); empty: just not signed in
     Friend me;
     std::vector<Friend> friends;
     std::vector<ReceivedInvite> invites;
@@ -102,6 +103,9 @@ struct Social {
     LobbySet lobbies;  // Forza Horizon 2's, read while the Lobbies page is open (net_watch_lobbies)
     uint64_t version = 0;  // goes up with every change
 };
+
+// What a page says where friends, messages or lobbies would be without a session.
+inline const char* signed_out_text(const Social& s) { return s.signed_out.empty() ? "Not signed in" : s.signed_out.c_str(); }
 
 // Actions (Invite .. Join) and what the worker noticed on its own (Received: a game invite; GotRequest: a friend request; GotText: a
 // message; Online: a friend came online), or Encore told over the chat link (chatlink.h: GotText, GotPost: a club post, NewPc: a friend
