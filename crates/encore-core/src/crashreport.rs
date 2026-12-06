@@ -328,7 +328,9 @@ pub fn find_crash(folder: &Path, since: f64, mod_crashes: &str) -> Option<Crash>
         line,
         dump: dump.map(|d| d.0),
         when,
-        seen: dump_t.max(mod_t).max(if when == log_t { log_t } else { 0.0 }),
+        // everything read for it: azimuth.log is written after the dump (its "wrote crash dump" line and the session's end), so a crash
+        // answered up to the dump only came back from the log at the next look
+        seen: dump_t.max(mod_t).max(log_t),
         mod_crash: mod_crash.map(|m| m.0),
         game,
         memory: None,
@@ -972,6 +974,26 @@ mod tests {
         );
         let c = find_crash(&d, 0.0, "fh2-mods/crashes").expect("the dump of the session in the log is offered");
         assert!(c.dump.is_some());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A crash with a dump is answered up to its log too: azimuth.log is written after the dump, and a crash handled up to the dump's time
+    /// only was offered again from the log's failure line.
+    #[test]
+    fn a_dump_crash_answered_is_not_offered_again_from_its_log() {
+        let d = std::env::temp_dir().join(format!("encore-crash-seen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(logs_dir(&d)).unwrap();
+        std::fs::write(logs_dir(&d).join("azimuth-20261203.dmp"), b"MDMP").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        az(
+            &d,
+            "session 4 began 2026-12-03 18:51:00 UTC: Azimuth 1.0.4 (x) on Windows 11\n[+30.1] CRASHED 0xc0000409 in azimuth+0x4a1f2\nwrote crash dump azimuth-20261203.dmp\n",
+        );
+        let c = find_crash(&d, 0.0, "fh2-mods/crashes").expect("offered");
+        assert!(c.dump.is_some() && c.line.contains("CRASHED"));
+        assert!(c.seen >= mtime(&logs_dir(&d).join("azimuth.log")), "the log is part of what was seen");
+        assert!(find_crash(&d, c.seen, "fh2-mods/crashes").is_none(), "answered: not offered again");
         let _ = std::fs::remove_dir_all(&d);
     }
 
