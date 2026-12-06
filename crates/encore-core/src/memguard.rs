@@ -124,6 +124,10 @@ pub struct Watch {
     recent: Vec<(f64, u64)>,
     low_at: Option<f64>,
     low_lines: u32,
+    /// The largest system commit limit seen: no process commits more, so a peak above it is a misreading (report 00da944f191a28d1: "192 GB"
+    /// with an 18 GB limit) and not kept.
+    limit_max: Option<u64>,
+    misread_told: bool,
 }
 
 /// System commit share from which the biggest holders are noted, and how often.
@@ -181,8 +185,11 @@ impl Watch {
         sys_limit: Option<u64>,
     ) -> Option<Low> {
         self.samples += 1;
+        if let Some(l) = sys_limit.filter(|l| *l > 0) {
+            self.limit_max = Some(self.limit_max.map_or(l, |m| m.max(l)));
+        }
         for v in [commit, peak_commit].into_iter().flatten() {
-            self.peak = Some(self.peak.map_or(v, |p| p.max(v)));
+            self.keep_peak(v);
         }
         self.min_free = Some(self.min_free.map_or(free, |m| m.min(free)));
         let pct = match (sys_used, sys_limit) {
@@ -232,9 +239,21 @@ impl Watch {
     /// The process's own peak commit, read once more after it ended.
     pub fn life_peak(&mut self, peak_commit: Option<u64>) {
         if let Some(p) = peak_commit.filter(|p| *p > 0) {
-            self.peak = Some(self.peak.map_or(p, |x| x.max(p)));
+            self.keep_peak(p);
             self.samples += 1;
         }
+    }
+
+    /// A commit reading of the game into its peak, unless it is above every commit limit the system had (`limit_max`): impossible.
+    fn keep_peak(&mut self, v: u64) {
+        if self.limit_max.is_some_and(|l| v > l) {
+            if !self.misread_told {
+                tracing::warn!(target: "game", commit_mb = v / MB, commit_limit_mb = self.limit_max.unwrap_or(0) / MB, then = "not kept", "game.peak_misread");
+                self.misread_told = true;
+            }
+            return;
+        }
+        self.peak = Some(self.peak.map_or(v, |p| p.max(v)));
     }
 
     pub fn summary(&self) -> Option<Summary> {
@@ -654,6 +673,29 @@ mod tests {
         w.life_peak(Some(11 * GB));
         let s = w.summary().unwrap();
         assert_eq!((s.peak_mb, s.min_free_mb, s.sys_commit_pct), (Some(11 * 1024), Some(1024), Some(95)));
+    }
+
+    /// Report 00da944f191a28d1: "game peak 192.9 GB of 15.5 GB RAM, system commit peak 53% of 18.4 GB". No process commits more than the
+    /// system's limit, so a reading above every limit seen is not kept, in the samples or at the end; the report says it was not measured.
+    #[test]
+    fn a_peak_above_the_commit_limit_is_not_kept() {
+        let limit = 18_841 * MB;
+        let mut w = Watch::new(15_872 * MB);
+        w.sample(0.0, 9 * GB, Some(6 * GB), Some(197_529 * MB), Some(9 * GB), Some(limit));
+        w.sample(1.0, 9 * GB, Some(7 * GB), Some(7 * GB), Some(10 * GB), Some(limit));
+        w.life_peak(Some(197_529 * MB));
+        assert_eq!(w.summary().unwrap().peak_mb, Some(7 * 1024), "the readings that can be true");
+        w.life_peak(Some(8 * GB));
+        assert_eq!(w.summary().unwrap().peak_mb, Some(8 * 1024));
+        // only misreadings: no peak at all
+        let mut w = Watch::new(15_872 * MB);
+        w.sample(0.0, 9 * GB, None, Some(197_529 * MB), Some(9 * GB), Some(limit));
+        w.life_peak(Some(197_529 * MB));
+        let s = serde_json::to_value(w.summary().unwrap()).unwrap();
+        assert_eq!(
+            crate::crashreport::memory_text(Some(&s)),
+            "game peak not measured, 15.5 GB RAM, system commit peak 49% of 18.4 GB, free RAM low 9.0 GB"
+        );
     }
 
     /// #566, #567: the system's commit reached 100% of 43.6 GB while the game held 4.4 GB. Near the limit the watch notes who held it.

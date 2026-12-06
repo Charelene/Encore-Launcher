@@ -633,7 +633,12 @@ pub fn known_cause(crash: &Crash, causes: &[Cause]) -> String {
 pub fn memory_text(mem: Option<&Value>) -> String {
     let Some(m) = mem else { return "not measured".into() };
     let gb = |v: &Value| v.as_u64().map_or("?".to_string(), |mb| format!("{:.1} GB", mb as f64 / 1024.0));
-    let mut out = format!("game peak {} of {} RAM", gb(&m["peak_mb"]), gb(&m["ram_mb"]));
+    // no process commits more than the system's limit: a peak above it is a misreading (report 00da944f191a28d1: "192 GB" of an 18 GB limit)
+    let peak = m["peak_mb"].as_u64().filter(|p| m["commit_limit_mb"].as_u64().is_none_or(|l| *p <= l));
+    let mut out = match peak {
+        Some(p) => format!("game peak {} of {} RAM", gb(&p.into()), gb(&m["ram_mb"])),
+        None => format!("game peak not measured, {} RAM", gb(&m["ram_mb"])),
+    };
     if let Some(p) = m["sys_commit_pct"].as_u64() {
         out += &format!(", system commit peak {p}% of {}", gb(&m["commit_limit_mb"]));
     }
@@ -1206,6 +1211,23 @@ mod tests {
         );
         assert!(known_cause(&c, causes).starts_with("The drive with Azimuth or the game is full"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Report 00da944f191a28d1's memory field as an older launcher saved it: a game peak above the system's commit limit is not reported.
+    #[test]
+    fn a_game_peak_above_the_commit_limit_is_not_measured() {
+        let m = json!({"peak_mb": 197_529, "ram_mb": 15_872, "sys_commit_pct": 53, "commit_limit_mb": 18_841, "min_free_mb": 8_704});
+        assert_eq!(
+            memory_text(Some(&m)),
+            "game peak not measured, 15.5 GB RAM, system commit peak 53% of 18.4 GB, free RAM low 8.5 GB"
+        );
+        let m = json!({"peak_mb": 9_000, "ram_mb": 15_872, "sys_commit_pct": 53, "commit_limit_mb": 18_841});
+        assert_eq!(
+            memory_text(Some(&m)),
+            "game peak 8.8 GB of 15.5 GB RAM, system commit peak 53% of 18.4 GB"
+        );
+        let m = json!({"peak_mb": 9_000, "ram_mb": 15_872});
+        assert_eq!(memory_text(Some(&m)), "game peak 8.8 GB of 15.5 GB RAM", "no limit known: kept");
     }
 
     #[test]
