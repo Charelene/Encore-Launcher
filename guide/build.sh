@@ -8,9 +8,13 @@
 #   build.sh voicetest guide/build/voice-test.exe: the voice engine in a loopback without a game (tests/voice_test.cpp)
 #   build.sh sfxtest   guide/build/sfx-test.exe: the Xbox 360 theme's Guide sounds for a walk through the Guide (tests/sfx_test.cpp)
 #   build.sh memtest   guide/build/memnotice-test.exe: the memory notice's rule (tests/memnotice_test.cpp)
+#   build.sh sessiontest guide/build/session-gate-test.exe: when the launcher's session file is used (tests/session_gate_test.cpp)
+#   build.sh jsontest  guide/build/json-test.exe: the FH2MP lobby kinds, Storm Island's (tests/json_test.cpp)
 #   build.sh chaintest guide/build/swapchain-test.exe: finding the game's swap chain parts against this PC's DXGI (tests/swapchain_test.cpp)
 #   build.sh linktest  guide/build/link-test.exe: the chat link client against a fake Encore and a fake FH2MP server on loopback
 #                      (tests/link_test.cpp)
+#   build.sh uitest    guide/build/ui-test.exe: the Guide's screens drawn off screen, read for what is under the Encore look's legend,
+#                      where B goes on a page Encore's dash opened and how the blades lie (tests/ui_test.cpp)
 #   build.sh all       all of the above
 # Every source is compiled once into build/obj/ and again only when it, or a header it includes (the compiler's own -MMD list), changed;
 # the sources compile in parallel (JOBS, default: the number of cores). `rm -rf build` starts from scratch.
@@ -27,8 +31,8 @@ flags=(-O2 -std=c++17 -DWIDL_EXPLICIT_AGGREGATE_RETURNS -DNOMINMAX
        -Wall -Wno-unused-function -Wno-missing-field-initializers
        -I src -I include -I "$imgui" -I "$root/third_party/fh2-mod-platform" -I "$root/third_party/stb")
 link=(-static -static-libgcc -static-libstdc++)
-common=(src/guide.cpp src/theme.cpp src/theme_page.cpp src/voice_page.cpp src/notify_page.cpp src/community.cpp src/messages.cpp src/achievements.cpp
-        src/assets.cpp src/gfx.cpp src/net.cpp src/chatlink.cpp src/port.cpp src/probe.cpp src/join.cpp src/sysui.cpp src/d3dcompile.cpp
+common=(src/guide.cpp src/theme.cpp src/theme_page.cpp src/voice_page.cpp src/notify_page.cpp src/community.cpp src/lobbies.cpp src/messages.cpp src/achievements.cpp src/games_page.cpp
+        src/assets.cpp src/gfx.cpp src/net.cpp src/chatlink.cpp src/port.cpp src/probe.cpp src/join.cpp src/sysui.cpp src/d3dcompile.cpp src/encore_look.cpp
         "$imgui/imgui.cpp" "$imgui/imgui_draw.cpp" "$imgui/imgui_tables.cpp" "$imgui/imgui_widgets.cpp" "$imgui/backends/imgui_impl_dx12.cpp")
 libs=(-ld3d12 -ldxgi -ldxguid -luuid -lole32 -luser32 -lgdi32 -lwinhttp -lws2_32)
 
@@ -85,6 +89,8 @@ single() {
 target=${1:-dll}
 case "$target" in
     memtest) single tests/memnotice_test.cpp build/memnotice-test.exe ;;
+    sessiontest) single tests/session_gate_test.cpp build/session-gate-test.exe ;;
+    jsontest) single tests/json_test.cpp build/json-test.exe ;;
     chaintest)
         single tests/swapchain_test.cpp build/swapchain-test.exe -ld3d12 -ldxgi -ldxguid -luuid -luser32
         # the same test beside a stand-in dxgi.dll that loads before DXGI's own (tests/proxy_dxgi.cpp)
@@ -108,6 +114,11 @@ case "$target" in
         compile "${common[@]}" tests/link_test.cpp
         "$CXX" "${link[@]}" -o build/link-test.exe "$(obj_of tests/link_test.cpp)" $(common_objs) "${libs[@]}"
         echo "built: guide/build/link-test.exe" ;;
+    uitest)
+        icons
+        compile "${common[@]}" tests/ui_test.cpp
+        "$CXX" "${link[@]}" -o build/ui-test.exe "$(obj_of tests/ui_test.cpp)" $(common_objs) "${libs[@]}"
+        echo "built: guide/build/ui-test.exe" ;;
     dll)
         icons
         # the platform version is a define of overlay.cpp's, not a file it includes
@@ -116,6 +127,6 @@ case "$target" in
         "$CXX" "${link[@]}" -s -shared -o build/FH2MPGuide.dll "$(obj_of src/overlay.cpp -mod)" "$(obj_of src/voice.cpp)" "$(obj_of src/sfx.cpp)" $(common_objs) \
             "${libs[@]}" -l:libopus.a
         echo "built: guide/build/FH2MPGuide.dll" ;;
-    all) for t in dll preview voicetest sfxtest memtest chaintest linktest; do bash ./build.sh "$t"; done ;;
-    *) echo "usage: build.sh [dll|preview|voicetest|sfxtest|memtest|chaintest|linktest|all]" >&2; exit 2 ;;
+    all) for t in dll preview voicetest sfxtest memtest sessiontest jsontest chaintest linktest uitest; do bash ./build.sh "$t"; done ;;
+    *) echo "usage: build.sh [dll|preview|voicetest|sfxtest|memtest|sessiontest|jsontest|chaintest|linktest|uitest|all]" >&2; exit 2 ;;
 esac

@@ -41,24 +41,45 @@ fn bundle(locale: &str) -> Option<Bundle> {
 /// The locales the launcher has (`en-US` first). A locale with no translated message yet (Crowdin exports an empty file for every
 /// target language) is left out, so it is neither offered nor picked.
 pub fn available() -> Vec<&'static str> {
-    let mut v: Vec<&str> = LOCALES.iter().map(|(l, ..)| *l).filter(|l| *l == SOURCE || !ids(l).is_empty()).collect();
-    v.sort_by_key(|l| (*l != SOURCE, *l));
-    v.dedup();
-    v
+    // the files are compiled in: read once (each look parsed every locale's files)
+    static AVAILABLE: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    AVAILABLE
+        .get_or_init(|| {
+            let mut v: Vec<&str> = LOCALES.iter().map(|(l, ..)| *l).collect();
+            v.sort_by_key(|l| (*l != SOURCE, *l));
+            v.dedup();
+            v.retain(|l| *l == SOURCE || !ids(l).is_empty());
+            v
+        })
+        .clone()
 }
 
 /// The best of the available locales for `wanted` (`de-AT` -> `de-DE` when only that exists, `pt` -> `pt-BR`), else en-US.
 pub fn pick(wanted: &str) -> &'static str {
+    pick_from(wanted, &available())
+}
+
+/// `pick` among `avail`. Chinese goes by its script: Traditional (`zh-Hant`, and Taiwan's, Hong Kong's and Macau's) to zh-TW, the rest to
+/// zh-CN, rather than to whichever Chinese sorts first.
+fn pick_from(wanted: &str, avail: &[&'static str]) -> &'static str {
     let wanted = wanted.replace('_', "-");
     let wanted = wanted.split('.').next().unwrap_or("");
-    let avail = available();
     if let Some(l) = avail.iter().find(|l| l.eq_ignore_ascii_case(wanted)) {
         return l;
     }
-    let lang = wanted.split('-').next().unwrap_or("").to_lowercase();
+    let parts: Vec<String> = wanted.split('-').map(str::to_lowercase).collect();
+    let lang = parts.first().cloned().unwrap_or_default();
+    if lang == "zh" {
+        let traditional = parts.iter().skip(1).any(|p| ["hant", "tw", "hk", "mo"].contains(&p.as_str()));
+        let want = if traditional { "zh-TW" } else { "zh-CN" };
+        if let Some(l) = avail.iter().find(|l| **l == want) {
+            return l;
+        }
+    }
     avail
-        .into_iter()
+        .iter()
         .find(|l| !lang.is_empty() && l.split('-').next().is_some_and(|x| x.eq_ignore_ascii_case(&lang)))
+        .copied()
         .unwrap_or(SOURCE)
 }
 
@@ -208,14 +229,45 @@ mod tests {
         assert_eq!(pick("uk"), "uk-UA");
         assert_eq!(pick("zh-Hans-CN"), "zh-CN");
         assert_eq!(locale_for("ja-JP"), "ja-JP");
+        // Chinese by its script, whatever sorts first (Hong Kong's and Taiwan's got Simplified Chinese)
+        let both = ["en-US", "zh-CN", "zh-TW"];
+        for (wanted, want) in [
+            ("zh-Hant-TW", "zh-TW"),
+            ("zh-HK", "zh-TW"),
+            ("zh_MO", "zh-TW"),
+            ("zh-Hant", "zh-TW"),
+            ("zh-SG", "zh-CN"),
+            ("zh", "zh-CN"),
+        ] {
+            assert_eq!(pick_from(wanted, &both), want, "{wanted}");
+        }
+        assert_eq!(pick_from("zh-HK", &["en-US", "zh-CN"]), "zh-CN", "no Traditional yet: Chinese still");
     }
 
+    /// Every message a translation has formats as its own words. Nothing here names a translation's words:
+    /// a translator changing one on Crowdin never fails the Crowdin pull request.
     #[test]
     fn translations_format() {
-        assert_eq!(Strings::new("ja-JP").tr("page-home"), "ホーム");
-        assert_eq!(Strings::new("ru-RU").tr("tile-exit"), "Выход");
-        assert_eq!(Strings::new("uk-UA").tr_args("friends-online", &[("count", 3.into())]), "3 онлайн");
-        assert_eq!(Strings::new("zh-CN").tr("page-settings"), "设置");
+        let english = Strings::new(SOURCE);
+        for l in available().into_iter().filter(|l| *l != SOURCE) {
+            let s = Strings::new(l);
+            let main = s.main.as_ref().expect("an available locale has its bundle");
+            for id in ids(l).keys() {
+                // the messages English shows without variables: the translation shows its own words
+                if english.tr(id) != *id {
+                    assert!(
+                        Strings::format(main, id, None).is_some_and(|w| !w.is_empty()),
+                        "{l}: {id} does not format"
+                    );
+                }
+            }
+            if ids(l).contains_key("friends-online") {
+                assert!(
+                    s.tr_args("friends-online", &[("count", 3.into())]).contains('3'),
+                    "{l}: friends-online lost its count"
+                );
+            }
+        }
     }
 
     /// Crowdin's files are partial (2026-11-19: 15 locales with a few messages each): every message a locale lacks is the English one,
@@ -232,11 +284,20 @@ mod tests {
                 assert_eq!(s.tr(id), english.tr(id), "{l}: {id}");
             }
         }
-        // a Crowdin locale of 2026-11-19 with a few messages: its own where it has one, English where not
-        let de = Strings::new("de-DE");
+        // a translation of a few messages, made here (not Crowdin's, whose files change): its own where it has one, English where not
+        let id: unic_langid::LanguageIdentifier = "de-DE".parse().unwrap();
+        let mut b = Bundle::new_concurrent(vec![id]);
+        b.set_use_isolating(false);
+        b.add_resource(FluentResource::try_new("page-home = Startseite\n".to_string()).unwrap())
+            .unwrap();
+        let de = Strings {
+            locale: "de-DE",
+            main: Some(b),
+            english: bundle(SOURCE).unwrap(),
+        };
         assert_eq!(de.tr("page-home"), "Startseite");
-        assert!(!ids("de-DE").contains_key("update-title"));
-        assert_eq!(de.tr("update-title"), "Encore Update");
+        assert_eq!(de.tr("update-title"), english.tr("update-title"));
+        assert_ne!(english.tr("update-title"), "update-title");
     }
 
     #[test]

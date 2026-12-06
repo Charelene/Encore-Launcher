@@ -18,31 +18,30 @@
 
 enum class PadEvent { Toggle, Up, Down, Left, Right, A, B, X, Y, Lb, Rb, Lt, Rt, L3, Start, OpenInvite };
 
-// XInput button bits (0x0400 is the Guide button, reported by XInputGetStateEx only).
+// XInput button bits.
 namespace padbits {
 constexpr uint16_t Up = 0x0001, Down = 0x0002, Left = 0x0004, Right = 0x0008, Start = 0x0010, L3 = 0x0040, Lb = 0x0100, Rb = 0x0200,
-                   Guide = 0x0400, A = 0x1000, B = 0x2000, X = 0x4000, Y = 0x8000;
+                   A = 0x1000, B = 0x2000, X = 0x4000, Y = 0x8000;
 }
 
-// Readings (buttons, triggers, left stick, time) into events: the Guide button held for hold_ms (half a second; two on Linux) toggles, a
-// short press closes an open Guide, navigation only while open, a held direction repeats after 400 ms then every 80 ms. With start_hold
-// (Linux, where Steam keeps the Guide button in Gaming Mode and a Steam Deck has none; the user, 2026-11-20) Start held as long toggles
-// too, and a short Start is Start when it is let go, so that a hold never reaches the game first.
+// Readings (buttons, triggers, left stick, time) into events: Start (the Menu button) held for HOLD_MS toggles the Guide, everywhere
+// (the user, 2026-11-27: the Guide button is gone, it caused too many issues; Steam keeps it in Gaming Mode, Game Bar wants it on
+// Windows, a Steam Deck has none). A short Start is Start when it is let go, so that a hold never reaches the game first (the overlay
+// keeps it from the game while it is held: overlay.cpp hold_start_back). Navigation only while open, a held direction repeats after
+// 400 ms then every 80 ms.
 struct PadReader {
-    static constexpr uint64_t GUIDE_HOLD_MS = 500, LINUX_HOLD_MS = 2000, REPEAT_DELAY_MS = 400, REPEAT_EVERY_MS = 80;
-    uint64_t hold_ms = GUIDE_HOLD_MS;
-    bool start_hold = false;
+    static constexpr uint64_t HOLD_MS = 1500, REPEAT_DELAY_MS = 400, REPEAT_EVERY_MS = 80;  // HOLD_MS was 2500 (the user, 2026-12-01: shorter)
     uint16_t prev = 0;
     bool prev_lt = false, prev_rt = false;
     bool was_open = false, dir_blocked = false;
-    bool guide_down = false, guide_fired = false;
-    uint64_t guide_since = 0;
     bool start_down = false, start_fired = false;
     uint64_t start_since = 0;
     int dir = -1;  // PadEvent of the held direction, or -1
     uint64_t next_at = 0;
     // Appends the events of one reading to out (at most 16); returns how many. lt, rt: the triggers, 0..255.
     int feed(uint16_t buttons, uint8_t lt, uint8_t rt, int16_t lx, int16_t ly, uint64_t now_ms, bool open, PadEvent* out);
+    // How long Start has been held toward the hold at now_ms (for the hold ring, hold_ring.h), or -1 when it is not.
+    int64_t held(uint64_t now_ms) const { return start_down && !start_fired ? int64_t(now_ms - start_since) : -1; }
 };
 
 // A font's hhea ascender and descender in em. The fonts are loaded so that a size of N draws N-pixel em glyphs, as CSS's font-size does
@@ -91,10 +90,24 @@ struct GuideAssets {
     std::unordered_map<uint64_t, ImTextureID> pics;  // other players' pictures by xuid, as they arrive from the server
     AchToastArt ach;              // the achievement toast's art, when the player has the Xbox app
 
+    // The games' logos by game id (the package's Mount\Logo.png, which Encore's dash turns into textures: dash_host.cpp)
+    std::unordered_map<std::string, ImTextureID> logos;
+
     ImTextureID pic(uint64_t xuid) const {
         auto it = pics.find(xuid);
         return it == pics.end() ? 0 : it->second;
     }
+    ImTextureID logo(const std::string& id) const {
+        auto it = logos.find(id);
+        return it == logos.end() ? 0 : it->second;
+    }
+};
+
+// A game the launcher knows (Guide::set_games), for the Games page over the dash. id: "fh2", "fh3", "fh", "fm4", "fm5", "fm6" (the key
+// of GuideAssets::logos); installed: its package is on this PC (the logo is its Mount\Logo.png).
+struct GameEntry {
+    std::string id, name;
+    bool installed = false;
 };
 
 // Loads Segoe UI, Segoe UI Bold and the embedded Material Icons into ImGui's atlas with CSS sizing (assets.cpp). Needs an ImGui context.
@@ -121,7 +134,7 @@ enum class ToastKind { Invite, Info, Saving, Warning };
 
 enum class GuideAction {
     None, Resume, Invite, AcceptInvite, DeclineInvite, FriendRequest, AcceptFriend, DeclineFriend, RemoveFriend, SendText, ReadChat,
-    HideText, Join, SetProfile, JoinGame, Lookup, Achievements, SetTheme, SetVoice, SetNotify, SetLayout
+    HideText, Join, SetProfile, JoinGame, Lookup, Achievements, SetTheme, SetVoice, SetNotify, SetLayout, HoldLobby, CancelHold
 };
 
 // What the overlay must ask of the server after an event.
@@ -130,8 +143,8 @@ struct GuideRequest {
     uint64_t xuid = 0;
     int64_t id = 0;
     std::string name;  // the other player (the chat's id for ReadChat; the gamertag asked for, for FriendRequest; the field for SetProfile)
-    std::string text;  // Invite, SendText, SetProfile: the words; Join: the lobby's id
-    std::string kind;  // Join: the lobby's kind; JoinGame: the session's template
+    std::string text;  // Invite, SendText, SetProfile: the words; Join, HoldLobby: the lobby's id (HoldLobby: empty for a new lobby)
+    std::string kind;  // Join: the lobby's kind; JoinGame: the session's template; HoldLobby: a new lobby's kind
     std::string scid;  // JoinGame: the session's service configuration (text holds the session's name, name whose game it is)
 };
 
@@ -157,12 +170,14 @@ struct Opt {
     uint32_t icon = 0;
 };
 
-enum class Page { Home, Community, Profile, EditProfile, Message, CreateNew, Recipients, Compose, Keyboard, Achievements, Compare, AchDetail, Theme, Voice, Notifications };
+enum class Page { Home, Community, Profile, EditProfile, Message, CreateNew, Recipients, Compose, Keyboard, Achievements, Compare, AchDetail, Theme, Voice, Notifications,
+                  Lobbies, Lobby, Games };
 enum CommunityTab { TabParty = 0, TabFriends = 1, TabMessages = 2, TabPlayers = 3 };
 // What a message box was shown for: just to tell (OK), or the question before a written message is dropped.
 // BoxThenClose: told from a closed Guide (the game's own Invite Friends), so OK closes it again.
 // BoxExitSession: the 360's question before a join takes the player out of the game they are in.
-enum BoxTag { BoxInfo = 0, BoxDiscard = 1, BoxThenClose = 2, BoxExitSession = 3 };
+// BoxNewLobby: Y on the Lobbies page, the kind of a new lobby (Online Free Roam, Online Road Trip, Cancel).
+enum BoxTag { BoxInfo = 0, BoxDiscard = 1, BoxThenClose = 2, BoxExitSession = 3, BoxNewLobby = 4 };
 
 class Guide {
 public:
@@ -171,6 +186,13 @@ public:
     // The game itself joins a session it is handed (join.cpp found the game's code): an accepted invite then needs no words. When false
     // the seat is held and a message box tells the player to go online by hand.
     bool game_joins = false;
+    // The Guide runs over Encore's dash, not in the game: a seat held in a lobby is taken by starting the game (PlayGame), not by
+    // handing a running game the session. The pages the dash opens it on (open_community, open_lobbies, open_profile_for_game) are its
+    // only page then: B closes the Guide, back to the dash, and the Guide's menu is what Start held opens.
+    bool over_dash = false;
+    // Over the dash: the games the launcher knows, for the Games page (Achievements: A opens a game's achievements). Their logos are
+    // GuideAssets::logos'. The Achievements row on the Games blade is greyed without them.
+    void set_games(const std::vector<GameEntry>& games);
 
     void toggle(double now);
     // The game's own Invite Friends: the Guide opens on a game invite's recipients; sending it closes the Guide again.
@@ -178,8 +200,25 @@ public:
     // here from the Guide's picture of the player's game, which can be half a minute old (win1 2026-11-11: refused twice right after a
     // private Free Roam started); the server refuses at Send when nobody can be seated.
     void open_invite(double now);
-    // Opens straight on Community's tab (the preview tool).
+    // Opens straight on Community's tab (Encore's dash: Friends and Messages; the preview tool). Over the dash it is the Guide's only
+    // page (over_dash); elsewhere the Guide's menu is behind it.
     void open_community(int tab, double now);
+    // Opens straight on Lobbies (lobbies.cpp), as Encore's dash's Lobbies tiles do, on a game's tab (0 Forza Horizon 2, 1 Forza Horizon 3).
+    void open_lobbies(double now, int game = 0);
+    // The screen on top (the tests' look at where the Guide is).
+    Page screen() const { return stack_.back(); }
+    // The Lobbies page or a lobby is on screen: the lobbies are read while it is (net_watch_lobbies).
+    bool lobbies_open() const { return open && (page() == Page::Lobbies || page() == Page::Lobby); }
+    // Forza Horizon 3's lobbies, which the host reads and gives (Encore's dash, from the FH3MP server). With fh3_given the Lobbies page
+    // has a tab per game; the Guide's own worker reads only Forza Horizon 2's. A seat held or let go there is asked of the host
+    // (HoldLobby and CancelHold with id 1) and its answer given back by fh3_hold_done.
+    bool fh3_given = false;
+    LobbySet fh3_lobbies;
+    bool wants_fh3_lobbies() const { return fh3_given && lobbies_open() && lobby_game_ == 1; }
+    void fh3_hold_done(bool ok, const std::string& message, bool cancel, bool new_lobby, double now);
+    // Players online by game (0 Forza Horizon 2, 1 Forza Horizon 3) as the host last read its servers (Encore's dash), -1 unknown: the
+    // Lobbies page's tabs say them.
+    int64_t online[2] = {-1, -1};
     // The game asked the Xbox system UI for a player's gamercard: the Guide opens on that player's profile alone (B closes the Guide).
     void open_profile_for_game(uint64_t xuid, double now);
     // The game asked for the system keyboard: the Guide opens on its keyboard alone, with the game's title, description and text.
@@ -194,6 +233,9 @@ public:
     bool take_game_people(std::vector<uint64_t>* chosen);
     // One pad or key event while open; what the overlay must ask of the server.
     std::vector<GuideRequest> handle(PadEvent e, double now);
+    // The mouse over the frame last drawn (x, y in its pixels): moved, it focuses the row under it; a left click presses what is under it
+    // (a legend's button, a row: focused and chosen, a blade's tab); the wheel moves the focus up (wheel > 0) or down a row a notch.
+    std::vector<GuideRequest> pointer(float x, float y, bool moved, bool click, int wheel, double now);
     // The keyboard screen is up: typed characters go to type_char ('\b' backspace, '\r' done).
     bool typing() const { return open && page() == Page::Keyboard && !box_.on; }
     std::vector<GuideRequest> type_char(uint32_t cp, double now);
@@ -207,18 +249,20 @@ public:
     // Xbox 360's notification, 2 the Xbox One's toast. A change comes back as SetNotify (id: the style).
     void set_notify(int style) { ach_style_ = style == 1 || style == 2 ? style : 0; }
     int ach_style() const { return ach_style_; }
-    // How the Guide itself is laid out (Settings > System): 0 the Xbox 360's blades, 1 the Xbox One's panel (one.h). The theme's
-    // surfaces follow it. A change comes back as SetLayout (id: the layout).
+    // How the Guide itself is laid out (Settings > System): 0 the Xbox 360's blades, 1 the Xbox One's panel (one.h), 2 the Encore look
+    // (encore_look.cpp). The theme's surfaces follow it. A change comes back as SetLayout (id: the layout).
     void set_guide_style(int style) {
-        guide_style_ = style == 1 ? 1 : 0, theme_layout(guide_style_);
+        guide_style_ = style == 1 || style == 2 ? style : 0, theme_layout(guide_style_);
         messages_.clamp(1 + int(messages().size()), msg_rows());  // the layouts show different numbers of messages
     }
+    int guide_style() const { return guide_style_; }
     void open_choices(int which, double now);  // 0 Settings > Notifications, 1 Settings > System
     // Settings > Theme, opened on the theme in use (theme_page.cpp).
     void open_theme(double now);
     // Who is talking right now (the voice engine's list: xuids, 0 for this player): the Players tab marks them.
     void set_talking(const uint64_t* ids, int n) { talking_.assign(ids, ids + n); }
-    // This player's unlocked achievements as the Achievements mod's file has them (not known: the Achievements row is greyed).
+    // This player's unlocked achievements as the Achievements mod's file has them (not known: the Achievements row is greyed; over the
+    // dash, with no file on this PC, the list the server keeps for this player stands in: refresh_ach).
     void set_achievements(const AchUnlocks& u);
     // An achievement was unlocked: its toast (they queue). gamerscore -1: none to show (the Mythic Achievement, whose name is the game's);
     // percent -1: not known (a rare one's share of players); index: its place in the list, for opening the Guide on it (-1: none).
@@ -349,6 +393,31 @@ private:
     int ach_style_ = 0, notify_row_ = 0, guide_style_ = 0, choice_page_ = 0;
     Tween notify_bar_;
     ListFocus party_;
+    // Lobbies (lobbies.cpp): the list's focus; the lobby open (its id), its tab (0 the lobby's options, 1 its players) and focus in each
+    ListFocus lobbies_;
+    int lobby_game_ = 0;  // the game's tab: 0 Forza Horizon 2, 1 Forza Horizon 3 (fh3_given)
+    double lobby_game_at_ = -10;
+    const LobbySet& lobby_set() const { return lobby_game_ == 1 ? fh3_lobbies : social_.lobbies; }
+    std::string lobby_id_;
+    int lobby_tab_ = 0, lobby_dir_ = 1, lobby_row_[2] = {0, 0};
+    double lobby_at_ = -10;
+    Tween lobby_bar_;
+    ListFocus lobby_players_;
+    bool holding_ = false;  // a seat is being held or let go: the options wait for the server
+    const LobbyRoom* lobby_now() const;  // the lobby open, as the server last listed it (null: gone)
+    std::vector<Opt> lobby_options() const;
+    int lobby_rows() const;           // the list's rows on screen (one fewer under the held seat's band)
+    bool hold_live() const;           // a seat is held in this game's lobbies and has time left
+    std::vector<std::string> lobby_lines(const LobbyRoom& r) const;  // mode, what it is doing, how full (or the held seat's time left)
+    int hold_left() const;  // seconds the held seat has left, -1 when none
+    void hold_lobby(const std::string& id, const std::string& kind, std::vector<GuideRequest>& out);
+    void on_hold(const NetResult& r, double now);
+    void handle_lobbies(PadEvent e, std::vector<GuideRequest>& out, double now);
+    void handle_lobby(PadEvent e, std::vector<GuideRequest>& out, double now);
+    void draw_lobbies(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_lobby(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_lobbies_one(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float op, double now);
+    void draw_lobby_one(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float op, double now);
     void handle_voice(PadEvent e, std::vector<GuideRequest>& out, double now);
     void draw_voice(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
     void handle_notify(PadEvent e, std::vector<GuideRequest>& out, double now);
@@ -372,9 +441,15 @@ private:
     int draft_row_ = 0;
     Tween draft_bar_;
     Keys keys_;
-    // achievements: this player's, the focused tile and the first row of tiles on screen
-    AchUnlocks ach_;
+    // achievements: this player's (the page lists ach_: the mod's file, ach_file_, or over the dash without one the server's list of this
+    // player, ach_server_), the focused tile and the first row of tiles on screen
+    AchUnlocks ach_, ach_file_, ach_server_;
+    uint64_t ach_server_for_ = 0;  // whose list ach_server_ is
     int ach_focus_ = 0, ach_top_ = 0;
+    // the Games page (games_page.cpp): the games the dash gave and its list's focus
+    static constexpr int GAME_ROWS = 7;  // 69-unit rows under the header
+    std::vector<GameEntry> games_;
+    ListFocus games_list_;
     // the achievement toast: the one showing, the ones waiting
     struct AchToast {
         AchTier tier = AchTier::Normal;
@@ -406,7 +481,8 @@ private:
     // the message box (shown over the page; one that arrives while the Guide is closed waits for the next opening)
     Box box_, box_waiting_;
     // a join held back by the Exit Session question: the invite to accept, or the player whose game to join
-    int held_ = 0;  // 0 none, 1 an invite, 2 a player's game
+    int held_ = 0;  // 0 none, 1 an invite, 2 a player's game, 3 a lobby (held_lobby_: its id)
+    std::string held_lobby_;
     MessageItem held_msg_;
     Friend held_player_;
     std::vector<GuideRequest> wanted_;
@@ -433,6 +509,7 @@ private:
     void entered(Page p, double now);
     void switch_to(int b, double now);
     void fix_home_focus();
+    void refresh_ach();
     void open_on_toast(double now);
     void show_box(int tag, const char* title, const std::string& body, std::vector<std::string> buttons, double now);
     void box_done(int tag, int button, std::vector<GuideRequest>& out, double now);
@@ -454,6 +531,8 @@ private:
     void handle_game_pick(PadEvent e, double now);
     std::vector<MessageItem> messages() const;
     std::vector<Opt> home_rows(int blade) const;
+    std::vector<Opt> shown_rows(int blade) const;
+    void encore_blade(double now);
     std::vector<Opt> profile_options(int tab) const;
     std::vector<Opt> message_options(const MessageItem& m) const;
     std::vector<Opt> create_options() const;
@@ -470,6 +549,8 @@ private:
     // The right half of a profile screen (artboards 8 and 9): the player's card, and under it the gamer or the personal pane.
     void profile_side(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float x, float top, const Friend& p, bool personal,
                       float pop, float fade) const;
+    void profile_side_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float x, float top, const Friend& p, bool personal,
+                      float pop, float fade) const;
     void send_draft(std::vector<GuideRequest>& out, double now);
     void end_flow(double now);
     void delete_message(const MessageItem& m, std::vector<GuideRequest>& out, double now);
@@ -485,6 +566,16 @@ private:
     void handle_pick(PadEvent e, std::vector<GuideRequest>& out, double now);
     void handle_compose(PadEvent e, std::vector<GuideRequest>& out, double now);
     void handle_keyboard(PadEvent e, std::vector<GuideRequest>& out, double now);
+    void handle_games(PadEvent e, std::vector<GuideRequest>& out, double now);
+    void draw_games(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void open_games(double now);  // the Games page, from the Achievements row of the Games blade
+    // what the Games page says of a game: the line under its name, whether its list opens, and the Gamerscore earned (-1: none)
+    struct GameAch {
+        std::string line;
+        bool opens = false;
+        int score = -1;
+    };
+    GameAch game_ach(const GameEntry& g) const;
     void handle_achievements(PadEvent e, double now);
     void open_compare(const Friend& them, std::vector<GuideRequest>& out, double now);
     void handle_compare(PadEvent e, double now);
@@ -510,6 +601,28 @@ private:
                     bool focused, bool greyed, int check, float op) const;
     void draw_toast(ImDrawList* dl, const GuideAssets& a, float s, ImVec2 origin, double now);
     void draw_ach_toast(ImDrawList* dl, const GuideAssets& a, float s, ImVec2 origin, double now);
+    // the Encore look (the Encore layout, in any theme): the canvas' own frame and pages (guide.cpp, encore_look.cpp)
+    void draw_encore(ImDrawList* dl, const GuideAssets& a, float w, float h, ImVec2 origin, float s, double now);
+    void draw_header_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, float left, float width,
+                            const char* title, float title_op);
+    void draw_box_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float w, float h, double now);
+    void draw_home_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_community_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_profile_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_edit_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_message_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_create_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_pick_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_compose_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_keyboard_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_achievements_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_compare_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_ach_detail_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_theme_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_voice_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_notify_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_lobbies_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
+    void draw_lobby_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now);
     void draw_ach_toast_360(ImDrawList* dl, const GuideAssets& a, float s, ImVec2 origin, float t);
     void draw_ach_toast_one(ImDrawList* dl, const GuideAssets& g, float s, ImVec2 origin, float a);
     void draw_home_one(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float op, double now);

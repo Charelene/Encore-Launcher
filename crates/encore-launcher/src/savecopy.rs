@@ -93,10 +93,15 @@ pub fn start(from: PathBuf, to: PathBuf, elevated: bool, tx: Sender<Done>, wake:
     });
 }
 
+/// The two words after save-copy, whatever they start with (a folder can be named "--x"); flags elsewhere (--dev) are left alone.
+fn copy_args(args: &[String]) -> Option<(&String, &String)> {
+    let i = args.iter().position(|a| a == "save-copy")?;
+    Some((args.get(i + 1)?, args.get(i + 2)?))
+}
+
 /// `--cli save-copy <from> <to>`: the copy alone (what the elevated Encore runs). -> exit code 0 when copied.
 pub fn cli(args: &[String]) -> Result<(), String> {
-    let rest: Vec<&String> = args.iter().filter(|a| !a.starts_with("--") && a.as_str() != "save-copy").collect();
-    let [from, to] = rest[..] else {
+    let Some((from, to)) = copy_args(args) else {
         return Err("save-copy needs <from> <to>".into());
     };
     let to = std::path::absolute(to).unwrap_or_else(|_| PathBuf::from(to));
@@ -117,12 +122,13 @@ pub fn cli(args: &[String]) -> Result<(), String> {
 /// folders made above `target` up to `kept`, `target`'s and the backup's trees, and the backups folder.
 #[cfg(unix)]
 fn give_back(uid: u32, kept: &Path, target: &Path, backup: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::{MetadataExt, chown};
+    use std::os::unix::fs::{MetadataExt, lchown};
     let gid = std::fs::read_to_string("/etc/passwd")
         .ok()
         .and_then(|t| passwd_gid(&t, uid))
         .unwrap_or(std::fs::metadata(kept)?.gid());
-    let own = |p: &Path| chown(p, Some(uid), Some(gid));
+    // lchown: a link put in the player's folder after the copy is given back itself, never what it points to (this runs as root)
+    let own = |p: &Path| lchown(p, Some(uid), Some(gid));
     let mut parent = target.parent();
     while let Some(p) = parent.filter(|p| *p != kept && p.starts_with(kept)) {
         own(p)?;
@@ -154,6 +160,27 @@ fn passwd_gid(passwd: &str, uid: u32) -> Option<u32> {
     })
 }
 
+/// One argument as CommandLineToArgvW (and the C runtime) reads it back: in quotes, a quote escaped, the backslashes before a quote and
+/// before the closing quote doubled (`C:\Saves\` would otherwise end as `C:\Saves"`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn win_quote(arg: &str) -> String {
+    let mut out = String::from("\"");
+    let mut slashes = 0;
+    for c in arg.chars() {
+        if c == '\\' {
+            slashes += 1;
+            continue;
+        }
+        let n = if c == '"' { slashes * 2 + 1 } else { slashes };
+        out.extend(std::iter::repeat_n('\\', n));
+        out.push(c);
+        slashes = 0;
+    }
+    out.extend(std::iter::repeat_n('\\', slashes * 2));
+    out.push('"');
+    out
+}
+
 /// Runs this Encore elevated (the UAC prompt) with `--cli save-copy` and waits for it.
 #[cfg(windows)]
 fn as_admin(from: &Path, to: &Path) -> Result<(), String> {
@@ -163,7 +190,11 @@ fn as_admin(from: &Path, to: &Path) -> Result<(), String> {
     let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let (verb, file) = (wide("runas"), wide(&exe.display().to_string()));
-    let params = wide(&format!("--cli save-copy \"{}\" \"{}\"", from.display(), to.display()));
+    let params = wide(&format!(
+        "--cli save-copy {} {}",
+        win_quote(&from.display().to_string()),
+        win_quote(&to.display().to_string())
+    ));
     // SAFETY: the strings outlive the call; the process handle is closed once waited on.
     unsafe {
         let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
@@ -245,6 +276,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// The elevated copy's two paths come back as they went, also ending in a backslash or holding a quote or spaces; on Windows the
+    /// line is read back by Windows' own CommandLineToArgvW.
+    #[test]
+    fn the_elevated_copys_paths_come_back_whole() {
+        let cases = [
+            (r"C:\Saves\", r#""C:\Saves\\""#),
+            (r"C:\My Saves\x", r#""C:\My Saves\x""#),
+            (r#"C:\odd"name"#, r#""C:\odd\"name""#),
+            (r#"C:\a\"b"#, r#""C:\a\\\"b""#),
+            ("", r#""""#),
+        ];
+        for (arg, want) in cases {
+            assert_eq!(win_quote(arg), want, "{arg}");
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::LocalFree;
+            use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
+            for (arg, _) in cases {
+                let line = format!("encore.exe --cli save-copy {} {}", win_quote(arg), win_quote("D:\\to\\"));
+                let wide: Vec<u16> = line.encode_utf16().chain(Some(0)).collect();
+                let mut n = 0;
+                // SAFETY: `wide` is NUL-terminated; the array Windows returns holds `n` NUL-terminated strings and is freed with LocalFree.
+                let got: Vec<String> = unsafe {
+                    let v = CommandLineToArgvW(wide.as_ptr(), &mut n);
+                    assert!(!v.is_null());
+                    let out = (0..n as usize)
+                        .map(|i| {
+                            let p = *v.add(i);
+                            let len = (0..).take_while(|&k| *p.add(k) != 0).count();
+                            String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+                        })
+                        .collect();
+                    LocalFree(v.cast());
+                    out
+                };
+                assert_eq!(got, ["encore.exe", "--cli", "save-copy", arg, "D:\\to\\"], "{line}");
+            }
+        }
+        // and the copy's command reads them by place, a folder named like a flag too
+        let args: Vec<String> = ["save-copy", "--odd folder", "to", "--dev"].map(String::from).into();
+        let (from, to) = copy_args(&args).unwrap();
+        assert_eq!((from.as_str(), to.as_str()), ("--odd folder", "to"));
+        assert!(copy_args(&["save-copy".to_string(), "only-one".to_string()]).is_none());
+        assert!(cli(&["save-copy".to_string()]).is_err());
     }
 
     /// A profile as test_saves.py makes one: a revision's BinarySaveState and a log beside it.

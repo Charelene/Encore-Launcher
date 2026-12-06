@@ -23,6 +23,10 @@ GuidePath path_in(const GuidePath& dir, const char* rel);
 struct GuideFile;
 GuideFile* file_open(const GuidePath& path);  // null when it cannot be opened
 uint64_t file_size(GuideFile* f);              // Windows: GetFileSize's 32 bits, as the Guide always read it
+// When the file was last written, and the system's clock now, in 100 ns ticks since 1601 (Windows' FILETIME; Linux: its seconds on the
+// same scale); 0 when it is not known.
+uint64_t file_written(GuideFile* f);
+uint64_t system_ticks();
 // Up to n bytes into buf (fewer only at the file's end); false on an error.
 bool file_read(GuideFile* f, void* buf, size_t n, size_t* got);
 void file_close(GuideFile* f);

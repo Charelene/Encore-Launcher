@@ -215,6 +215,9 @@ impl Dash {
             "guide-messages" => {
                 self.guide_open(super::guide::Open::Messages);
             }
+            "guide-lobbies" => {
+                self.guide_open(super::guide::Open::Lobbies(self.selected));
+            }
             "lobbies" | "lobby" | "lobby-players" | "lobby-held" | "fh2-lobbies" | "fh2-lobby" | "fh2-lobby-players" | "fh2-lobby-held" => {
                 self.demo_lobbies(name)
             }
@@ -429,13 +432,18 @@ impl Dash {
         });
     }
 
-    /// The offered crash was answered (sent, or not): nothing up to it is offered again.
+    /// The offered crash was answered (sent, or not): nothing up to it is offered again, and its report goes.
     fn crash_handled(&mut self) {
         if let Some((_, c, _)) = self.flow.crash.take() {
-            let dir = encore_core::paths::config_dir(self.dev);
-            let mut s = Settings::load(&dir, None, self.dev);
-            crashreport::handled(&mut s, &dir, self.dev, &c);
+            self.save_crash_handled(&c);
         }
+    }
+
+    /// Saves that the player answered the offer for `c` (crashreport::handled); its report stays.
+    fn save_crash_handled(&self, c: &Crash) {
+        let dir = encore_core::paths::config_dir(self.dev);
+        let mut s = Settings::load(&dir, None, self.dev);
+        crashreport::handled(&mut s, &dir, self.dev, c);
     }
 
     /// Play refused (`code`, `message`; nothing when the player cancelled).
@@ -517,7 +525,14 @@ impl Dash {
                     self.close_copy_lists();
                 }
             }
-            ("crash" | "crash-failed", Answer::Button(0)) => self.send_crash(ctx),
+            // Yes (Try again): the answer is saved now, so a send still running when Encore closes does not bring the offer back at the
+            // next start; the report stays for Try again until it is sent or cancelled
+            ("crash" | "crash-failed", Answer::Button(0)) => {
+                if let Some((_, c, _)) = &self.flow.crash {
+                    self.save_crash_handled(c);
+                }
+                self.send_crash(ctx)
+            }
             ("crash" | "crash-failed", _) => self.crash_handled(),
             ("new-server", Answer::Button(0)) => self.account_flow(crate::screens::AccountFlow::Create),
             ("close", Answer::Button(0)) => {
@@ -579,8 +594,11 @@ impl Dash {
                     self.flow.playing = Some((g, crate::presence::now(), self.flow.play_offline));
                     self.flow.doing = None;
                     self.close_progress();
+                    // Play's notes are only what the player must know or act on (a warning, a failure, something that did not install, a
+                    // feature turned off): the Guide's red warning toast, as its own "Online play is off" is. What Play did by itself
+                    // (an install, a setting put right) is in the log and not here (encore-fh2 and encore-fh3 play.rs done_quietly).
                     for n in notes {
-                        self.flow.toasts.push(ToastKind::Info, g.name(), sentence(&n), gui::I_SETTINGS);
+                        self.flow.toasts.push(ToastKind::Warning, g.name(), sentence(&n), gui::I_WARNING);
                     }
                 }
                 PlayMsg::Failed(g, code, message) => {

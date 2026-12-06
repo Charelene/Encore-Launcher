@@ -1,8 +1,9 @@
 // The Settings blade's pages of one choice. Notifications: how an unlocked achievement is shown (Guide is the Guide's own toast,
 // achievements.cpp, the default; Xbox One the same toast as the console and the Xbox app draw it; Xbox 360 the 360's own notification
 // with a rare and a mythic version made for it). System: how the Guide itself is laid out (Xbox 360, its blades, the default; Xbox One,
-// its panel, one.h). A choice applies at once; the overlay keeps it for the next start (data\bin\fh2mp-guide-notify.txt and
-// fh2mp-guide-layout.txt).
+// its panel, one.h; Encore, the design canvas' own, encore_look.cpp), the same three as the dash's Theme. A choice applies at once; the
+// overlay keeps it for the next start (data\bin\fh2mp-guide-notify.txt and fh2mp-guide-layout.txt), and the dash, which writes those
+// from its own settings, takes the layout as its Theme.
 #include <algorithm>
 
 #include "one.h"
@@ -26,7 +27,9 @@ const Choice STYLES[] = {{"Guide", 0, "Guide is the Guide's own achievement toas
                          {"Xbox One", 2, "Xbox One is the Xbox One's achievement toast, in the console's colours, with laurels on its rare and mythic versions."},
                          {"Xbox 360", 1, "Xbox 360 is the Xbox 360's achievement notification, with rare and mythic versions made for it."}};
 const Choice LAYOUTS[] = {{"Xbox 360", 0, "Xbox 360 is the Xbox 360's Guide: blades side by side, and pages in its frame."},
-                          {"Xbox One", 1, "Xbox One is the Xbox One's guide: a panel at the left of the screen with tabs along its top."}};
+                          // Xbox One (1, the Xbox One's guide: a panel at the left of the screen with tabs along its top) is hidden for
+                          // now, as the dash's Xbox One Theme is (very WIP, 2026-11-26); a layout file that says 1 still draws it
+                          {"Encore", 2, "Encore is Encore's own Guide: its blades and pages, flat, in your theme's colour."}};
 const ChoicePage PAGES[2] = {{"Notifications", "Achievements", "Choose how an achievement is shown when you unlock one.", STYLES, 3},
                              {"System", "Guide", "Choose how the Guide is laid out.", LAYOUTS, 2}};
 
@@ -119,4 +122,34 @@ void Guide::draw_notify(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, flo
     y += wrapped(dl, a, v, ts, lh, x + 431 + uu(18), y, uu(247), alpha(SIDE_TEXT, pop), pg.intro) + ts * lh;
     wrapped(dl, a, v, ts, lh, x + 431 + uu(18), y, uu(247), alpha(SIDE_TEXT, pop), pg.list[row].words);
     hint_bar(dl, a, v, HINT_X, HINT_Y, hints, 2, op);
+}
+
+// The Encore look (the canvas' Voice page, artboard-style): the choices as 56-unit rows on one panel, the chosen one ticked at its right
+// end, and under them what the page is for and what the row in focus does.
+void Guide::draw_notify_encore(ImDrawList* dl, const GuideAssets& a, ImVec2 origin, float s, float zoom, float op, double now) {
+    const ChoicePage& pg = PAGES[choice_page_];
+    const int chosen = choice_page_ ? guide_style_ : ach_style_, row = std::clamp(notify_row_, 0, pg.count - 1);
+    View v{origin, s, zoom};
+    const float L = 205, W = 862, RH = 56, TOP = 100;
+    float slide, pop, title_op;
+    page_motion(now, op, &slide, &pop, &title_op);
+    draw_header_encore(dl, a, origin, s, zoom, op, L, W, pg.title, title_op);
+    float x = L + slide;
+    ImVec2 p0 = v.pt(x, 96), p1 = v.pt(x + W, 607);
+    dl->AddRectFilled(p0, p1, alpha(PANEL, pop));
+    dl->PushClipRect(p0, p1, true);
+    std::vector<Opt> opts;
+    for (int i = 0; i < pg.count; i++) opts.push_back({pg.list[i].name, 0, true, 0});
+    enc_option_list(dl, a, v, x, TOP, W, RH, 24, 27, opts, notify_row_, notify_bar_.value(now), pop);
+    for (int i = 0; i < pg.count; i++) {
+        if (pg.list[i].value != chosen) continue;
+        ImVec2 c = v.pt(x + W - 27 - 16, TOP + i * RH + RH * 0.5f);
+        icon_mid(dl, a, v.sz(30), c.x, c.y, alpha(i == notify_row_ ? INK : WHITE, pop), 0xe5ca);  // Material Icons "check"
+    }
+    float y = TOP + pg.count * RH + 24;
+    y += wrapped(dl, a, v, 20, 1.35f, x + 27, y, W - 54, alpha(MUTED, pop), pg.intro) + 12;
+    wrapped(dl, a, v, 20, 1.35f, x + 27, y, W - 54, alpha(MUTED, pop), pg.list[row].words);
+    dl->PopClipRect();
+    const Hint hints[] = {{"A", "Select", RING_A}, {"B", "Back", RING_B}};
+    enc_hint_bar(dl, a, v, L + 27, 617, hints, 2, op);
 }

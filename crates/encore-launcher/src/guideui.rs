@@ -20,6 +20,9 @@ pub const DIM: u8 = 178;
 pub const I_TROPHY: u32 = 0xea23;
 pub const I_SETTINGS: u32 = 0xe8b8;
 pub const I_FLAG: u32 = 0xe153;
+/// Material Icons' "warning" (MaterialIcons-Regular.codepoints): the picture of a warning toast, as the Guide's own warnings have the
+/// picture of what is wrong (ui.h I_MEMORY, I_CLOUD_OFF).
+pub const I_WARNING: u32 = 0xe002;
 
 /// The Xbox 360 theme (theme.cpp: the preset "xbox360" and the XBOX360 neutrals, as theme_apply hands them out).
 pub mod x360 {

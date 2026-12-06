@@ -438,20 +438,11 @@ fn ach_rect(i: usize, top: usize) -> R {
 }
 
 /// The Gamerscore mark (achievements.cpp `g_mark`): a ring a tenth of its width thick with a bold G, `d` across, centred on (cx, cy).
-fn g_mark(s: &Surface, cx: f32, cy: f32, d: f32, ink: Rgba, alpha: f32) {
+pub(crate) fn g_mark(s: &Surface, cx: f32, cy: f32, d: f32, ink: Rgba, alpha: f32) {
     let c = colour(ink, alpha);
     crate::guideui::circle(s, eframe::egui::Pos2::new(cx, cy), d * 0.45, c, d * 0.1);
-    s.text(
-        "G",
-        r(cx - d, cy - d, 2.0 * d, 2.0 * d),
-        d * 0.62 * 0.75,
-        Face::Bold,
-        ink,
-        [0; 4],
-        Al::Center,
-        Al::Center,
-        alpha,
-    );
+    // the G's drawn shape in the ring's middle (its line box sat it off-centre: the user, 2026-11-27)
+    s.text_mid("G", cx, cy, d * 0.62 * 0.75, Face::Bold, ink, Al::Center, alpha);
 }
 
 /// A Gamerscore (`g_score`): the number ending at `right`, the mark before it, both centred on `cy`. -> where the mark starts.
@@ -895,7 +886,7 @@ impl Details {
                     )
                 } else if l.3 == Some(false) && !l.2.is_empty() {
                     // what to do rather than a version: said after what is there
-                    format!("{} · {}", l.1, l.2)
+                    format!("{} ({})", l.1, l.2)
                 } else {
                     l.1.clone()
                 }
@@ -1054,7 +1045,7 @@ impl Details {
     }
 
     pub fn pad(&mut self, e: PadEvent) {
-        // the Mods page takes every key but Start (Play from any page); LB and RB past its halves are the pages beside it
+        // the Mods page takes every key but Start (which starts nothing here, below); LB and RB past its halves are the pages beside it
         if e != PadEvent::Start
             && let Some(m) = self.mods_page()
         {
@@ -1081,8 +1072,9 @@ impl Details {
             PadEvent::Lb => self.switch_page(self.page.wrapping_sub(1)),
             PadEvent::Rb => self.switch_page(self.page + 1),
             PadEvent::A => self.press(),
-            // Start plays the game from any page (gamepad.py: Start = Play)
-            PadEvent::Start => self.activated = Some(Act::Play),
+            // a short Start starts no game, from no page (the user, 2026-12-01: "it shouldnt start a game at all"; gamepad.py had Start =
+            // Play): the game starts from the Play tiles, and Start held opens the Guide (pad.rs)
+            PadEvent::Start => {}
             PadEvent::Y if self.pages[self.page] == Page::Setup && self.report.is_some() => {
                 self.sounds.push("cue/snd_buttonselect".into());
                 self.activated = Some(Act::CopySetup);
@@ -1886,9 +1878,9 @@ mod tests {
                 ("User_ABC", true),
                 ("Azimuth", true),
                 ("User_DEF", false),
-                ("Azimuth Backup · Azimuth", true),
-                ("Copied Save · 2026-11-18 21:05", true),
-                ("Replaced Save · 2026-11-18 21:05", true),
+                ("Azimuth Backup (Azimuth)", true),
+                ("Copied Save from 2026-11-18 21:05", true),
+                ("Replaced Save from 2026-11-18 21:05", true),
             ]
         );
         let backup = slot.join(encore_core::saves::BACKUPS_DIR).join("20261118-210500");
@@ -1899,7 +1891,7 @@ mod tests {
             ("Empty", slot.join("User_DEF").display().to_string())
         );
         assert!(
-            from[0].value.ends_with("· this account") && from[1].value.starts_with("Saved "),
+            from[0].value.ends_with("on this account") && from[1].value.starts_with("Saved "),
             "{from:?}"
         );
         assert_eq!(
@@ -2320,15 +2312,30 @@ ok Azimuth       1.0.4
         assert_eq!(f.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["crash-reports"]);
     }
 
-    /// Start plays the game from any page of Game Details (gamepad.py: Start = Play).
+    /// The user (2026-12-01): "if you press the start button in dash it starts a game. it shouldnt start a game at all". A short Start on
+    /// any page of Game Details starts nothing (it was Play, gamepad.py: Start = Play); A on the Play tile still does. Not the Mods page:
+    /// it asks the registry over the network when it is entered, which a test does not do; Start skips its keys and reaches the same arm.
     #[test]
-    fn start_plays_the_game_from_any_page() {
+    fn start_starts_nothing_on_any_page_and_a_on_the_play_tile_still_plays() {
         let strings = Strings::new("en-US");
-        for page in [Page::Overview, Page::Options, Page::Setup] {
-            let mut d = Details::new(Game::Fh3, &strings, true, "", 0, page);
-            d.pad(PadEvent::Start);
-            assert_eq!(d.activated, Some(Act::Play), "{page:?}");
+        for game in [Game::Fh2, Game::Fh3] {
+            let pages = Details::new(game, &strings, true, "", 0, Page::Overview).pages;
+            for page in pages.into_iter().filter(|p| *p != Page::Mods) {
+                let mut d = Details::new(game, &strings, true, "", 0, page);
+                d.pad(PadEvent::Start);
+                assert_eq!(d.activated, None, "{game:?} {page:?}");
+                assert!(
+                    d.sounds.is_empty() && d.open_form.is_none() && d.open_link.is_none(),
+                    "{game:?} {page:?}: nothing happened"
+                );
+            }
         }
+        let mut d = Details::new(Game::Fh3, &strings, true, "", 0, Page::Overview);
+        d.pad(PadEvent::A);
+        for _ in 0..30 {
+            d.tick(1.0 / 60.0);
+        }
+        assert_eq!(d.activated, Some(Act::Play), "the first tile of the Overview is Play");
     }
 
     #[test]

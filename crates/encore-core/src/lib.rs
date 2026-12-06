@@ -14,6 +14,8 @@ pub mod dm;
 pub mod dmstore;
 pub mod download;
 pub mod fh2mp_lobbies;
+pub mod garage;
+pub mod guide_look;
 pub mod home;
 pub mod hotfix;
 pub mod i18n;
@@ -33,6 +35,7 @@ pub mod memguard;
 pub mod mods;
 pub mod mtbridge;
 pub mod paths;
+pub mod prereq;
 pub mod realm;
 pub mod relay;
 pub mod saves;
@@ -42,6 +45,7 @@ pub mod settings;
 pub mod steps;
 pub mod tunnel;
 pub mod version;
+pub mod warnings;
 pub mod x360;
 
 /// This launcher's version, as the server compares it with minLauncher.

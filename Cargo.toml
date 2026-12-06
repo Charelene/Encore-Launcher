@@ -21,7 +21,7 @@ members = [
 
 [workspace.package]
 # The launcher's version: the server compares it with minLauncher (native/internal/lsp/launcher.go verRe: X.Y.Z, -rcN, -debug only).
-version = "2.1.6"
+version = "2.1.7"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false

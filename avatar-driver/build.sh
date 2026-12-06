@@ -20,7 +20,12 @@ case ${1:-} in
         ;;
     test)
         "$CC" "${flags[@]}" -o build/frame_test.exe tests/frame_test.c src/avrig.c -lm
-        cargo run --quiet --locked -p encore-fh2-driver --bin fh2driver -- ctest synthetic build/vectors
+        # built as part of the whole workspace (`--workspace --bin`, not `-p`): cargo unifies the crates' features over the packages it is
+        # given, so `-p encore-fh2-driver` would compile windows-sys and more a second time with fewer features than the workspace's
+        # tests used. Same target dir and profile as release/ci.sh's `cargo test --workspace`; what it compiles shows in the log.
+        fh2driver=$(cargo build --locked --workspace --bin fh2driver --message-format=json | sed -n 's/.*"executable":"\([^"]*fh2driver[^"]*\)".*/\1/p' | tail -n 1 | sed 's#\\\\#/#g')
+        [ -n "$fh2driver" ] || { echo "cargo did not build fh2driver" >&2; exit 1; }
+        "$fh2driver" ctest synthetic build/vectors
         build/frame_test.exe build/vectors/synthetic.rig build/vectors/synthetic.frames
         ;;
     *)

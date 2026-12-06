@@ -20,6 +20,18 @@ GuideFile* file_open(const GuidePath& path) {
 
 uint64_t file_size(GuideFile* f) { return GetFileSize((HANDLE)f, nullptr); }
 
+uint64_t file_written(GuideFile* f) {
+    FILETIME w;
+    if (!GetFileTime((HANDLE)f, nullptr, nullptr, &w)) return 0;
+    return (uint64_t(w.dwHighDateTime) << 32) | w.dwLowDateTime;
+}
+
+uint64_t system_ticks() {
+    FILETIME n;
+    GetSystemTimeAsFileTime(&n);
+    return (uint64_t(n.dwHighDateTime) << 32) | n.dwLowDateTime;
+}
+
 bool file_read(GuideFile* f, void* buf, size_t n, size_t* got) {
     DWORD g = 0;
     bool ok = ReadFile((HANDLE)f, buf, DWORD(n), &g, nullptr) != 0;
@@ -106,6 +118,19 @@ static int fd_of(GuideFile* f) { return int(intptr_t(f) - 1); }
 uint64_t file_size(GuideFile* f) {
     struct stat st;
     return fstat(fd_of(f), &st) == 0 && st.st_size > 0 ? uint64_t(st.st_size) : 0;
+}
+
+static const uint64_t EPOCH_TICKS = 116444736000000000ull;  // 1970-01-01 in ticks since 1601
+
+uint64_t file_written(GuideFile* f) {
+    struct stat st;
+    if (fstat(fd_of(f), &st) != 0 || st.st_mtime < 0) return 0;
+    return EPOCH_TICKS + uint64_t(st.st_mtime) * 10000000ull;
+}
+
+uint64_t system_ticks() {
+    time_t t = time(nullptr);
+    return t < 0 ? 0 : EPOCH_TICKS + uint64_t(t) * 10000000ull;
 }
 
 bool file_read(GuideFile* f, void* buf, size_t n, size_t* got) {

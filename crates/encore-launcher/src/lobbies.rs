@@ -1,7 +1,7 @@
 //! Lobbies: the launcher's own screen of a game's lobbies (lobbies/lobby.rs: Forza Horizon 3's on the FH3MP server, Forza Horizon 2's on
-//! the FH2MP server), a lobby's view (Hold a Spot or Let the Spot Go, Play, its players) and Y for a new lobby. The in-game Guide has no
-//! lobby page (its home blade's Lobbies is a placeholder), so this one is the launcher's; everything else social is the Guide's over the
-//! dash (dash/guide.rs), a lobby's player's card too.
+//! the FH2MP server), a lobby's view (Hold a Spot or Let the Spot Go, Play, its players) and Y for a new lobby. The Lobbies tile opens
+//! the Guide's Lobbies page over the dash (dash/guide.rs, guide/src/lobbies.cpp); this screen is what it opens only where the Guide did
+//! not start, and `--screen lobbies` draws it.
 //!
 //! Two looks. The Xbox 360 look is the HUD's Full blade over the hub, in canvas board 10's frame (hudbkgnd + QuickLaunch); the Encore look
 //! is a page of the dash's own (lobbies/encore.rs, boards 28 and 27) that comes and goes with the dash's screen change. In both the tab
@@ -395,7 +395,8 @@ impl Lobbies {
     fn draw_list(&self, s: &Surface, th: &Theme, a: f32) {
         let rooms = self.rooms();
         if self.waiting() {
-            crate::encore::spinner(s, LIST.x + 27.0 + 15.0, LIST.y + ROW_H / 2.0, 15.0, self.lobbies_age, row_ink(th), a);
+            // in the middle of the list, as large as a row's glyph square
+            crate::encore::spinner(s, LIST.x + LIST.w / 2.0, LIST.y + LIST.h / 2.0, 30.0, self.lobbies_age, row_ink(th), a);
             return;
         }
         if rooms.is_empty() {
@@ -873,7 +874,7 @@ mod tests {
     }
 
     /// The screen opened for Forza Horizon 2 reads FH2's lobbies; their rows say Online Free Roam and Online Road Trip (ui/community.py
-    /// MODES), what each is doing with a Road Trip's event first ("Event 2 of 4 · Voting for a destination": the row's width cuts the
+    /// MODES), what each is doing with a Road Trip's event first ("Event 2 of 4: Voting for a destination": the row's width cuts the
     /// stage, not the event), and how full; this player's own new lobby is theirs, its time left counting down.
     #[test]
     fn fh2s_lobbies_are_its_servers_in_the_fh2mp_launchers_words() {
@@ -882,9 +883,16 @@ mod tests {
         let mut s = fh2_page();
         let rooms = s.rooms();
         assert_eq!(s.lobby_lines(&rooms[0]), ["Online Free Roam", "Free roaming", "3 of 12"]);
+        // a Storm Island lobby is the same mode on the island's map; the server's words name the island (game/hub.go lobbyStatus)
+        let mut isle = fh2_room("isle0001", "roadtrip", "Racing on Storm Island", 1, &[(42, "Islander")], 0);
+        isle.map = encore_core::fh2mp_lobbies::MAP_STORM_ISLAND.into();
+        assert_eq!(
+            s.lobby_lines(&isle),
+            ["Online Road Trip", "Event 1 of 4: Racing on Storm Island", "1 of 12"]
+        );
         assert_eq!(
             s.lobby_lines(&rooms[1]),
-            ["Online Road Trip", "Event 2 of 4 · Voting for a destination", "Full"]
+            ["Online Road Trip", "Event 2 of 4: Voting for a destination", "Full"]
         );
         let mut mine = fh2_room(
             "00000000-0000-4000-8000-000000000009",

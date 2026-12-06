@@ -41,3 +41,8 @@ serde_json = { workspace = true }
 [lints.clippy]
 needless_range_loop = "allow"
 type_complexity = "allow"
+
+[features]
+# The renderer as it was before it was made faster (shade::reference), to hold its pictures to: the tests do, and so does
+# `cargo run --release -p encore-avatar --features reference --example live_bench -- --check ...` on a real figure.
+reference = []

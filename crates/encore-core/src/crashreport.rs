@@ -90,7 +90,8 @@ fn scrub_ips_and_keys(text: &str) -> String {
             continue;
         }
         let s = m.as_str();
-        let ctx = text[m.start().saturating_sub(12)..m.start()].to_lowercase();
+        // up to 12 bytes before, from a character boundary (a gamertag or folder name in another script is several bytes a letter)
+        let ctx = text[text.floor_char_boundary(m.start().saturating_sub(12))..m.start()].to_lowercase();
         let ctx = ctx.trim_end_matches([' ', '=', ':']);
         let keep = s.starts_with("127.")
             || s.starts_with("0.")
@@ -144,11 +145,18 @@ pub fn scrub(text: &str) -> String {
     scrub_ips_and_keys(&t)
 }
 
-/// The last `limit` bytes of a text file, from a line start; "" when unreadable.
+/// The last `limit` bytes of a text file, from a line start; "" when unreadable. Only those bytes are read (a log can be hundreds of MB).
 pub fn read_tail(path: &Path, limit: usize) -> String {
-    let Ok(data) = std::fs::read(path) else { return String::new() };
-    let mut d = &data[data.len().saturating_sub(limit)..];
-    if data.len() > limit
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else { return String::new() };
+    let Ok(len) = f.metadata().map(|m| m.len()) else { return String::new() };
+    let skip = len.saturating_sub(limit as u64);
+    let mut data = Vec::new();
+    if f.seek(SeekFrom::Start(skip)).is_err() || f.take(limit as u64).read_to_end(&mut data).is_err() {
+        return String::new();
+    }
+    let mut d = &data[..];
+    if skip > 0
         && let Some(i) = d.iter().position(|b| *b == b'\n')
     {
         d = &d[i + 1..];
@@ -293,6 +301,21 @@ pub fn find_crash(folder: &Path, since: f64, mod_crashes: &str) -> Option<Crash>
     if dump.is_none() && line.is_empty() && mod_crash.is_none() {
         return None;
     }
+    // #569: a dump with no session in azimuth.log since it, no failure line and no mod report is an old crash whose logs are gone
+    if let Some((dp, _)) = &dump
+        && line.is_empty()
+        && mod_crash.is_none()
+        && log_t <= since
+    {
+        static TOLD: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+        let mut told = TOLD.lock().unwrap_or_else(|p| p.into_inner());
+        if !told.contains(dp) {
+            tracing::info!(target: "crash", dump = %dp.display(), why = "azimuth.log has no session since the dump, no failure line, no mod report",
+                then = "not offered", "crash.no_evidence");
+            told.push(dp.clone());
+        }
+        return None;
+    }
     let (dump_t, mod_t) = (dump.as_ref().map_or(0.0, |d| d.1), mod_crash.as_ref().map_or(0.0, |m| m.1));
     let when = [dump_t, log_t, mod_t].into_iter().find(|t| *t > 0.0).unwrap_or(0.0);
     let game = session
@@ -305,7 +328,9 @@ pub fn find_crash(folder: &Path, since: f64, mod_crashes: &str) -> Option<Crash>
         line,
         dump: dump.map(|d| d.0),
         when,
-        seen: dump_t.max(mod_t).max(if when == log_t { log_t } else { 0.0 }),
+        // everything read for it: azimuth.log is written after the dump (its "wrote crash dump" line and the session's end), so a crash
+        // answered up to the dump only came back from the log at the next look
+        seen: dump_t.max(mod_t).max(log_t),
         mod_crash: mod_crash.map(|m| m.0),
         game,
         memory: None,
@@ -498,11 +523,56 @@ pub const DEVICE_REMOVED: Cause = (
     &[r"\bD3D12 device removed\b"],
     "The graphics driver reset while the game ran. Update the graphics driver, remove any GPU overclock and close overlays and other heavy programs, then play again.",
 );
+/// #606 (report `d69b4a45c87ba89f`, FH3): Azimuth stopped at startup because CreateSwapChainForHwnd on its D3D12 queue was denied. Medal's
+/// capture hook (medal-hook64-v2.dll) was loaded in both stopped sessions and absent from the working ones on that PC, so Medal is the
+/// likely trigger (inferred); the advice names the capture tools rather than only the one report's DLL. Detected regardless of the game,
+/// and the text is the crash line, which exists on both titles.
+pub const SWAP_CHAIN_DENIED: Cause = (
+    "crash",
+    &[r"CreateSwapChainForHwnd.*0x80070005"],
+    "Azimuth could not make its window's swap chain because a capture or overlay tool held it. Medal is the likely one (it was loaded in both sessions that stopped this way, #606), but RTSS and other overlays hook the swap chain too. Close Medal and any other capture or overlay tool, check their tray icons are gone, then play again. If it still fails, update the graphics driver and reinstall Azimuth through the launcher.",
+);
+/// Windows' ERROR_DISK_FULL, or Azimuth's local save store refusing a write (report aa067ddc0a07481d: "local save update failed: Local save
+/// quota or disk space exhausted" every second until the game stopped).
 pub const DISK_FULL: Cause = (
     "log",
-    &[r"\berror 112\b"],
+    &[r"\berror 112\b|Local save quota or disk space exhausted"],
     "The drive with Azimuth or the game is full, so saves and caches could not be written. Free some space on it, then play again.",
 );
+
+/// #573 (report 8b4e6fb72c1959bf, Proton): Azimuth's reads of the game's own files failed (error 1 on a car's archive, error 6 on a map chunk)
+/// and the game crashed on the car data that never arrived.
+pub const FILE_READS: Cause = (
+    "log",
+    &[r"\bgame file read failed: Mount\\"],
+    "Azimuth could not read some of the game's own files from the drive. Check the drive for errors and verify or reinstall the game files. On Linux, keep the game on a Linux file system (ext4, btrfs) rather than an NTFS or exFAT drive.",
+);
+
+/// #615/#620 (report 00da944f191a28d1, one PC, 14 starts): a pipeline of Azimuth's D3D12 pipeline library in data/cache could not be
+/// loaded back (E_OUTOFMEMORY, 0x8007000e, with plenty of memory: the library was saved by a session at 99% commit) and Azimuth's
+/// pipelines thread ended in terminate (0xc0000409). Play sets the library aside before the next start (launch::set_aside_pipeline_cache).
+pub const PIPELINE_CACHE: Cause = (
+    "log",
+    &[
+        r"graphics pipeline \S+ not stored .*load HRESULT=0x8007000e",
+        r"CRASHED exception 0xc0000409 .*\(Azimuth pipelines\)",
+    ],
+    "Azimuth's saved graphics pipelines (its shader cache) are damaged, and the game stopped while loading them. The launcher sets that cache aside when you next press Play: the pipelines-*.bin files in Azimuth's data\\cache folder are renamed to .bin.bad, nothing is deleted. Azimuth then builds a new cache, so the first minutes may stutter.",
+);
+
+/// #626 (report 3861b6c627eb9a83): the PC had no default playback device, and the game's sound start threw a C++ exception (0xe06d7363)
+/// nothing caught, three starts in a row.
+pub const NO_AUDIO_OUTPUT: Cause = (
+    "log",
+    &[r"audio: no default output, HRESULT 0x80070490"],
+    "Windows has no default playback device, so the game's sound could not start. Connect speakers or headphones, or set a default playback device in Windows Settings > System > Sound > Output, then play again.",
+);
+
+/// Whether the last session in the Azimuth folder's azimuth.log has every pattern of the "log" cause `cause`.
+pub fn in_last_session(folder: &Path, cause: &Cause) -> bool {
+    let text = last_session(&read_tail(&logs_dir(folder).join("azimuth.log"), MAX_FILE)).join("\n");
+    cause.1.iter().all(|p| Regex::new(&format!("(?i){p}")).is_ok_and(|r| r.is_match(&text)))
+}
 
 /// The crash is an out-of-memory one and the watch saw the system's commit charge at its limit.
 pub fn commit_full(crash: &Crash) -> bool {
@@ -563,12 +633,24 @@ pub fn known_cause(crash: &Crash, causes: &[Cause]) -> String {
 pub fn memory_text(mem: Option<&Value>) -> String {
     let Some(m) = mem else { return "not measured".into() };
     let gb = |v: &Value| v.as_u64().map_or("?".to_string(), |mb| format!("{:.1} GB", mb as f64 / 1024.0));
-    let mut out = format!("game peak {} of {} RAM", gb(&m["peak_mb"]), gb(&m["ram_mb"]));
+    // no process commits more than the system's limit: a peak above it is a misreading (report 00da944f191a28d1: "192 GB" of an 18 GB limit)
+    let peak = m["peak_mb"].as_u64().filter(|p| m["commit_limit_mb"].as_u64().is_none_or(|l| *p <= l));
+    let mut out = match peak {
+        Some(p) => format!("game peak {} of {} RAM", gb(&p.into()), gb(&m["ram_mb"])),
+        None => format!("game peak not measured, {} RAM", gb(&m["ram_mb"])),
+    };
     if let Some(p) = m["sys_commit_pct"].as_u64() {
         out += &format!(", system commit peak {p}% of {}", gb(&m["commit_limit_mb"]));
     }
     if !m["min_free_mb"].is_null() {
         out += &format!(", free RAM low {}", gb(&m["min_free_mb"]));
+    }
+    if let Some(hs) = m["holders"].as_array().filter(|h| !h.is_empty()) {
+        let top: Vec<String> = hs
+            .iter()
+            .map(|h| format!("{} {}", h["name"].as_str().unwrap_or("?"), gb(&h["commit_mb"])))
+            .collect();
+        out += &format!(", most commit: {}", top.join(", "));
     }
     out
 }
@@ -816,10 +898,10 @@ pub fn build(crash: &mut Crash, launcher_log: &Path, last_game_memory: &Value, l
                     report.dump = Some(data);
                     report.dump_note.clear();
                 }
-                Err(_) => report.dump_note = "Dump file could not be read".into(),
+                Err(e) => report.dump_note = format!("Dump file could not be read: {e}"),
             },
             Ok(m) => report.dump_note = format!("Dump is {}; exceeds {} MB limit", human_size(m.len()), MAX_DUMP >> 20),
-            Err(_) => report.dump_note = "Dump file could not be read".into(),
+            Err(e) => report.dump_note = format!("Dump file could not be read: {e}"),
         }
     }
     if skipped > 0 {
@@ -847,6 +929,28 @@ pub fn build(crash: &mut Crash, launcher_log: &Path, last_game_memory: &Value, l
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An address a few bytes after text in another script (a gamertag, a chat line, a folder name): the 12 bytes looked back at for
+    /// "version" start inside a character, which once panicked the crash report.
+    #[test]
+    fn an_address_after_text_in_another_script_is_scrubbed_without_a_panic() {
+        for before in ["Привет ", "日本語のフォルダ ", "ééé ", "Ωmega: "] {
+            let s = scrub(&format!("{before}10.1.2.3 end"));
+            assert!(s.contains("<ip>") && !s.contains("10.1.2.3"), "{before:?} -> {s:?}");
+        }
+        assert!(scrub("версия version 31.0.15.1").contains("31.0.15.1"), "a version number stays");
+    }
+
+    /// Only the tail is read, from a line start, however large the log.
+    #[test]
+    fn read_tail_reads_the_last_bytes_from_a_line_start() {
+        let p = std::env::temp_dir().join(format!("encore-read-tail-{}.log", std::process::id()));
+        std::fs::write(&p, "first line\nsecond line\nthird\n").unwrap();
+        assert_eq!(read_tail(&p, 1 << 20), "first line\nsecond line\nthird\n");
+        assert_eq!(read_tail(&p, 14), "third\n", "the cut-off line is left out");
+        assert_eq!(read_tail(&p.with_extension("missing"), 10), "");
+        let _ = std::fs::remove_file(&p);
+    }
 
     #[test]
     fn scrub_takes_out_what_is_personal_and_keeps_versions() {
@@ -883,6 +987,47 @@ mod tests {
     fn az(dir: &Path, log: &str) {
         std::fs::create_dir_all(logs_dir(dir)).unwrap();
         std::fs::write(logs_dir(dir).join("azimuth.log"), log).unwrap();
+    }
+
+    /// #569 (report dd34958964534f44): a dump newer than the last answer, but azimuth.log has no session since it, no failure line and
+    /// there is no mod report: an old crash whose logs are gone is not offered. The same dump with its session is.
+    #[test]
+    fn a_dump_without_its_session_is_not_offered() {
+        let d = std::env::temp_dir().join(format!("encore-crash-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        az(&d, "");
+        let log_t = mtime(&logs_dir(&d).join("azimuth.log"));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::write(logs_dir(&d).join("azimuth-20261124.dmp"), b"MDMP").unwrap();
+        assert!(newest(&logs_dir(&d), "dmp", log_t).is_some(), "the dump is newer than the answer");
+        assert!(find_crash(&d, log_t, "fh2-mods/crashes").is_none(), "no session since the dump");
+        az(
+            &d,
+            "session 3 began 2026-11-24 18:51:00 UTC: Azimuth 1.0.4 (x) on Windows 11\nwrote crash dump azimuth-20261124.dmp\n",
+        );
+        let c = find_crash(&d, 0.0, "fh2-mods/crashes").expect("the dump of the session in the log is offered");
+        assert!(c.dump.is_some());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A crash with a dump is answered up to its log too: azimuth.log is written after the dump, and a crash handled up to the dump's time
+    /// only was offered again from the log's failure line.
+    #[test]
+    fn a_dump_crash_answered_is_not_offered_again_from_its_log() {
+        let d = std::env::temp_dir().join(format!("encore-crash-seen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(logs_dir(&d)).unwrap();
+        std::fs::write(logs_dir(&d).join("azimuth-20261203.dmp"), b"MDMP").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        az(
+            &d,
+            "session 4 began 2026-12-03 18:51:00 UTC: Azimuth 1.0.4 (x) on Windows 11\n[+30.1] CRASHED 0xc0000409 in azimuth+0x4a1f2\nwrote crash dump azimuth-20261203.dmp\n",
+        );
+        let c = find_crash(&d, 0.0, "fh2-mods/crashes").expect("offered");
+        assert!(c.dump.is_some() && c.line.contains("CRASHED"));
+        assert!(c.seen >= mtime(&logs_dir(&d).join("azimuth.log")), "the log is part of what was seen");
+        assert!(find_crash(&d, c.seen, "fh2-mods/crashes").is_none(), "answered: not offered again");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -949,6 +1094,140 @@ mod tests {
         };
         assert!(known_cause(&c, &[RTSS, DEVICE_REMOVED]).starts_with("RivaTuner"));
         assert_eq!(known_cause(&c, &[DEVICE_REMOVED]), "");
+    }
+
+    /// #606: the swap-chain stop names the capture tools (Medal first) and does not fire for another CreateSwapChainForHwnd result.
+    #[test]
+    fn a_denied_swap_chain_names_the_capture_tools() {
+        let mut c = Crash {
+            folder: PathBuf::from("."),
+            line: "410844125 tid=16164 STOPPED CreateSwapChainForHwnd on the D3D12 queue HRESULT=0x80070005 at azimuth+0x4c619 (modified: DWrite.dll; WINMM.dll; the game's code in 45 places)".into(),
+            dump: None,
+            when: 0.0,
+            seen: 0.0,
+            mod_crash: None,
+            game: "Forza Horizon 3".into(),
+            memory: None,
+        };
+        let hint = known_cause(&c, &[RTSS, SWAP_CHAIN_DENIED]);
+        assert!(
+            hint.starts_with("Azimuth could not make its window's swap chain") && hint.contains("Medal"),
+            "{hint}"
+        );
+        c.line = "STOPPED CreateSwapChainForHwnd on the D3D12 queue HRESULT=0x8000000a at azimuth+0x4c619".to_string();
+        assert_eq!(known_cause(&c, &[SWAP_CHAIN_DENIED]), "");
+    }
+
+    /// #573: the reads of a car's archive failed in the crashed session; one in an older session does not name the cause.
+    #[test]
+    fn failed_game_file_reads_are_named() {
+        let d = std::env::temp_dir().join(format!("encore-crash-reads-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let c = Crash {
+            folder: d.clone(),
+            line: "CRASHED exception 0xc0000005 at game+0x10ccd7a reading 0x34".into(),
+            dump: None,
+            when: 0.0,
+            seen: 0.0,
+            mod_crash: None,
+            game: String::new(),
+            memory: None,
+        };
+        az(
+            &d,
+            "session 4 began 2026-11-26 21:02:54 UTC: Azimuth 1.0.4 (x) on Proton\n6363065 tid=712 game file read failed: Mount\\media\\cars\\TOY_SupraFF_95.zip: error 1 (516096 bytes at offset 0, the buffer aligned to 4096)\n6363066 tid=2928 CRASHED exception 0xc0000005 at game+0x10ccd7a reading 0x34 on thread 2928\n",
+        );
+        assert!(known_cause(&c, &[DISK_FULL, FILE_READS]).starts_with("Azimuth could not read"));
+        az(
+            &d,
+            "session 3 began 2026-11-26 20:43:46 UTC: x\ngame file read failed: Mount\\media\\cars\\A.zip: error 1\nsession 4 began 2026-11-26 21:02:54 UTC: x\nCRASHED at game+0x10ccd7a\n",
+        );
+        assert_eq!(known_cause(&c, &[FILE_READS]), "");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The causes of December 2026's reports, from their azimuth.log lines: the pipeline cache that would not load (#615/#620), no default
+    /// playback device (#626) and the local save store out of space (report aa067ddc0a07481d).
+    #[test]
+    fn pipeline_cache_no_audio_output_and_save_quota_are_named() {
+        let d = std::env::temp_dir().join(format!("encore-crash-dec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let began =
+            "18152515 tid=6680 session 20261203T020507-771-14560 began 2026-12-03 02:05:07 UTC: Azimuth 1.0.4 (azimuth.exe) on Windows 10.0.26200\n";
+        let causes = &[DISK_FULL, FILE_READS, PIPELINE_CACHE, NO_AUDIO_OUTPUT];
+        let pipeline =
+            "9213421 tid=18896 graphics pipeline 8fa4b116038d999ff2fb3079525932e4 not stored HRESULT=0x80070057, load HRESULT=0x8007000e\n";
+        let terminate = "9213437 tid=7412 CRASHED exception 0xc0000409 at 0x7ffaffe92139 on thread 7412 (Azimuth pipelines): the C++ runtime's abort, where terminate ends (an exception nothing caught); called from 0x7ffaffe75261, 0x7ffaffe9218e\n";
+        let mut c = Crash {
+            folder: d.clone(),
+            line: terminate.trim().into(),
+            dump: None,
+            when: 0.0,
+            seen: 0.0,
+            mod_crash: None,
+            game: String::new(),
+            memory: None,
+        };
+        az(&d, &format!("{began}{pipeline}{terminate}"));
+        assert!(known_cause(&c, causes).starts_with("Azimuth's saved graphics pipelines"));
+        assert!(in_last_session(&d, &PIPELINE_CACHE));
+        // the pipeline line alone (a session that went on), or the terminate alone, is not this cause
+        az(&d, &format!("{began}{pipeline}"));
+        assert!(!in_last_session(&d, &PIPELINE_CACHE));
+        az(
+            &d,
+            &format!(
+                "{pipeline}{terminate}{began}9213437 tid=7412 CRASHED exception 0xc0000409 at 0x7ffaffe92139 on thread 7412 (Azimuth pipelines)\n"
+            ),
+        );
+        assert_eq!(known_cause(&c, &[PIPELINE_CACHE]), "", "the failed load was a session before");
+
+        c.line = "1229828 tid=16788 CRASHED exception 0xe06d7363 at 0x7ffea45e5369 on thread 16788 (modified: DWrite.dll; WINMM.dll; FH2MP.dll; FH2MPGuide.dll; azimuth.exe's code in 3 places; the game's code in 149 places)".into();
+        az(
+            &d,
+            &format!(
+                "{began}1225921 tid=16076 audio: no default output, HRESULT 0x80070490, returned to the game's channel count query\n{}\n",
+                c.line
+            ),
+        );
+        assert!(known_cause(&c, causes).starts_with("Windows has no default playback device"));
+        // an output that went away during play and came back is not it
+        az(
+            &d,
+            &format!(
+                "{began}1685640 tid=6780 audio output lost, HRESULT 0x80070490: the game's sound waits for an output\n{}\n",
+                c.line
+            ),
+        );
+        assert_eq!(known_cause(&c, causes), "");
+
+        c.line = "19761359 tid=16108 CRASHED exception 0xc0000005 at 0x13ffe0400 reading 0x6020dd60ac8 on thread 16108".into();
+        az(
+            &d,
+            &format!(
+                "{began}17675406 tid=10344 local save update failed: Local save quota or disk space exhausted\n17677703 tid=10344 local save update failed: Local save quota or disk space exhausted\n{}\n",
+                c.line
+            ),
+        );
+        assert!(known_cause(&c, causes).starts_with("The drive with Azimuth or the game is full"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Report 00da944f191a28d1's memory field as an older launcher saved it: a game peak above the system's commit limit is not reported.
+    #[test]
+    fn a_game_peak_above_the_commit_limit_is_not_measured() {
+        let m = json!({"peak_mb": 197_529, "ram_mb": 15_872, "sys_commit_pct": 53, "commit_limit_mb": 18_841, "min_free_mb": 8_704});
+        assert_eq!(
+            memory_text(Some(&m)),
+            "game peak not measured, 15.5 GB RAM, system commit peak 53% of 18.4 GB, free RAM low 8.5 GB"
+        );
+        let m = json!({"peak_mb": 9_000, "ram_mb": 15_872, "sys_commit_pct": 53, "commit_limit_mb": 18_841});
+        assert_eq!(
+            memory_text(Some(&m)),
+            "game peak 8.8 GB of 15.5 GB RAM, system commit peak 53% of 18.4 GB"
+        );
+        let m = json!({"peak_mb": 9_000, "ram_mb": 15_872});
+        assert_eq!(memory_text(Some(&m)), "game peak 8.8 GB of 15.5 GB RAM", "no limit known: kept");
     }
 
     #[test]

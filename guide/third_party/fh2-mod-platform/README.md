@@ -11,15 +11,15 @@ What is here:
 
 | File | What |
 |---|---|
-| `fh2mod.h` | The platform's API header from official release v2.9.1 (API 11). The shim and the Guide compile against it. |
+| `fh2mod.h` | The platform's API header from official release v2.9.2 (API 11; the same file as in v2.9.1). The shim and the Guide compile against it. |
 | `LICENSE` | The platform's MIT licence. It applies to `fh2mod.h` (and to the platform DLL, which FH2MP does not ship). |
 | `VERSION` | The platform release FH2MP is built and tested against. |
 
 The DLL itself is not in this repository or in FH2MP's releases: the launcher downloads the author's release zip
-(`launcher/fh2mp_launcher/upstream.py`, pinned in `constants.UPSTREAM` by the zip's and the DLL's SHA-256) when the Azimuth folder has no
+(`crates/encore-fh2/src/pins.rs` `PLATFORM`, pinned by the zip's and the DLL's SHA-256) when the Azimuth folder has no
 platform or an older one, and keeps the release's `LICENSE.txt` (as `LICENSE-FH2ModPlatform.txt`) and `LICENSE-MinHook.txt` next to the DLL.
 The platform includes [MinHook](https://github.com/TsudaKageyu/minhook) (BSD 2-Clause, Tsuda Kageyu) and [SQLite](https://sqlite.org)
 (public domain).
 
-To move to a newer platform: copy its `include/fh2mod.h` and `LICENSE` here, update `VERSION`, and change `UPSTREAM["platform"]` in
-`launcher/fh2mp_launcher/constants.py`.
+To move to a newer platform: copy its `include/fh2mod.h` and `LICENSE` here, update `VERSION`, and change `PLATFORM` in
+`crates/encore-fh2/src/pins.rs` (version, URLs, SHA-256 and size).

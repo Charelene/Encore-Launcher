@@ -40,6 +40,10 @@ use crate::details::Game;
 pub const EVERY: Duration = Duration::from_secs(30);
 pub const EVERY_OPEN: Duration = Duration::from_secs(5);
 
+/// What Forza Horizon 3's lobbies say when the FH3MP server's save-run gate refuses the launcher (`cloud_save_required`): only a game
+/// started from a cloud save may call it, and the launcher's lobby calls are not one.
+pub const LOBBIES_GATED: &str = "The FH3MP server isn't letting Encore list its lobbies yet. Start Forza Horizon 3 to play online.";
+
 /// What the dash asks.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
@@ -106,6 +110,14 @@ impl Net {
 /// Where a player's picture of version `version` is kept.
 pub fn picture_path(dev: bool, xuid: u64, version: f64) -> PathBuf {
     paths::cache_dir(dev).join("gamerpics").join(format!("{xuid:x}-{}.png", version as u64))
+}
+
+/// Writes a fetched picture into the cache; its folder is made on the first one.
+fn keep_picture(p: &std::path::Path, png: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    paths::atomic_write(p, png, 0o644, false)
 }
 
 /// The name the dash draws a player's picture by: their own from the server when there is one in the cache, else None (the stock one).
@@ -527,7 +539,13 @@ impl Worker {
                 Game::Fh3 => {
                     let token = self.sign_in()?.token().to_string();
                     if self.lobby.as_ref().is_none_or(|(t, _)| *t != token) {
-                        let fh3 = crate::cli::fh3(self.dev, &[])?;
+                        // the FH3MP server of these settings; no keyring (cli::fh3 reads the account key, which a lobby call needs not)
+                        let config = encore_core::paths::config_dir(self.dev);
+                        let mut settings = encore_core::settings::Settings::load(&config, None, self.dev);
+                        if let Ok(base) = std::env::var("ENCORE_API") {
+                            settings.api_base = base;
+                        }
+                        let fh3 = encore_fh3::play::Fh3::new(settings, self.dev, config, encore_core::paths::cache_dir(self.dev));
                         let api = Api::new(&fh3.server_base(), fh3.settings.allow_insecure)?;
                         self.lobby = Some((token.clone(), LobbyApi::new(api, token)));
                     }
@@ -537,6 +555,9 @@ impl Worker {
             match r {
                 Err(e) if session::signed_out(&e) && attempt == 0 => self.refresh(e)?,
                 Err(e) if session::signed_out(&e) => break,
+                // the FH3MP server's save-run gate (server/internal/lsp/saves.go) refuses every call but its saves API that carries no
+                // X-FH3MP-Save-Run, which only a game started from a cloud save has; the launcher's lobby calls never do
+                Err(e) if g == Game::Fh3 && e.code() == "cloud_save_required" => return Err(LOBBIES_GATED.into()),
                 r => return r.map_err(|e| friendly(&e)),
             }
         }
@@ -889,7 +910,12 @@ impl Worker {
                 tracing::info!(target: "social", "social.mt_started");
                 self.mt = Some(s);
             }
-            Err(why) => tracing::info!(target: "social", why = ?why, "social.mt_off"),
+            // tried each minute for the app's life (no chat server for this build is the usual why): said once an hour, with how often
+            Err(why) => {
+                if let Some(repeated) = encore_core::logs::every(Duration::from_secs(3600), "social.mt_off") {
+                    tracing::info!(target: "social", why = ?why, repeated, then = "tried again each minute", "social.mt_off");
+                }
+            }
         }
     }
 
@@ -954,18 +980,34 @@ impl Worker {
 
     /// The pictures of `cards` that changed since they were fetched (net.cpp: by gamerpicVersion).
     fn pictures(&mut self, cards: &[Card], send: &impl Fn(Event)) {
+        // one friend's picture that does not come (a 404, a bad file) leaves the others' to fetch; a few in a row is the server or the
+        // network, tried again at the next poll
+        let mut failed = 0;
         for c in cards {
             if c.gamerpic_version <= 0.0 || self.pics.get(&c.xuid) == Some(&c.gamerpic_version) {
                 continue;
             }
             let p = picture_path(self.dev, c.xuid, c.gamerpic_version);
             if !p.is_file() {
-                let Ok(png) = self.with(|com| com.picture(c.xuid)) else { break };
+                let png = match self.with(|com| com.picture(c.xuid)) {
+                    Ok(png) => {
+                        failed = 0;
+                        png
+                    }
+                    Err(e) => {
+                        tracing::info!(target: "social", xuid = c.xuid, error = %e, "social.picture_failed");
+                        failed += 1;
+                        if failed >= 3 {
+                            break;
+                        }
+                        continue;
+                    }
+                };
                 if !png.starts_with(b"\x89PNG") {
                     self.pics.insert(c.xuid, c.gamerpic_version);
                     continue;
                 }
-                if let Err(e) = paths::atomic_write(&p, &png, 0o644, false) {
+                if let Err(e) = keep_picture(&p, &png) {
                     tracing::warn!(target: "social", error = %e, "social.picture_not_kept");
                     continue;
                 }
@@ -981,6 +1023,17 @@ mod tests {
     use super::*;
     use chat::{Club, Dm, DmLink, DmMessage, MsgState, Shown, State, Status};
     use fh2mp_mtproto::tl::{enums, types};
+
+    /// #569's launcher.log: every picture failed with "path not found" because nothing made <cache>/gamerpics.
+    #[test]
+    fn the_first_picture_makes_its_folder() {
+        let root = std::env::temp_dir().join(format!("encore-pics-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let p = root.join("gamerpics").join("9-1.png");
+        keep_picture(&p, b"\x89PNG").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"\x89PNG");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     const ME: i64 = 1;
     const FOX: i64 = 2;

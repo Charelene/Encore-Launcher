@@ -20,17 +20,22 @@
 #include "chatlink.h"
 #include "gfx.h"
 #include "json.h"
+#include "lobbykind.h"
 #include "port.h"
+#include "session_gate.h"
 
 namespace {
 
-GuidePath g_dir;
+// Every object the worker uses is never destroyed (`*new T()`, value-initialized as a static would be): the worker is detached and still
+// runs while the process exits or the DLL unloads, so a static destructor would free what it reads or locks. glibc's pthread_cond_destroy,
+// for one, waits for a waiter that never leaves (a test binary on Linux stayed up for half an hour after its tests had passed).
+GuidePath& g_dir = *new GuidePath();
 void (*g_log)(const char*);
 NetHttp g_http_given;  // Encore's dash: its HTTP client (net_start_given)
-std::mutex g_mu;
-std::condition_variable g_cv;
-Social g_social;
-bool g_open, g_wake;
+std::mutex& g_mu = *new std::mutex();
+std::condition_variable& g_cv = *new std::condition_variable();
+Social& g_social = *new Social();
+bool g_open, g_wake, g_lobbies, g_lobbies_due;  // g_lobbies: the Lobbies page is open; g_lobbies_due: read them at the next pass
 struct Op {
     NetOp op;
     uint64_t xuid;
@@ -39,15 +44,17 @@ struct Op {
     std::string text;  // Invite, SendText: the words; Join: the lobby's id
     std::string kind;  // Join: the lobby's kind
 };
-std::deque<Op> g_ops;
-std::deque<NetResult> g_results;
-std::deque<PicReady> g_pics;
-std::map<uint64_t, Friend> g_others;  // players looked up by xuid
-std::map<uint64_t, AchUnlocks> g_ach_of;  // other players' achievements, as read for Compare Games
-std::string g_ach_report;  // this player's achievements as the body to tell the server, and whether it still has to be told
-std::map<std::string, float> g_ach_rare;  // id -> share of players, for the rare ones (the server's rarity, its last answer)
+std::deque<Op>& g_ops = *new std::deque<Op>();
+std::deque<NetResult>& g_results = *new std::deque<NetResult>();
+std::deque<PicReady>& g_pics = *new std::deque<PicReady>();
+std::map<uint64_t, Friend>& g_others = *new std::map<uint64_t, Friend>();  // players looked up by xuid
+std::map<uint64_t, AchUnlocks>& g_ach_of = *new std::map<uint64_t, AchUnlocks>();  // other players' achievements, as read for Compare Games
+// this player's achievements as the body to tell the server, and whether it still has to be told
+std::string& g_ach_report = *new std::string();
+// id -> share of players, for the rare ones (the server's rarity, its last answer)
+std::map<std::string, float>& g_ach_rare = *new std::map<std::string, float>();
 bool g_ach_pending;
-std::set<int64_t> g_hidden;  // messages deleted in the Message Center (data/bin/fh2mp-guide-hidden.txt)
+std::set<int64_t>& g_hidden = *new std::set<int64_t>();  // messages deleted in the Message Center (data/bin/fh2mp-guide-hidden.txt)
 bool g_hidden_dirty;
 
 void logf(const char* fmt, ...) {
@@ -59,10 +66,12 @@ void logf(const char* fmt, ...) {
     if (g_log) g_log(buf);
 }
 
-// The whole file (nothing of one of 1 MB or more), shared with whoever writes or replaces it.
-bool read_file(const GuidePath& path, std::string* out) {
+// The whole file (nothing of one of 1 MB or more), shared with whoever writes or replaces it. written: when it was last written (port.h
+// file_written), when asked.
+bool read_file(const GuidePath& path, std::string* out, uint64_t* written = nullptr) {
     GuideFile* f = file_open(path);
     if (!f) return false;
+    if (written) *written = file_written(f);
     uint64_t size = file_size(f);
     size_t got = 0;
     out->assign(size < (1u << 20) ? size_t(size) : 0, '\0');
@@ -102,7 +111,8 @@ struct Conn {
 
 // Encore's dash (net_start_given): the session it gave instead of the files, under g_mu; g_given_gen counts every change.
 bool g_given_mode, g_given_on;
-std::string g_given_base, g_given_token;
+std::string& g_given_base = *new std::string();
+std::string& g_given_token = *new std::string();
 uint64_t g_given_xuid, g_given_gen;
 
 // A server URL into the connection's base, scheme, host and port. False: not an http(s) URL.
@@ -121,8 +131,10 @@ bool parse_base(std::string url, Conn* n) {
     return true;
 }
 
-// gen: Encore's dash's session count when it was read (0 for the files).
-bool load_conn(Conn* c, std::string* why, uint64_t* gen) {
+// gen: Encore's dash's session count when it was read (0 for the files). The files' session is used only as gate allows (session_gate.h):
+// use says why not (Use for Encore's dash and for a file that is missing or unreadable).
+bool load_conn(Conn* c, std::string* why, uint64_t* gen, const SessionGate& gate, SessionUse* use) {
+    *use = SessionUse::Use;
     {
         std::lock_guard<std::mutex> l(g_mu);
         if (g_given_mode) {
@@ -138,7 +150,8 @@ bool load_conn(Conn* c, std::string* why, uint64_t* gen) {
     }
     *gen = 0;
     std::string session, url;
-    if (!read_file(path_in(g_dir, "data/bin/fh2mp-session.txt"), &session)) return *why = "no session file (the game was not started with Play)", false;
+    uint64_t written = 0;
+    if (!read_file(path_in(g_dir, "data/bin/fh2mp-session.txt"), &session, &written)) return *why = "no session file (the game was not started with Play)", false;
     if (!read_file(path_in(g_dir, "data/bin/fh2mp-lsp.txt"), &url)) return *why = "no fh2mp-lsp.txt", false;
     Conn n;
     size_t at = 0;
@@ -151,6 +164,15 @@ bool load_conn(Conn* c, std::string* why, uint64_t* gen) {
     }
     if (!parse_base(url, &n)) return *why = "fh2mp-lsp.txt holds no http(s) URL", false;
     if (n.token.empty() || n.host.empty()) return *why = "the session file has no token", false;
+    uint64_t now = system_ticks(), max_age = session_max_age(std::getenv("FH2MP_SESSION_MAX_AGE_S"));
+    *use = gate.check(n.token, written, now, max_age);
+    if (*use == SessionUse::Refused)
+        return *why = "the server refused the session file's token (401): nothing is asked with it; restart the game from Play (the file is read again every minute)", false;
+    if (*use == SessionUse::Stale) {
+        int64_t minutes = now >= written ? int64_t((now - written) / 600000000ull) : -int64_t((written - now) / 600000000ull);
+        return *why = "the session file is " + std::to_string(minutes) + " minutes old (limit " + std::to_string(max_age / 600000000ull) +
+                      "), a leftover of an earlier Play: restart the game from Play", false;
+    }
     *c = n;
     return true;
 }
@@ -242,7 +264,8 @@ Friend card(const JVal& c) {
     f.club = club.type == JVal::Obj ? (club["tag"].str().empty() ? club["name"].str() : club["tag"].str()) : club.str();
     const JVal& lobby = c["lobby"];
     if (lobby.type == JVal::Obj) {
-        f.lobby_id = lobby["id"].str(), f.lobby_kind = lobby["kind"].str(), f.lobby_status = lobby["status"].str();
+        // a Storm Island lobby is Free Roam or Road Trip on the island: the card names the mode (lobbykind.h)
+        f.lobby_id = lobby["id"].str(), f.lobby_kind = lobby_kind_and_map(lobby["kind"].str()).first, f.lobby_status = lobby["status"].str();
         f.lobby_players = int(lobby["players"].i64()), f.lobby_capacity = int(lobby["capacity"].i64());
         f.lobby_private = lobby["private"].type == JVal::Bool && lobby["private"].b;
         f.lobby_leader = strtoull(lobby["leader"].str().c_str(), nullptr, 16);
@@ -257,6 +280,48 @@ Friend card(const JVal& c) {
     f.theme = c["theme"].str();
     return f;
 }
+
+}  // namespace
+
+// A lobby list's JSON: the FH2MP server's /v1/community/lobbies (each player their card), or the FH3MP server's as Encore's dash gives it
+// (a map, each player their xuid as a string and gamertag).
+bool lobbies_parse(const std::string& body, LobbySet* out) {
+    JVal v;
+    if (!json_parse(body, &v) || v.type != JVal::Obj) return false;
+    LobbySet ls;
+    const JVal& res = v["reservation"];
+    ls.has_hold = res.type == JVal::Obj && !res["id"].str().empty();
+    if (ls.has_hold) {
+        ls.hold.id = res["id"].str(), ls.hold.kind = lobby_kind_and_map(res["kind"].str()).first;
+        ls.hold.new_lobby = res["new"].type == JVal::Bool ? res["new"].b : res["session"].type != JVal::Obj;
+        ls.hold.expires_at = res["expiresAt"].i64();
+    }
+    for (auto& r : v["lobbies"].a) {
+        LobbyRoom room;
+        room.id = r["id"].str();
+        if (room.id.empty()) continue;
+        // FH3MP names the map apart; an FH2MP Storm Island kind carries it ("islandroadtrip": Road Trip on Storm Island)
+        auto km = lobby_kind_and_map(r["kind"].str());
+        room.kind = km.first, room.status = r["status"].str(), room.map = r["map"].str().empty() ? km.second : r["map"].str();
+        room.event = int(r["event"].i64()), room.events = int(r["events"].i64());
+        room.players = int(r["players"].i64()), room.held = int(r["held"].i64()), room.capacity = int(r["capacity"].i64());
+        // what the server compares with the capacity; the players when it does not say
+        room.occupied = r["occupied"].type == JVal::Num ? int(r["occupied"].i64()) : room.players;
+        room.pending = (r["pending"].type == JVal::Bool && r["pending"].b) || (ls.has_hold && ls.hold.new_lobby && ls.hold.id == room.id);
+        for (auto& m : r["members"].a) {
+            if (m.type != JVal::Obj) continue;
+            Friend f = card(m);
+            if (m["xuid"].type == JVal::Str) f.xuid = strtoull(m["xuid"].s.c_str(), nullptr, 10);
+            room.members.push_back(f);
+        }
+        ls.rooms.push_back(room);
+    }
+    ls.time = v["time"].i64(), ls.tick = tick_ms(), ls.loaded = true;
+    *out = ls;
+    return true;
+}
+
+namespace {
 
 void push_result(NetResult r) {
     std::lock_guard<std::mutex> l(g_mu);
@@ -300,7 +365,8 @@ void worker() {
     Conn conn;
     bool have = false, reachable = true;
     std::string why_none;
-    uint64_t next_comm = 0, next_inv = 0, next_session = 0, next_ach = 0;
+    uint64_t next_comm = 0, next_inv = 0, next_session = 0, next_ach = 0, next_lobbies = 0;
+    std::string lobbies_fail;  // why the last read of the lobbies failed (said once)
     std::string ach_fail;  // why the last report of the achievements failed (said once)
     std::set<int64_t> seen_invites;
     bool first_invites = true, first_comm = true, link_was = false;  // link_was: Encore's chat link was up at the last read
@@ -310,6 +376,7 @@ void worker() {
     std::map<uint64_t, uint64_t> online_told;
     std::set<uint64_t> seen_requests;
     uint64_t conn_gen = 0, last_xuid = 0;  // Encore's dash: the session given that conn holds; the player the caches above are for
+    SessionGate gate;  // the files' session: the token the server refused (Encore's dash gives a new session itself)
     load_hidden();
     for (;;) {
         Op op{};
@@ -318,8 +385,10 @@ void worker() {
             std::unique_lock<std::mutex> l(g_mu);
             uint64_t now = tick_ms();
             uint64_t due = std::min(next_comm, next_inv);
-            // Encore's dash signed out: nothing is asked until it gives a session (net_set_session wakes the worker)
-            if (g_given_mode && !have) due = next_session;
+            // signed out: nothing is asked until the next read of the session (Encore's dash: until it gives one, net_set_session wakes the
+            // worker; the files: SessionGate's wait). The files' worker used to go round without waiting while it had no session.
+            if (!have) due = next_session;
+            if (g_lobbies && have) due = std::min<uint64_t>(due, g_lobbies_due ? now : next_lobbies);
             if (g_ops.empty() && !g_wake && due > now) g_cv.wait_for(l, std::chrono::milliseconds(std::min<uint64_t>(due - now, 2000)));
             if (g_wake) next_comm = next_inv = 0, g_wake = false;
             if (!g_ops.empty()) op = g_ops.front(), g_ops.pop_front(), has_op = true;
@@ -329,9 +398,10 @@ void worker() {
         }
         uint64_t now = tick_ms();
         if (!have && now >= next_session) {
-            next_session = now + 10000;
             std::string why;
-            have = load_conn(&conn, &why, &conn_gen);
+            SessionUse use;
+            have = load_conn(&conn, &why, &conn_gen, gate, &use);
+            next_session = now + SessionGate::wait_ms(use);
             if (given && have && conn.xuid != last_xuid) {
                 // another player than before (the dash signed in as someone else): what was seen is theirs no longer
                 seen_invites.clear(), threads.clear(), was_state.clear(), online_told.clear(), seen_requests.clear();
@@ -346,7 +416,8 @@ void worker() {
                 why_none = why;
             }
             std::lock_guard<std::mutex> l(g_mu);
-            if (g_social.session != have) g_social.session = have, g_social.version++;
+            std::string signed_out = use == SessionUse::Use ? "" : SESSION_RESTART;
+            if (g_social.session != have || g_social.signed_out != signed_out) g_social.session = have, g_social.signed_out = signed_out, g_social.version++;
         }
         if (has_op) {
             NetResult r;
@@ -370,6 +441,11 @@ void worker() {
                 } else if (op.op == NetOp::Join) {
                     body = "{\"lobby\":" + quoted(op.text) + ",\"kind\":" + quoted(op.kind) + ",\"player\":\"" + them + "\"}";
                     status = request(conn, "POST", "/v1/community/reservation", body, &out, &err);
+                } else if (op.op == NetOp::Hold) {
+                    body = op.text.empty() ? "{\"kind\":" + quoted(op.kind) + "}" : "{\"lobby\":" + quoted(op.text) + "}";
+                    status = request(conn, "POST", "/v1/community/reservation", body, &out, &err);
+                } else if (op.op == NetOp::CancelHold) {
+                    status = request(conn, "DELETE", "/v1/community/reservation", "", &out, &err);
                 } else if (op.op == NetOp::Lookup) {
                     status = request(conn, "GET", "/v1/community/player/" + them, "", &out, &err);
                     JVal v;
@@ -407,11 +483,12 @@ void worker() {
                 }
                 r.ok = status >= 200 && status < 300;
                 if (!r.ok) r.message = refusal(status, out, err, &r.code);
-                if (r.ok && (op.op == NetOp::Accept || op.op == NetOp::Join)) {
+                if (r.ok && (op.op == NetOp::Accept || op.op == NetOp::Join || op.op == NetOp::Hold)) {
                     JVal v;
                     if (json_parse(out, &v)) {
                         const JVal& res = v["reservation"];
                         r.kind = res["kind"].str();
+                        r.new_lobby = res["session"].type != JVal::Obj;
                         // the lobby is a session of the directory's lobby template, named by the lobby's id (a server that does not
                         // say so is an older one with the same layout)
                         const JVal& ses = res["session"];
@@ -426,11 +503,17 @@ void worker() {
                                    : op.op == NetOp::FriendRequest ? "friend request to" : op.op == NetOp::RemoveFriend ? "removing the friend"
                                    : op.op == NetOp::SendText ? "message to" : op.op == NetOp::Join ? "holding a seat in the game of"
                                    : op.op == NetOp::SetProfile ? "setting the profile text" : op.op == NetOp::Lookup ? "looking up the player"
-                                   : op.op == NetOp::Achievements ? "reading the achievements of" : "marking read the chat";
+                                   : op.op == NetOp::Achievements ? "reading the achievements of"
+                                   : op.op == NetOp::Hold ? "holding a seat in a lobby" : op.op == NetOp::CancelHold ? "letting the held seat go"
+                                   : "marking read the chat";
                 if (r.ok) logf("guide: %s %s (%llx) done", what, op.name.c_str(), (unsigned long long)op.xuid);
                 else logf("guide: %s %s (%llx) failed: %s", what, op.name.c_str(), (unsigned long long)op.xuid, r.message.c_str());
                 if (op.op != NetOp::Invite) next_inv = 0;
                 next_comm = 0;
+                if (op.op == NetOp::Hold || op.op == NetOp::CancelHold) {
+                    std::lock_guard<std::mutex> l(g_mu);
+                    g_lobbies_due = true;  // the list says who holds what: read again now
+                }
             }
             push_result(r);
         }
@@ -571,9 +654,10 @@ void worker() {
                 std::lock_guard<std::mutex> l(g_mu);
                 g_social.error = refusal(status, out, err);
                 if (reachable) logf("guide: friends could not be read: %s", g_social.error.c_str()), reachable = false;
-                // the launcher may have written a new session; Encore's dash gives a new one itself (net_set_session), so its refused
-                // token is not tried again meanwhile
-                if (status == 401) have = false, next_session = g_given_mode ? now + 60000 : 0;
+                // Encore's dash gives a new session itself (net_set_session), so its refused token is not tried again meanwhile; the
+                // files' token is not tried again while the file still holds it (SessionGate)
+                if (status == 401 && given) have = false, next_session = now + 60000;
+                if (status == 401 && !given) have = false, next_session = 0, gate.refuse(conn.token);
             }
             std::set<int64_t> to_save;
             {
@@ -614,7 +698,40 @@ void worker() {
                 g_social.version++;
             } else if (status == 404) {
                 next_inv = now + 600000;  // a server without invites: ask again in ten minutes
+            } else if (status == 401 && !given) {
+                // the files' token, refused here as on /v1/community (Encore's dash's session is dropped there only, as it always was)
+                logf("guide: game invites could not be read: %s", refusal(status, out, err).c_str());
+                have = false, next_session = 0, gate.refuse(conn.token);
             }
+        }
+        if (!have && !given) continue;  // the files' token was refused just now: the lobbies and pictures are not asked with it
+        // the lobbies, while the Lobbies page is open: every 5 s, and at once when it opens or a seat was held or let go
+        bool lobbies_now = false;
+        {
+            std::lock_guard<std::mutex> l(g_mu);
+            now = tick_ms();
+            lobbies_now = g_lobbies && (g_lobbies_due || now >= next_lobbies);
+            if (lobbies_now) g_lobbies_due = false;
+        }
+        if (lobbies_now) {
+            next_lobbies = now + 5000;
+            std::string out, err;
+            int status = request(conn, "GET", "/v1/community/lobbies", "", &out, &err);
+            LobbySet ls;
+            bool ok = status == 200 && lobbies_parse(out, &ls);
+            if (!ok && lobbies_fail != refusal(status, out, err)) {
+                lobbies_fail = refusal(status, out, err);
+                logf("guide: the lobbies could not be read: %s", lobbies_fail.c_str());
+            }
+            std::lock_guard<std::mutex> l(g_mu);
+            if (ok) {
+                g_social.lobbies = ls;
+                lobbies_fail.clear();
+            } else {
+                // a list read before stays (a missed read does not empty the page); with none, the page says why
+                g_social.lobbies.error = refusal(status, out, err);
+            }
+            g_social.version++;
         }
         // pictures: friends and inviters, one per pass so actions stay quick
         std::vector<std::pair<uint64_t, double>> want;
@@ -626,6 +743,9 @@ void worker() {
             for (auto& f : g_social.outgoing) want.emplace_back(f.xuid, f.pic_version);
             for (auto& f : g_social.players) want.emplace_back(f.xuid, f.pic_version);
             for (auto& kv : g_others) want.emplace_back(kv.first, kv.second.pic_version);
+            if (g_lobbies)
+                for (auto& r : g_social.lobbies.rooms)
+                    for (auto& f : r.members) want.emplace_back(f.xuid, f.pic_version);
         }
         for (auto& w : want) {
             auto it = pic_done.find(w.first);
@@ -737,6 +857,16 @@ void net_read_chat(const std::string& chat, int64_t last_id) {
     if (!chat_link_read(chat, last_id)) push_op(NetOp::ReadChat, 0, last_id, chat);
 }
 void net_join(uint64_t xuid, const std::string& name, const std::string& lobby, const std::string& kind) { push_op(NetOp::Join, xuid, 0, name, lobby, kind); }
+
+void net_watch_lobbies(bool on) {
+    std::lock_guard<std::mutex> l(g_mu);
+    if (on == g_lobbies) return;
+    g_lobbies = on;
+    if (on) g_lobbies_due = true, g_cv.notify_all();
+}
+
+void net_hold(const std::string& lobby, const std::string& kind) { push_op(NetOp::Hold, 0, 0, "", lobby, kind); }
+void net_cancel_hold() { push_op(NetOp::CancelHold, 0, 0, ""); }
 
 void net_set_profile(const std::string& field, const std::string& text) { push_op(NetOp::SetProfile, 0, 0, field, text); }
 

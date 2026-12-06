@@ -34,7 +34,7 @@ pub fn card(c: &types::Contact, rest: Option<&Card>) -> Card {
     match &c.presence {
         enums::Presence::Playing(p) if !p.lobby_kind.is_empty() => {
             let mut l = k.lobby.take().unwrap_or_default();
-            l.kind = p.lobby_kind.clone();
+            l.kind = crate::fh2mp_lobbies::kind_and_map(&p.lobby_kind).0;
             k.lobby = Some(l);
         }
         enums::Presence::Playing(_) => {}

@@ -530,5 +530,4 @@ func lookup(code uint32) string {
     return "?"
   default: return "?"
   }
-  return "?"
 }

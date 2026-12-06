@@ -445,7 +445,16 @@ pub fn rot_to(u: V3, v: V3) -> M3 {
     let ax = u.cross(v);
     let s = ax.len();
     if s < 1e-9 {
-        return IDENT3;
+        if c > 0.0 {
+            return IDENT3;
+        }
+        // opposite: half a turn about an axis across u (the cross with the basis axis u is least along), as avrig.c rot_to
+        let o = if u.0[0].abs() < 0.9 {
+            u.cross(V3::new(1.0, 0.0, 0.0))
+        } else {
+            u.cross(V3::new(0.0, 1.0, 0.0))
+        };
+        return axis_angle(o * (1.0 / o.len()), atan2(0.0, -1.0));
     }
     axis_angle(ax * (1.0 / s), atan2(s, c))
 }
@@ -470,6 +479,21 @@ pub fn axis_angle(k: V3, a: f64) -> M3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// u turned onto v, also when they point opposite ways (a straight arm swung back), which once gave no turn at all.
+    #[test]
+    fn rot_to_turns_u_onto_v_even_opposite() {
+        let x = V3::new(1.0, 0.0, 0.0);
+        for (u, v) in [
+            (x, V3::new(0.0, 1.0, 0.0)),
+            (x, V3::new(-1.0, 0.0, 0.0)),
+            (V3::new(0.0, 0.6, 0.8), V3::new(0.0, -0.6, -0.8)),
+            (x, x),
+        ] {
+            let got = mv3(&rot_to(u, v), u);
+            assert!((got - v).len() < 1e-9, "{u:?} -> {got:?}, not {v:?}");
+        }
+    }
 
     #[test]
     fn the_constants_are_gos() {

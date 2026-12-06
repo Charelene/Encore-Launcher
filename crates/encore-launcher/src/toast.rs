@@ -265,11 +265,13 @@ impl Toasts {
 /// title in the accent over the detail in white, 17 px, the whole centred at TOAST_Y (canvas). The square zooms in (to 1.08 over 0.3 s,
 /// back to 1 by 0.45 s); the panel unfolds from its centre (0.6 to 1.05 s) while the square slides half its width; both go the way they
 /// came (5.4 to 6.3 s). The Guide's invite picture, which slides up in the square at 2 s, has no counterpart: the dash's toasts carry an
-/// icon only.
+/// icon only. Both lines are in capitals, as guide.cpp toast_to puts them (before it measures them, so the panel is as wide as the
+/// capitals), and the panel stops short of the canvas' edges (PANEL_MAX), which the Guide's few words never reach.
 fn draw_encore(s: &Surface, n: &Toast, t: f32, g: &Guide) {
     if !(0.0..=ENCORE_SECONDS).contains(&t) {
         return;
     }
+    let (title, detail) = capitals(n);
     let seg = |t0: f32, t1: f32, x1: f32, y1: f32, x2: f32, y2: f32| ui::css_bezier(x1, y1, x2, y2, ((t - t0) / (t1 - t0)).clamp(0.0, 1.0));
     // nZoom: 0 -> 1.08 (0.3 s, cubic-bezier(.2,.8,.3,1.2)) -> 1 (0.45 s, ease-out) ... 5.85 s -> 0 (6.3 s, cubic-bezier(.6,0,.9,.4))
     let (zoom, zop) = if t < 0.3 {
@@ -286,7 +288,11 @@ fn draw_encore(s: &Surface, n: &Toast, t: f32, g: &Guide) {
     // nSlide / nUnfold: 0.6 -> 1.05 s open, 5.4 -> 5.85 s close, cubic-bezier(.7,0,.25,1); the panel is as wide as its text plus 22 / 12
     const PX: f32 = 17.0;
     let pt = PX * 0.75;
-    let tw = s.measure(&n.title, pt, Face::Bold).max(s.measure(&n.detail, pt, Face::Regular));
+    let (title, detail) = (
+        cut(s, &title, pt, Face::Bold, PANEL_MAX - 34.0),
+        cut(s, &detail, pt, Face::Regular, PANEL_MAX - 34.0),
+    );
+    let tw = s.measure(&title, pt, Face::Bold).max(s.measure(&detail, pt, Face::Regular));
     let pw = tw.ceil() + 22.0 + 12.0;
     let unfold = if t < 5.4 {
         seg(0.6, 1.05, 0.7, 0.0, 0.25, 1.0)
@@ -303,12 +309,12 @@ fn draw_encore(s: &Surface, n: &Toast, t: f32, g: &Guide) {
         let line = |text: &str, cy: f32, face: Face, col: Rgba| {
             c.text(text, r(bx + 64.0 + 22.0, cy, pw, 0.0), pt, face, col, [0; 4], Al::Start, Al::Center, 1.0);
         };
-        if n.detail.is_empty() {
-            line(&n.title, by + 32.0, Face::Bold, kc);
+        if detail.is_empty() {
+            line(&title, by + 32.0, Face::Bold, kc);
         } else {
             // two 22-unit lines centred in the 64-unit panel: their line boxes are centred on by + 21 and by + 43
-            line(&n.title, by + 21.0, Face::Bold, kc);
-            line(&n.detail, by + 43.0, Face::Regular, rgb(255, 255, 255));
+            line(&title, by + 21.0, Face::Bold, kc);
+            line(&detail, by + 43.0, Face::Regular, rgb(255, 255, 255));
         }
     }
     // the square: slides with the panel, zooms in and out
@@ -318,6 +324,35 @@ fn draw_encore(s: &Surface, n: &Toast, t: f32, g: &Guide) {
         s.fill(r(cx - side / 2.0, cy - side / 2.0, side, side), kc, zop);
         ui::icon_mid(s, 46.0 * zoom, cx, cy, alpha(rgb(255, 255, 255), zop), n.icon);
     }
+}
+
+/// The widest a toast gets on the 1280-wide canvas, its square included: 40 of canvas each side. The Guide has no limit (its own toasts
+/// are a few words); a warning from Play can be a sentence, which is cut with "..." (its whole text is in the log).
+const PANEL_MAX: f32 = 1280.0 - 2.0 * 40.0 - 64.0;
+
+/// guide.cpp toast_to: the title and the detail in capitals (toupper in the C locale: the ASCII letters only).
+fn capitals(n: &Toast) -> (String, String) {
+    (n.title.to_ascii_uppercase(), n.detail.to_ascii_uppercase())
+}
+
+/// `text` as it is when it fits `max` units across in `face` at `pt`, else its longest start that fits with "..." after it.
+fn cut(s: &Surface, text: &str, pt: f32, face: Face, max: f32) -> String {
+    if s.measure(text, pt, face) <= max {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let with = |n: usize| format!("{}...", chars[..n].iter().collect::<String>().trim_end());
+    // the most characters that still fit, found by halving
+    let (mut fit, mut over) = (0, chars.len());
+    while fit + 1 < over {
+        let mid = (fit + over) / 2;
+        if s.measure(&with(mid), pt, face) <= max {
+            fit = mid;
+        } else {
+            over = mid;
+        }
+    }
+    with(fit)
 }
 
 /// achievements.cpp emblem (turn 0): a white disc with the mark cut out of it in the ink.
@@ -475,6 +510,126 @@ mod tests {
         t.push(ToastKind::Info, "C", "", ui::I_SETTINGS);
         t.tick(30.0);
         assert_eq!(t.sounds, ["ach/normal", "ach/normal", "xam/NotifyPopup"]);
+    }
+
+    /// The words a toast draws in `t` at `clock`, in the order they were drawn, through a headless egui frame.
+    fn drawn_words(t: &Toasts, clock: f64) -> Vec<String> {
+        use eframe::egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
+        use eframe::egui::{FontData, FontFamily, Pos2, RawInput, Shape};
+        let ctx = eframe::egui::Context::default();
+        // the icons' family, which the dash registers (dash.rs add_fonts) and the notification's picture is drawn in
+        ctx.add_font(FontInsert::new(
+            ui::ICONS,
+            FontData::from_static(include_bytes!("../../../guide/third_party/material-icons/MaterialIcons-Regular.ttf")),
+            vec![InsertFontFamily {
+                family: FontFamily::Name(ui::ICONS.into()),
+                priority: FontPriority::Highest,
+            }],
+        ));
+        let art = crate::art::Art::new(None, false);
+        let mut out = ctx.run_ui(RawInput::default(), |ui| {
+            let s = Surface {
+                p: ui.painter().clone(),
+                origin: Pos2::ZERO,
+                s: 1.0,
+                art: &art,
+                ctx: ctx.clone(),
+            };
+            t.draw(&s, clock);
+        });
+        // egui panics when a frame's texture changes are dropped unapplied; nothing paints them here
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            // the pictures are glyphs of the icon font (the private use area), not words
+            .filter(|w| !w.chars().all(|c| ('\u{e000}'..='\u{f8ff}').contains(&c)))
+            .collect()
+    }
+
+    /// The user (2026-12-01): the dash's toasts were "not even to spec, it looks different compared to what's popping up in guide/game".
+    /// guide.cpp toast_to puts the title and the detail in capitals (toupper) before it draws them; the dash drew them as given
+    /// ("Forza Horizon 2" over "Installed the Guide"). Only the ASCII letters change, as toupper does in the C locale.
+    #[test]
+    fn the_encore_toast_has_both_lines_in_capitals_as_the_guides_has() {
+        let n = Toast {
+            kind: ToastKind::Info,
+            title: "Forza Horizon 2".into(),
+            detail: "FH2MP 1.4.1 could not be installed: the game starts without it".into(),
+            icon: ui::I_SETTINGS,
+        };
+        assert_eq!(
+            capitals(&n),
+            (
+                "FORZA HORIZON 2".to_string(),
+                "FH2MP 1.4.1 COULD NOT BE INSTALLED: THE GAME STARTS WITHOUT IT".to_string()
+            )
+        );
+        let accented = Toast {
+            title: "Caf\u{e9} \u{e0}".into(),
+            ..n
+        };
+        assert_eq!(
+            capitals(&accented).0,
+            "CAF\u{e9} \u{e0}",
+            "toupper in the C locale leaves the rest as it is"
+        );
+        // and drawn so, in the Encore theme (the 360 theme's notification keeps the words as given: the 360 draws its own)
+        let mut t = Toasts {
+            encore: Some(Guide::of("encore")),
+            ..Toasts::default()
+        };
+        t.push(ToastKind::Warning, "Forza Horizon 2", "the Guide was not updated", ui::I_SETTINGS);
+        assert!(t.tick(10.0));
+        assert_eq!(drawn_words(&t, 12.0), ["FORZA HORIZON 2", "THE GUIDE WAS NOT UPDATED"]);
+        let mut t360 = Toasts::default();
+        t360.push(ToastKind::Warning, "Forza Horizon 2", "the Guide was not updated", ui::I_SETTINGS);
+        assert!(t360.tick(10.0));
+        assert_eq!(drawn_words(&t360, 12.0), ["Forza Horizon 2", "the Guide was not updated"]);
+    }
+
+    /// A warning from Play can be a sentence of a hundred words; the Guide's toast is as wide as its words with no limit, which would
+    /// run off the canvas. The panel stops at PANEL_MAX and the words end in "...".
+    #[test]
+    fn a_toast_wider_than_the_canvas_is_cut_with_dots() {
+        use eframe::egui::{Pos2, RawInput};
+        let ctx = eframe::egui::Context::default();
+        let art = crate::art::Art::new(None, false);
+        let long = "Extra Options found two mod lists and loads no mods until one goes. Move the mod folders into mods\\Forza Horizon 2, then delete mods\\loadorder.txt. ".repeat(3);
+        let mut out = ctx.run_ui(RawInput::default(), |ui| {
+            let s = Surface {
+                p: ui.painter().clone(),
+                origin: Pos2::ZERO,
+                s: 1.0,
+                art: &art,
+                ctx: ctx.clone(),
+            };
+            let pt = 17.0 * 0.75;
+            assert!(
+                s.measure(&long, pt, Face::Regular) > PANEL_MAX,
+                "the sentence is wider than the canvas allows"
+            );
+            let cut = cut(&s, &long, pt, Face::Regular, PANEL_MAX - 34.0);
+            assert!(cut.ends_with("..."), "{cut}");
+            assert!(
+                s.measure(&cut, pt, Face::Regular) <= PANEL_MAX - 34.0,
+                "{cut} is {}",
+                s.measure(&cut, pt, Face::Regular)
+            );
+            assert!(
+                long.starts_with(cut.trim_end_matches("...").trim_end()),
+                "it is the start of the sentence"
+            );
+            assert_eq!(
+                super::cut(&s, "Short", pt, Face::Regular, PANEL_MAX - 34.0),
+                "Short",
+                "a short one is as it is"
+            );
+        });
+        out.textures_delta.clear();
     }
 
     /// achievements.cpp: 185 + 120 + 54 frames (the hold gone round once more), about six seconds.
