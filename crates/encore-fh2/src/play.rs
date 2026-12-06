@@ -973,6 +973,10 @@ impl Fh2 {
     fn start(&mut self, azimuth_window: bool) -> Result<(), Blocked> {
         self.steps.begin(steps::STARTING);
         let folder = self.folder();
+        // the last game stopped loading Azimuth's pipeline cache (crashreport::PIPELINE_CACHE): set aside, Azimuth builds a new one
+        if !launch::set_aside_pipeline_cache(&folder).is_empty() {
+            done_quietly("Azimuth's damaged graphics pipeline cache was set aside; it builds a new one");
+        }
         match launch::start(
             &self.settings,
             &folder,
@@ -1482,7 +1486,7 @@ pub fn started_in(text: &str) -> String {
 const CRASH_LOG_DIRS: [&str; 3] = ["fh2-mods", "fh2-mods/*", "fh2extra"];
 
 /// The FH2 known causes a crash report names, in the order the FH2MP launcher checked them (Azimuth-level ones included).
-pub const CRASH_CAUSES: [encore_core::crashreport::Cause; 9] = [
+pub const CRASH_CAUSES: [encore_core::crashreport::Cause; 11] = [
     encore_core::crashreport::RTSS,
     encore_core::crashreport::MIXED_AZIMUTH,
     (
@@ -1500,6 +1504,8 @@ pub const CRASH_CAUSES: [encore_core::crashreport::Cause; 9] = [
     encore_core::crashreport::SWAP_CHAIN_DENIED,
     encore_core::crashreport::DISK_FULL,
     encore_core::crashreport::FILE_READS,
+    encore_core::crashreport::PIPELINE_CACHE,
+    encore_core::crashreport::NO_AUDIO_OUTPUT,
 ];
 
 /// Something Play did by itself that the player needs no word of (an install, a repair, a setting put right): only the log has it, in the

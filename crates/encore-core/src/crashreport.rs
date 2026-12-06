@@ -532,9 +532,11 @@ pub const SWAP_CHAIN_DENIED: Cause = (
     &[r"CreateSwapChainForHwnd.*0x80070005"],
     "Azimuth could not make its window's swap chain because a capture or overlay tool held it. Medal is the likely one (it was loaded in both sessions that stopped this way, #606), but RTSS and other overlays hook the swap chain too. Close Medal and any other capture or overlay tool, check their tray icons are gone, then play again. If it still fails, update the graphics driver and reinstall Azimuth through the launcher.",
 );
+/// Windows' ERROR_DISK_FULL, or Azimuth's local save store refusing a write (report aa067ddc0a07481d: "local save update failed: Local save
+/// quota or disk space exhausted" every second until the game stopped).
 pub const DISK_FULL: Cause = (
     "log",
-    &[r"\berror 112\b"],
+    &[r"\berror 112\b|Local save quota or disk space exhausted"],
     "The drive with Azimuth or the game is full, so saves and caches could not be written. Free some space on it, then play again.",
 );
 
@@ -545,6 +547,32 @@ pub const FILE_READS: Cause = (
     &[r"\bgame file read failed: Mount\\"],
     "Azimuth could not read some of the game's own files from the drive. Check the drive for errors and verify or reinstall the game files. On Linux, keep the game on a Linux file system (ext4, btrfs) rather than an NTFS or exFAT drive.",
 );
+
+/// #615/#620 (report 00da944f191a28d1, one PC, 14 starts): a pipeline of Azimuth's D3D12 pipeline library in data/cache could not be
+/// loaded back (E_OUTOFMEMORY, 0x8007000e, with plenty of memory: the library was saved by a session at 99% commit) and Azimuth's
+/// pipelines thread ended in terminate (0xc0000409). Play sets the library aside before the next start (launch::set_aside_pipeline_cache).
+pub const PIPELINE_CACHE: Cause = (
+    "log",
+    &[
+        r"graphics pipeline \S+ not stored .*load HRESULT=0x8007000e",
+        r"CRASHED exception 0xc0000409 .*\(Azimuth pipelines\)",
+    ],
+    "Azimuth's saved graphics pipelines (its shader cache) are damaged, and the game stopped while loading them. The launcher sets that cache aside when you next press Play: the pipelines-*.bin files in Azimuth's data\\cache folder are renamed to .bin.bad, nothing is deleted. Azimuth then builds a new cache, so the first minutes may stutter.",
+);
+
+/// #626 (report 3861b6c627eb9a83): the PC had no default playback device, and the game's sound start threw a C++ exception (0xe06d7363)
+/// nothing caught, three starts in a row.
+pub const NO_AUDIO_OUTPUT: Cause = (
+    "log",
+    &[r"audio: no default output, HRESULT 0x80070490"],
+    "Windows has no default playback device, so the game's sound could not start. Connect speakers or headphones, or set a default playback device in Windows Settings > System > Sound > Output, then play again.",
+);
+
+/// Whether the last session in the Azimuth folder's azimuth.log has every pattern of the "log" cause `cause`.
+pub fn in_last_session(folder: &Path, cause: &Cause) -> bool {
+    let text = last_session(&read_tail(&logs_dir(folder).join("azimuth.log"), MAX_FILE)).join("\n");
+    cause.1.iter().all(|p| Regex::new(&format!("(?i){p}")).is_ok_and(|r| r.is_match(&text)))
+}
 
 /// The crash is an out-of-memory one and the watch saw the system's commit charge at its limit.
 pub fn commit_full(crash: &Crash) -> bool {
@@ -1110,6 +1138,73 @@ mod tests {
             "session 3 began 2026-11-26 20:43:46 UTC: x\ngame file read failed: Mount\\media\\cars\\A.zip: error 1\nsession 4 began 2026-11-26 21:02:54 UTC: x\nCRASHED at game+0x10ccd7a\n",
         );
         assert_eq!(known_cause(&c, &[FILE_READS]), "");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The causes of December 2026's reports, from their azimuth.log lines: the pipeline cache that would not load (#615/#620), no default
+    /// playback device (#626) and the local save store out of space (report aa067ddc0a07481d).
+    #[test]
+    fn pipeline_cache_no_audio_output_and_save_quota_are_named() {
+        let d = std::env::temp_dir().join(format!("encore-crash-dec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let began =
+            "18152515 tid=6680 session 20261203T020507-771-14560 began 2026-12-03 02:05:07 UTC: Azimuth 1.0.4 (azimuth.exe) on Windows 10.0.26200\n";
+        let causes = &[DISK_FULL, FILE_READS, PIPELINE_CACHE, NO_AUDIO_OUTPUT];
+        let pipeline =
+            "9213421 tid=18896 graphics pipeline 8fa4b116038d999ff2fb3079525932e4 not stored HRESULT=0x80070057, load HRESULT=0x8007000e\n";
+        let terminate = "9213437 tid=7412 CRASHED exception 0xc0000409 at 0x7ffaffe92139 on thread 7412 (Azimuth pipelines): the C++ runtime's abort, where terminate ends (an exception nothing caught); called from 0x7ffaffe75261, 0x7ffaffe9218e\n";
+        let mut c = Crash {
+            folder: d.clone(),
+            line: terminate.trim().into(),
+            dump: None,
+            when: 0.0,
+            seen: 0.0,
+            mod_crash: None,
+            game: String::new(),
+            memory: None,
+        };
+        az(&d, &format!("{began}{pipeline}{terminate}"));
+        assert!(known_cause(&c, causes).starts_with("Azimuth's saved graphics pipelines"));
+        assert!(in_last_session(&d, &PIPELINE_CACHE));
+        // the pipeline line alone (a session that went on), or the terminate alone, is not this cause
+        az(&d, &format!("{began}{pipeline}"));
+        assert!(!in_last_session(&d, &PIPELINE_CACHE));
+        az(
+            &d,
+            &format!(
+                "{pipeline}{terminate}{began}9213437 tid=7412 CRASHED exception 0xc0000409 at 0x7ffaffe92139 on thread 7412 (Azimuth pipelines)\n"
+            ),
+        );
+        assert_eq!(known_cause(&c, &[PIPELINE_CACHE]), "", "the failed load was a session before");
+
+        c.line = "1229828 tid=16788 CRASHED exception 0xe06d7363 at 0x7ffea45e5369 on thread 16788 (modified: DWrite.dll; WINMM.dll; FH2MP.dll; FH2MPGuide.dll; azimuth.exe's code in 3 places; the game's code in 149 places)".into();
+        az(
+            &d,
+            &format!(
+                "{began}1225921 tid=16076 audio: no default output, HRESULT 0x80070490, returned to the game's channel count query\n{}\n",
+                c.line
+            ),
+        );
+        assert!(known_cause(&c, causes).starts_with("Windows has no default playback device"));
+        // an output that went away during play and came back is not it
+        az(
+            &d,
+            &format!(
+                "{began}1685640 tid=6780 audio output lost, HRESULT 0x80070490: the game's sound waits for an output\n{}\n",
+                c.line
+            ),
+        );
+        assert_eq!(known_cause(&c, causes), "");
+
+        c.line = "19761359 tid=16108 CRASHED exception 0xc0000005 at 0x13ffe0400 reading 0x6020dd60ac8 on thread 16108".into();
+        az(
+            &d,
+            &format!(
+                "{began}17675406 tid=10344 local save update failed: Local save quota or disk space exhausted\n17677703 tid=10344 local save update failed: Local save quota or disk space exhausted\n{}\n",
+                c.line
+            ),
+        );
+        assert!(known_cause(&c, causes).starts_with("The drive with Azimuth or the game is full"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

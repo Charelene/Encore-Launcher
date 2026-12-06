@@ -178,7 +178,7 @@ pub fn cache_sizes(folder: &Path) -> Option<(u64, usize, u64)> {
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_lowercase();
         let Ok(size) = e.metadata().map(|m| m.len()) else { continue };
-        if name.starts_with("pipelines-") && name.contains(".bin") {
+        if name.starts_with("pipelines-") && name.contains(".bin") && !name.contains(".bin.bad") {
             pipe += size;
             files += 1;
         } else if name.starts_with("translated-") {
@@ -186,6 +186,39 @@ pub fn cache_sizes(folder: &Path) -> Option<(u64, usize, u64)> {
         }
     }
     Some(((pipe + (1 << 19)) >> 20, files, (tr + (1 << 19)) >> 20))
+}
+
+/// Azimuth's pipeline library set aside when the last session in azimuth.log stopped loading it (crashreport::PIPELINE_CACHE): every
+/// data/cache/pipelines-*.bin is renamed to `<name>.bad` (`<name>.bad2`, ... when that is taken), never deleted, and Azimuth builds a new
+/// one. Before a start, with no game of the folder running. -> the new names.
+pub fn set_aside_pipeline_cache(folder: &Path) -> Vec<PathBuf> {
+    if !crate::crashreport::in_last_session(folder, &crate::crashreport::PIPELINE_CACHE) {
+        return Vec::new();
+    }
+    let dir = folder.join("data").join("cache");
+    let Ok(rd) = std::fs::read_dir(&dir) else { return Vec::new() };
+    let mut moved = Vec::new();
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let lower = name.to_lowercase();
+        if !lower.starts_with("pipelines-") || !lower.ends_with(".bin") || !e.path().is_file() {
+            continue;
+        }
+        let Some(to) = (1..100)
+            .map(|n| dir.join(if n == 1 { format!("{name}.bad") } else { format!("{name}.bad{n}") }))
+            .find(|p| !p.exists())
+        else {
+            continue;
+        };
+        match std::fs::rename(e.path(), &to) {
+            Ok(()) => {
+                tracing::info!(target: "game", file = %name, to = %to.display(), why = "the last session stopped loading it", "game.pipeline_cache_set_aside");
+                moved.push(to);
+            }
+            Err(err) => tracing::warn!(target: "game", file = %e.path().display(), error = %err, "game.pipeline_cache_not_set_aside"),
+        }
+    }
+    moved
 }
 
 /// The command: (argv, environment added, working folder).
@@ -678,6 +711,41 @@ mod tests {
         assert_eq!(cwd, PathBuf::from("S:/Az"));
         let (argv, ..) = build_command(&s, Path::new("S:/Az"), &[], false, Path::new("S:/cfg")).unwrap();
         assert!(!argv.contains(&"--skip-launcher".to_string()));
+    }
+
+    /// #615/#620: after a session that stopped loading the pipeline library, its files are renamed (never deleted) before the next start
+    /// and no longer counted as the cache; after a session that went well nothing is touched.
+    #[test]
+    fn a_pipeline_cache_that_stopped_the_game_is_set_aside() {
+        let d = std::env::temp_dir().join(format!("encore-pipelines-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (logs, cache) = (d.join("data").join("logs"), d.join("data").join("cache"));
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("pipelines-0a1b2c3d.bin"), b"library").unwrap();
+        std::fs::write(cache.join("translated-0a1b2c3d.bin"), b"shaders").unwrap();
+        let began =
+            "9100000 tid=6680 session 20261203T020507-771-14560 began 2026-12-03 02:05:07 UTC: Azimuth 1.0.4 (azimuth.exe) on Windows 10.0.26200\n";
+        std::fs::write(logs.join("azimuth.log"), format!("{began}9200000 tid=7412 game: fine\n")).unwrap();
+        assert!(set_aside_pipeline_cache(&d).is_empty(), "a session that went well");
+        assert!(cache.join("pipelines-0a1b2c3d.bin").is_file());
+        std::fs::write(
+            logs.join("azimuth.log"),
+            format!(
+                "{began}9213421 tid=18896 graphics pipeline 8fa4b116038d999ff2fb3079525932e4 not stored HRESULT=0x80070057, load HRESULT=0x8007000e\n9213437 tid=7412 CRASHED exception 0xc0000409 at 0x7ffaffe92139 on thread 7412 (Azimuth pipelines): the C++ runtime's abort, where terminate ends (an exception nothing caught)\n"
+            ),
+        )
+        .unwrap();
+        assert_eq!(set_aside_pipeline_cache(&d), vec![cache.join("pipelines-0a1b2c3d.bin.bad")]);
+        assert!(!cache.join("pipelines-0a1b2c3d.bin").exists());
+        assert_eq!(std::fs::read(cache.join("pipelines-0a1b2c3d.bin.bad")).unwrap(), b"library");
+        assert!(cache.join("translated-0a1b2c3d.bin").is_file(), "only the pipeline library");
+        assert_eq!(cache_sizes(&d).map(|c| c.1), Some(0), "a file set aside is not the cache");
+        // the same crash again with a new library: the first one set aside stays
+        std::fs::write(cache.join("pipelines-0a1b2c3d.bin"), b"second").unwrap();
+        assert_eq!(set_aside_pipeline_cache(&d), vec![cache.join("pipelines-0a1b2c3d.bin.bad2")]);
+        assert_eq!(std::fs::read(cache.join("pipelines-0a1b2c3d.bin.bad")).unwrap(), b"library");
+        std::fs::remove_dir_all(&d).ok();
     }
 
     #[test]
