@@ -1,0 +1,48 @@
+{
+ "encore": {
+  "name": "EncoreSetup-2.1.7.exe",
+  "sha256": "b82d3b8233e5a7b601b56d5985d028dddca7baae415c5219f757d65b0d3a420a",
+  "size": 20078744,
+  "version": "2.1.7"
+ },
+ "encore-app": {
+  "files": [
+   {
+    "name": "AvatarDriver.dll",
+    "sha256": "04a8afbfb998a28824f57bd6788e92085ad8a47e3e388e23b8fc878d2e9d545d",
+    "size": 125200
+   },
+   {
+    "name": "Encore.exe",
+    "sha256": "3201accd825673e2f97e238350278649236adf3ef832cb5d3884ec596b0d1c7e",
+    "size": 69770024
+   },
+   {
+    "name": "FH2MPGuide.dll",
+    "sha256": "5c24c60d0df1cf383479e9d7d8feff68360f1933062540f6ce16e2877701bcaf",
+    "size": 3321616
+   }
+  ],
+  "name": "Encore-2.1.7-windows-x64.zip",
+  "sha256": "749e47e1a034a9c4db36fe8c2ab0419ee9294cf775e736c41fdc4235a0352dc4",
+  "size": 26094430,
+  "version": "2.1.7"
+ },
+ "encore-linux": {
+  "name": "Encore-2.1.7-x86_64.AppImage",
+  "sha256": "1ed20a60129132f56b6b74561b3749606d10a98d3c12f70b4b665c2ddf060af5",
+  "size": 21690872,
+  "version": "2.1.7"
+ },
+ "kind": "release",
+ "notes": "## New\n\n- **Hold Start for 1.5 s to open or close the Guide**, in the game and over the dash. A ring fills in the top right corner while you\n  hold it (in the game just left of Azimuth's own, so the two never overlap). A short Start in the dash no longer starts a game.\n- **Lobbies in the Guide**: Open Lobbies has a tab for each game, with that game's players online, and Home's Lobbies opens on the tab\n  of the game Home shows.\n- **Forza Horizon 2's Storm Island lobbies** are listed as Free Roam and Road Trip on Storm Island, in the launcher and the Guide, and\n  count in Home's numbers (FH2MP 1.6.0).\n- **Home**: a carousel of what is current, with the garage's liveries and photos of the week; Play Game opens My Games; older news.\n- **The dash's header** shows your friends online, your unread messages and your Gamerscore beside your gamertag.\n- **Your avatar on the Social tab moves**: it idles, turns where the right stick or the mouse points, and waves on R3 or a middle\n  click. It is the avatar you saved; without one the Social tab keeps your picture.\n- **Achievements over the dash**: the Guide's Achievements row lists your games with the achievements and Gamerscore you have in each,\n  and opens Forza Horizon 2's list, also when the game has not run on this PC yet.\n- **One look for the dash and the Guide**: the dash's Theme and Color are the Guide's too, in every layout.\n- **FH2 ANNA 1.2.5.**\n- **FH2 Mod Platform 2.9.2**: Free Roam no longer stutters with car packs and Extra Options, car packs are no longer lost when a mod\n  starts slowly, and a pack car can bring its own engine sound.\n\n## Fixed\n\n- **Friends' gamer pictures** load again: none came while the picture cache's folder did not exist yet.\n- **Play's notes** say when Medal is running or the graphics card has little memory of its own, and when the game is refused its swap\n  chain they name the capture tools that cause it. Play's start toasts are only what you must know or act on.\n- **Two controllers**: one controller's Start no longer ends the other's hold, and buttons held while the Guide was open reach the game\n  only once they are let go.\n- **Downloads on a slow line** finish, and a stalled one ends instead of waiting. A failed update check is tried again after 15\n  minutes, not six hours.\n- **Crash reports** name the right game after you played Forza Horizon 3 and then Forza Horizon 2.\n- **A crash you already answered** is no longer offered again at the next start.\n- **Crash reports name three more causes**: a damaged pipeline cache (Play sets it aside, and Azimuth builds a new one at the next\n  start), no default playback device in Windows, and a full save store. A report no longer shows a game memory peak above what the\n  PC can hold.\n- **The Guide stops asking with a refused sign-in.** It asked the server again many times a second for the rest of the game. It now\n  says \"Signed out. Restart the game from Play.\" and picks up the next sign-in from Play by itself.\n- **Forza Horizon 3**: the expansions installer's azimuth.exe plays, and another bcrypt.dll that comes back over FH3MP's is kept\n  beside the first one's backup.\n- **Network play through the tunnel** keeps the other players' traffic going while a new connection is made.\n- The dash's notifications play your own NotifyPopup sound.\n- The Xbox One dash is hidden for now.\n",
+ "provenance": {
+  "commit": "656c8ab0915a28273dc7babf1a87fd689b0beadf",
+  "repository": "Charelene/Encore-Launcher",
+  "run": "47715228850",
+  "signerRun": "47717944614"
+ },
+ "schema": 1,
+ "tag": "v2.1.7",
+ "version": "2.1.7"
+}
