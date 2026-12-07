@@ -1214,7 +1214,10 @@ mod tests {
         let real = std::fs::read(format!("{r}manifest.json")).unwrap();
         let real_sig = std::fs::read_to_string(format!("{r}manifest.json.sig")).unwrap();
         let live = verify_manifest(&real, &real_sig, RELEASE_PUBKEY_B64).expect("Encore's own key verifies the Signer's v2.1.7 release");
-        assert!(verify_manifest(&real, &real_sig, CARRIER_PUBKEY_B64).is_err(), "FH3MP's key does not take Encore's own releases");
+        assert!(
+            verify_manifest(&real, &real_sig, CARRIER_PUBKEY_B64).is_err(),
+            "FH3MP's key does not take Encore's own releases"
+        );
         assert_eq!(
             offered(&live, "2.1.6", Kind::Installer).unwrap().unwrap().entry.name,
             "EncoreSetup-2.1.7.exe"
